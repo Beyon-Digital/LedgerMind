@@ -54,6 +54,7 @@ async def create_entry(
 
 @router.get("/entries")
 async def list_entries(event_store=Depends(get_event_store)) -> dict[str, list[dict]]:
+    events = await event_store.list_events("JournalEntryCreated")
     entries = [
         {
             "aggregate_id": str(event.aggregate_id),
@@ -64,7 +65,7 @@ async def list_entries(event_store=Depends(get_event_store)) -> dict[str, list[d
             "amount": str(event.amount),
             "currency": event.currency,
         }
-        for event in event_store._events
+        for event in events
         if isinstance(event, JournalEntryCreated)
     ]
     return {"entries": entries}

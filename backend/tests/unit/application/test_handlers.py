@@ -52,3 +52,15 @@ def test_ledger_queries_derive_balance_and_audit_log_from_events() -> None:
 
     assert balance == {"balance": "125.00", "currency": "USD"}
     assert len(audit_log["events"]) == 1
+
+
+def test_reconciliation_handler_rejects_invalid_match_payload() -> None:
+    try:
+        asyncio.run(
+            ReconcileTransactionsHandler().handle(
+                {"unmatched_transaction_ids": ["tx-1"], "matched_transaction_ids": ["tx-2"]}
+            )
+        )
+        assert False, "Expected ValueError when matched transactions are not declared as unmatched first"
+    except ValueError as exc:
+        assert str(exc) == "Matched transaction IDs must be present in unmatched transaction IDs"

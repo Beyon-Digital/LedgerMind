@@ -14,3 +14,6 @@ class EventStorePort(ABC):
 
     @abstractmethod
     async def get_audit_log(self, filters: dict) -> list[dict]: ...
+
+    @abstractmethod
+    async def list_events(self, event_type: str | None = None) -> list[DomainEvent]: ...

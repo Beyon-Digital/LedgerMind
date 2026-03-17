@@ -4,7 +4,11 @@ import { useState } from "react";
 
 export function CopilotPanel(): JSX.Element {
   const [prompt, setPrompt] = useState("");
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<Array<{ id: string; text: string }>>([]);
+  const createPromptId = (): string =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `prompt-${Date.now()}`;
 
   return (
     <aside>
@@ -15,7 +19,7 @@ export function CopilotPanel(): JSX.Element {
           if (!prompt.trim()) {
             return;
           }
-          setHistory((previous) => [...previous, prompt]);
+          setHistory((previous) => [...previous, { id: createPromptId(), text: prompt }]);
           setPrompt("");
         }}
       >
@@ -23,8 +27,8 @@ export function CopilotPanel(): JSX.Element {
         <button type="submit">Send</button>
       </form>
       <ul>
-        {history.map((item, index) => (
-          <li key={`${item}-${index}`}>{item}</li>
+        {history.map((item) => (
+          <li key={item.id}>{item.text}</li>
         ))}
       </ul>
     </aside>
