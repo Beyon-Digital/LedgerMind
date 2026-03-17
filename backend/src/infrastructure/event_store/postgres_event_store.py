@@ -20,4 +20,14 @@ class InMemoryEventStore(EventStorePort):
 
 
 class PostgresEventStore(InMemoryEventStore):
-    pass
+    async def append(self, events: list[DomainEvent], actor_metadata: dict) -> None:
+        raise NotImplementedError("Postgres-backed persistence adapter to be implemented")
+
+    async def load(self, aggregate_id: UUID, aggregate_type: str) -> list[DomainEvent]:
+        raise NotImplementedError("Postgres-backed persistence adapter to be implemented")
+
+    async def load_all_since(self, since_version: int, aggregate_type: str) -> list[DomainEvent]:
+        raise NotImplementedError("Postgres-backed persistence adapter to be implemented")
+
+    async def get_audit_log(self, filters: dict) -> list[dict]:
+        raise NotImplementedError("Postgres-backed persistence adapter to be implemented")

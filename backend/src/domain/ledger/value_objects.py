@@ -69,7 +69,7 @@ class FiscalPeriod:
 
     @property
     def months_count(self) -> int:
-        return (self.end.year - self.start.year) * 12 + (self.end.month - self.start.month)
+        return (self.end.year - self.start.year) * 12 + (self.end.month - self.start.month) + 1
 
 @dataclass(frozen=True)
 class TaxRate:

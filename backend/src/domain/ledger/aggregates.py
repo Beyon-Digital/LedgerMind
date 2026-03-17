@@ -50,8 +50,8 @@ class JournalEntryAggregate(AggregateRoot):
         ))
 
     def void(self, voided_by: UUID, reason: str) -> None:
-        if self.status == "POSTED":
-            raise ValueError("Posted entries cannot be voided")
+        if self.status != "DRAFT":
+            raise ValueError("Only draft entries can be voided")
         self._record(JournalEntryVoided(
             aggregate_id=self.aggregate_id,
             aggregate_type="JournalEntry",
