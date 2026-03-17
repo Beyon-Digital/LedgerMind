@@ -28,7 +28,8 @@ class AggregateRoot:
     @classmethod
     def reconstitute(cls, events: list[DomainEvent]) -> "AggregateRoot":
         instance = cls.__new__(cls)
-        AggregateRoot.__init__(instance)
+        aggregate_id = events[0].aggregate_id if events else None
+        AggregateRoot.__init__(instance, aggregate_id=aggregate_id)
         for event in events:
             instance._apply(event)
         return instance

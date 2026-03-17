@@ -2,7 +2,7 @@ from uuid import UUID
 from domain.shared.base_event import DomainEvent
 from application.ports.event_store_port import EventStorePort
 
-class PostgresEventStore(EventStorePort):
+class InMemoryEventStore(EventStorePort):
     def __init__(self) -> None:
         self._events: list[DomainEvent] = []
 
@@ -17,3 +17,7 @@ class PostgresEventStore(EventStorePort):
 
     async def get_audit_log(self, filters: dict) -> list[dict]:
         return [e.to_dict() for e in self._events]
+
+
+class PostgresEventStore(InMemoryEventStore):
+    pass
