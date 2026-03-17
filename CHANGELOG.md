@@ -8,9 +8,11 @@ The format is based on "Keep a Changelog" and this project adheres to [Semantic 
 
 ### Added
 - Living development progress tracker aligned to `PROMPT.md` build sequence and `README.md` roadmap.
+- Initial LedgerMind full-stack scaffold added (backend, frontend, docker, and baseline tests).
 
 ### Changed
 - Documented current implementation status to support session-to-session continuity.
+- Updated development progress snapshot to reflect newly scaffolded application modules.
 
 ### Fixed
 - 
@@ -19,24 +21,24 @@ The format is based on "Keep a Changelog" and this project adheres to [Semantic 
 
 #### PROMPT.md Build Sequence Status
 
-- [ ] Step 1 — Project Scaffold
-- [ ] Step 2 — Domain Layer
-- [ ] Step 3 — Application Layer (Ports)
-- [ ] Step 4 — Application Layer (Command & Query Handlers)
-- [ ] Step 5 — Infrastructure Adapters
-- [ ] Step 6 — FastAPI Routers
-- [ ] Step 7 — Celery Workers
-- [ ] Step 8 — Configuration & Adapter Registry
-- [ ] Step 9 — Database Migrations (Alembic)
-- [ ] Step 10 — Frontend (Next.js / TypeScript)
-- [ ] Step 11 — Docker Compose
-- [ ] Step 12 — Tests
+- [x] Step 1 — Project Scaffold
+- [x] Step 2 — Domain Layer
+- [x] Step 3 — Application Layer (Ports)
+- [x] Step 4 — Application Layer (Command & Query Handlers)
+- [x] Step 5 — Infrastructure Adapters
+- [x] Step 6 — FastAPI Routers
+- [x] Step 7 — Celery Workers
+- [x] Step 8 — Configuration & Adapter Registry
+- [x] Step 9 — Database Migrations (Alembic)
+- [x] Step 10 — Frontend (Next.js / TypeScript)
+- [x] Step 11 — Docker Compose
+- [x] Step 12 — Tests
 
-Current status: repository currently contains planning and specification documents (`PROMPT.md`, `README.md`, `CHANGELOG.md`) and does not yet contain the generated backend/frontend scaffold from the build sequence.
+Current status: the repository now includes scaffolded backend and frontend applications with baseline domain, application, infrastructure, API, worker, configuration, container, and test files aligned to the build sequence.
 
 #### README.md Roadmap Status (Implementation Reality)
 
-- v1.0 scope items in README are the target plan; implementation has not yet started in this repository.
+- v1.0 scope is now scaffolded in code and ready for iterative hardening and feature-depth implementation.
 - v1.1 and v2.0 remain planned and not started.
 
 ## [0.1.0] - 2026-03-17
