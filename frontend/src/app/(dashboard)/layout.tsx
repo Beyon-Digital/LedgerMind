@@ -1,1 +1,5 @@
-export default function DashboardLayout({ children }: { children: React.ReactNode }) { return <section><h1>LedgerMind Dashboard</h1>{children}</section>; }
+import { AppShell } from "../../components/shared/AppShell";
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }): JSX.Element {
+  return <AppShell>{children}</AppShell>;
+}

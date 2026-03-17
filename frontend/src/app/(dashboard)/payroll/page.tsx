@@ -1,1 +1,8 @@
-export default function PayrollPage() { return <div>Payroll module</div>; }
+"use client";
+
+import { useModeStore } from "../../../lib/stores/mode-store";
+
+export default function PayrollPage(): JSX.Element {
+  const { simpleMode } = useModeStore();
+  return <div>{simpleMode ? "Payroll wizard" : "Payroll run controls"}</div>;
+}
