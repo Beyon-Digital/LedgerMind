@@ -13,6 +13,7 @@ The format is based on "Keep a Changelog" and this project adheres to [Semantic 
 ### Changed
 - Documented current implementation status to support session-to-session continuity.
 - Updated development progress snapshot to reflect newly scaffolded application modules.
+- Implemented next-phase domain behavior for invoicing, payroll, inventory FIFO costing, and reconciliation matching.
 
 ### Fixed
 - 
@@ -38,7 +39,7 @@ Current status: the repository now includes scaffolded backend and frontend appl
 
 #### README.md Roadmap Status (Implementation Reality)
 
-- v1.0 scope is now scaffolded in code and ready for iterative hardening and feature-depth implementation.
+- v1.0 scope is scaffolded, with next-phase domain state-machine and FIFO/reconciliation behavior now in progress.
 - v1.1 and v2.0 remain planned and not started.
 
 ## [0.1.0] - 2026-03-17
