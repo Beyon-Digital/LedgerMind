@@ -10,10 +10,11 @@ services:
     command: uvicorn src.main:app --host 0.0.0.0 --port 8000
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      target: prod
     restart: unless-stopped
     env_file: .env
-    command: npm run preview
 
   postgres:
     image: pgvector/pgvector:pg16
