@@ -186,29 +186,17 @@ ledgermind/
 │
 ├── frontend/
 │   ├── src/
-│   │   ├── app/
-│   │   │   ├── (auth)/
-│   │   │   │   ├── login/
-│   │   │   │   │   └── page.tsx
-│   │   │   │   └── register/
-│   │   │   │       └── page.tsx
-│   │   │   └── (dashboard)/
-│   │   │       ├── layout.tsx
-│   │   │       ├── page.tsx
-│   │   │       ├── ledger/
-│   │   │       │   └── page.tsx
-│   │   │       ├── invoices/
-│   │   │       │   └── page.tsx
-│   │   │       ├── payroll/
-│   │   │       │   └── page.tsx
-│   │   │       ├── inventory/
-│   │   │       │   └── page.tsx
-│   │   │       ├── reconciliation/
-│   │   │       │   └── page.tsx
-│   │   │       ├── reports/
-│   │   │       │   └── page.tsx
-│   │   │       └── copilot/
-│   │   │           └── page.tsx
+│   │   ├── pages/
+│   │   │   ├── LoginPage.tsx
+│   │   │   ├── RegisterPage.tsx
+│   │   │   ├── DashboardPage.tsx
+│   │   │   ├── LedgerPage.tsx
+│   │   │   ├── InvoicesPage.tsx
+│   │   │   ├── PayrollPage.tsx
+│   │   │   ├── InventoryPage.tsx
+│   │   │   ├── ReconciliationPage.tsx
+│   │   │   ├── ReportsPage.tsx
+│   │   │   └── CopilotPage.tsx
 │   │   ├── components/
 │   │   │   ├── simple-mode/
 │   │   │   ├── pro-mode/
@@ -218,10 +206,14 @@ ledgermind/
 │   │   │   ├── collaboration/
 │   │   │   ├── stores/
 │   │   │   └── hooks/
-│   │   └── types/
+│   │   ├── types/
+│   │   ├── App.tsx
+│   │   └── main.tsx
+│   ├── index.html
+│   ├── vite.config.ts
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── tailwind.config.ts
+│   ├── tailwind.config.js
 │   └── Dockerfile
 │
 ├── docker-compose.yml
@@ -1087,15 +1079,18 @@ CREATE POLICY entity_isolation ON read_journal_entries
 
 -----
 
-### STEP 10 — Frontend (Next.js / TypeScript)
+### STEP 10 — Frontend (Vite + React / TypeScript)
 
 #### 10a. Core Setup
 
-- `tailwind.config.ts` with custom financial colour palette: `ledger-green`, `ledger-red`, `debit-blue`, `credit-purple`
+- `vite.config.ts` with React plugin, path aliases, and dev proxy to backend
+- `tailwind.config.js` with custom financial colour palette: `ledger-green`, `ledger-red`, `debit-blue`, `credit-purple`
 - `lib/api/client.ts` — typed API client with `fetch` wrapper, JWT auto-refresh, error normalisation
 - `lib/stores/mode-store.ts` — Zustand store for `simpleMode: boolean` with persistence to localStorage
 - `lib/stores/auth-store.ts` — user, org, entity context
 - `lib/collaboration/yjs-provider.ts` — Yjs document setup with HocusPocus WebSocket provider
+- `App.tsx` — React Router routes for all pages
+- `main.tsx` — Entry point with QueryClient, BrowserRouter providers
 
 #### 10b. Mode Toggle Component
 
@@ -1133,7 +1128,7 @@ CREATE POLICY entity_isolation ON read_journal_entries
 #### 10f. Dashboard Layout
 
 ```tsx
-// app/(dashboard)/layout.tsx
+// components/shared/AppShell.tsx wraps all dashboard routes via App.tsx DashboardLayout
 // Must include:
 // - Responsive sidebar navigation (collapsible on mobile)
 // - ModeToggle in top nav
