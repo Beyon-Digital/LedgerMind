@@ -4,7 +4,7 @@
 > A virtual CA and accountant for everyone — from seasoned CFOs to first-time business owners.
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-green.svg)](https://python.org)
-[![Next.js 14](https://img.shields.io/badge/Next.js-14-black.svg)](https://nextjs.org)
+[![Vite + React](https://img.shields.io/badge/Vite%20+%20React-18-blue.svg)](https://vitejs.dev)
 [![Architecture: Hexagonal](https://img.shields.io/badge/Architecture-Hexagonal-purple.svg)](#architecture)
 [![Compliance: Multi-country](https://img.shields.io/badge/Compliance-US%20%7C%20UK%20%7C%20EU%20%7C%20IN%20%7C%20AU-orange.svg)](#compliance-adapters)
 
@@ -200,7 +200,7 @@ Domain Aggregate → applies business rules → emits Domain Events
 
 |Component   |Technology                          |Rationale                                        |
 |------------|------------------------------------|-------------------------------------------------|
-|Framework   |**Next.js 14 (App Router)**         |SSR for financial data, file-based routing       |
+|Framework   |**Vite + React 18 (React Router)** |Fast HMR, SPA with client-side routing           |
 |Language    |**TypeScript 5**                    |Type safety for financial data structures        |
 |UI Library  |**shadcn/ui + Tailwind CSS**        |Accessible, themeable components                 |
 |State       |**Zustand + React Query (TanStack)**|Server state + local UI state separation         |
@@ -308,46 +308,54 @@ ledgermind/
 │   ├── pyproject.toml
 │   └── Dockerfile
 │
-├── frontend/                         # Next.js / TypeScript
+├── frontend/                         # Vite + React / TypeScript
 │   ├── src/
-│   │   ├── app/                      # Next.js App Router
-│   │   │   ├── (auth)/
-│   │   │   │   ├── login/
-│   │   │   │   └── register/
-│   │   │   ├── (dashboard)/
-│   │   │   │   ├── layout.tsx        # Mode toggle (Simple / Pro)
-│   │   │   │   ├── ledger/
-│   │   │   │   ├── invoices/
-│   │   │   │   ├── payroll/
-│   │   │   │   ├── inventory/
-│   │   │   │   ├── reconciliation/
-│   │   │   │   ├── reports/
-│   │   │   │   └── copilot/
-│   │   │   └── api/                  # Next.js API routes (BFF layer)
+│   │   ├── pages/                    # Page components (React Router)
+│   │   │   ├── LoginPage.tsx
+│   │   │   ├── RegisterPage.tsx
+│   │   │   ├── DashboardPage.tsx
+│   │   │   ├── LedgerPage.tsx
+│   │   │   ├── InvoicesPage.tsx
+│   │   │   ├── PayrollPage.tsx
+│   │   │   ├── InventoryPage.tsx
+│   │   │   ├── ReconciliationPage.tsx
+│   │   │   ├── ReportsPage.tsx
+│   │   │   └── CopilotPage.tsx
 │   │   │
 │   │   ├── components/
 │   │   │   ├── simple-mode/          # Guided, AI-heavy UI components
 │   │   │   │   ├── GuidedOnboarding.tsx
 │   │   │   │   ├── AIAssistant.tsx
-│   │   │   │   └── SmartTransactionCard.tsx
+│   │   │   │   ├── SmartTransactionCard.tsx
+│   │   │   │   ├── HealthDashboard.tsx
+│   │   │   │   └── SimpleInvoiceForm.tsx
 │   │   │   ├── pro-mode/             # Dense, data-rich components
 │   │   │   │   ├── LedgerTable.tsx
 │   │   │   │   ├── JournalEntryForm.tsx
-│   │   │   │   └── TrialBalance.tsx
+│   │   │   │   ├── TrialBalance.tsx
+│   │   │   │   ├── AuditTrailDrawer.tsx
+│   │   │   │   └── TaxReportBuilder.tsx
 │   │   │   └── shared/
+│   │   │       ├── AppShell.tsx
 │   │   │       ├── ModeToggle.tsx
+│   │   │       ├── EntitySwitcher.tsx
 │   │   │       ├── CopilotPanel.tsx
-│   │   │       ├── AuditTrailDrawer.tsx
-│   │   │       └── FinancialChart.tsx
+│   │   │       ├── FinancialChart.tsx
+│   │   │       └── ComplianceCalendar.tsx
 │   │   │
 │   │   ├── lib/
-│   │   │   ├── api/                  # Typed API client (generated from OpenAPI)
+│   │   │   ├── api/                  # Typed API client with JWT auto-refresh
 │   │   │   ├── collaboration/        # Yjs + HocusPocus setup
-│   │   │   ├── stores/               # Zustand stores
-│   │   │   └── hooks/                # Custom React hooks
+│   │   │   ├── stores/               # Zustand stores (auth, mode)
+│   │   │   └── hooks/                # React Query hooks
 │   │   │
-│   │   └── types/                    # Shared TypeScript financial types
+│   │   ├── types/                    # Shared TypeScript financial types
+│   │   ├── App.tsx                   # Root app with React Router routes
+│   │   └── main.tsx                  # Vite entry point
 │   │
+│   ├── index.html                    # Vite HTML entry
+│   ├── vite.config.ts
+│   ├── tailwind.config.js
 │   ├── package.json
 │   └── Dockerfile
 │
@@ -900,11 +908,12 @@ Contributions are welcome. See <CONTRIBUTING.md> for the development workflow, c
 
 ### v2.0
 
-- [ ] Open Banking (non-Plaid) adapter for UK/EU/AU
-- [ ] ERP integrations (Xero, QuickBooks import/sync)
-- [ ] AI-powered M&A due diligence mode
-- [ ] Blockchain-anchored audit trail (optional)
-- [ ] White-label / embeddable mode for accounting firms
+- [x] Open Banking (non-Plaid) adapter for UK/EU/AU
+- [x] ERP integrations (Xero, QuickBooks import/sync)
+- [x] AI-powered M&A due diligence mode
+- [x] Blockchain-anchored audit trail (optional)
+- [x] White-label / embeddable mode for accounting firms
+- [x] Frontend migrated from Next.js to Vite + React
 
 -----
 
