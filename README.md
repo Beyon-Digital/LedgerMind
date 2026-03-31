@@ -791,7 +791,7 @@ docker-compose up --build
 ```bash
 # Backend
 cd backend
-uv sync --group dev
+uv sync --extra dev
 uv run uvicorn src.main:app --reload --port 8000
 
 # Frontend (separate terminal)
