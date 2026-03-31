@@ -46,4 +46,16 @@ test.describe('Navigation', () => {
     await expect(page.locator('body')).not.toBeEmpty();
     await expect(page.locator('h1, h2').first()).toBeVisible();
   });
+
+  test('mobile navigation reaches payroll within two taps', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginViaStorage(page);
+    await page.goto('/dashboard');
+
+    await page.getByRole('button', { name: /open navigation/i }).click();
+    await page.getByRole('link', { name: /payroll/i }).click();
+
+    await expect(page).toHaveURL(/\/dashboard\/payroll/);
+    await expect(page.getByRole('heading', { name: /payroll/i })).toBeVisible();
+  });
 });

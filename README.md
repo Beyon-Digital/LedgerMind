@@ -762,7 +762,8 @@ The toggle is a single button in the nav bar. Switching modes never loses data o
 ### Prerequisites
 
 - Python 3.12+
-- Node.js 20+
+- [uv](https://docs.astral.sh/uv/) 0.11+
+- [Bun](https://bun.sh/) 1.3+
 - Docker & Docker Compose
 - (Optional) PostgreSQL 16 for production
 
@@ -790,15 +791,18 @@ docker-compose up --build
 ```bash
 # Backend
 cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-uvicorn src.main:app --reload --port 8000
+uv sync --extra dev
+uv run uvicorn src.main:app --reload --port 8000
 
 # Frontend (separate terminal)
 cd frontend
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run dev
+
+# Validation
+uv run pytest tests -q
+bun run test
+bun run test:e2e
 ```
 
 -----
