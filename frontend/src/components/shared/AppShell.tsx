@@ -73,6 +73,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Top bar */}
         <header className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 lg:px-6">
           <button
+            type="button"
+            aria-label="Open navigation"
             className="lg:hidden p-2 text-gray-600 hover:text-gray-900"
             onClick={() => setSidebarOpen(true)}
           >

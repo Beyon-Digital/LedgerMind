@@ -1,19 +1,19 @@
 # ─── Development stage ───
-FROM node:20-alpine AS dev
+FROM oven/bun:1.3.11-alpine AS dev
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY . .
 EXPOSE 3000
-CMD ["npm", "run", "dev"]
+CMD ["bun", "run", "dev", "--host", "0.0.0.0", "--port", "3000"]
 
 # ─── Production build stage ───
-FROM node:20-alpine AS build
+FROM oven/bun:1.3.11-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 COPY . .
-RUN npm run build
+RUN bun run build
 
 # ─── Production serve stage ───
 FROM node:20-alpine AS prod
