@@ -46,7 +46,17 @@ export function LedgerPage() {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold text-gray-900">Your Transactions</h1>
-        {isLoading ? <p className="text-sm text-gray-500">Loading ledger activity...</p> : transactions.length === 0 ? <p className="text-sm text-gray-500">No transactions yet. Add your first journal entry in Pro mode.</p> : <div className="space-y-3">{transactions.map((t) => <SmartTransactionCard key={t.id} transaction={t} />)}</div>}
+        {isLoading ? (
+          <p className="text-sm text-gray-500">Loading ledger activity...</p>
+        ) : transactions.length === 0 ? (
+          <p className="text-sm text-gray-500">No transactions yet. Add your first journal entry in Pro mode.</p>
+        ) : (
+          <div className="space-y-3">
+            {transactions.map((t) => (
+              <SmartTransactionCard key={t.id} transaction={t} />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
