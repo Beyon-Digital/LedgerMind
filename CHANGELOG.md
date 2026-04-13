@@ -24,9 +24,10 @@ The format is based on "Keep a Changelog" and this project adheres to [Semantic 
 - Implemented next-phase domain behavior for invoicing, payroll, inventory FIFO costing, and reconciliation matching.
 - Updated `docker-compose.yml` and `docker-compose.prod.yml` with full service definitions (backend, frontend, hocuspocus, postgres, redis, celery, celery-beat, nginx).
 - Updated `README.md` and `PROMPT.md` to reflect Vite + React frontend and v2.0 component status.
+- Replaced placeholder auth/ledger/audit runtime paths with a working persisted core slice and connected frontend auth/dashboard/ledger flows to live APIs.
 
 ### Fixed
--
+- Corrected README roadmap language to distinguish implemented runtime functionality from scaffolding.
 
 ### Development Progress Snapshot (2026-03-18)
 

@@ -5,7 +5,7 @@ export type PayrollStatus = "PENDING" | "PROCESSED" | "APPROVED" | "PAID";
 export type ReconciliationStatus = "UNMATCHED" | "MATCHED" | "RECONCILED";
 
 export interface Money {
-  amount: string; // Decimal as string for precision
+  amount: string;
   currency: string;
 }
 
@@ -37,48 +37,10 @@ export interface JournalEntry {
   createdAt: string;
 }
 
-export interface Invoice {
-  id: string;
-  invoiceNumber: string;
-  counterparty: string;
-  issueDate: string;
-  dueDate: string;
-  lineItems: InvoiceLineItem[];
-  subtotal: Money;
-  taxAmount: Money;
-  total: Money;
-  status: InvoiceStatus;
-  entityId: string;
-}
-
-export interface InvoiceLineItem {
-  description: string;
-  quantity: number;
-  unitPrice: Money;
-  taxRate: string;
-  total: Money;
-}
-
-export interface PayrollRun {
-  id: string;
-  period: string;
-  employeeCount: number;
-  grossTotal: Money;
-  taxWithheld: Money;
-  netPay: Money;
-  status: PayrollStatus;
-  entityId: string;
-}
-
-export interface InventoryItem {
-  id: string;
-  sku: string;
-  name: string;
-  quantity: number;
-  unitCost: Money;
-  totalValue: Money;
-  entityId: string;
-}
+export interface Invoice { id: string; invoiceNumber: string; counterparty: string; issueDate: string; dueDate: string; lineItems: InvoiceLineItem[]; subtotal: Money; taxAmount: Money; total: Money; status: InvoiceStatus; entityId: string; }
+export interface InvoiceLineItem { description: string; quantity: number; unitPrice: Money; taxRate: string; total: Money; }
+export interface PayrollRun { id: string; period: string; employeeCount: number; grossTotal: Money; taxWithheld: Money; netPay: Money; status: PayrollStatus; entityId: string; }
+export interface InventoryItem { id: string; sku: string; name: string; quantity: number; unitCost: Money; totalValue: Money; entityId: string; }
 
 export interface BankTransaction {
   id: string;
@@ -123,47 +85,10 @@ export interface AuditLogEntry {
   payload: Record<string, unknown>;
 }
 
-export interface CopilotMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  timestamp: string;
-  suggestions?: CopilotSuggestion[];
-}
-
-export interface CopilotSuggestion {
-  id: string;
-  type: string;
-  description: string;
-  payload: Record<string, unknown>;
-  status: "pending" | "approved" | "rejected";
-}
-
-export interface TaxDeadline {
-  id: string;
-  name: string;
-  dueDate: string;
-  jurisdiction: string;
-  status: "upcoming" | "due_soon" | "overdue" | "filed";
-}
-
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  role: "owner" | "admin" | "accountant" | "viewer";
-  orgId: string;
-}
-
-export interface Organisation {
-  id: string;
-  name: string;
-  entities: LegalEntity[];
-}
-
-export interface LegalEntity {
-  id: string;
-  name: string;
-  jurisdiction: string;
-  baseCurrency: string;
-}
+export interface CopilotMessage { id: string; role: "user" | "assistant"; content: string; timestamp: string; suggestions?: CopilotSuggestion[]; }
+export interface CopilotSuggestion { id: string; type: string; description: string; payload: Record<string, unknown>; status: "pending" | "approved" | "rejected"; }
+export interface TaxDeadline { id: string; name: string; dueDate: string; jurisdiction: string; status: "upcoming" | "due_soon" | "overdue" | "filed"; }
+export interface User { id: string; email: string; name: string; role: "owner" | "admin" | "accountant" | "viewer" | string; orgId: string; }
+export interface Organisation { id: string; name: string; entities: LegalEntity[]; }
+export interface LegalEntity { id: string; name: string; jurisdiction: string; baseCurrency: string; }
+export interface AuthResponse { access_token: string; refresh_token: string; user: User; organisation: Organisation; }

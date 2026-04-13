@@ -32,7 +32,7 @@ export function useJournalEntries(entityId: string | undefined) {
 export function useCreateJournalEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Partial<JournalEntry>) => api.post<JournalEntry>("/ledger/entries", data),
+    mutationFn: (data: Record<string, unknown>) => api.post<JournalEntry>("/ledger/entries", data),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["journal-entries"] }),
   });
 }
@@ -96,7 +96,7 @@ export function useAuditLog(aggregateId?: string) {
     queryKey: ["audit-log", aggregateId],
     queryFn: () => {
       const params = aggregateId ? `?aggregate_id=${aggregateId}` : "";
-      return api.get<AuditLogEntry[]>(`/audit${params}`);
+      return api.get<AuditLogEntry[]>(`/audit/${params}`.replace(/\/\?/, "?").replace(/\/$/, ""));
     },
   });
 }
