@@ -6,3 +6,5 @@ frontend/test-results/
 frontend/e2e/.auth/
 __pycache__/
 *.pyc
+
+backend/ledgermind.db
