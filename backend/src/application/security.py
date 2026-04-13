@@ -11,11 +11,11 @@ from config.settings import settings
 
 
 class AuthenticationError(ValueError):
-    pass
+    """Raised when a request token or credential payload is invalid."""
 
 
 class AuthorizationError(ValueError):
-    pass
+    """Raised when an authenticated actor lacks permission for an action."""
 
 
 def hash_password(password: str) -> str:

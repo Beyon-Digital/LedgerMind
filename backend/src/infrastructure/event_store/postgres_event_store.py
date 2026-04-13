@@ -212,8 +212,8 @@ class PostgresEventStore(EventStorePort):
             return UUID(value)
         if annotation is Decimal or 'Decimal' in annotation_str:
             return Decimal(str(value))
-        if annotation is datetime or annotation_str.endswith('datetime'):
+        if annotation is datetime or annotation_str in {"<class 'datetime.datetime'>", 'datetime'}:
             return datetime.fromisoformat(value)
-        if annotation is date or annotation_str.endswith('date'):
+        if annotation is date or annotation_str in {"<class 'datetime.date'>", 'date'}:
             return date.fromisoformat(value)
         return value

@@ -88,7 +88,8 @@ export interface AuditLogEntry {
 export interface CopilotMessage { id: string; role: "user" | "assistant"; content: string; timestamp: string; suggestions?: CopilotSuggestion[]; }
 export interface CopilotSuggestion { id: string; type: string; description: string; payload: Record<string, unknown>; status: "pending" | "approved" | "rejected"; }
 export interface TaxDeadline { id: string; name: string; dueDate: string; jurisdiction: string; status: "upcoming" | "due_soon" | "overdue" | "filed"; }
-export interface User { id: string; email: string; name: string; role: "owner" | "admin" | "accountant" | "viewer" | string; orgId: string; }
+export type UserRole = "owner" | "admin" | "accountant" | "viewer" | "org:admin" | "entity:controller" | "team:accountant" | "team:viewer" | "audit:reader";
+export interface User { id: string; email: string; name: string; role: UserRole; orgId: string; }
 export interface Organisation { id: string; name: string; entities: LegalEntity[]; }
 export interface LegalEntity { id: string; name: string; jurisdiction: string; baseCurrency: string; }
 export interface AuthResponse { access_token: string; refresh_token: string; user: User; organisation: Organisation; }
