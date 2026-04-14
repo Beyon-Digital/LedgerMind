@@ -5,6 +5,7 @@ import { BookOpen, FileText, Users, Package, ArrowLeftRight, BarChart3, Bot, Men
 import { ModeToggle } from "./ModeToggle";
 import { EntitySwitcher } from "./EntitySwitcher";
 import { useAuthStore } from "@/lib/stores/auth-store";
+import { useBankConnections, useCopilotSuggestions } from "@/lib/hooks/useApi";
 
 const navItems = [
   { path: "/dashboard", label: "Dashboard", icon: BarChart3 },
@@ -21,7 +22,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { logout, user } = useAuthStore();
+  const { logout, user, activeEntity } = useAuthStore();
+  const { data: suggestions = [] } = useCopilotSuggestions(activeEntity?.id);
+  const { data: connections = [] } = useBankConnections(activeEntity?.id);
+  const pendingApprovals = suggestions.filter((suggestion) => suggestion.status === "pending").length;
+  const connectionStatus = connections.length > 0 ? connections[0].status : "No bank linked";
 
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50">
@@ -38,7 +43,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             return (
               <Link key={item.path} to={item.path} onClick={() => setSidebarOpen(false)} className={clsx("flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors", active ? "bg-ledger-green/10 text-ledger-green" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900")}>
                 <Icon className="h-5 w-5" />
-                {item.label}
+                <span className="flex-1">{item.label}</span>
+                {item.path === "/dashboard/copilot" && pendingApprovals > 0 && (
+                  <span className="rounded-full bg-credit-purple px-2 py-0.5 text-xs text-white">{pendingApprovals}</span>
+                )}
               </Link>
             );
           })}
@@ -52,7 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="ml-auto flex items-center gap-4">
             <div className="hidden text-right sm:block">
               <p className="text-sm font-medium text-gray-900">{user?.name ?? ""}</p>
-              <p className="text-xs text-gray-500">Live API session</p>
+              <p className="text-xs text-gray-500">{connectionStatus}</p>
             </div>
             <EntitySwitcher />
             <ModeToggle />

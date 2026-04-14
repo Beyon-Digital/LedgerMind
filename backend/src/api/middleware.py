@@ -44,7 +44,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         key = request.headers.get('Authorization') or request.client.host if request.client else 'anonymous'
-        limit = 10 if request.url.path.startswith('/api/v1/copilot') else 100
+        limit = 100
         window = timedelta(minutes=1)
         now = datetime.now(UTC)
         bucket = self._requests[key]

@@ -8,8 +8,13 @@ from sqlalchemy import engine_from_config, pool
 from config.settings import settings
 from infrastructure.database.base import Base
 from infrastructure.database.models.auth_models import LegalEntityModel, OrganisationModel, UserModel
+from infrastructure.database.models.copilot_models import CopilotMessageModel, CopilotSuggestionModel
 from infrastructure.database.models.event_store_model import DomainEventRecord
+from infrastructure.database.models.inventory_models import InventoryItemModel
+from infrastructure.database.models.invoice_models import InvoiceModel
 from infrastructure.database.models.ledger_models import AccountReadModel, JournalEntryReadModel, JournalLineReadModel
+from infrastructure.database.models.payroll_models import PayrollRunModel
+from infrastructure.database.models.reconciliation_models import BankConnectionModel, BankTransactionModel
 
 config = context.config
 if config.config_file_name is not None:

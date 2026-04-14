@@ -25,9 +25,11 @@ The format is based on "Keep a Changelog" and this project adheres to [Semantic 
 - Updated `docker-compose.yml` and `docker-compose.prod.yml` with full service definitions (backend, frontend, hocuspocus, postgres, redis, celery, celery-beat, nginx).
 - Updated `README.md` and `PROMPT.md` to reflect Vite + React frontend and v2.0 component status.
 - Replaced placeholder auth/ledger/audit runtime paths with a working persisted core slice and connected frontend auth/dashboard/ledger flows to live APIs.
+- Replaced scaffold-only invoices, payroll, inventory, reconciliation, copilot, collaboration, and worker paths with live runtime flows backed by persistence and API integration.
 
 ### Fixed
 - Corrected README roadmap language to distinguish implemented runtime functionality from scaffolding.
+- Filled the previously missing HocusPocus service directory so the Docker collaboration service now has real server code to run.
 
 ### Development Progress Snapshot (2026-03-18)
 

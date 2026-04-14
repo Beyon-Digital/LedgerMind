@@ -895,11 +895,13 @@ Contributions are welcome. See <CONTRIBUTING.md> for the development workflow, c
 
 - [x] Hexagonal architecture scaffold
 - [x] Working auth, ledger, trial balance, and audit core slice
+- [x] Runtime-complete invoices, payroll, inventory, reconciliation, and copilot workflows
+- [x] Real collaboration server wiring for draft forms via Yjs + HocusPocus
+- [x] Worker task implementations for AI suggestions, bank sync, and tax deadline checks
 - [x] Simple / Pro Mode toggle
 - [ ] Remaining CQRS + event-sourcing coverage across all business modules
 - [ ] AI Copilot backend workflows
-- [ ] Full reconciliation, payroll, inventory, and invoicing runtime flows
-- [ ] Real-time collaboration (Yjs/HocusPocus)
+- [ ] Production-grade external integration hardening beyond sandbox/demo implementations
 - [ ] Production-grade multi-tenant RLS enforcement across all read models
 - [ ] Full adapter parity for all planned integrations
 

@@ -37,6 +37,14 @@ export interface JournalEntry {
   createdAt: string;
 }
 
+export interface InvoiceLineItem {
+  description: string;
+  quantity: number;
+  unitPrice: Money;
+  taxRate: string;
+  total: Money;
+}
+
 export interface Invoice {
   id: string;
   invoiceNumber: string;
@@ -47,16 +55,10 @@ export interface Invoice {
   subtotal: Money;
   taxAmount: Money;
   total: Money;
+  paidAmount?: Money;
   status: InvoiceStatus;
   entityId: string;
-}
-
-export interface InvoiceLineItem {
-  description: string;
-  quantity: number;
-  unitPrice: Money;
-  taxRate: string;
-  total: Money;
+  notes?: string | null;
 }
 
 export interface PayrollRun {
@@ -78,6 +80,15 @@ export interface InventoryItem {
   unitCost: Money;
   totalValue: Money;
   entityId: string;
+  issuedCost?: Money;
+}
+
+export interface BankConnection {
+  id: string;
+  entityId: string;
+  provider: string;
+  status: string;
+  lastSyncAt: string | null;
 }
 
 export interface BankTransaction {
@@ -123,6 +134,14 @@ export interface AuditLogEntry {
   payload: Record<string, unknown>;
 }
 
+export interface CopilotSuggestion {
+  id: string;
+  type: string;
+  description: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected";
+}
+
 export interface CopilotMessage {
   id: string;
   role: "user" | "assistant";
@@ -131,12 +150,17 @@ export interface CopilotMessage {
   suggestions?: CopilotSuggestion[];
 }
 
-export interface CopilotSuggestion {
-  id: string;
-  type: string;
-  description: string;
-  payload: Record<string, unknown>;
-  status: "pending" | "approved" | "rejected";
+export interface CopilotChatResponse {
+  message: CopilotMessage;
+  context: Record<string, unknown>;
+}
+
+export interface PipelineTask {
+  taskId: string;
+  status: string;
+  pipeline?: string;
+  result?: Record<string, unknown>;
+  updatedAt?: string;
 }
 
 export interface TaxDeadline {
@@ -146,7 +170,18 @@ export interface TaxDeadline {
   jurisdiction: string;
   status: "upcoming" | "due_soon" | "overdue" | "filed";
 }
-export type UserRole = "owner" | "admin" | "accountant" | "viewer" | "org:admin" | "entity:controller" | "team:accountant" | "team:viewer" | "audit:reader";
+
+export type UserRole =
+  | "owner"
+  | "admin"
+  | "accountant"
+  | "viewer"
+  | "org:admin"
+  | "entity:controller"
+  | "team:accountant"
+  | "team:viewer"
+  | "audit:reader";
+
 export interface User {
   id: string;
   email: string;
