@@ -76,7 +76,7 @@ export function SimpleInvoiceForm({ onSubmit, submitting }: { onSubmit?: (data: 
 
       <div className="mb-4 space-y-3">
         {state.lines.map((line, index) => (
-          <div key={`${index}-${line.description}`} className="flex items-end gap-2">
+          <div key={index} className="flex items-end gap-2">
             <div className="flex-1">
               {index === 0 && <label className="mb-1 block text-xs font-medium text-gray-500">Description</label>}
               <input value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} placeholder="Item description" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none" />

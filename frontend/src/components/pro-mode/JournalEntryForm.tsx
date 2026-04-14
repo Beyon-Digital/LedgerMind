@@ -96,7 +96,7 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
           <span />
         </div>
         {state.lines.map((line, index) => (
-          <div key={`${index}-${line.accountCode}`} className="mb-2 grid grid-cols-[1fr_1fr_120px_120px_40px] gap-2">
+          <div key={index} className="mb-2 grid grid-cols-[1fr_1fr_120px_120px_40px] gap-2">
             <input value={line.accountCode} onChange={(e) => updateLine(index, "accountCode", e.target.value)} placeholder="Account code" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
             <input value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} placeholder="Line description" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
             <input value={line.debit} onChange={(e) => updateLine(index, "debit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-debit-blue focus:border-debit-blue focus:outline-none" />

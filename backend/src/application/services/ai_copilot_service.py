@@ -21,7 +21,9 @@ class AICopilotService:
     async def chat(self, *, entity_id: str, message: str) -> dict:
         context = await self._build_context(entity_id)
         system_prompt = (
-            'You are LedgerMind, an accounting copilot. Provide concise operational guidance '            'using the provided business context, and mention suggested follow-up actions.'
+            'You are LedgerMind, an accounting copilot. '
+            'Provide concise operational guidance using the provided business context, '
+            'and mention suggested follow-up actions.'
         )
         llm_response = await self._llm.complete(system_prompt, f'Context: {context}\\nUser: {message}')
         reply_text = llm_response.get('text') or self._fallback_response(message, context)
