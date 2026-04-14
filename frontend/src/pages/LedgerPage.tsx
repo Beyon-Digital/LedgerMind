@@ -1,47 +1,62 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useModeStore } from "@/lib/stores/mode-store";
 import { LedgerTable } from "@/components/pro-mode/LedgerTable";
 import { JournalEntryForm } from "@/components/pro-mode/JournalEntryForm";
 import { SmartTransactionCard } from "@/components/simple-mode/SmartTransactionCard";
-import type { JournalEntry, BankTransaction } from "@/types";
-
-const sampleEntries: JournalEntry[] = [
-  {
-    id: "1", entryDate: "2026-03-15", description: "Office supplies purchase", reference: "JE-001",
-    status: "POSTED", createdBy: "user-1", entityId: "entity-1", createdAt: "2026-03-15T10:00:00Z",
-    lines: [
-      { accountCode: "5100", accountName: "Office Supplies", debit: { amount: "250.00", currency: "USD" }, credit: { amount: "0", currency: "USD" }, description: "" },
-      { accountCode: "1000", accountName: "Cash", debit: { amount: "0", currency: "USD" }, credit: { amount: "250.00", currency: "USD" }, description: "" },
-    ],
-  },
-  {
-    id: "2", entryDate: "2026-03-16", description: "Client payment received", reference: "JE-002",
-    status: "DRAFT", createdBy: "user-1", entityId: "entity-1", createdAt: "2026-03-16T14:00:00Z",
-    lines: [
-      { accountCode: "1000", accountName: "Cash", debit: { amount: "5000.00", currency: "USD" }, credit: { amount: "0", currency: "USD" }, description: "" },
-      { accountCode: "4000", accountName: "Revenue", debit: { amount: "0", currency: "USD" }, credit: { amount: "5000.00", currency: "USD" }, description: "" },
-    ],
-  },
-];
-
-const sampleTransactions: BankTransaction[] = [
-  { id: "t1", date: "2026-03-17", description: "Payment from Client ABC", amount: { amount: "5000.00", currency: "USD" }, category: null, reconciliationStatus: "UNMATCHED", matchedEntryId: null },
-  { id: "t2", date: "2026-03-16", description: "AWS Monthly Bill", amount: { amount: "-432.10", currency: "USD" }, category: "Cloud Services", reconciliationStatus: "RECONCILED", matchedEntryId: "1" },
-];
+import { useAuthStore } from "@/lib/stores/auth-store";
+import { useCreateJournalEntry, useJournalEntries } from "@/lib/hooks/useApi";
+import type { BankTransaction, JournalEntry } from "@/types";
 
 export function LedgerPage() {
   const { simpleMode } = useModeStore();
+  const activeEntity = useAuthStore((state) => state.activeEntity);
   const [showForm, setShowForm] = useState(false);
+  const { data: entries = [], isLoading } = useJournalEntries(activeEntity?.id);
+  const createEntry = useCreateJournalEntry();
+
+  const transactions = useMemo<BankTransaction[]>(() => entries.map((entry) => ({
+    id: entry.id,
+    date: entry.entryDate,
+    description: entry.description,
+    amount: { amount: entry.lines[0]?.debit.amount ?? "0.00", currency: entry.lines[0]?.debit.currency ?? "USD" },
+    category: entry.lines[0]?.accountName ?? null,
+    reconciliationStatus: entry.status === "POSTED" ? "RECONCILED" : "UNMATCHED",
+    matchedEntryId: entry.id,
+  })), [entries]);
+
+  async function handleCreateEntry(payload: unknown) {
+    const data = payload as { date: string; description: string; reference: string; lines: Array<{ accountCode: string; debit: string; credit: string }>; };
+    const debitLine = data.lines.find((line) => Number(line.debit) > 0);
+    const creditLine = data.lines.find((line) => Number(line.credit) > 0);
+    if (!activeEntity || !debitLine || !creditLine) return;
+    await createEntry.mutateAsync({
+      entity_id: activeEntity.id,
+      entry_date: data.date,
+      description: data.description,
+      debit_account: debitLine.accountCode,
+      credit_account: creditLine.accountCode,
+      amount: debitLine.debit,
+      currency: "USD",
+      reference: data.reference || null,
+    } as Partial<JournalEntry>);
+    setShowForm(false);
+  }
 
   if (simpleMode) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold text-gray-900">Your Transactions</h1>
-        <div className="space-y-3">
-          {sampleTransactions.map((t) => (
-            <SmartTransactionCard key={t.id} transaction={t} onCategorise={(id) => console.log("Categorise", id)} />
-          ))}
-        </div>
+        {isLoading ? (
+          <p className="text-sm text-gray-500">Loading ledger activity...</p>
+        ) : transactions.length === 0 ? (
+          <p className="text-sm text-gray-500">No transactions yet. Add your first journal entry in Pro mode.</p>
+        ) : (
+          <div className="space-y-3">
+            {transactions.map((t) => (
+              <SmartTransactionCard key={t.id} transaction={t} />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -50,14 +65,9 @@ export function LedgerPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-gray-900">General Ledger</h1>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="rounded-lg bg-debit-blue px-4 py-2 text-sm font-medium text-white hover:bg-debit-blue/90"
-        >
-          {showForm ? "View Entries" : "New Journal Entry"}
-        </button>
+        <button onClick={() => setShowForm(!showForm)} className="rounded-lg bg-debit-blue px-4 py-2 text-sm font-medium text-white hover:bg-debit-blue/90">{showForm ? "View Entries" : "New Journal Entry"}</button>
       </div>
-      {showForm ? <JournalEntryForm /> : <LedgerTable entries={sampleEntries} />}
+      {showForm ? <JournalEntryForm onSubmit={handleCreateEntry} /> : isLoading ? <p className="text-sm text-gray-500">Loading journal entries...</p> : <LedgerTable entries={entries} />}
     </div>
   );
 }

@@ -28,7 +28,7 @@ services:
     working_dir: /app
     volumes:
       - ./hocuspocus:/app
-    command: node server.js
+    command: sh -c "npm install && node server.js"
     ports:
       - "1234:1234"
 

@@ -4,5 +4,9 @@ frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
 frontend/e2e/.auth/
+hocuspocus/node_modules/
+hocuspocus/data/
 __pycache__/
 *.pyc
+
+backend/ledgermind.db

@@ -37,6 +37,8 @@
 
 LedgerMind is a production-grade, full-stack accounting management application built around a **Hexagonal (Ports & Adapters) architecture**. It functions as a virtual Certified Accountant, combining double-entry bookkeeping, real-time financial intelligence, and a powerful AI Copilot to automate the accounting lifecycle end-to-end.
 
+> **Implementation status note:** the repository currently contains a working authenticated core slice (auth, ledger, trial balance, audit log, and frontend auth/ledger/dashboard integration) plus scaffolded placeholders for the remaining planned modules.
+
 ### Who is this for?
 
 |User Type                   |Experience   |How LedgerMind Helps                                         |
@@ -892,15 +894,16 @@ Contributions are welcome. See <CONTRIBUTING.md> for the development workflow, c
 ### v1.0 (Current Scope)
 
 - [x] Hexagonal architecture scaffold
-- [x] Double-entry ledger engine
-- [x] Full CQRS + Event Sourcing
-- [x] AI Copilot with tool-calling
-- [x] 5 country compliance adapters (US, UK, EU, IN, AU)
-- [x] All 3 DB adapters (SQLite, Postgres, Supabase)
-- [x] Plaid bank reconciliation
-- [x] Real-time collaboration (Yjs)
-- [x] Multi-tenant RBAC + RLS
+- [x] Working auth, ledger, trial balance, and audit core slice
+- [x] Runtime-complete invoices, payroll, inventory, reconciliation, and copilot workflows
+- [x] Real collaboration server wiring for draft forms via Yjs + HocusPocus
+- [x] Worker task implementations for AI suggestions, bank sync, and tax deadline checks
 - [x] Simple / Pro Mode toggle
+- [ ] Remaining CQRS + event-sourcing coverage across all business modules
+- [ ] AI Copilot backend workflows
+- [ ] Production-grade external integration hardening beyond sandbox/demo implementations
+- [ ] Production-grade multi-tenant RLS enforcement across all read models
+- [ ] Full adapter parity for all planned integrations
 
 ### v1.1
 
@@ -918,6 +921,7 @@ Contributions are welcome. See <CONTRIBUTING.md> for the development workflow, c
 - [x] Blockchain-anchored audit trail (optional)
 - [x] White-label / embeddable mode for accounting firms
 - [x] Frontend migrated from Next.js to Vite + React
+- [ ] Runtime-complete Open Banking, ERP, and blockchain audit integrations
 
 -----
 

@@ -1,3 +1,7 @@
-class PostgresAdapter:
-    async def health_check(self) -> bool:
-        return True
+from __future__ import annotations
+
+from infrastructure.database.sqlite_adapter import SQLiteAdapter
+
+
+class PostgresAdapter(SQLiteAdapter):
+    pass
