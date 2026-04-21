@@ -6,15 +6,24 @@ import type {
   AuditLogEntry,
   BankConnection,
   BankTransaction,
+  BillingInvoiceItem,
+  BillingPlan,
   CopilotChatResponse,
   CopilotMessage,
   CopilotSuggestion,
+  EntityProfile,
   FinancialStatement,
+  HealthSummary,
   InventoryItem,
   Invoice,
   JournalEntry,
+  Member,
+  OrgProfile,
+  OrgSubscription,
   PayrollRun,
+  Permission,
   PipelineTask,
+  RolePreset,
   TaxDeadline,
   TaxFiling,
   TrialBalanceRow,
@@ -312,5 +321,196 @@ export function useSubmitFiling() {
   return useMutation({
     mutationFn: (filingId: string) => api.post<TaxFiling>(`/tax/filings/${filingId}/submit`, {}),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["tax-filings"] }),
+  });
+}
+
+// Catalog hooks
+export function useCatalogCountries() {
+  return useQuery({
+    queryKey: ["catalog-countries"],
+    queryFn: () => api.get<{ code: string; name: string }[]>("/catalog/countries"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogCurrencies() {
+  return useQuery({
+    queryKey: ["catalog-currencies"],
+    queryFn: () => api.get<{ code: string; name: string; symbol: string }[]>("/catalog/currencies"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogJurisdictions() {
+  return useQuery({
+    queryKey: ["catalog-jurisdictions"],
+    queryFn: () => api.get<{ code: string; name: string }[]>("/catalog/jurisdictions"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogBusinessTypes() {
+  return useQuery({
+    queryKey: ["catalog-business-types"],
+    queryFn: () => api.get<{ code: string; name: string }[]>("/catalog/business-types"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogLegalForms() {
+  return useQuery({
+    queryKey: ["catalog-legal-forms"],
+    queryFn: () => api.get<{ code: string; name: string }[]>("/catalog/legal-forms"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogIndustries() {
+  return useQuery({
+    queryKey: ["catalog-industries"],
+    queryFn: () => api.get<{ code: string; name: string }[]>("/catalog/industries"),
+    staleTime: Infinity,
+  });
+}
+
+export function useCatalogTimezones() {
+  return useQuery({
+    queryKey: ["catalog-timezones"],
+    queryFn: () => api.get<{ id: string; name: string }[]>("/catalog/timezones"),
+    staleTime: Infinity,
+  });
+}
+
+// Billing hooks
+export function useBillingPlans() {
+  return useQuery({
+    queryKey: ["billing-plans"],
+    queryFn: () => api.get<BillingPlan[]>("/billing/plans"),
+    staleTime: 60000,
+  });
+}
+
+export function useOrgSubscription() {
+  return useQuery({
+    queryKey: ["org-subscription"],
+    queryFn: () => api.get<OrgSubscription | Record<string, never>>("/billing/subscription"),
+  });
+}
+
+export function useBillingInvoices() {
+  return useQuery({
+    queryKey: ["billing-invoices"],
+    queryFn: () => api.get<BillingInvoiceItem[]>("/billing/invoices"),
+  });
+}
+
+export function useCheckoutSubscription() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { plan_id: string; billing_interval: string }) =>
+      api.post<{ checkout_url: string; order_id: string }>("/billing/subscription/checkout", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org-subscription"] }),
+  });
+}
+
+export function useCancelSubscription() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<Record<string, unknown>>("/billing/subscription/cancel", {}),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org-subscription"] }),
+  });
+}
+
+// Org hooks
+export function useOrgs() {
+  return useQuery({
+    queryKey: ["orgs"],
+    queryFn: () => api.get<OrgProfile[]>("/orgs/"),
+  });
+}
+
+export function useOrgEntities(orgId: string | undefined) {
+  return useQuery({
+    queryKey: ["org-entities", orgId],
+    queryFn: () => api.get<EntityProfile[]>(`/orgs/${orgId}/entities`),
+    enabled: !!orgId,
+  });
+}
+
+export function useCreateEntity(orgId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: Record<string, unknown>) => api.post<EntityProfile>(`/orgs/${orgId}/entities`, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org-entities", orgId] }),
+  });
+}
+
+export function useUpdateEntity(orgId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ entityId, data }: { entityId: string; data: Record<string, unknown> }) =>
+      api.put<EntityProfile>(`/orgs/${orgId}/entities/${entityId}`, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org-entities", orgId] }),
+  });
+}
+
+export function useUpdateOrg() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ orgId, data }: { orgId: string; data: Record<string, unknown> }) =>
+      api.put<OrgProfile>(`/orgs/${orgId}`, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["orgs"] }),
+  });
+}
+
+// RBAC hooks
+export function useRoles(orgId: string | undefined) {
+  return useQuery({
+    queryKey: ["roles", orgId],
+    queryFn: () => api.get<RolePreset[]>(`/orgs/${orgId}/roles/`),
+    enabled: !!orgId,
+  });
+}
+
+export function usePermissions(orgId: string | undefined) {
+  return useQuery({
+    queryKey: ["permissions", orgId],
+    queryFn: () => api.get<Permission[]>(`/orgs/${orgId}/roles/permissions`),
+    enabled: !!orgId,
+    staleTime: Infinity,
+  });
+}
+
+export function useMembers(orgId: string | undefined) {
+  return useQuery({
+    queryKey: ["members", orgId],
+    queryFn: () => api.get<Member[]>(`/orgs/${orgId}/roles/members`),
+    enabled: !!orgId,
+  });
+}
+
+export function useCreateRole(orgId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { name: string; description: string; permission_ids: string[] }) =>
+      api.post<RolePreset>(`/orgs/${orgId}/roles/`, data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["roles", orgId] }),
+  });
+}
+
+export function useDeleteRole(orgId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (roleId: string) => api.delete<{ status: string }>(`/orgs/${orgId}/roles/${roleId}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["roles", orgId] }),
+  });
+}
+
+// Reports health summary
+export function useHealthSummary(entityId: string | undefined) {
+  return useQuery({
+    queryKey: ["health-summary", entityId],
+    queryFn: () => api.get<HealthSummary>(`/reports/health-summary?entity_id=${entityId}`),
+    enabled: !!entityId,
   });
 }

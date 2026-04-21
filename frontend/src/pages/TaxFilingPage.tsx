@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { CheckCircle, Clock, FileText, Loader2, XCircle } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { useAuthStore } from "@/lib/stores/auth-store";
 import {
   useApproveFiling,
+  useCatalogJurisdictions,
   usePrepareFiling,
   useSubmitFiling,
   useTaxFilings,
@@ -18,12 +20,12 @@ const statusIcon: Record<TaxFiling["status"], React.ReactElement> = {
   rejected: <XCircle className="h-4 w-4 text-ledger-red" />,
 };
 
-const JURISDICTIONS = ["AU", "US", "UK", "EU", "IN"];
-
 export function TaxFilingPage() {
+  const { t } = useTranslation();
   const activeEntity = useAuthStore((s) => s.activeEntity);
   const hasFeature = useAuthStore((s) => s.hasFeature);
   const { data: filings = [], isLoading } = useTaxFilings(activeEntity?.id);
+  const { data: jurisdictions = [] } = useCatalogJurisdictions();
   const prepare = usePrepareFiling();
   const approveFiling = useApproveFiling();
   const submitFiling = useSubmitFiling();
@@ -32,7 +34,7 @@ export function TaxFilingPage() {
   if (!hasFeature("tax_filing")) {
     return (
       <div className="space-y-6">
-        <h1 className="text-2xl font-bold text-gray-900">Tax Filing</h1>
+        <h1 className="text-2xl font-bold text-gray-900">{t("tax_title")}</h1>
         <UpgradePrompt feature="tax_filing" requiredTier="Pro" />
       </div>
     );
@@ -50,14 +52,14 @@ export function TaxFilingPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold text-gray-900">Tax Filing</h1>
+      <h1 className="text-2xl font-bold text-gray-900">{t("tax_title")}</h1>
 
       {/* Prepare form */}
       <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
-        <h2 className="mb-4 text-sm font-semibold text-gray-900">Prepare New Filing</h2>
+        <h2 className="mb-4 text-sm font-semibold text-gray-900">{t("tax_new_filing")}</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
           <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Period Start</label>
+            <label className="block text-xs font-medium text-gray-700 mb-1">{t("common_period_start")}</label>
             <input
               type="date"
               value={form.period_start}
@@ -66,7 +68,7 @@ export function TaxFilingPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Period End</label>
+            <label className="block text-xs font-medium text-gray-700 mb-1">{t("common_period_end")}</label>
             <input
               type="date"
               value={form.period_end}
@@ -75,14 +77,25 @@ export function TaxFilingPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Jurisdiction</label>
+            <label className="block text-xs font-medium text-gray-700 mb-1">{t("tax_jurisdiction")}</label>
             <select
               value={form.jurisdiction}
               onChange={(e) => setForm((f) => ({ ...f, jurisdiction: e.target.value }))}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-credit-purple focus:outline-none"
             >
-              {JURISDICTIONS.map((j) => (
-                <option key={j} value={j}>{j}</option>
+              {jurisdictions.length === 0 && (
+                <>
+                  <option value="AU">AU</option>
+                  <option value="US">US</option>
+                  <option value="UK">UK</option>
+                  <option value="EU">EU</option>
+                  <option value="IN">IN</option>
+                </>
+              )}
+              {jurisdictions.map((j) => (
+                <option key={j.code} value={j.code}>
+                  {j.name}
+                </option>
               ))}
             </select>
           </div>
@@ -93,7 +106,7 @@ export function TaxFilingPage() {
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-credit-purple px-4 py-2 text-sm font-medium text-white hover:bg-credit-purple/90 disabled:opacity-60"
             >
               {prepare.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              Prepare
+              {t("tax_prepare")}
             </button>
           </div>
         </div>
@@ -135,7 +148,7 @@ export function TaxFilingPage() {
                       disabled={approveFiling.isPending}
                       className="rounded bg-amber-50 px-3 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100 disabled:opacity-50"
                     >
-                      Approve
+                      {t("tax_approve")}
                     </button>
                   )}
                   {filing.status === "pending_approval" && (
@@ -144,7 +157,7 @@ export function TaxFilingPage() {
                       disabled={submitFiling.isPending}
                       className="rounded bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                     >
-                      Submit
+                      {t("tax_submit")}
                     </button>
                   )}
                 </div>

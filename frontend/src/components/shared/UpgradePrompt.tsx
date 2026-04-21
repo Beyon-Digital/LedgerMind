@@ -1,4 +1,6 @@
 import { Lock } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 
 interface UpgradePromptProps {
   feature: string;
@@ -7,6 +9,9 @@ interface UpgradePromptProps {
 }
 
 export function UpgradePrompt({ feature, requiredTier = "Pro", compact = false }: UpgradePromptProps) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+
   if (compact) {
     return (
       <div className="flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-700 border border-amber-200">
@@ -21,16 +26,17 @@ export function UpgradePrompt({ feature, requiredTier = "Pro", compact = false }
         <Lock className="h-6 w-6 text-amber-600" />
       </div>
       <div>
-        <p className="text-sm font-semibold text-amber-900">
-          {requiredTier} Feature
-        </p>
+        <p className="text-sm font-semibold text-amber-900">{t("upgrade_title")}</p>
         <p className="mt-1 text-xs text-amber-700">
-          <span className="capitalize">{feature.replace(/_/g, " ")}</span> requires a{" "}
-          <span className="font-medium">{requiredTier}</span> subscription or higher.
+          <span className="capitalize">{feature.replace(/_/g, " ")}</span>{" "}
+          {t("upgrade_description")}
         </p>
       </div>
-      <button className="rounded-lg bg-credit-purple px-4 py-2 text-xs font-medium text-white hover:bg-credit-purple/90">
-        Upgrade Plan
+      <button
+        onClick={() => navigate("/dashboard/billing")}
+        className="rounded-lg bg-credit-purple px-4 py-2 text-xs font-medium text-white hover:bg-credit-purple/90"
+      >
+        {t("upgrade_cta")}
       </button>
     </div>
   );

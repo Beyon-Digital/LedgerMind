@@ -250,3 +250,91 @@ export interface AuthResponse {
   subscription_tier?: string;
   feature_flags?: FeatureFlags;
 }
+
+export interface BillingPlan {
+  id: string;
+  name: string;
+  billing_interval: string;
+  amount: number;
+  currency: string;
+  feature_tier: string;
+  is_active: boolean;
+  display_order: number;
+}
+
+export interface OrgSubscription {
+  id: string;
+  org_id: string;
+  plan: BillingPlan | null;
+  status: string;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+}
+
+export interface BillingInvoiceItem {
+  id: string;
+  org_id: string;
+  amount: number;
+  currency: string;
+  status: string;
+  pdf_url: string | null;
+  created_at: string;
+}
+
+export interface OrgProfile {
+  id: string;
+  name: string;
+  country_code: string;
+  legal_type: string | null;
+  industry: string | null;
+  timezone: string;
+  subscription_tier: string;
+  is_active: boolean;
+}
+
+export interface EntityProfile {
+  id: string;
+  org_id: string;
+  name: string;
+  jurisdiction: string;
+  base_currency: string;
+  legal_form: string | null;
+  industry: string | null;
+  is_active: boolean;
+}
+
+export interface RolePreset {
+  id: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  org_id: string | null;
+  permissions: string[];
+}
+
+export interface Permission {
+  id: string;
+  module: string;
+  action: string;
+  key: string;
+  description: string;
+}
+
+export interface Member {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  permissions: string[];
+  joined_at: string | null;
+}
+
+export interface HealthSummary {
+  cash_runway_days: number | null;
+  overdue_invoice_count: number;
+  overdue_invoice_total: Record<string, string>;
+  next_tax_deadline_days: number | null;
+  next_tax_jurisdiction: string | null;
+  reconciliation_lag_days: number | null;
+}
