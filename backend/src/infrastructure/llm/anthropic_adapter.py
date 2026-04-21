@@ -28,4 +28,11 @@ class AnthropicAdapter:
             data = response.json()
             parts = data.get('content', [])
             text = ' '.join(part.get('text', '') for part in parts if isinstance(part, dict))
-            return {'provider': 'anthropic', 'text': text.strip()}
+            usage = data.get('usage', {})
+            return {
+                'provider': 'anthropic',
+                'model': settings.anthropic_model,
+                'text': text.strip(),
+                'input_tokens': usage.get('input_tokens', 0),
+                'output_tokens': usage.get('output_tokens', 0),
+            }

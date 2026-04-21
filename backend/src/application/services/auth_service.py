@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from application.common import ActorMetadata, Role
+from application.feature_flags import flags_as_dict, get_flags_for_tier
 from application.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
 from infrastructure.database.models.auth_models import LegalEntityModel, OrganisationModel, UserModel
 
@@ -102,6 +103,8 @@ class AuthService:
             'organisation': {
                 'id': org.id,
                 'name': org.name,
+                'subscription_tier': org.subscription_tier,
+                'feature_flags': flags_as_dict(get_flags_for_tier(org.subscription_tier)),
                 'entities': [
                     {
                         'id': entity.id,
