@@ -11,6 +11,8 @@ DEFAULT_LOCALE = "en"
 
 @lru_cache(maxsize=20)
 def _load_locale(locale: str) -> dict:
+    if locale not in SUPPORTED_LOCALES:
+        locale = DEFAULT_LOCALE
     path = LOCALES_DIR / f"{locale}.json"
     if not path.exists():
         path = LOCALES_DIR / f"{DEFAULT_LOCALE}.json"
