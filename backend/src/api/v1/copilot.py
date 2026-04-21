@@ -69,3 +69,19 @@ async def reject_suggestion(
         return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).set_suggestion_status(suggestion_id, 'rejected')
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get('/quick-actions')
+async def quick_actions(
+    entity_id: str | None = None,
+    actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)),
+):
+    """Return entity-aware quick action suggestions for the AI assistant."""
+    return [
+        {'id': 'create_invoice', 'label': 'Create an invoice', 'prompt': 'Help me create a new invoice'},
+        {'id': 'reconcile', 'label': 'Reconcile transactions', 'prompt': 'Show me unmatched bank transactions'},
+        {'id': 'payroll', 'label': 'Run payroll', 'prompt': 'Help me run payroll for this period'},
+        {'id': 'tax_review', 'label': 'Review tax liabilities', 'prompt': 'What are my current tax obligations?'},
+        {'id': 'cash_flow', 'label': 'Cash flow report', 'prompt': 'Generate a cash flow report'},
+        {'id': 'overdue_invoices', 'label': 'Chase overdue invoices', 'prompt': 'Which invoices are overdue?'},
+    ]

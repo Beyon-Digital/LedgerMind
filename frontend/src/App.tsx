@@ -13,6 +13,9 @@ import { ReconciliationPage } from "@/pages/ReconciliationPage";
 import { ReportsPage } from "@/pages/ReportsPage";
 import { CopilotPage } from "@/pages/CopilotPage";
 import { TaxFilingPage } from "@/pages/TaxFilingPage";
+import { BillingPage } from "@/pages/BillingPage";
+import { OrgSettingsPage } from "@/pages/OrgSettingsPage";
+import { AccessPage } from "@/pages/AccessPage";
 import { useAuthStore } from "@/lib/stores/auth-store";
 
 function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -47,6 +50,9 @@ export function App() {
       <Route path="/dashboard/reports" element={<ProtectedRoute><DashboardLayout><ReportsPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="/dashboard/copilot" element={<ProtectedRoute><DashboardLayout><CopilotPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="/dashboard/tax-filing" element={<ProtectedRoute><DashboardLayout><TaxFilingPage /></DashboardLayout></ProtectedRoute>} />
+      <Route path="/dashboard/billing" element={<ProtectedRoute><DashboardLayout><BillingPage /></DashboardLayout></ProtectedRoute>} />
+      <Route path="/dashboard/settings/org" element={<ProtectedRoute><DashboardLayout><OrgSettingsPage /></DashboardLayout></ProtectedRoute>} />
+      <Route path="/dashboard/settings/access" element={<ProtectedRoute><DashboardLayout><AccessPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="*" element={<Navigate to={defaultRoute} replace />} />
     </Routes>
   );

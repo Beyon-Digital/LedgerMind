@@ -2,6 +2,7 @@ api
 application
 config
 domain
+i18n
 infrastructure
 main
 workers

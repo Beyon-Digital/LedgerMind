@@ -87,3 +87,40 @@ def _min_tier_for(feature_name: str) -> str:
         if getattr(_TIER_FLAGS.get(tier, object()), feature_name, False):
             return tier
     return SubscriptionTier.ENTERPRISE
+
+
+def require_permission(module: str, action: str):
+    """FastAPI dependency factory that checks granular RBAC permissions."""
+    async def dependency(
+        actor: ActorMetadata = Depends(get_current_actor),
+        container=Depends(get_container),
+    ) -> ActorMetadata:
+        from application.services.rbac_service import RbacService
+        service = RbacService(container.db)
+        perms = await service.get_user_permissions(actor.user_id, actor.org_id)
+        perm_key = f'{module}:{action}'
+        if perms:
+            # Has granular assignments — check them
+            if perm_key not in perms:
+                raise HTTPException(status_code=403, detail=f'Missing permission: {perm_key}')
+        else:
+            # No granular assignments; fall back to legacy role check
+            role_map = {
+                'ledger': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'invoices': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'payroll': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'inventory': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'reconciliation': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'reports': [Role.TEAM_VIEWER, Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN, Role.AUDIT_READER],
+                'tax': [Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'copilot': [Role.TEAM_VIEWER, Role.TEAM_ACCOUNTANT, Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+                'audit': [Role.AUDIT_READER, Role.ORG_ADMIN],
+                'billing': [Role.ORG_ADMIN],
+                'org': [Role.ORG_ADMIN],
+                'entity': [Role.ENTITY_CONTROLLER, Role.ORG_ADMIN],
+            }
+            allowed_roles = role_map.get(module, [Role.ORG_ADMIN])
+            if not actor.has_any_role(*allowed_roles):
+                raise HTTPException(status_code=403, detail=f'Missing permission: {perm_key}')
+        return actor
+    return dependency

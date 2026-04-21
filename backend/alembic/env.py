@@ -13,6 +13,13 @@ from infrastructure.database.models.auth_models import (
     OrganisationModel,
     UserModel,
 )
+from infrastructure.database.models.billing_models import (
+    BillingInvoiceModel,
+    OrgSubscriptionModel,
+    PaymentEventModel,
+    PaymentOrderModel,
+    SubscriptionPlanModel,
+)
 from infrastructure.database.models.copilot_models import (
     CopilotMessageModel,
     CopilotSuggestionModel,
@@ -25,7 +32,15 @@ from infrastructure.database.models.ledger_models import (
     JournalEntryReadModel,
     JournalLineReadModel,
 )
+from infrastructure.database.models.membership_models import OrganisationMembershipModel
+from infrastructure.database.models.otp_models import InvitationModel, OtpTokenModel
 from infrastructure.database.models.payroll_models import PayrollRunModel
+from infrastructure.database.models.rbac_models import (
+    PermissionModel,
+    RolePresetModel,
+    RolePresetPermissionModel,
+    UserRoleAssignmentModel,
+)
 from infrastructure.database.models.reconciliation_models import (
     BankConnectionModel,
     BankTransactionModel,

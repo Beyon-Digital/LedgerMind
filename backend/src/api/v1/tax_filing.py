@@ -86,3 +86,34 @@ async def get_filing(
         return await TaxFilingService(container.db, container.llm).get_filing(filing_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get('/deadlines')
+async def get_tax_deadlines(
+    entity_id: str,
+    actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)),
+    container=Depends(get_container),
+):
+    """Return upcoming tax deadlines for an entity."""
+    ensure_entity_access(entity_id, actor)
+    from sqlalchemy import select
+
+    from infrastructure.database.models.tax_models import TaxFilingModel
+    async with container.db.session() as session:
+        result = await session.execute(
+            select(TaxFilingModel).where(
+                TaxFilingModel.entity_id == entity_id,
+                TaxFilingModel.status.in_(['draft', 'pending_approval', 'submitted']),
+            ).order_by(TaxFilingModel.period_end)
+        )
+        filings = result.scalars().all()
+        return [
+            {
+                'id': f.id,
+                'name': f'Tax Filing {f.period_start} - {f.period_end}',
+                'dueDate': f.period_end,
+                'jurisdiction': f.jurisdiction,
+                'status': f.status,
+            }
+            for f in filings
+        ]
