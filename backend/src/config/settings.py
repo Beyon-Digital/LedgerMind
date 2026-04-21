@@ -56,6 +56,23 @@ class Settings(BaseSettings):
     storage_adapter: str = "local"
     vite_hocuspocus_url: str = "ws://jae.local:1234"
 
+    # Payments (Razorpay)
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = ""
+
+    # SMS (Twilio)
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+
+    # Encryption
+    encryption_key: str = ""
+
+    # i18n
+    default_locale: str = "en"
+    supported_locales: str = "en,es,de,fr,hi,ar"
+
     model_config = SettingsConfigDict(
         env_file=".env", case_sensitive=False, extra="ignore"
     )

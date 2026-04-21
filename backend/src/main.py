@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.middleware import EntityScopeMiddleware, JWTAuthMiddleware, RateLimitMiddleware
-from api.v1 import auth, ledger, invoices, payroll, inventory, reconciliation, reports, copilot, pipelines, audit, billing, tax_filing
+from api.v1 import auth, ledger, invoices, payroll, inventory, reconciliation, reports, copilot, pipelines, audit, billing, tax_filing, i18n, catalog
 from config.adapter_registry import build_container
 from config.settings import settings
 
@@ -23,7 +23,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(EntityScopeMiddleware)
 app.add_middleware(JWTAuthMiddleware)
-for router in [auth.router, ledger.router, audit.router, invoices.router, payroll.router, inventory.router, reconciliation.router, reports.router, copilot.router, pipelines.router, billing.router, tax_filing.router]:
+for router in [auth.router, ledger.router, audit.router, invoices.router, payroll.router, inventory.router, reconciliation.router, reports.router, copilot.router, pipelines.router, billing.router, tax_filing.router, i18n.router, catalog.router]:
     app.include_router(router, prefix='/api/v1')
 
 
