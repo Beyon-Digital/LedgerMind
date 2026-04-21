@@ -12,6 +12,7 @@ import { InventoryPage } from "@/pages/InventoryPage";
 import { ReconciliationPage } from "@/pages/ReconciliationPage";
 import { ReportsPage } from "@/pages/ReportsPage";
 import { CopilotPage } from "@/pages/CopilotPage";
+import { TaxFilingPage } from "@/pages/TaxFilingPage";
 import { useAuthStore } from "@/lib/stores/auth-store";
 
 function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -45,6 +46,7 @@ export function App() {
       <Route path="/dashboard/reconciliation" element={<ProtectedRoute><DashboardLayout><ReconciliationPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="/dashboard/reports" element={<ProtectedRoute><DashboardLayout><ReportsPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="/dashboard/copilot" element={<ProtectedRoute><DashboardLayout><CopilotPage /></DashboardLayout></ProtectedRoute>} />
+      <Route path="/dashboard/tax-filing" element={<ProtectedRoute><DashboardLayout><TaxFilingPage /></DashboardLayout></ProtectedRoute>} />
       <Route path="*" element={<Navigate to={defaultRoute} replace />} />
     </Routes>
   );

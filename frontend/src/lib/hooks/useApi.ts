@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
 import type {
   Account,
+  AIUsageSummary,
   AuditLogEntry,
   BankConnection,
   BankTransaction,
@@ -15,6 +16,7 @@ import type {
   PayrollRun,
   PipelineTask,
   TaxDeadline,
+  TaxFiling,
   TrialBalanceRow,
 } from "@/types";
 
@@ -270,5 +272,45 @@ export function useTaxDeadlines(entityId: string | undefined) {
     queryKey: ["tax-deadlines", entityId],
     queryFn: () => api.get<TaxDeadline[]>(`/reports/tax-deadlines?entity_id=${entityId}`),
     enabled: !!entityId,
+  });
+}
+
+export function useAIUsage() {
+  return useQuery({
+    queryKey: ["ai-usage"],
+    queryFn: () => api.get<AIUsageSummary>("/billing/usage"),
+    staleTime: 60_000,
+  });
+}
+
+export function useTaxFilings(entityId: string | undefined) {
+  return useQuery({
+    queryKey: ["tax-filings", entityId],
+    queryFn: () => api.get<TaxFiling[]>(`/tax/filings?entity_id=${entityId}`),
+    enabled: !!entityId,
+  });
+}
+
+export function usePrepareFiling() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data: Record<string, unknown>) => api.post<TaxFiling>("/tax/filings/prepare", data),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tax-filings"] }),
+  });
+}
+
+export function useApproveFiling() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (filingId: string) => api.post<TaxFiling>(`/tax/filings/${filingId}/approve`, {}),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tax-filings"] }),
+  });
+}
+
+export function useSubmitFiling() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (filingId: string) => api.post<TaxFiling>(`/tax/filings/${filingId}/submit`, {}),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tax-filings"] }),
   });
 }
