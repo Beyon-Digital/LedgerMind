@@ -26,7 +26,7 @@ class SubscriptionService:
         async with self._db.session() as session:
             result = await session.execute(
                 select(SubscriptionPlanModel)
-                .where(SubscriptionPlanModel.is_active == True)
+                .where(SubscriptionPlanModel.is_active)
                 .order_by(SubscriptionPlanModel.display_order)
             )
             plans = result.scalars().all()

@@ -126,7 +126,7 @@ class OrganisationService:
             result = await session.execute(
                 select(LegalEntityModel).where(
                     LegalEntityModel.org_id == org_id,
-                    LegalEntityModel.is_active == True,
+                    LegalEntityModel.is_active,
                 )
             )
             return [self._entity_dict(e) for e in result.scalars().all()]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,6 +12,9 @@ from config.adapter_registry import build_container
 from config.settings import settings
 
 
+logger = logging.getLogger(__name__)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     container = build_container()
@@ -19,7 +23,7 @@ async def lifespan(_app: FastAPI):
     try:
         await RbacService(container.db).seed_permissions_and_presets()
     except Exception:
-        pass  # Don't fail startup if DB isn't ready
+        logger.warning("RBAC seeding skipped — DB may not be ready yet", exc_info=True)
     yield
 
 

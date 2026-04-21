@@ -38,7 +38,7 @@ class RbacService:
                 existing_preset = await session.execute(
                     select(RolePresetModel).where(
                         RolePresetModel.name == preset_name,
-                        RolePresetModel.is_system == True,
+                        RolePresetModel.is_system,
                     )
                 )
                 preset = existing_preset.scalar_one_or_none()
@@ -95,7 +95,7 @@ class RbacService:
         async with self._db.session() as session:
             result = await session.execute(
                 select(RolePresetModel).where(
-                    (RolePresetModel.is_system == True) | (RolePresetModel.org_id == org_id)
+                    RolePresetModel.is_system | (RolePresetModel.org_id == org_id)
                 ).order_by(RolePresetModel.is_system.desc(), RolePresetModel.name)
             )
             presets = result.scalars().all()
