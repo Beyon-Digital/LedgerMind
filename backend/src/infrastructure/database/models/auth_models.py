@@ -53,7 +53,7 @@ class LegalEntityModel(Base):
     address_country: Mapped[str | None] = mapped_column(String(16), nullable=True)
     tax_registration_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fiscal_year_start: Mapped[str | None] = mapped_column(String(10), nullable=True)  # MM-DD format
-    financial_year_end: Mapped[str | None] = mapped_column(String(10), nullable=True)  # MM-DD format
+    fiscal_year_end: Mapped[str | None] = mapped_column(String(10), nullable=True)  # MM-DD format
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     organisation: Mapped[OrganisationModel] = relationship(back_populates='entities')
