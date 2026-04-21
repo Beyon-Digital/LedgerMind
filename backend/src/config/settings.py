@@ -61,10 +61,13 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
 
-    # SMS (Twilio)
-    twilio_account_sid: str = ""
-    twilio_auth_token: str = ""
-    twilio_from_number: str = ""
+    # AWS (SMS via End User Messaging + email via SES)
+    aws_region: str = "us-east-1"
+    aws_access_key_id: str = ""
+    aws_secret_access_key: str = ""
+    aws_sms_origination_number: str = ""  # E.164 phone number registered in End User Messaging
+    aws_sms_sender_id: str = ""           # Alphanumeric sender ID (where supported)
+    aws_ses_from_email: str = ""          # Verified SES sender address
 
     # Encryption
     encryption_key: str = ""

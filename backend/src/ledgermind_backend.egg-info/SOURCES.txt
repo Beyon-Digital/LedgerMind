@@ -42,6 +42,7 @@ src/application/ports/audit_anchor_port.py
 src/application/ports/bank_integration_port.py
 src/application/ports/database_port.py
 src/application/ports/document_signing_port.py
+src/application/ports/email_port.py
 src/application/ports/erp_integration_port.py
 src/application/ports/event_store_port.py
 src/application/ports/llm_port.py
@@ -124,6 +125,9 @@ src/infrastructure/database/models/payroll_models.py
 src/infrastructure/database/models/rbac_models.py
 src/infrastructure/database/models/reconciliation_models.py
 src/infrastructure/database/models/tax_models.py
+src/infrastructure/email/__init__.py
+src/infrastructure/email/aws_ses_adapter.py
+src/infrastructure/email/stub_email_adapter.py
 src/infrastructure/erp/__init__.py
 src/infrastructure/erp/quickbooks_adapter.py
 src/infrastructure/erp/xero_adapter.py
@@ -140,8 +144,8 @@ src/infrastructure/payments/stub_payment_adapter.py
 src/infrastructure/signing/__init__.py
 src/infrastructure/signing/stub_signing_adapter.py
 src/infrastructure/sms/__init__.py
+src/infrastructure/sms/aws_sms_adapter.py
 src/infrastructure/sms/stub_sms_adapter.py
-src/infrastructure/sms/twilio_adapter.py
 src/infrastructure/storage/__init__.py
 src/infrastructure/storage/local_storage_adapter.py
 src/infrastructure/storage/s3_adapter.py

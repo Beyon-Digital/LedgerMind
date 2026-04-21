@@ -86,14 +86,22 @@ from application.services.otp_service import OtpService
 from config.settings import settings
 from infrastructure.database.models.auth_models import LegalEntityModel, OrganisationModel, UserModel
 from infrastructure.database.models.otp_models import InvitationModel
+from infrastructure.email.aws_ses_adapter import AwsSesAdapter
+from infrastructure.email.stub_email_adapter import StubEmailAdapter
+from infrastructure.sms.aws_sms_adapter import AwsSmsAdapter
 from infrastructure.sms.stub_sms_adapter import StubSmsAdapter
-from infrastructure.sms.twilio_adapter import TwilioAdapter
 
 
 def _get_sms():
-    if settings.twilio_account_sid:
-        return TwilioAdapter()
+    if settings.aws_access_key_id or settings.aws_sms_origination_number or settings.aws_sms_sender_id:
+        return AwsSmsAdapter()
     return StubSmsAdapter()
+
+
+def _get_email():
+    if settings.aws_ses_from_email and (settings.aws_access_key_id or settings.aws_region):
+        return AwsSesAdapter()
+    return StubEmailAdapter()
 
 
 def _hash_token(token: str) -> str:
@@ -127,14 +135,14 @@ class OtpVerifyEmail(BaseModel):
 
 @router.post('/otp/request')
 async def otp_request_phone(payload: OtpRequestPhone, container=Depends(get_container)):
-    svc = OtpService(container.db, _get_sms())
+    svc = OtpService(container.db, _get_sms(), _get_email())
     await svc.request_otp(payload.phone, payload.purpose, payload.locale)
     return {'status': 'sent'}
 
 
 @router.post('/otp/verify')
 async def otp_verify_phone(payload: OtpVerifyPhone, container=Depends(get_container)):
-    svc = OtpService(container.db, _get_sms())
+    svc = OtpService(container.db, _get_sms(), _get_email())
     valid = await svc.verify_otp(payload.phone, payload.otp, payload.purpose)
     if not valid:
         raise HTTPException(status_code=401, detail='Invalid or expired OTP')
@@ -169,14 +177,14 @@ async def otp_verify_phone(payload: OtpVerifyPhone, container=Depends(get_contai
 
 @router.post('/otp/request-email')
 async def otp_request_email(payload: OtpRequestEmail, container=Depends(get_container)):
-    svc = OtpService(container.db, _get_sms())
+    svc = OtpService(container.db, _get_sms(), _get_email())
     await svc.request_otp(payload.email.lower(), payload.purpose, payload.locale)
     return {'status': 'sent'}
 
 
 @router.post('/otp/verify-email')
 async def otp_verify_email(payload: OtpVerifyEmail, container=Depends(get_container)):
-    svc = OtpService(container.db, _get_sms())
+    svc = OtpService(container.db, _get_sms(), _get_email())
     valid = await svc.verify_otp(payload.email.lower(), payload.otp, payload.purpose)
     if not valid:
         raise HTTPException(status_code=401, detail='Invalid or expired OTP')
@@ -239,7 +247,7 @@ async def invite_request_otp(token: str, container=Depends(get_container)):
         target = invite.phone or invite.email
         if not target:
             raise HTTPException(status_code=400, detail='No contact on invite')
-    svc = OtpService(container.db, _get_sms())
+    svc = OtpService(container.db, _get_sms(), _get_email())
     await svc.request_otp(target, 'invite')
     return {'status': 'sent'}
 
@@ -256,7 +264,7 @@ async def invite_verify_otp(token: str, payload: InviteOtpVerifyRequest, contain
         if not invite:
             raise HTTPException(status_code=404, detail='Invitation not found')
         target = invite.phone or invite.email
-        svc = OtpService(container.db, _get_sms())
+        svc = OtpService(container.db, _get_sms(), _get_email())
         valid = await svc.verify_otp(target, payload.otp, 'invite')
         if not valid:
             raise HTTPException(status_code=401, detail='Invalid OTP')

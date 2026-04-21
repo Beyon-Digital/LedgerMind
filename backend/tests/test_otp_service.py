@@ -1,6 +1,7 @@
 from __future__ import annotations
 import pytest
 from application.services.otp_service import OtpService, _generate_otp, _hash_otp
+from infrastructure.email.stub_email_adapter import StubEmailAdapter
 from infrastructure.sms.stub_sms_adapter import StubSmsAdapter
 from datetime import UTC, datetime, timedelta
 
@@ -47,6 +48,34 @@ async def test_request_otp_sends_sms():
     sms = StubSmsAdapter()
     service = OtpService(db, sms)
     otp = await service.request_otp("+1234567890", "login", "en")
+    assert len(otp) == 6
+    assert len(db.saved) == 1
+
+
+@pytest.mark.asyncio
+async def test_request_otp_email_path_uses_email_adapter():
+    """When the target is an email address the email adapter must be called."""
+    db = FakeOtpDb()
+
+    sent_emails: list[str] = []
+
+    class SpyEmailAdapter(StubEmailAdapter):
+        async def send_otp(self, email: str, otp: str, locale: str = 'en') -> None:
+            sent_emails.append(email)
+
+    service = OtpService(db, StubSmsAdapter(), SpyEmailAdapter())
+    otp = await service.request_otp("user@example.com", "login", "en")
+    assert len(otp) == 6
+    assert len(db.saved) == 1
+    assert sent_emails == ["user@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_request_otp_email_path_no_adapter_does_not_raise():
+    """When no email adapter is wired the service should not raise."""
+    db = FakeOtpDb()
+    service = OtpService(db, StubSmsAdapter())  # no email adapter
+    otp = await service.request_otp("user@example.com", "login", "en")
     assert len(otp) == 6
     assert len(db.saved) == 1
 

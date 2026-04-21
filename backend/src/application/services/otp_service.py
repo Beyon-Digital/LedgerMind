@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from application.ports.email_port import EmailPort
 from application.ports.sms_port import SmsPort
 from infrastructure.database.models.otp_models import OtpTokenModel
 
@@ -26,13 +27,13 @@ def _generate_otp(length: int = 6) -> str:
 
 
 class OtpService:
-    def __init__(self, db, sms: SmsPort) -> None:
+    def __init__(self, db, sms: SmsPort, email: EmailPort | None = None) -> None:
         self._db = db
         self._sms = sms
+        self._email = email
 
     async def request_otp(self, target: str, purpose: str, locale: str = 'en') -> str:
-        """Generate and send OTP. Returns otp (for testing); in prod only SMS delivers it."""
-        # Invalidate old unexpired OTPs for same target+purpose
+        """Generate and send OTP. Returns otp (for testing); in prod only the transport delivers it."""
         async with self._db.session() as session:
             now = datetime.now(UTC)
             otp = _generate_otp()
@@ -48,10 +49,10 @@ class OtpService:
             session.add(record)
             await session.commit()
 
-        # Send via SMS if it looks like a phone, otherwise email (email transport not yet implemented)
         if target.startswith('+'):
             await self._sms.send_otp(target, otp, locale)
-        # else: email sending would go here
+        elif self._email is not None:
+            await self._email.send_otp(target, otp, locale)
 
         return otp  # caller does NOT expose this to client in prod
 
