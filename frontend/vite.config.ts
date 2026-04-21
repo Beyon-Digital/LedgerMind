@@ -17,6 +17,8 @@ export default defineConfig({
   },
   server: {
     port: 3060,
+    host: "0.0.0.0",
+    allowedHosts: ["jae.local", "localhost"],
     proxy: {
       "/api": {
         target: "http://jae.local:9091",

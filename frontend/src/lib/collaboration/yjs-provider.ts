@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 
-const HOCUSPOCUS_URL = import.meta.env.VITE_HOCUSPOCUS_URL ?? "ws://localhost:1234";
+const HOCUSPOCUS_URL = import.meta.env.VITE_HOCUSPOCUS_URL ?? "ws://jae.local:1234";
 
 type Listener = (state: Record<string, unknown>) => void;
 type MetaListener = (meta: { status: string; presence: number }) => void;

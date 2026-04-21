@@ -958,7 +958,7 @@ class Settings(BaseSettings):
     # App
     app_env: str = "development"
     secret_key: str
-    allowed_origins: list[str] = ["http://localhost:3060"]
+    allowed_origins: list[str] = ["http://jae.local:3060"]
 
     # Database
     database_adapter: str = "sqlite"
@@ -979,8 +979,8 @@ class Settings(BaseSettings):
     default_tax_adapter: str = "us_irs"
 
     # Redis / Celery
-    redis_url: str = "redis://localhost:6379/0"
-    celery_broker_url: str = "redis://localhost:6379/1"
+    redis_url: str = "redis://jae.local:6379/0"
+    celery_broker_url: str = "redis://jae.local:6379/1"
 
     # Storage
     storage_adapter: str = "local"

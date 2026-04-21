@@ -788,9 +788,9 @@ cp .env.example .env
 # Start the app stack (backend, frontend, redis, celery, hocuspocus)
 docker-compose up --build
 
-# API:      http://localhost:9091
-# Frontend: http://localhost:3060
-# API Docs: http://localhost:9091/docs
+# API:      http://jae.local:9091
+# Frontend: http://jae.local:3060
+# API Docs: http://jae.local:9091/docs
 ```
 
 ### Manual Setup
@@ -820,7 +820,7 @@ bun run test:e2e
 # === Core ===
 APP_ENV=development               # development | production
 SECRET_KEY=your-secret-key-here
-ALLOWED_ORIGINS=http://localhost:3060
+ALLOWED_ORIGINS=http://jae.local:3060
 
 # === Database ===
 DATABASE_ADAPTER=postgres         # sqlite | postgres | supabase | aws_rds
@@ -841,8 +841,8 @@ PLAID_SECRET=your-plaid-secret
 PLAID_ENV=sandbox                 # sandbox | development | production
 
 # === Task Queue ===
-REDIS_URL=redis://localhost:6379/0
-CELERY_BROKER_URL=redis://localhost:6379/1
+REDIS_URL=redis://jae.local:6379/0
+CELERY_BROKER_URL=redis://jae.local:6379/1
 
 # === Tax Compliance (set active adapter per org at runtime) ===
 DEFAULT_TAX_ADAPTER=us_irs        # us_irs | uk_hmrc | eu_vat | india_gst | australia_ato

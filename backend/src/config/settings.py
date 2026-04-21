@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     secret_key: str = "dev-secret-key"
     allowed_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:3060"]
+        default_factory=lambda: ["http://jae.local:3060"]
     )
 
     database_adapter: str = "postgresql"
@@ -37,10 +37,10 @@ class Settings(BaseSettings):
     plaid_env: str = "sandbox"
 
     default_tax_adapter: str = "australia_ato"
-    redis_url: str = "redis://localhost:6379/0"
-    celery_broker_url: str = "redis://localhost:6379/1"
+    redis_url: str = "redis://jae.local:6379/0"
+    celery_broker_url: str = "redis://jae.local:6379/1"
     storage_adapter: str = "local"
-    vite_hocuspocus_url: str = "ws://localhost:1234"
+    vite_hocuspocus_url: str = "ws://jae.local:1234"
 
     model_config = SettingsConfigDict(
         env_file=".env", case_sensitive=False, extra="ignore"
