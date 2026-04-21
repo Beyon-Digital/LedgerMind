@@ -140,6 +140,9 @@ export interface CopilotSuggestion {
   description: string;
   payload: Record<string, unknown>;
   status: "pending" | "approved" | "rejected";
+  requires_approval?: boolean;
+  rationale?: string | null;
+  ai_generated?: boolean;
 }
 
 export interface CopilotMessage {
@@ -182,12 +185,23 @@ export type UserRole =
   | "team:viewer"
   | "audit:reader";
 
+export interface FeatureFlags {
+  copilot_chat: boolean;
+  ai_pipeline: boolean;
+  ai_optimization: boolean;
+  digital_signing: boolean;
+  tax_filing: boolean;
+  pro_mode: boolean;
+  mna_analysis: boolean;
+}
+
 export interface User {
   id: string;
   email: string;
   name: string;
   role: UserRole;
   orgId: string;
+  subscriptionTier?: string;
 }
 
 export interface Organisation {
@@ -203,9 +217,36 @@ export interface LegalEntity {
   baseCurrency: string;
 }
 
+export interface TaxFiling {
+  id: string;
+  entity_id: string;
+  org_id: string;
+  jurisdiction: string;
+  period_start: string;
+  period_end: string;
+  filing_type: string;
+  status: "draft" | "pending_approval" | "submitted" | "accepted" | "rejected";
+  filing_data: Record<string, unknown>;
+  filing_reference: string | null;
+  approver_id: string | null;
+  submitted_at: string | null;
+  created_at: string | null;
+}
+
+export interface AIUsageSummary {
+  org_id: string;
+  subscription_tier: string;
+  current_month_tokens: number;
+  monthly_limit: number | null;
+  unlimited: boolean;
+  feature_flags: FeatureFlags;
+}
+
 export interface AuthResponse {
   access_token: string;
   refresh_token: string;
   user: User;
   organisation: Organisation;
+  subscription_tier?: string;
+  feature_flags?: FeatureFlags;
 }

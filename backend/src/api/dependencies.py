@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from fastapi import Depends, Header, HTTPException, Request
+from sqlalchemy import select
 
 from application.common import ActorMetadata, Role
+from application.feature_flags import get_flags_for_tier
 from application.security import AuthenticationError, decode_token
 from config.adapter_registry import build_container
+from infrastructure.database.models.auth_models import OrganisationModel
 
 
 async def get_container():
@@ -50,3 +53,37 @@ def require_role(*roles: str):
 def ensure_entity_access(entity_id: str, actor: ActorMetadata) -> None:
     if not actor.can_access_entity(entity_id):
         raise HTTPException(status_code=403, detail='Entity is outside user scope')
+
+
+def require_feature(feature_name: str):
+    """FastAPI dependency factory that gates a route behind a subscription feature."""
+    async def dependency(
+        actor: ActorMetadata = Depends(get_current_actor),
+        container=Depends(get_container),
+    ) -> ActorMetadata:
+        async with container.db.session() as session:
+            org = await session.get(OrganisationModel, actor.org_id)
+            tier = (org.subscription_tier if org else 'starter') or 'starter'
+        flags = get_flags_for_tier(tier)
+        if not getattr(flags, feature_name, False):
+            required = _min_tier_for(feature_name)
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    'feature': feature_name,
+                    'required_tier': required,
+                    'current_tier': tier,
+                },
+            )
+        return actor
+    return dependency
+
+
+def _min_tier_for(feature_name: str) -> str:
+    """Return the minimum tier that enables a given feature."""
+    from application.common import SubscriptionTier
+    from application.feature_flags import _TIER_FLAGS
+    for tier in [SubscriptionTier.STARTER, SubscriptionTier.GROWTH, SubscriptionTier.PRO, SubscriptionTier.ENTERPRISE]:
+        if getattr(_TIER_FLAGS.get(tier, object()), feature_name, False):
+            return tier
+    return SubscriptionTier.ENTERPRISE

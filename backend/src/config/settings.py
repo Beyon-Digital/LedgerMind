@@ -36,6 +36,20 @@ class Settings(BaseSettings):
     plaid_secret: str = ""
     plaid_env: str = "sandbox"
 
+    # Ollama
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3"
+
+    # DSPy / AI feature flags
+    dspy_enabled: bool = False
+    ai_feature_flag: bool = False
+    dspy_optimizer: str = "BootstrapFewShot"  # "BootstrapFewShot" | "MIPROv2" | "none"
+
+    # Token quota limits per tier
+    ai_quota_starter: int = 10_000
+    ai_quota_growth: int = 100_000
+    ai_quota_pro: int = 1_000_000
+
     default_tax_adapter: str = "australia_ato"
     redis_url: str = "redis://jae.local:6379/0"
     celery_broker_url: str = "redis://jae.local:6379/1"

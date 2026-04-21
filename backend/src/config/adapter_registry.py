@@ -9,6 +9,7 @@ from infrastructure.database.sqlite_adapter import SQLiteAdapter
 from infrastructure.database.supabase_adapter import SupabaseAdapter
 from infrastructure.event_store.postgres_event_store import PostgresEventStore
 from infrastructure.llm.anthropic_adapter import AnthropicAdapter
+from infrastructure.llm.ollama_adapter import OllamaAdapter
 from infrastructure.llm.openai_adapter import OpenAIAdapter
 
 
@@ -25,10 +26,15 @@ def build_container() -> Container:
     db_cls = {
         'sqlite': SQLiteAdapter,
         'postgres': PostgresAdapter,
+        'postgresql': PostgresAdapter,
         'supabase': SupabaseAdapter,
     }.get(settings.database_adapter, SQLiteAdapter)
     db = db_cls(settings)
-    llm_cls = {'anthropic': AnthropicAdapter, 'openai': OpenAIAdapter}.get(settings.llm_adapter, AnthropicAdapter)
+    llm_cls = {
+        'anthropic': AnthropicAdapter,
+        'openai': OpenAIAdapter,
+        'ollama': OllamaAdapter,
+    }.get(settings.llm_adapter, AnthropicAdapter)
     llm = llm_cls()
     event_store = PostgresEventStore(db)
     return Container(db=db, event_store=event_store, llm=llm)

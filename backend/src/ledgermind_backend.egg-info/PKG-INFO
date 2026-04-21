@@ -1,0 +1,24 @@
+Metadata-Version: 2.4
+Name: ledgermind-backend
+Version: 0.1.0
+Summary: LedgerMind backend
+Requires-Python: >=3.12
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn>=0.30.0
+Requires-Dist: pydantic>=2.8.0
+Requires-Dist: pydantic-settings>=2.10.1
+Requires-Dist: sqlalchemy>=2.0.0
+Requires-Dist: alembic>=1.16.5
+Requires-Dist: asyncpg>=0.30.0
+Requires-Dist: psycopg[binary]>=3.2.0
+Requires-Dist: celery>=5.6.3
+Requires-Dist: redis>=7.4.0
+Requires-Dist: httpx>=0.28.1
+Requires-Dist: PyJWT>=2.12.0
+Requires-Dist: bcrypt>=4.3.0
+Requires-Dist: dspy-ai>=2.5.0
+Requires-Dist: ollama>=0.3.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"
+Requires-Dist: httpx>=0.28.1; extra == "dev"

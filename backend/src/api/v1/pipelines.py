@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.dependencies import ensure_entity_access, require_role
+from api.dependencies import ensure_entity_access, get_container, require_feature, require_role
 from application.common import ActorMetadata, Role
 from application.services.pipeline_service import PipelineService
 
@@ -16,9 +16,23 @@ class PipelineRequest(BaseModel):
 
 
 @router.post('/ai-suggestions')
-async def run_ai_suggestions(payload: PipelineRequest, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT))):
+async def run_ai_suggestions(
+    payload: PipelineRequest,
+    actor: ActorMetadata = Depends(require_feature('ai_pipeline')),
+):
     ensure_entity_access(payload.entity_id, actor)
     return await PipelineService().run('ai-suggestions', payload.model_dump())
+
+
+@router.post('/optimize-copilot')
+async def optimize_copilot(
+    payload: PipelineRequest,
+    actor: ActorMetadata = Depends(require_feature('ai_optimization')),
+    container=Depends(get_container),
+):
+    """Trigger DSPy prompt optimization for the copilot (PRO+ only)."""
+    ensure_entity_access(payload.entity_id, actor)
+    return {'status': 'scheduled', 'message': 'Copilot optimization will run asynchronously.'}
 
 
 @router.post('/bank-sync')

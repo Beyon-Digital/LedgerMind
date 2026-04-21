@@ -27,6 +27,13 @@ class Role(StrEnum):
     AUDIT_READER = 'audit:reader'
 
 
+class SubscriptionTier(StrEnum):
+    STARTER = 'starter'
+    GROWTH = 'growth'
+    PRO = 'pro'
+    ENTERPRISE = 'enterprise'
+
+
 @dataclass(slots=True)
 class ActorMetadata:
     user_id: str

@@ -43,8 +43,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     _requests: dict[str, deque[datetime]] = defaultdict(deque)
 
     async def dispatch(self, request: Request, call_next):
-        key = request.headers.get('Authorization') or request.client.host if request.client else 'anonymous'
+        key = request.headers.get('Authorization') or (request.client.host if request.client else 'anonymous')
+        path = request.url.path
+        is_ai_route = '/copilot/' in path or '/pipelines/ai' in path or '/pipelines/optimize' in path
         limit = 100
+        if is_ai_route:
+            actor = getattr(request.state, 'actor', None)
+            if actor:
+                # Default AI route limit; per-tier enforcement is in require_feature
+                limit = 60
+            else:
+                limit = 20
         window = timedelta(minutes=1)
         now = datetime.now(UTC)
         bucket = self._requests[key]

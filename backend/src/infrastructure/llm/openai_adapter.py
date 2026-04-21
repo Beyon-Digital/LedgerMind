@@ -28,4 +28,11 @@ class OpenAIAdapter:
             response.raise_for_status()
             data = response.json()
             text = data['choices'][0]['message']['content']
-            return {'provider': 'openai', 'text': text.strip()}
+            usage = data.get('usage', {})
+            return {
+                'provider': 'openai',
+                'model': settings.openai_model,
+                'text': text.strip(),
+                'input_tokens': usage.get('prompt_tokens', 0),
+                'output_tokens': usage.get('completion_tokens', 0),
+            }
