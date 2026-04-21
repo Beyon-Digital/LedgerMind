@@ -8,5 +8,5 @@ hocuspocus/node_modules/
 hocuspocus/data/
 __pycache__/
 *.pyc
-
+.env
 backend/ledgermind.db

@@ -958,7 +958,7 @@ class Settings(BaseSettings):
     # App
     app_env: str = "development"
     secret_key: str
-    allowed_origins: list[str] = ["http://localhost:3000"]
+    allowed_origins: list[str] = ["http://localhost:3060"]
 
     # Database
     database_adapter: str = "sqlite"
@@ -1148,15 +1148,15 @@ CREATE POLICY entity_isolation ON read_journal_entries
 services:
   backend:
     build: ./backend
-    ports: ["8000:8000"]
+    ports: ["9091:9091"]
     env_file: .env
     volumes: ["./backend:/app"]
     depends_on: [postgres, redis]
-    command: uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+    command: uvicorn src.main:app --reload --host 0.0.0.0 --port 9091
 
   frontend:
     build: ./frontend
-    ports: ["3000:3000"]
+    ports: ["3060:3060"]
     env_file: .env
     volumes: ["./frontend:/app"]
 

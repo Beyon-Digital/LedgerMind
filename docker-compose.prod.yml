@@ -3,10 +3,11 @@ services:
     build: ./backend
     restart: unless-stopped
     env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
-      - postgres
       - redis
-    command: uv run --no-sync uvicorn src.main:app --host 0.0.0.0 --port 8000
+    command: uv run --no-sync uvicorn src.main:app --host 0.0.0.0 --port 9091
 
   frontend:
     build:
@@ -15,16 +16,6 @@ services:
     restart: unless-stopped
     env_file: .env
 
-  postgres:
-    image: pgvector/pgvector:pg16
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ledgermind
-      POSTGRES_USER: ledger
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -32,17 +23,20 @@ services:
   celery:
     build: ./backend
     restart: unless-stopped
-    command: uv run --no-sync celery -A src.workers.celery_app worker --loglevel=info
+    command: uv run --no-sync celery -A workers.celery_app worker --loglevel=info
     env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - redis
-      - postgres
 
   celery-beat:
     build: ./backend
     restart: unless-stopped
-    command: uv run --no-sync celery -A src.workers.celery_app beat --loglevel=info
+    command: uv run --no-sync celery -A workers.celery_app beat --loglevel=info
     env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - redis
 
@@ -56,6 +50,3 @@ services:
     depends_on:
       - backend
       - frontend
-
-volumes:
-  postgres_data:

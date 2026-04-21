@@ -767,7 +767,7 @@ The toggle is a single button in the nav bar. Switching modes never loses data o
 - [uv](https://docs.astral.sh/uv/) 0.11+
 - [Bun](https://bun.sh/) 1.3+
 - Docker & Docker Compose
-- (Optional) PostgreSQL 16 for production
+- PostgreSQL 16+ running locally on your machine (host)
 
 ### Quick Start (Docker)
 
@@ -780,12 +780,17 @@ cd ledgermind
 cp .env.example .env
 # Edit .env — minimum required: ANTHROPIC_API_KEY, PLAID_CLIENT_ID, PLAID_SECRET
 
-# Start the full stack
+# Ensure local Postgres has this DB/user (or update DATABASE_URL):
+# database: ledgermind, user: ledger, password: ledger
+# If DB/user do not exist yet, backend can auto-create them and run migrations
+# using DATABASE_ADMIN_URL (or POSTGRES_SUPERUSER/POSTGRES_SUPERUSER_PASSWORD).
+
+# Start the app stack (backend, frontend, redis, celery, hocuspocus)
 docker-compose up --build
 
-# API:      http://localhost:8000
-# Frontend: http://localhost:3000
-# API Docs: http://localhost:8000/docs
+# API:      http://localhost:9091
+# Frontend: http://localhost:3060
+# API Docs: http://localhost:9091/docs
 ```
 
 ### Manual Setup
@@ -794,7 +799,7 @@ docker-compose up --build
 # Backend
 cd backend
 uv sync --extra dev
-uv run uvicorn src.main:app --reload --port 8000
+uv run uvicorn src.main:app --reload --port 9091
 
 # Frontend (separate terminal)
 cd frontend
@@ -815,12 +820,14 @@ bun run test:e2e
 # === Core ===
 APP_ENV=development               # development | production
 SECRET_KEY=your-secret-key-here
-ALLOWED_ORIGINS=http://localhost:3000
+ALLOWED_ORIGINS=http://localhost:3060
 
-# === Database (choose one adapter) ===
-DATABASE_ADAPTER=sqlite           # sqlite | postgres | supabase | aws_rds
-DATABASE_URL=sqlite:///./ledgermind.db
-# DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/ledgermind
+# === Database ===
+DATABASE_ADAPTER=postgres         # sqlite | postgres | supabase | aws_rds
+DATABASE_URL=postgresql+asyncpg://ledger:ledger@host.docker.internal:5432/ledgermind
+DATABASE_ADMIN_URL=postgresql+psycopg://postgres:your_admin_password@host.docker.internal:5432/postgres
+POSTGRES_SUPERUSER=postgres
+POSTGRES_SUPERUSER_PASSWORD=your_admin_password
 
 # === AI/LLM ===
 LLM_ADAPTER=anthropic             # anthropic | openai | local

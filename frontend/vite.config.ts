@@ -2,6 +2,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { dirname } from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 export default defineConfig({
   plugins: [react()],
@@ -11,14 +16,14 @@ export default defineConfig({
     },
   },
   server: {
-    port: 3000,
+    port: 3060,
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://jae.local:9091",
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://localhost:8000",
+        target: "ws://jae.local:9091",
         ws: true,
       },
     },

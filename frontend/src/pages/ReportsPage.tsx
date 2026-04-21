@@ -34,8 +34,8 @@ export function ReportsPage() {
             <FinancialChart
               type="stacked-bar"
               data={[
-                { month: "Oct", income: 42000, expenses: 28000 },
-                { month: "Nov", income: 48000, expenses: 31000 },
+                { month: "Oct", income: 42000, expenses: 29091 },
+                { month: "Nov", income: 49091, expenses: 31000 },
                 { month: "Dec", income: 55000, expenses: 35000 },
                 { month: "Jan", income: 45000, expenses: 32000 },
                 { month: "Feb", income: 52000, expenses: 34000 },

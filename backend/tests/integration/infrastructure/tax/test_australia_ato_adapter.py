@@ -28,7 +28,10 @@ def entity() -> EntityId:
 # BAS calculation
 # ---------------------------------------------------------------------------
 
-def test_bas_quarterly_filer_fields(adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod) -> None:
+
+def test_bas_quarterly_filer_fields(
+    adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod
+) -> None:
     result = adapter.calculate_bas(
         sales=Decimal("100000"),
         gst_free_sales=Decimal("10000"),
@@ -50,7 +53,9 @@ def test_bas_quarterly_filer_fields(adapter: AustraliaATOAdapter, quarterly_peri
     assert result["lodgement_cycle"] == "quarterly"
 
 
-def test_bas_monthly_filer_for_large_turnover(adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod) -> None:
+def test_bas_monthly_filer_for_large_turnover(
+    adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod
+) -> None:
     result = adapter.calculate_bas(
         sales=Decimal("5000000"),
         gst_free_sales=Decimal("0"),
@@ -63,7 +68,9 @@ def test_bas_monthly_filer_for_large_turnover(adapter: AustraliaATOAdapter, quar
     assert result["lodgement_cycle"] == "monthly"
 
 
-def test_bas_annual_filer_below_threshold(adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod) -> None:
+def test_bas_annual_filer_below_threshold(
+    adapter: AustraliaATOAdapter, quarterly_period: FiscalPeriod
+) -> None:
     result = adapter.calculate_bas(
         sales=Decimal("50000"),
         gst_free_sales=Decimal("0"),
@@ -79,6 +86,7 @@ def test_bas_annual_filer_below_threshold(adapter: AustraliaATOAdapter, quarterl
 # ---------------------------------------------------------------------------
 # STP Phase 2 payload
 # ---------------------------------------------------------------------------
+
 
 def test_stp_payload_has_required_fields(adapter: AustraliaATOAdapter) -> None:
     record = adapter.build_stp_employee_record(
@@ -96,12 +104,12 @@ def test_stp_payload_has_required_fields(adapter: AustraliaATOAdapter) -> None:
 def test_stp_payload_values(adapter: AustraliaATOAdapter) -> None:
     record = adapter.build_stp_employee_record(
         employee_id="EMP002",
-        gross_income=Decimal("8000.00"),
+        gross_income=Decimal("9091.00"),
         tax_withheld=Decimal("2000.00"),
         super_amount=Decimal("920.00"),
     )
     assert record["employee_id"] == "EMP002"
-    assert record["gross_income"] == Decimal("8000.00")
+    assert record["gross_income"] == Decimal("9091.00")
     assert record["tax_withheld"] == Decimal("2000.00")
     assert record["super_amount"] == Decimal("920.00")
 
@@ -120,6 +128,7 @@ async def test_generate_report_contains_bas_and_stp(
 # Superannuation calculation
 # ---------------------------------------------------------------------------
 
+
 def test_super_calculation_at_11_5_percent(adapter: AustraliaATOAdapter) -> None:
     result = adapter.calculate_super(Decimal("5000.00"))
     assert result == Decimal("575.00")
@@ -129,7 +138,9 @@ def test_super_calculation_zero_wages(adapter: AustraliaATOAdapter) -> None:
     assert adapter.calculate_super(Decimal("0")) == Decimal("0.00")
 
 
-def test_super_auto_calculated_in_stp_if_not_provided(adapter: AustraliaATOAdapter) -> None:
+def test_super_auto_calculated_in_stp_if_not_provided(
+    adapter: AustraliaATOAdapter,
+) -> None:
     record = adapter.build_stp_employee_record(
         employee_id="EMP003",
         gross_income=Decimal("10000.00"),
@@ -142,6 +153,7 @@ def test_super_auto_calculated_in_stp_if_not_provided(adapter: AustraliaATOAdapt
 # ---------------------------------------------------------------------------
 # GST-free categories
 # ---------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_basic_food_is_gst_free(adapter: AustraliaATOAdapter) -> None:
@@ -171,7 +183,9 @@ async def test_exports_are_gst_free(adapter: AustraliaATOAdapter) -> None:
 
 @pytest.mark.asyncio
 async def test_standard_item_attracts_gst(adapter: AustraliaATOAdapter) -> None:
-    result = await adapter.calculate_tax({"amount": "110.00", "category": "electronics"})
+    result = await adapter.calculate_tax(
+        {"amount": "110.00", "category": "electronics"}
+    )
     assert result["gst_free"] is False
     # GST portion of a GST-inclusive price: 110 * 10/110 = 10.00
     assert result["gst"] == Decimal("10.00")
@@ -181,7 +195,10 @@ async def test_standard_item_attracts_gst(adapter: AustraliaATOAdapter) -> None:
 # Quarterly super due dates
 # ---------------------------------------------------------------------------
 
-def test_quarterly_super_due_dates_returns_four_quarters(adapter: AustraliaATOAdapter) -> None:
+
+def test_quarterly_super_due_dates_returns_four_quarters(
+    adapter: AustraliaATOAdapter,
+) -> None:
     dates = adapter.get_quarterly_super_due_dates(2024)
     assert len(dates) == 4
     quarters = [d["quarter"] for d in dates]

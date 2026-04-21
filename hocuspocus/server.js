@@ -13,7 +13,7 @@ function documentPath(documentName) {
   return path.join(dataDir, `${documentName}.bin`);
 }
 
-const server = Server.configure({
+const server = new Server({
   port: 1234,
   async onLoadDocument({ documentName }) {
     await ensureDataDir();
@@ -34,4 +34,3 @@ const server = Server.configure({
 });
 
 server.listen();
-console.log('HocusPocus collaboration server running on ws://0.0.0.0:1234');
