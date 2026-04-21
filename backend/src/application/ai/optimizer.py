@@ -26,7 +26,7 @@ class CopilotOptimizer:
                 select(AICompiledProgramModel)
                 .where(
                     AICompiledProgramModel.module_name == module_name,
-                    AICompiledProgramModel.is_active == True,
+                    AICompiledProgramModel.is_active,
                 )
                 .order_by(AICompiledProgramModel.created_at.desc())
                 .limit(1)
@@ -42,7 +42,7 @@ class CopilotOptimizer:
             existing = await session.execute(
                 select(AICompiledProgramModel).where(
                     AICompiledProgramModel.module_name == module_name,
-                    AICompiledProgramModel.is_active == True,
+                    AICompiledProgramModel.is_active,
                 )
             )
             for row in existing.scalars().all():
