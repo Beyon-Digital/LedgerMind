@@ -8,14 +8,13 @@ LOCALES_DIR = Path(__file__).parent.parent.parent / "i18n"
 SUPPORTED_LOCALES = ["en", "es", "de", "fr", "hi", "ar"]
 DEFAULT_LOCALE = "en"
 
+# Pre-compute static paths from known locale names — never derived from user input
+_LOCALE_PATHS: dict[str, Path] = {loc: LOCALES_DIR / f"{loc}.json" for loc in SUPPORTED_LOCALES}
+
 
 @lru_cache(maxsize=20)
 def _load_locale(locale: str) -> dict:
-    if locale not in SUPPORTED_LOCALES:
-        locale = DEFAULT_LOCALE
-    path = LOCALES_DIR / f"{locale}.json"
-    if not path.exists():
-        path = LOCALES_DIR / f"{DEFAULT_LOCALE}.json"
+    path = _LOCALE_PATHS.get(locale) or _LOCALE_PATHS[DEFAULT_LOCALE]
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
