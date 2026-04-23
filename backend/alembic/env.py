@@ -44,6 +44,11 @@ from infrastructure.database.models.rbac_models import (
 from infrastructure.database.models.reconciliation_models import (
     BankConnectionModel,
     BankTransactionModel,
+from infrastructure.database.models.tax_models import (
+    AICompiledProgramModel,
+    AITrainingExampleModel,
+    TaxFilingModel,
+)
 )
 
 config = context.config

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -8,6 +9,8 @@ from sqlalchemy import func, select
 
 from domain.reconciliation.aggregates import ReconciliationAggregate
 from infrastructure.database.models.reconciliation_models import BankConnectionModel, BankTransactionModel
+
+logger = logging.getLogger(__name__)
 
 
 class ReconciliationService:
@@ -44,7 +47,8 @@ class ReconciliationService:
         async with self._db.session() as session:
             connection = (await session.execute(select(BankConnectionModel).where(BankConnectionModel.entity_id == entity_id).order_by(BankConnectionModel.created_at.desc()))).scalar_one_or_none()
             if connection is None:
-                raise ValueError('Bank connection not found')
+                logger.info('sync_transactions: no bank connection for entity %s, skipping', entity_id)
+                return {'imported': 0, 'connectionId': None}
             transaction = BankTransactionModel(
                 id=str(uuid4()),
                 entity_id=entity_id,

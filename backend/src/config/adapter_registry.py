@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 
 from config.settings import get_settings
 from infrastructure.database.postgres_adapter import PostgresAdapter
@@ -20,7 +19,6 @@ class Container:
     llm: object
 
 
-@lru_cache
 def build_container() -> Container:
     settings = get_settings()
     db_cls = {
