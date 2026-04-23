@@ -1,0 +1,30 @@
+query ChannelsQuery($orgId: ID!, $first: Int = 20) {
+  channels(orgId: $orgId, first: $first) {
+    edges {
+      node {
+        ...ChannelFields
+      }
+      cursor
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+
+mutation SendMessageMutation($input: SendMessageInput!) {
+  sendMessage(input: $input) {
+    message {
+      ...MessageFields
+    }
+  }
+}
+
+mutation CreateChannelMutation($input: CreateChannelInput!) {
+  createChannel(input: $input) {
+    channel {
+      ...ChannelFields
+    }
+  }
+}

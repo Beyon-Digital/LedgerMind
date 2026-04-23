@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clsx } from "clsx";
-import { BookOpen, FileText, Users, Package, ArrowLeftRight, BarChart3, Bot, Menu, LogOut, CreditCard, Building2, Shield, Globe } from "lucide-react";
+import { BookOpen, FileText, Users, Package, ArrowLeftRight, BarChart3, Bot, Menu, LogOut, CreditCard, Building2, Shield, Globe, MessageSquare } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ModeToggle } from "./ModeToggle";
 import { EntitySwitcher } from "./EntitySwitcher";
@@ -39,6 +39,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { path: "/dashboard/reconciliation", label: t("nav_reconciliation"), icon: ArrowLeftRight },
     { path: "/dashboard/reports", label: t("nav_reports"), icon: BarChart3 },
     { path: "/dashboard/copilot", label: t("nav_copilot"), icon: Bot },
+    { path: "/dashboard/chat", label: "Chat", icon: MessageSquare },
   ];
 
   const settingsItems = [

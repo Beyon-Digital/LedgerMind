@@ -1,0 +1,10 @@
+fragment InvoiceFields on Invoice {
+  id
+  number
+  status
+  issueDate
+  dueDate
+  totalAmount
+  currency
+  createdAt
+}

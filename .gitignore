@@ -10,3 +10,6 @@ __pycache__/
 *.pyc
 .env
 backend/ledgermind.db
+frontend/src/__generated__/
+mobile/src/__generated__/
+frontend/tsconfig.tsbuildinfo

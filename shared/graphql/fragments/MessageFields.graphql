@@ -1,0 +1,8 @@
+fragment MessageFields on Message {
+  id
+  content
+  isDeleted
+  editedAt
+  createdAt
+  threadCount
+}
