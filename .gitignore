@@ -11,3 +11,4 @@ __pycache__/
 .env
 backend/ledgermind.db
 frontend/src/__generated__/
+mobile/src/__generated__/

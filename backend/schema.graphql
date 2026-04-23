@@ -1,0 +1,1167 @@
+"""A chart-of-accounts entry for a legal entity."""
+type Account implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  code: String!
+  name: String!
+  type: String!
+  parentCode: String
+  balance: Decimal!
+  currency: String!
+}
+
+"""A connection to a list of items."""
+type AccountConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [AccountEdge!]!
+}
+
+"""An edge in a connection."""
+type AccountEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Account!
+}
+
+"""An immutable audit log entry recording an actor action."""
+type AuditLogEntry implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  entityId: String
+  actorId: String!
+  actorEmail: String!
+  actionType: String!
+  resourceId: String
+  resourceType: String
+  metadata: String
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type AuditLogEntryConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [AuditLogEntryEdge!]!
+}
+
+"""An edge in a connection."""
+type AuditLogEntryEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: AuditLogEntry!
+}
+
+"""A linked bank/financial institution connection."""
+type BankConnection implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  provider: String!
+  status: String!
+  lastSyncAt: DateTime
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type BankConnectionConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [BankConnectionEdge!]!
+}
+
+"""An edge in a connection."""
+type BankConnectionEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: BankConnection!
+}
+
+"""A single bank transaction imported from an open-banking feed."""
+type BankTransaction implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  bankConnectionId: String
+  date: Date!
+  description: String!
+  amount: Decimal!
+  currency: String!
+  category: String
+  reconciliationStatus: String!
+  matchedEntryId: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type BankTransactionConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [BankTransactionEdge!]!
+}
+
+"""An edge in a connection."""
+type BankTransactionEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: BankTransaction!
+}
+
+"""A subscription plan offered to organisations."""
+type BillingPlan implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  name: String!
+  billingInterval: String!
+  amount: Int!
+  currency: String!
+  featureTier: String!
+  isActive: Boolean!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type BillingPlanConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [BillingPlanEdge!]!
+}
+
+"""An edge in a connection."""
+type BillingPlanEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: BillingPlan!
+}
+
+"""A public, private, or announcement channel within an org."""
+type Channel implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  name: String!
+  displayName: String!
+  description: String
+  type: String!
+  topic: String
+  isArchived: Boolean!
+  createdBy: String!
+  createdAt: DateTime!
+  archivedAt: DateTime
+}
+
+"""A connection to a list of items."""
+type ChannelConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [ChannelEdge!]!
+}
+
+"""An edge in a connection."""
+type ChannelEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Channel!
+}
+
+"""A member of a chat channel."""
+type ChannelMember implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  channelId: String!
+  userId: String!
+  role: String!
+  joinedAt: DateTime!
+  leftAt: DateTime
+}
+
+enum ChannelType {
+  PUBLIC
+  PRIVATE
+  ANNOUNCEMENT
+}
+
+enum ConversationType {
+  DM
+  GROUP_DM
+}
+
+"""A single message in an AI Copilot conversation."""
+type CopilotMessage implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  role: String!
+  content: String!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type CopilotMessageConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [CopilotMessageEdge!]!
+}
+
+"""An edge in a connection."""
+type CopilotMessageEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: CopilotMessage!
+}
+
+"""An AI-generated action suggestion awaiting human review."""
+type CopilotSuggestion implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  type: String!
+  description: String!
+  status: String!
+  requiresApproval: Boolean!
+  rationale: String
+  aiGenerated: Boolean!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type CopilotSuggestionConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [CopilotSuggestionEdge!]!
+}
+
+"""An edge in a connection."""
+type CopilotSuggestionEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: CopilotSuggestion!
+}
+
+input CreateChannelInput {
+  orgId: ID!
+  name: String!
+  displayName: String!
+  type: ChannelType! = PUBLIC
+  description: String = null
+}
+
+type CreateChannelPayload {
+  channel: Channel!
+}
+
+"""Date (isoformat)"""
+scalar Date
+
+"""Date with time (isoformat)"""
+scalar DateTime
+
+"""Decimal (fixed-point)"""
+scalar Decimal
+
+type DeleteMessagePayload {
+  messageId: String!
+  success: Boolean!
+}
+
+"""A direct or group DM conversation between users."""
+type DirectConversation implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  type: String!
+  name: String
+  createdAt: DateTime!
+}
+
+type EditMessagePayload {
+  message: Message!
+}
+
+"""An inventory item / stock-keeping unit."""
+type InventoryItem implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  sku: String!
+  name: String!
+  quantity: Int!
+  unitCost: Decimal!
+  totalValue: Decimal!
+  currency: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type InventoryItemConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [InventoryItemEdge!]!
+}
+
+"""An edge in a connection."""
+type InventoryItemEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: InventoryItem!
+}
+
+"""A customer or vendor invoice."""
+type Invoice implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  invoiceNumber: String!
+  counterparty: String!
+  issueDate: Date!
+  dueDate: Date!
+  subtotal: Decimal!
+  taxAmount: Decimal!
+  total: Decimal!
+  paidAmount: Decimal!
+  currency: String!
+  status: String!
+  notes: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type InvoiceConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [InvoiceEdge!]!
+}
+
+"""An edge in a connection."""
+type InvoiceEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Invoice!
+}
+
+"""A double-entry journal entry."""
+type JournalEntry implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  entryDate: Date!
+  description: String!
+  status: String!
+  totalAmount: Decimal!
+  currency: String!
+  reference: String
+  createdBy: String!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type JournalEntryConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [JournalEntryEdge!]!
+}
+
+"""An edge in a connection."""
+type JournalEntryEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: JournalEntry!
+}
+
+"""A single line within a journal entry."""
+type JournalLine implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entryId: String!
+  accountCode: String!
+  accountName: String!
+  description: String
+  debit: Decimal!
+  credit: Decimal!
+}
+
+"""A connection to a list of items."""
+type JournalLineConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [JournalLineEdge!]!
+}
+
+"""An edge in a connection."""
+type JournalLineEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: JournalLine!
+}
+
+"""A legal entity (subsidiary / operating company) within an org."""
+type LegalEntity implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  name: String!
+  jurisdiction: String!
+  baseCurrency: String!
+  legalForm: String
+  industry: String
+  fiscalYearStart: String
+  fiscalYearEnd: String
+  isActive: Boolean!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type LegalEntityConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [LegalEntityEdge!]!
+}
+
+"""An edge in a connection."""
+type LegalEntityEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: LegalEntity!
+}
+
+type MarkReadPayload {
+  success: Boolean!
+}
+
+"""A member of an organisation with their role assignment."""
+type Member implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  userId: String!
+  orgId: String!
+  entityId: String
+  presetId: String!
+  grantedBy: String
+  grantedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type MemberConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [MemberEdge!]!
+}
+
+"""An edge in a connection."""
+type MemberEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Member!
+}
+
+"""A chat message in a channel or direct conversation."""
+type Message implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  channelId: String
+  conversationId: String
+  authorId: String!
+  content: String!
+  replyToId: String
+  threadCount: Int!
+  editedAt: DateTime
+  deletedAt: DateTime
+  createdAt: DateTime!
+}
+
+"""A file attachment associated with a chat message."""
+type MessageAttachment implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  messageId: String
+  filename: String!
+  mimeType: String!
+  sizeBytes: Int!
+  storagePath: String!
+  uploadedBy: String!
+  uploadedAt: DateTime!
+  confirmedAt: DateTime
+}
+
+"""A connection to a list of items."""
+type MessageConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [MessageEdge!]!
+}
+
+"""Event fired when a message is soft-deleted."""
+type MessageDeletedEvent {
+  messageId: String!
+  channelId: String!
+  deletedBy: String!
+  deletedAt: DateTime!
+}
+
+"""An edge in a connection."""
+type MessageEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Message!
+}
+
+type Mutation {
+  ping: String!
+  createChannel(input: CreateChannelInput!): CreateChannelPayload!
+  archiveChannel(channelId: ID!): Channel!
+  joinChannel(channelId: ID!): Channel!
+  leaveChannel(channelId: ID!): Boolean!
+  sendMessage(input: SendMessageInput!): SendMessagePayload!
+  editMessage(messageId: ID!, content: String!): EditMessagePayload!
+  deleteMessage(messageId: ID!): DeleteMessagePayload!
+  markRead(channelId: ID!, messageId: ID!): MarkReadPayload!
+}
+
+"""An object with a Globally Unique ID"""
+interface Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+}
+
+"""An organisation's active subscription to a billing plan."""
+type OrgSubscription implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  planId: String!
+  status: String!
+  currentPeriodStart: DateTime
+  currentPeriodEnd: DateTime
+  trialEndsAt: DateTime
+  cancelledAt: DateTime
+  cancelAtPeriodEnd: Boolean!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type OrgSubscriptionConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [OrgSubscriptionEdge!]!
+}
+
+"""An edge in a connection."""
+type OrgSubscriptionEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: OrgSubscription!
+}
+
+"""An organisation (top-level multi-tenant root)."""
+type Organisation implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  name: String!
+  countryCode: String!
+  subscriptionTier: String!
+  legalType: String
+  industry: String
+  timezone: String
+  isActive: Boolean!
+  createdAt: DateTime!
+}
+
+"""Membership link between a user and an organisation."""
+type OrganisationMembership implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  userId: String!
+  orgId: String!
+  status: String!
+  isDefault: Boolean!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type OrganisationMembershipConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [OrganisationMembershipEdge!]!
+}
+
+"""An edge in a connection."""
+type OrganisationMembershipEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: OrganisationMembership!
+}
+
+"""Information to aid in pagination."""
+type PageInfo {
+  """When paginating forwards, are there more items?"""
+  hasNextPage: Boolean!
+
+  """When paginating backwards, are there more items?"""
+  hasPreviousPage: Boolean!
+
+  """When paginating backwards, the cursor to continue."""
+  startCursor: String
+
+  """When paginating forwards, the cursor to continue."""
+  endCursor: String
+}
+
+"""A payroll run for a legal entity covering one period."""
+type PayrollRun implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  entityId: String!
+  period: String!
+  employeeCount: Int!
+  grossTotal: Decimal!
+  taxWithheld: Decimal!
+  netPay: Decimal!
+  currency: String!
+  status: String!
+  journalEntryId: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type PayrollRunConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [PayrollRunEdge!]!
+}
+
+"""An edge in a connection."""
+type PayrollRunEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: PayrollRun!
+}
+
+"""A granular permission (module + action pair)."""
+type Permission implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  module: String!
+  action: String!
+  description: String!
+}
+
+"""A connection to a list of items."""
+type PermissionConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [PermissionEdge!]!
+}
+
+"""An edge in a connection."""
+type PermissionEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: Permission!
+}
+
+"""Real-time presence status of a user."""
+type Presence {
+  userId: String!
+  status: PresenceStatus!
+  lastSeen: DateTime!
+}
+
+enum PresenceStatus {
+  ONLINE
+  AWAY
+  OFFLINE
+}
+
+type Query {
+  node(
+    """The ID of the object."""
+    id: ID!
+  ): Node!
+  me: User
+  org: Organisation
+  legalEntities(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): LegalEntityConnection!
+  accounts(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): AccountConnection!
+  journalEntries(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): JournalEntryConnection!
+  journalLines(
+    entryId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): JournalLineConnection!
+  invoices(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): InvoiceConnection!
+  payrollRuns(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): PayrollRunConnection!
+  inventoryItems(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): InventoryItemConnection!
+  bankConnections(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): BankConnectionConnection!
+  bankTransactions(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): BankTransactionConnection!
+  copilotMessages(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): CopilotMessageConnection!
+  copilotSuggestions(
+    entityId: String!
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): CopilotSuggestionConnection!
+  taxFilings(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): TaxFilingConnection!
+  billingPlans(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): BillingPlanConnection!
+  orgSubscriptions(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): OrgSubscriptionConnection!
+  permissions(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): PermissionConnection!
+  rolePresets(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): RolePresetConnection!
+  members(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): MemberConnection!
+  orgMemberships(
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): OrganisationMembershipConnection!
+  channels(
+    orgId: ID!
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): ChannelConnection!
+  channel(id: ID!): Channel
+  messages(
+    channelId: ID!
+
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): MessageConnection!
+  auditLog(
+    """Returns the first n items from the list."""
+    first: Int = null
+
+    """Returns the items in the list that come before the specified cursor."""
+    before: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    after: String = null
+
+    """Returns the items in the list that come after the specified cursor."""
+    last: Int = null
+  ): AuditLogEntryConnection!
+}
+
+"""A named role preset grouping a set of permissions."""
+type RolePreset implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String
+  name: String!
+  description: String!
+  isSystem: Boolean!
+  createdAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type RolePresetConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [RolePresetEdge!]!
+}
+
+"""An edge in a connection."""
+type RolePresetEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: RolePreset!
+}
+
+input SendMessageInput {
+  channelId: ID!
+  content: String!
+  replyToId: ID = null
+}
+
+type SendMessagePayload {
+  message: Message!
+}
+
+type Subscription {
+  countdown(target: Int! = 0): Int!
+  messageAdded(channelId: ID!): Message!
+  messageEdited(channelId: ID!): Message!
+  messageDeleted(channelId: ID!): MessageDeletedEvent!
+  typingIndicator(channelId: ID!): TypingEvent!
+}
+
+"""A tax filing record (BAS/VAT/GST/ITR/1040)."""
+type TaxFiling implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  entityId: String!
+  jurisdiction: String!
+  periodStart: String!
+  periodEnd: String!
+  filingType: String!
+  status: String!
+  filingReference: String
+  approverId: String
+  submittedAt: DateTime
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""A connection to a list of items."""
+type TaxFilingConnection {
+  """Pagination data for this connection"""
+  pageInfo: PageInfo!
+
+  """Contains the nodes in this connection"""
+  edges: [TaxFilingEdge!]!
+}
+
+"""An edge in a connection."""
+type TaxFilingEdge {
+  """A cursor for use in pagination"""
+  cursor: String!
+
+  """The item at the end of the edge"""
+  node: TaxFiling!
+}
+
+"""Typing indicator event for a channel."""
+type TypingEvent {
+  userId: String!
+  channelId: String!
+  isTyping: Boolean!
+}
+
+"""A user belonging to an organisation."""
+type User implements Node {
+  """The Globally Unique ID of this object"""
+  id: ID!
+  orgId: String!
+  email: String!
+  fullName: String!
+  preferredMode: String!
+  isActive: Boolean!
+  createdAt: DateTime!
+}

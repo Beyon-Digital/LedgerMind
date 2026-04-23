@@ -12,7 +12,9 @@
     "relay": "relay-compiler",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "schema:fetch": "get-graphql-schema http://localhost:8000/api/graphql > ../backend/schema.graphql",
+    "schema:export": "cd ../backend && PYTHONPATH=src python -c \"from api.graphql.schema import schema; print(schema.as_str())\" > schema.graphql"
   },
   "dependencies": {
     "@hocuspocus/provider": "^3.4.4",
@@ -26,6 +28,7 @@
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-error-boundary": "^6.1.1",
     "react-hook-form": "^7.54.0",
     "react-i18next": "^17.0.4",
     "react-relay": "^20.1.1",
@@ -49,6 +52,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "babel-plugin-relay": "^20.1.1",
+    "get-graphql-schema": "^2.1.2",
     "jsdom": "^29.0.0",
     "postcss": "^8.4.49",
     "relay-compiler": "^20.1.1",

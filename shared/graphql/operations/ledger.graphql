@@ -1,0 +1,34 @@
+query JournalEntriesQuery($entityId: ID!, $first: Int = 30) {
+  journalEntries(entityId: $entityId, first: $first) {
+    edges {
+      node {
+        id
+        reference
+        description
+        entryDate
+        status
+        createdAt
+      }
+      cursor
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+
+query AccountsQuery($entityId: ID!, $first: Int = 100) {
+  accounts(entityId: $entityId, first: $first) {
+    edges {
+      node {
+        id
+        code
+        name
+        type
+        balance
+        currency
+      }
+    }
+  }
+}
