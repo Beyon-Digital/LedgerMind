@@ -420,20 +420,21 @@ class Query:
 
     @relay.connection(relay.ListConnection[Channel], permission_classes=[IsAuthenticated])
     async def channels(
-        self, info: strawberry.Info, org_id: relay.GlobalID, first: int = 20
+        self, info: strawberry.Info, org_id: relay.GlobalID
     ) -> list[Channel]:
-        """Channels for an organisation."""
+        """Channels for an organisation, scoped to the authenticated actor's org."""
         ctx: GraphQLContext = info.context
-        ctx.require_actor()
+        actor = ctx.require_actor()
+        if org_id.node_id != actor.org_id:
+            raise PermissionError("Not authorized to access channels for this organisation.")
         from infrastructure.database.models.chat_models import ChatChannelModel  # noqa: PLC0415
 
         async with ctx.db.session() as session:
             rows = (
                 await session.execute(
                     select(ChatChannelModel)
-                    .where(ChatChannelModel.org_id == org_id.node_id)
+                    .where(ChatChannelModel.org_id == actor.org_id)
                     .order_by(ChatChannelModel.created_at.asc())
-                    .limit(first)
                 )
             ).scalars().all()
         return [Channel.from_db(r) for r in rows]
@@ -442,13 +443,20 @@ class Query:
     async def channel(
         self, info: strawberry.Info, id: relay.GlobalID
     ) -> Channel | None:
-        """Single channel lookup by GlobalID."""
+        """Single channel lookup by GlobalID, scoped to the actor's org."""
         ctx: GraphQLContext = info.context
-        ctx.require_actor()
+        actor = ctx.require_actor()
         from infrastructure.database.models.chat_models import ChatChannelModel  # noqa: PLC0415
 
         async with ctx.db.session() as session:
-            row = await session.get(ChatChannelModel, id.node_id)
+            row = (
+                await session.execute(
+                    select(ChatChannelModel).where(
+                        ChatChannelModel.id == id.node_id,
+                        ChatChannelModel.org_id == actor.org_id,
+                    )
+                )
+            ).scalar_one_or_none()
         return Channel.from_db(row) if row else None
 
     @relay.connection(relay.ListConnection[Message], permission_classes=[IsAuthenticated])
@@ -456,20 +464,26 @@ class Query:
         self,
         info: strawberry.Info,
         channel_id: relay.GlobalID,
-        first: int = 20,
     ) -> list[Message]:
-        """Messages in a channel, newest first."""
+        """Messages in a channel, newest first. Channel must belong to actor's org."""
         ctx: GraphQLContext = info.context
-        ctx.require_actor()
-        from infrastructure.database.models.chat_models import ChatMessageModel  # noqa: PLC0415
+        actor = ctx.require_actor()
+        from infrastructure.database.models.chat_models import (  # noqa: PLC0415
+            ChatChannelModel,
+            ChatMessageModel,
+        )
 
         async with ctx.db.session() as session:
             rows = (
                 await session.execute(
                     select(ChatMessageModel)
+                    .join(
+                        ChatChannelModel,
+                        ChatChannelModel.id == ChatMessageModel.channel_id,
+                    )
                     .where(ChatMessageModel.channel_id == channel_id.node_id)
+                    .where(ChatChannelModel.org_id == actor.org_id)
                     .order_by(ChatMessageModel.created_at.desc())
-                    .limit(first)
                 )
             ).scalars().all()
         return [Message.from_db(r) for r in rows]

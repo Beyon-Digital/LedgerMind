@@ -98,7 +98,7 @@ class Mutation:
 
         svc = ChatService(ctx.db)
         channel = await svc.create_channel(
-            org_id=input.org_id.node_id,
+            org_id=actor.org_id,
             name=input.name,
             display_name=input.display_name,
             type=input.type.value,

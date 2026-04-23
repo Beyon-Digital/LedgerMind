@@ -1,6 +1,6 @@
 fragment UserFields on User {
   id
   email
-  name
-  role
+  fullName
+  preferredMode
 }

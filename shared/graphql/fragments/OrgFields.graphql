@@ -1,7 +1,7 @@
 fragment OrgFields on Organisation {
   id
   name
-  country
-  currency
+  countryCode
+  subscriptionTier
   createdAt
 }

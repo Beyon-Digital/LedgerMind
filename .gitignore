@@ -12,3 +12,4 @@ __pycache__/
 backend/ledgermind.db
 frontend/src/__generated__/
 mobile/src/__generated__/
+frontend/tsconfig.tsbuildinfo

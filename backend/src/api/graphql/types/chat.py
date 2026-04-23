@@ -47,7 +47,7 @@ class Channel(relay.Node):
     name: str
     display_name: str
     description: str | None
-    type: str
+    type: ChannelType
     topic: str | None
     is_archived: bool
     created_by: str
@@ -88,7 +88,7 @@ class Channel(relay.Node):
             name=row.name,
             display_name=row.display_name,
             description=row.description,
-            type=row.type,
+            type=ChannelType(row.type),
             topic=row.topic,
             is_archived=row.is_archived,
             created_by=row.created_by,

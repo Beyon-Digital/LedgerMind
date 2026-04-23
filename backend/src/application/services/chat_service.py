@@ -66,6 +66,8 @@ class ChatService:
             channel = await session.get(ChatChannelModel, channel_id)
             if channel is None:
                 raise ValueError(f"Channel {channel_id} not found")
+            if channel.created_by != actor_id:
+                raise PermissionError("Only the channel creator can archive this channel.")
             channel.is_archived = True
             channel.archived_at = datetime.now(UTC)
             await session.commit()
@@ -136,6 +138,8 @@ class ChatService:
             message = await session.get(ChatMessageModel, message_id)
             if message is None:
                 raise ValueError(f"Message {message_id} not found")
+            if message.author_id != actor_id:
+                raise PermissionError("Only the message author can edit this message.")
             message.content = content
             message.edited_at = datetime.now(UTC)
             await session.commit()
@@ -149,6 +153,8 @@ class ChatService:
             message = await session.get(ChatMessageModel, message_id)
             if message is None:
                 raise ValueError(f"Message {message_id} not found")
+            if message.author_id != actor_id:
+                raise PermissionError("Only the message author can delete this message.")
             message.deleted_at = datetime.now(UTC)
             await session.commit()
             await session.refresh(message)

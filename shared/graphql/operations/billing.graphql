@@ -1,18 +1,22 @@
-query OrgSubscriptionQuery($orgId: ID!) {
-  orgSubscription(orgId: $orgId) {
-    id
-    plan {
-      id
-      name
-      billingInterval
-      amount
-      currency
-      featureTier
-      isActive
+query OrgSubscriptionsQuery($orgId: ID!, $first: Int = 10) {
+  orgSubscriptions(orgId: $orgId, first: $first) {
+    edges {
+      node {
+        id
+        plan {
+          id
+          name
+          billingInterval
+          amount
+          currency
+          featureTier
+          isActive
+        }
+        status
+        currentPeriodStart
+        currentPeriodEnd
+      }
     }
-    status
-    currentPeriodStart
-    currentPeriodEnd
   }
 }
 

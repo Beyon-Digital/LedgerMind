@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from fastapi import Depends
 from strawberry.fastapi import GraphQLRouter
 
 from api.graphql.context import GraphQLContext, get_graphql_context

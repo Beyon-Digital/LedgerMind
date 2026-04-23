@@ -165,7 +165,7 @@ type Channel implements Node {
   name: String!
   displayName: String!
   description: String
-  type: String!
+  type: ChannelType!
   topic: String
   isArchived: Boolean!
   createdBy: String!
@@ -1021,14 +1021,14 @@ type Query {
   channels(
     orgId: ID!
 
-    """Returns the first n items from the list."""
-    first: Int = null
-
     """Returns the items in the list that come before the specified cursor."""
     before: String = null
 
     """Returns the items in the list that come after the specified cursor."""
     after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
 
     """Returns the items in the list that come after the specified cursor."""
     last: Int = null
@@ -1037,14 +1037,14 @@ type Query {
   messages(
     channelId: ID!
 
-    """Returns the first n items from the list."""
-    first: Int = null
-
     """Returns the items in the list that come before the specified cursor."""
     before: String = null
 
     """Returns the items in the list that come after the specified cursor."""
     after: String = null
+
+    """Returns the first n items from the list."""
+    first: Int = null
 
     """Returns the items in the list that come after the specified cursor."""
     last: Int = null
