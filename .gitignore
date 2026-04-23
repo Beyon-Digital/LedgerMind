@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 .env
 backend/ledgermind.db
+frontend/src/__generated__/

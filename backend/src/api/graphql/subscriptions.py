@@ -1,25 +1,75 @@
 from __future__ import annotations
 
-from typing import AsyncGenerator
+from typing import TYPE_CHECKING, AsyncGenerator
 
 import strawberry
+from strawberry import relay
+
+from api.graphql.permissions import IsAuthenticated
+from api.graphql.types.chat import Message, MessageDeletedEvent, TypingEvent
+
+if TYPE_CHECKING:
+    from api.graphql.context import GraphQLContext
 
 
 @strawberry.type
 class Subscription:
-    """Root subscription type.
-
-    Real-time subscriptions (chat messages, presence changes, pipeline events)
-    are added in Phase 1.3–1.4.  A ``countdown`` subscription is provided here
-    so the subscription root is a valid non-empty type and WebSocket transport
-    is exercised in tests.
-    """
+    """Root subscription type."""
 
     @strawberry.subscription
     async def countdown(self, target: int = 0) -> AsyncGenerator[int, None]:
-        """Count down from ``target`` to 0, yielding each value.
-
-        Primarily used to verify WebSocket / subscription transport is wired.
-        """
+        """Count down from ``target`` to 0, yielding each value."""
         for i in range(target, -1, -1):
             yield i
+
+    # ---------------------------------------------------------------- #
+    # Chat subscriptions                                                 #
+    # ---------------------------------------------------------------- #
+
+    @strawberry.subscription(permission_classes=[IsAuthenticated])
+    async def message_added(
+        self, info: strawberry.Info, channel_id: relay.GlobalID
+    ) -> AsyncGenerator[Message, None]:
+        """Yields new messages posted to a channel."""
+        from api.graphql.pubsub import pubsub  # noqa: PLC0415
+
+        async for event in pubsub.subscribe(f"channel:{channel_id.node_id}:messages"):
+            kind, payload = event
+            if kind == "added":
+                yield payload
+
+    @strawberry.subscription(permission_classes=[IsAuthenticated])
+    async def message_edited(
+        self, info: strawberry.Info, channel_id: relay.GlobalID
+    ) -> AsyncGenerator[Message, None]:
+        """Yields messages that have been edited in a channel."""
+        from api.graphql.pubsub import pubsub  # noqa: PLC0415
+
+        async for event in pubsub.subscribe(f"channel:{channel_id.node_id}:messages"):
+            kind, payload = event
+            if kind == "edited":
+                yield payload
+
+    @strawberry.subscription(permission_classes=[IsAuthenticated])
+    async def message_deleted(
+        self, info: strawberry.Info, channel_id: relay.GlobalID
+    ) -> AsyncGenerator[MessageDeletedEvent, None]:
+        """Yields deletion events for messages in a channel."""
+        from api.graphql.pubsub import pubsub  # noqa: PLC0415
+
+        async for event in pubsub.subscribe(f"channel:{channel_id.node_id}:messages"):
+            kind, payload = event
+            if kind == "deleted":
+                yield payload
+
+    @strawberry.subscription(permission_classes=[IsAuthenticated])
+    async def typing_indicator(
+        self, info: strawberry.Info, channel_id: relay.GlobalID
+    ) -> AsyncGenerator[TypingEvent, None]:
+        """Yields typing indicator events for a channel."""
+        from api.graphql.pubsub import pubsub  # noqa: PLC0415
+
+        async for event in pubsub.subscribe(
+            f"channel:{channel_id.node_id}:typing"
+        ):
+            yield event

@@ -11,8 +11,19 @@ from api.graphql.subscriptions import Subscription
 # used directly in this module.
 import api.graphql.types  # noqa: F401
 
+# Types not directly reachable from root fields must be registered explicitly
+# so they appear in the schema SDL and can be resolved via the Node interface.
+from api.graphql.types.chat import (
+    ChannelMember,
+    ConversationType,
+    DirectConversation,
+    MessageAttachment,
+    Presence,
+)
+
 schema = strawberry.Schema(
     query=Query,
     mutation=Mutation,
     subscription=Subscription,
+    types=[ChannelMember, ConversationType, DirectConversation, MessageAttachment, Presence],
 )

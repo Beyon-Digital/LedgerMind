@@ -9,9 +9,11 @@ from sqlalchemy import select
 from api.graphql.permissions import IsAuthenticated
 from api.graphql.types import (
     Account,
+    AuditLogEntry,
     BankConnection,
     BankTransaction,
     BillingPlan,
+    Channel,
     CopilotMessage,
     CopilotSuggestion,
     InventoryItem,
@@ -20,6 +22,7 @@ from api.graphql.types import (
     JournalLine,
     LegalEntity,
     Member,
+    Message,
     Organisation,
     OrganisationMembership,
     OrgSubscription,
@@ -410,3 +413,89 @@ class Query:
                 )
             ).scalars().all()
         return [OrganisationMembership.from_db(r) for r in rows]
+
+    # ---------------------------------------------------------------- #
+    # Chat queries                                                       #
+    # ---------------------------------------------------------------- #
+
+    @relay.connection(relay.ListConnection[Channel], permission_classes=[IsAuthenticated])
+    async def channels(
+        self, info: strawberry.Info, org_id: relay.GlobalID, first: int = 20
+    ) -> list[Channel]:
+        """Channels for an organisation."""
+        ctx: GraphQLContext = info.context
+        ctx.require_actor()
+        from infrastructure.database.models.chat_models import ChatChannelModel  # noqa: PLC0415
+
+        async with ctx.db.session() as session:
+            rows = (
+                await session.execute(
+                    select(ChatChannelModel)
+                    .where(ChatChannelModel.org_id == org_id.node_id)
+                    .order_by(ChatChannelModel.created_at.asc())
+                    .limit(first)
+                )
+            ).scalars().all()
+        return [Channel.from_db(r) for r in rows]
+
+    @strawberry.field(permission_classes=[IsAuthenticated])
+    async def channel(
+        self, info: strawberry.Info, id: relay.GlobalID
+    ) -> Channel | None:
+        """Single channel lookup by GlobalID."""
+        ctx: GraphQLContext = info.context
+        ctx.require_actor()
+        from infrastructure.database.models.chat_models import ChatChannelModel  # noqa: PLC0415
+
+        async with ctx.db.session() as session:
+            row = await session.get(ChatChannelModel, id.node_id)
+        return Channel.from_db(row) if row else None
+
+    @relay.connection(relay.ListConnection[Message], permission_classes=[IsAuthenticated])
+    async def messages(
+        self,
+        info: strawberry.Info,
+        channel_id: relay.GlobalID,
+        first: int = 20,
+    ) -> list[Message]:
+        """Messages in a channel, newest first."""
+        ctx: GraphQLContext = info.context
+        ctx.require_actor()
+        from infrastructure.database.models.chat_models import ChatMessageModel  # noqa: PLC0415
+
+        async with ctx.db.session() as session:
+            rows = (
+                await session.execute(
+                    select(ChatMessageModel)
+                    .where(ChatMessageModel.channel_id == channel_id.node_id)
+                    .order_by(ChatMessageModel.created_at.desc())
+                    .limit(first)
+                )
+            ).scalars().all()
+        return [Message.from_db(r) for r in rows]
+
+    # ---------------------------------------------------------------- #
+    # Audit log queries                                                  #
+    # ---------------------------------------------------------------- #
+
+    @relay.connection(
+        relay.ListConnection[AuditLogEntry], permission_classes=[IsAuthenticated]
+    )
+    async def audit_log(
+        self, info: strawberry.Info, first: int = 50
+    ) -> list[AuditLogEntry]:
+        """Audit log entries for the current organisation, newest first."""
+        ctx: GraphQLContext = info.context
+        actor = ctx.require_actor()
+        from infrastructure.database.models.audit_models import ImmutableAuditLogModel  # noqa: PLC0415
+
+        async with ctx.db.session() as session:
+            rows = (
+                await session.execute(
+                    select(ImmutableAuditLogModel)
+                    .where(ImmutableAuditLogModel.org_id == actor.org_id)
+                    .order_by(ImmutableAuditLogModel.created_at.desc())
+                    .limit(first)
+                )
+            ).scalars().all()
+        return [AuditLogEntry.from_db(r) for r in rows]
