@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from application.ports.database_port import DatabasePort
 from infrastructure.database.models.chat_models import (
     ChatChannelMemberModel,
     ChatChannelModel,
@@ -14,7 +15,7 @@ from infrastructure.database.models.chat_models import (
 
 
 class ChatService:
-    def __init__(self, db) -> None:
+    def __init__(self, db: DatabasePort) -> None:
         self._db = db
 
     async def create_channel(

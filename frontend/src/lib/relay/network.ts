@@ -2,7 +2,7 @@ import { Network, Observable } from 'relay-runtime';
 import { createClient } from 'graphql-ws';
 
 const WS_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000')
-  .replace(/^http/, 'ws') + '/api/graphql';
+  .replace(/^https?/, (m: string) => (m === 'https' ? 'wss' : 'ws')) + '/api/graphql';
 
 const HTTP_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:8000') + '/api/graphql';
 
