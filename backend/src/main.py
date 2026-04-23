@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api.graphql.router import graphql_router
 from api.middleware import EntityScopeMiddleware, JWTAuthMiddleware, RateLimitMiddleware
 from api.v1 import auth, ledger, invoices, payroll, inventory, reconciliation, reports, copilot, pipelines, audit, billing, tax_filing, i18n, catalog, orgs, roles
 from config.adapter_registry import build_container
@@ -34,6 +35,8 @@ app.add_middleware(EntityScopeMiddleware)
 app.add_middleware(JWTAuthMiddleware)
 for router in [auth.router, ledger.router, audit.router, invoices.router, payroll.router, inventory.router, reconciliation.router, reports.router, copilot.router, pipelines.router, billing.router, tax_filing.router, i18n.router, catalog.router, orgs.router, roles.router]:
     app.include_router(router, prefix='/api/v1')
+
+app.include_router(graphql_router, prefix='/api/graphql')
 
 
 @app.get('/health')

@@ -24,6 +24,7 @@ dependencies = [
   "bcrypt>=4.3.0",
   "dspy-ai>=2.5.0",
   "ollama>=0.3.0",
+  "strawberry-graphql[fastapi,subscriptions]>=0.276.0",
 ]
 
 [project.optional-dependencies]
