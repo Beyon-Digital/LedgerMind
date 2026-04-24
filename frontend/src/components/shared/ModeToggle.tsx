@@ -6,9 +6,11 @@ export function ModeToggle() {
 
   return (
     <button
+      role="switch"
+      aria-checked={simpleMode}
       onClick={toggleMode}
-      className="relative flex items-center rounded-full bg-gray-200 p-0.5 text-xs font-medium"
-      aria-label={`Switch to ${simpleMode ? "Pro" : "Simple"} mode`}
+      className="relative flex items-center rounded-full bg-gray-200 p-0.5 text-xs font-medium transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green focus-visible:ring-offset-1"
+      aria-label="Toggle Simple Mode"
     >
       <span
         className={clsx(
