@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bot, Send, X } from "lucide-react";
+import { Bot, Send, X, Loader2 } from "lucide-react";
 import { clsx } from "clsx";
 import { useAuthStore } from "@/lib/stores/auth-store";
 import { useCopilotChat, useCopilotMessages } from "@/lib/hooks/useApi";
@@ -32,7 +32,7 @@ export function CopilotPanel() {
               <Bot className="h-5 w-5 text-credit-purple" />
               <span className="font-semibold text-gray-900">AI Copilot</span>
             </div>
-            <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
+            <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600" aria-label="Close Copilot"><X className="h-5 w-5" /></button>
           </div>
 
           <div className="flex-1 space-y-3 overflow-y-auto p-4">
@@ -47,7 +47,9 @@ export function CopilotPanel() {
           <div className="border-t border-gray-200 p-3">
             <div className="flex gap-2">
               <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSend()} placeholder="Ask about your finances..." className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-credit-purple focus:outline-none focus:ring-1 focus:ring-credit-purple" />
-              <button onClick={handleSend} className="rounded-lg bg-credit-purple px-3 py-2 text-white hover:bg-credit-purple/90"><Send className="h-4 w-4" /></button>
+              <button onClick={handleSend} disabled={copilotChat.isPending || !input.trim()} className="rounded-lg bg-credit-purple px-3 py-2 text-white hover:bg-credit-purple/90 disabled:opacity-50 disabled:cursor-not-allowed" aria-label="Send message">
+                {copilotChat.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              </button>
             </div>
           </div>
         </div>
