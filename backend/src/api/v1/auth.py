@@ -83,25 +83,20 @@ from sqlalchemy import select as _select
 
 from application.security import hash_password
 from application.services.otp_service import OtpService
+from config.adapter_registry import resolve_email_adapter, resolve_sms_adapter
 from config.settings import settings
 from infrastructure.database.models.auth_models import LegalEntityModel, OrganisationModel, UserModel
 from infrastructure.database.models.otp_models import InvitationModel
-from infrastructure.email.aws_ses_adapter import AwsSesAdapter
-from infrastructure.email.stub_email_adapter import StubEmailAdapter
-from infrastructure.sms.aws_sms_adapter import AwsSmsAdapter
-from infrastructure.sms.stub_sms_adapter import StubSmsAdapter
 
 
 def _get_sms():
-    if settings.aws_access_key_id or settings.aws_sms_origination_number or settings.aws_sms_sender_id:
-        return AwsSmsAdapter()
-    return StubSmsAdapter()
+    adapter, _ = resolve_sms_adapter(settings)
+    return adapter
 
 
 def _get_email():
-    if settings.aws_ses_from_email and (settings.aws_access_key_id or settings.aws_region):
-        return AwsSesAdapter()
-    return StubEmailAdapter()
+    adapter, _ = resolve_email_adapter(settings)
+    return adapter
 
 
 def _hash_token(token: str) -> str:

@@ -4,12 +4,13 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.graphql.router import graphql_router
 from api.middleware import EntityScopeMiddleware, JWTAuthMiddleware, RateLimitMiddleware
 from api.v1 import auth, ledger, invoices, payroll, inventory, reconciliation, reports, copilot, pipelines, audit, billing, tax_filing, i18n, catalog, orgs, roles
-from config.adapter_registry import build_container
+from config.adapter_registry import AdapterPolicyError, adapter_policy_violations, build_container, collect_adapter_capabilities
 from config.settings import settings
 
 
@@ -18,7 +19,11 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    container = build_container()
+    try:
+        container = build_container()
+    except AdapterPolicyError:
+        logger.exception('Startup failed due to adapter policy violation')
+        raise
     await container.db.initialise()
     from application.services.rbac_service import RbacService
     try:
@@ -40,5 +45,21 @@ app.include_router(graphql_router, prefix='/api/graphql')
 
 
 @app.get('/health')
-async def health() -> dict[str, str]:
-    return {'status': 'ok'}
+async def health() -> dict | JSONResponse:
+    capabilities = collect_adapter_capabilities(settings)
+    violations = adapter_policy_violations(settings, capabilities)
+    if violations:
+        return JSONResponse(
+            status_code=503,
+            content={
+                'status': 'degraded',
+                'reason': 'stub_adapters_configured',
+                'env': settings.app_env,
+                'errors': violations,
+            },
+        )
+    return {
+        'status': 'ok',
+        'env': settings.app_env,
+        'adapters': {module: cap.configured_adapter for module, cap in capabilities.items()},
+    }

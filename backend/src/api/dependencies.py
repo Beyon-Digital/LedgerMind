@@ -6,7 +6,7 @@ from sqlalchemy import select
 from application.common import ActorMetadata, Role
 from application.feature_flags import get_flags_for_tier
 from application.security import AuthenticationError, decode_token
-from config.adapter_registry import build_container
+from config.adapter_registry import build_container, feature_runtime_violations
 from infrastructure.database.models.auth_models import OrganisationModel
 
 
@@ -73,6 +73,16 @@ def require_feature(feature_name: str):
                     'feature': feature_name,
                     'required_tier': required,
                     'current_tier': tier,
+                },
+            )
+        runtime_issues = feature_runtime_violations(feature_name, container.adapter_capabilities)
+        if runtime_issues:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    'feature': feature_name,
+                    'reason': 'feature_unavailable_in_stub_mode',
+                    'errors': runtime_issues,
                 },
             )
         return actor
