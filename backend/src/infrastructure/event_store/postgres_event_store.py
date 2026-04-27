@@ -111,25 +111,26 @@ class PostgresEventStore(EventStorePort):
 
     async def replay(self, aggregate_id: str, aggregate_type: str) -> dict[str, Any]:
         self._validate_accounting_event(aggregate_type)
-        events = await self.load(UUID(aggregate_id), aggregate_type)
-        if aggregate_type == 'JournalEntry':
+        normalized_aggregate_type = self._from_stream_aggregate_type(aggregate_type)
+        events = await self.load(UUID(aggregate_id), normalized_aggregate_type)
+        if normalized_aggregate_type == 'JournalEntry':
             aggregate = JournalEntryAggregate.reconstitute(events)
             return {
                 'aggregate_id': str(aggregate.aggregate_id),
-                'aggregate_type': aggregate_type,
+                'aggregate_type': normalized_aggregate_type,
                 'status': aggregate.status,
                 'description': aggregate.description,
                 'entry_date': aggregate.entry_date.isoformat() if aggregate.entry_date else None,
                 'line_count': len(aggregate.lines),
             }
-        if aggregate_type == 'ChartOfAccounts':
+        if normalized_aggregate_type == 'ChartOfAccounts':
             aggregate = ChartOfAccountsAggregate.reconstitute(events)
             return {
                 'aggregate_id': str(aggregate.aggregate_id),
-                'aggregate_type': aggregate_type,
+                'aggregate_type': normalized_aggregate_type,
                 'accounts': aggregate.accounts,
             }
-        return {'aggregate_id': aggregate_id, 'aggregate_type': aggregate_type, 'event_count': len(events)}
+        return {'aggregate_id': aggregate_id, 'aggregate_type': normalized_aggregate_type, 'event_count': len(events)}
 
     @staticmethod
     def _to_stream_aggregate_type(aggregate_type: str) -> str:
