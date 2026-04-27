@@ -60,9 +60,9 @@ class TaxFilingService:
             await session.refresh(model)
         return self._serialize(model)
 
-    async def approve_filing(self, filing_id: str, approver_id: str) -> dict:
+    async def approve_filing(self, org_id: str, filing_id: str, approver_id: str) -> dict:
         async with self._db.session() as session:
-            model = await session.get(TaxFilingModel, filing_id)
+            model = (await session.execute(select(TaxFilingModel).where(TaxFilingModel.id == filing_id, TaxFilingModel.org_id == org_id))).scalar_one_or_none()
             if model is None:
                 raise ValueError('Filing not found')
             if model.status != 'draft':
@@ -74,9 +74,9 @@ class TaxFilingService:
             await session.refresh(model)
         return self._serialize(model)
 
-    async def submit_filing(self, filing_id: str, approver_id: str, tax_port) -> dict:
+    async def submit_filing(self, org_id: str, filing_id: str, approver_id: str, tax_port) -> dict:
         async with self._db.session() as session:
-            model = await session.get(TaxFilingModel, filing_id)
+            model = (await session.execute(select(TaxFilingModel).where(TaxFilingModel.id == filing_id, TaxFilingModel.org_id == org_id))).scalar_one_or_none()
             if model is None:
                 raise ValueError('Filing not found')
             if model.status != 'pending_approval':
@@ -95,18 +95,18 @@ class TaxFilingService:
             await session.refresh(model)
         return self._serialize(model)
 
-    async def list_filings(self, entity_id: str) -> list[dict]:
+    async def list_filings(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
             rows = (await session.execute(
                 select(TaxFilingModel)
-                .where(TaxFilingModel.entity_id == entity_id)
+                .where(TaxFilingModel.org_id == org_id, TaxFilingModel.entity_id == entity_id)
                 .order_by(TaxFilingModel.created_at.desc())
             )).scalars().all()
             return [self._serialize(row) for row in rows]
 
-    async def get_filing(self, filing_id: str) -> dict:
+    async def get_filing(self, org_id: str, filing_id: str) -> dict:
         async with self._db.session() as session:
-            model = await session.get(TaxFilingModel, filing_id)
+            model = (await session.execute(select(TaxFilingModel).where(TaxFilingModel.id == filing_id, TaxFilingModel.org_id == org_id))).scalar_one_or_none()
             if model is None:
                 raise ValueError('Filing not found')
             return self._serialize(model)

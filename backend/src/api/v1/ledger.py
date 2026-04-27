@@ -49,7 +49,7 @@ class VoidEntryRequest(BaseModel):
 @router.get('/accounts')
 async def list_accounts(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await ListAccountsQueryHandler(container.db).handle(entity_id)
+    return await ListAccountsQueryHandler(container.db).handle(actor.org_id, entity_id)
 
 
 @router.post('/accounts')
@@ -69,7 +69,7 @@ async def create_account(payload: CreateAccountRequest, actor: ActorMetadata = D
 @router.get('/entries')
 async def list_entries(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await ListJournalEntriesQueryHandler(container.db).handle(entity_id)
+    return await ListJournalEntriesQueryHandler(container.db).handle(actor.org_id, entity_id)
 
 
 @router.post('/entries')
@@ -95,7 +95,7 @@ async def create_entry(payload: CreateEntryRequest, actor: ActorMetadata = Depen
         reference=payload.reference,
     )
     entry_id = await CreateJournalEntryHandler(container.event_store).handle(command)
-    entries = await ListJournalEntriesQueryHandler(container.db).handle(payload.entity_id)
+    entries = await ListJournalEntriesQueryHandler(container.db).handle(actor.org_id, payload.entity_id)
     created = next(entry for entry in entries if entry['id'] == entry_id)
     return created
 
@@ -121,4 +121,4 @@ async def void_entry(entry_id: str, payload: VoidEntryRequest, actor: ActorMetad
 @router.get('/trial-balance')
 async def trial_balance(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await GetTrialBalanceQueryHandler(container.db).handle(entity_id)
+    return await GetTrialBalanceQueryHandler(container.db).handle(actor.org_id, entity_id)

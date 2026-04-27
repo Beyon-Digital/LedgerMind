@@ -14,26 +14,26 @@ router = APIRouter(prefix='/reports', tags=['reports'])
 @router.get('/income-statement')
 async def income_statement(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await GetFinancialReportQueryHandler(container.db).handle({'entity_id': entity_id, 'report_type': 'income-statement', 'generated_at': datetime.now(UTC).isoformat()})
+    return await GetFinancialReportQueryHandler(container.db).handle({'org_id': actor.org_id, 'entity_id': entity_id, 'report_type': 'income-statement', 'generated_at': datetime.now(UTC).isoformat()})
 
 
 @router.get('/balance-sheet')
 async def balance_sheet(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await GetFinancialReportQueryHandler(container.db).handle({'entity_id': entity_id, 'report_type': 'balance-sheet', 'generated_at': datetime.now(UTC).isoformat()})
+    return await GetFinancialReportQueryHandler(container.db).handle({'org_id': actor.org_id, 'entity_id': entity_id, 'report_type': 'balance-sheet', 'generated_at': datetime.now(UTC).isoformat()})
 
 
 @router.get('/cash-flow')
 async def cash_flow(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await GetFinancialReportQueryHandler(container.db).handle({'entity_id': entity_id, 'report_type': 'cash-flow', 'generated_at': datetime.now(UTC).isoformat()})
+    return await GetFinancialReportQueryHandler(container.db).handle({'org_id': actor.org_id, 'entity_id': entity_id, 'report_type': 'cash-flow', 'generated_at': datetime.now(UTC).isoformat()})
 
 
 @router.get('/trial-balance')
 async def trial_balance_passthrough(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
     from application.queries.ledger_queries import GetTrialBalanceQueryHandler
-    return await GetTrialBalanceQueryHandler(container.db).handle(entity_id)
+    return await GetTrialBalanceQueryHandler(container.db).handle(actor.org_id, entity_id)
 
 
 @router.get('/health-summary')
@@ -57,6 +57,7 @@ async def health_summary(
         try:
             overdue_result = await session.execute(
                 select(func.count(InvoiceModel.id)).where(
+                    InvoiceModel.org_id == actor.org_id,
                     InvoiceModel.entity_id == entity_id,
                     InvoiceModel.status == 'OVERDUE',
                 )
@@ -70,6 +71,7 @@ async def health_summary(
         try:
             deadline_result = await session.execute(
                 select(TaxFilingModel).where(
+                    TaxFilingModel.org_id == actor.org_id,
                     TaxFilingModel.entity_id == entity_id,
                     TaxFilingModel.status.in_(['draft', 'pending_approval']),
                 ).order_by(TaxFilingModel.period_end)

@@ -13,6 +13,7 @@ class PayrollRunModel(Base):
     __tablename__ = 'read_payroll_runs'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     period: Mapped[str] = mapped_column(String(64), index=True)
     employee_count: Mapped[int] = mapped_column(default=0)

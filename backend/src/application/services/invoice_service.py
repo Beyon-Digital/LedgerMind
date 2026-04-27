@@ -14,12 +14,12 @@ class InvoiceService:
     def __init__(self, db) -> None:
         self._db = db
 
-    async def list_invoices(self, entity_id: str) -> list[dict]:
+    async def list_invoices(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
-            rows = (await session.execute(select(InvoiceModel).where(InvoiceModel.entity_id == entity_id).order_by(InvoiceModel.created_at.desc()))).scalars().all()
+            rows = (await session.execute(select(InvoiceModel).where(InvoiceModel.org_id == org_id, InvoiceModel.entity_id == entity_id).order_by(InvoiceModel.created_at.desc()))).scalars().all()
             return [self._serialize(row) for row in rows]
 
-    async def create_invoice(self, *, entity_id: str, counterparty: str, issue_date: date, due_date: date, line_items: list[dict], currency: str = 'USD', notes: str | None = None) -> dict:
+    async def create_invoice(self, *, org_id: str, entity_id: str, counterparty: str, issue_date: date, due_date: date, line_items: list[dict], currency: str = 'USD', notes: str | None = None) -> dict:
         subtotal = Decimal('0')
         tax_amount = Decimal('0')
         normalized_items = []
@@ -39,9 +39,10 @@ class InvoiceService:
                 'total': str((line_total + line_tax).quantize(Decimal('0.01'))),
             })
         async with self._db.session() as session:
-            count = (await session.execute(select(func.count()).select_from(InvoiceModel).where(InvoiceModel.entity_id == entity_id))).scalar_one()
+            count = (await session.execute(select(func.count()).select_from(InvoiceModel).where(InvoiceModel.org_id == org_id, InvoiceModel.entity_id == entity_id))).scalar_one()
             invoice = InvoiceModel(
                 id=str(uuid4()),
+                org_id=org_id,
                 entity_id=entity_id,
                 invoice_number=f'INV-{count + 1:04d}',
                 counterparty=counterparty,
@@ -61,9 +62,9 @@ class InvoiceService:
             await session.refresh(invoice)
             return self._serialize(invoice)
 
-    async def send_invoice(self, invoice_id: str) -> dict:
+    async def send_invoice(self, org_id: str, invoice_id: str) -> dict:
         async with self._db.session() as session:
-            invoice = await session.get(InvoiceModel, invoice_id)
+            invoice = (await session.execute(select(InvoiceModel).where(InvoiceModel.id == invoice_id, InvoiceModel.org_id == org_id))).scalar_one_or_none()
             if invoice is None:
                 raise ValueError('Invoice not found')
             aggregate = InvoiceAggregate(status=invoice.status)
@@ -74,9 +75,9 @@ class InvoiceService:
             await session.refresh(invoice)
             return self._serialize(invoice)
 
-    async def record_payment(self, invoice_id: str, amount: Decimal) -> dict:
+    async def record_payment(self, org_id: str, invoice_id: str, amount: Decimal) -> dict:
         async with self._db.session() as session:
-            invoice = await session.get(InvoiceModel, invoice_id)
+            invoice = (await session.execute(select(InvoiceModel).where(InvoiceModel.id == invoice_id, InvoiceModel.org_id == org_id))).scalar_one_or_none()
             if invoice is None:
                 raise ValueError('Invoice not found')
             aggregate = InvoiceAggregate(status=invoice.status)
@@ -94,9 +95,9 @@ class InvoiceService:
             await session.refresh(invoice)
             return self._serialize(invoice)
 
-    async def write_off(self, invoice_id: str) -> dict:
+    async def write_off(self, org_id: str, invoice_id: str) -> dict:
         async with self._db.session() as session:
-            invoice = await session.get(InvoiceModel, invoice_id)
+            invoice = (await session.execute(select(InvoiceModel).where(InvoiceModel.id == invoice_id, InvoiceModel.org_id == org_id))).scalar_one_or_none()
             if invoice is None:
                 raise ValueError('Invoice not found')
             aggregate = InvoiceAggregate(status=invoice.status)
@@ -107,11 +108,11 @@ class InvoiceService:
             await session.refresh(invoice)
             return self._serialize(invoice)
 
-    async def aging_summary(self, entity_id: str) -> dict:
+    async def aging_summary(self, org_id: str, entity_id: str) -> dict:
         today = date.today()
         buckets = {'current': Decimal('0'), '1_30': Decimal('0'), '31_60': Decimal('0'), '61_plus': Decimal('0')}
         async with self._db.session() as session:
-            rows = (await session.execute(select(InvoiceModel).where(InvoiceModel.entity_id == entity_id))).scalars().all()
+            rows = (await session.execute(select(InvoiceModel).where(InvoiceModel.org_id == org_id, InvoiceModel.entity_id == entity_id))).scalars().all()
             for row in rows:
                 outstanding = Decimal(str(row.total)) - Decimal(str(row.paid_amount or 0))
                 if outstanding <= 0 or row.status in {'PAID', 'WRITTEN_OFF'}:

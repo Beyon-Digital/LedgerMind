@@ -13,13 +13,14 @@ class GetFinancialReportQueryHandler:
         self._db = db
 
     async def handle(self, query: dict) -> dict:
+        org_id = query['org_id']
         entity_id = query['entity_id']
         report_type = query['report_type']
         async with self._db.session() as session:
             rows = (
                 await session.execute(
                     select(JournalEntryReadModel)
-                    .where(JournalEntryReadModel.entity_id == entity_id)
+                    .where(JournalEntryReadModel.org_id == org_id, JournalEntryReadModel.entity_id == entity_id)
                     .options(selectinload(JournalEntryReadModel.lines))
                 )
             ).scalars().all()

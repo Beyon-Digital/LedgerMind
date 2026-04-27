@@ -13,6 +13,7 @@ class AccountReadModel(Base):
     __tablename__ = 'read_accounts'
 
     id: Mapped[str] = mapped_column(String(73), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     code: Mapped[str] = mapped_column(String(32), index=True)
     name: Mapped[str] = mapped_column(String(255))
@@ -26,6 +27,7 @@ class JournalEntryReadModel(Base):
     __tablename__ = 'read_journal_entries'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     entry_date: Mapped[date] = mapped_column(Date())
     description: Mapped[str] = mapped_column(Text())
@@ -43,6 +45,8 @@ class JournalLineReadModel(Base):
     __tablename__ = 'read_journal_lines'
 
     id: Mapped[str] = mapped_column(String(73), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    entity_id: Mapped[str] = mapped_column(String(36), index=True)
     entry_id: Mapped[str] = mapped_column(ForeignKey('read_journal_entries.id'), index=True)
     account_code: Mapped[str] = mapped_column(String(32), index=True)
     account_name: Mapped[str] = mapped_column(String(255))

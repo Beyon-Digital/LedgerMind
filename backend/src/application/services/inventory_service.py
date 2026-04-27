@@ -13,19 +13,20 @@ class InventoryService:
     def __init__(self, db) -> None:
         self._db = db
 
-    async def list_items(self, entity_id: str) -> list[dict]:
+    async def list_items(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
-            rows = (await session.execute(select(InventoryItemModel).where(InventoryItemModel.entity_id == entity_id).order_by(InventoryItemModel.created_at.desc()))).scalars().all()
+            rows = (await session.execute(select(InventoryItemModel).where(InventoryItemModel.org_id == org_id, InventoryItemModel.entity_id == entity_id).order_by(InventoryItemModel.created_at.desc()))).scalars().all()
             return [self._serialize(row) for row in rows]
 
-    async def receive(self, *, entity_id: str, sku: str, name: str, quantity: int, unit_cost: Decimal, currency: str = 'USD') -> dict:
+    async def receive(self, *, org_id: str, entity_id: str, sku: str, name: str, quantity: int, unit_cost: Decimal, currency: str = 'USD') -> dict:
         async with self._db.session() as session:
-            row = (await session.execute(select(InventoryItemModel).where(InventoryItemModel.entity_id == entity_id, InventoryItemModel.sku == sku))).scalar_one_or_none()
+            row = (await session.execute(select(InventoryItemModel).where(InventoryItemModel.org_id == org_id, InventoryItemModel.entity_id == entity_id, InventoryItemModel.sku == sku))).scalar_one_or_none()
             if row is None:
                 aggregate = InventoryItemAggregate()
                 aggregate.receive(quantity, unit_cost)
                 row = InventoryItemModel(
                     id=str(uuid4()),
+                    org_id=org_id,
                     entity_id=entity_id,
                     sku=sku,
                     name=name,
@@ -48,9 +49,9 @@ class InventoryService:
             await session.refresh(row)
             return self._serialize(row)
 
-    async def issue(self, item_id: str, quantity: int) -> dict:
+    async def issue(self, org_id: str, item_id: str, quantity: int) -> dict:
         async with self._db.session() as session:
-            row = await session.get(InventoryItemModel, item_id)
+            row = (await session.execute(select(InventoryItemModel).where(InventoryItemModel.id == item_id, InventoryItemModel.org_id == org_id))).scalar_one_or_none()
             if row is None:
                 raise ValueError('Inventory item not found')
             aggregate = InventoryItemAggregate(quantity=row.quantity, fifo_layers=[(int(layer['quantity']), Decimal(str(layer['unit_cost']))) for layer in (row.fifo_layers or [])])

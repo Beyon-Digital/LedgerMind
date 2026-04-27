@@ -23,25 +23,25 @@ class MatchTransactionRequest(BaseModel):
 @router.get('/connections')
 async def list_connections(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await ReconciliationService(container.db).list_connections(entity_id)
+    return await ReconciliationService(container.db).list_connections(actor.org_id, entity_id)
 
 
 @router.post('/connections')
 async def connect_bank(payload: ConnectBankRequest, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     ensure_entity_access(payload.entity_id, actor)
-    return await ReconciliationService(container.db).connect_bank(payload.entity_id, payload.provider)
+    return await ReconciliationService(container.db).connect_bank(actor.org_id, payload.entity_id, payload.provider)
 
 
 @router.get('/transactions')
 async def list_transactions(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await ReconciliationService(container.db).list_transactions(entity_id)
+    return await ReconciliationService(container.db).list_transactions(actor.org_id, entity_id)
 
 
 @router.post('/transactions/{transaction_id}/match')
 async def match_transaction(transaction_id: str, payload: MatchTransactionRequest, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     try:
-        return await ReconciliationService(container.db).match_transaction(transaction_id, payload.journal_entry_id, payload.category)
+        return await ReconciliationService(container.db).match_transaction(actor.org_id, transaction_id, payload.journal_entry_id, payload.category)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -49,7 +49,7 @@ async def match_transaction(transaction_id: str, payload: MatchTransactionReques
 @router.post('/transactions/{transaction_id}/reconcile')
 async def reconcile_transaction(transaction_id: str, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     try:
-        return await ReconciliationService(container.db).reconcile_transaction(transaction_id)
+        return await ReconciliationService(container.db).reconcile_transaction(actor.org_id, transaction_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -57,4 +57,4 @@ async def reconcile_transaction(transaction_id: str, actor: ActorMetadata = Depe
 @router.get('/status')
 async def summary(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await ReconciliationService(container.db).summary(entity_id)
+    return await ReconciliationService(container.db).summary(actor.org_id, entity_id)

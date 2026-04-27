@@ -13,6 +13,7 @@ class InvoiceModel(Base):
     __tablename__ = 'read_invoices'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     invoice_number: Mapped[str] = mapped_column(String(32), index=True)
     counterparty: Mapped[str] = mapped_column(String(255))
