@@ -6,7 +6,7 @@ from sqlalchemy import delete
 
 from application.common import AccountType
 from application.ports.event_store_port import EventStorePort
-from domain.ledger.aggregates import ChartOfAccountsAggregate, JournalEntryAggregate
+from domain.ledger.aggregates import ChartOfAccountsAggregate, JournalEntryAggregate, JournalLine
 from domain.ledger.commands import CreateJournalEntry
 
 
@@ -19,9 +19,17 @@ class CreateJournalEntryHandler:
         aggregate.create(
             entry_date=command.entry_date,
             description=command.description,
-            debit_account=command.debit_account,
-            credit_account=command.credit_account,
-            amount=command.amount,
+            lines=[
+                JournalLine(
+                    account_id=line.account_id,
+                    account_code=line.account_code,
+                    debit=line.debit,
+                    credit=line.credit,
+                    memo=line.memo,
+                    tax_metadata=line.tax_metadata,
+                )
+                for line in command.lines
+            ],
             currency=command.currency,
             created_by=command.created_by,
             entity_id=command.entity_id,

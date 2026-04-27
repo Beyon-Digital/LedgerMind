@@ -3,13 +3,16 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 from domain.shared.base_aggregate import AggregateRoot
-from domain.ledger.events import JournalEntryCreated, JournalEntryPosted, JournalEntryVoided, AccountCreated
+from domain.ledger.events import AccountCreated, JournalEntryCreated, JournalEntryLineData, JournalEntryPosted, JournalEntryVoided
 
 @dataclass
 class JournalLine:
-    debit_account: str
-    credit_account: str
-    amount: Decimal
+    account_id: UUID | None
+    account_code: str
+    debit: Decimal
+    credit: Decimal
+    memo: str | None = None
+    tax_metadata: dict | None = None
 
 class JournalEntryAggregate(AggregateRoot):
     def __init__(self, aggregate_id: UUID | None = None):
@@ -20,22 +23,41 @@ class JournalEntryAggregate(AggregateRoot):
         self.lines: list[JournalLine] = []
         self.entity_id: UUID | None = None
 
-    def create(self, entry_date: date, description: str, debit_account: str, credit_account: str, amount: Decimal, currency: str, created_by: UUID, entity_id: UUID, reference: str | None = None) -> None:
+    def create(
+        self,
+        entry_date: date,
+        description: str,
+        lines: list[JournalLine],
+        currency: str,
+        created_by: UUID,
+        entity_id: UUID,
+        reference: str | None = None,
+    ) -> None:
         if self.status != "NEW":
             raise ValueError("Already created")
+        self._validate_lines(lines)
         self._record(JournalEntryCreated(
             aggregate_id=self.aggregate_id,
             aggregate_type="JournalEntry",
             event_type="JournalEntryCreated",
             entry_date=entry_date,
             description=description,
-            debit_account=debit_account,
-            credit_account=credit_account,
-            amount=amount,
+            lines=[
+                JournalEntryLineData(
+                    account_id=line.account_id,
+                    account_code=line.account_code,
+                    debit=line.debit,
+                    credit=line.credit,
+                    memo=line.memo,
+                    tax_metadata=line.tax_metadata,
+                )
+                for line in lines
+            ],
             currency=currency,
             reference=reference,
             created_by=created_by,
             entity_id=entity_id,
+            event_version=2,
         ))
 
     def post(self, posted_by: UUID) -> None:
@@ -64,8 +86,36 @@ class JournalEntryAggregate(AggregateRoot):
         self.status = "DRAFT"
         self.entry_date = event.entry_date
         self.description = event.description
-        self.lines = [JournalLine(event.debit_account, event.credit_account, event.amount)]
+        if event.payload_version >= 2 and event.lines:
+            self.lines = [
+                JournalLine(
+                    account_id=line.account_id,
+                    account_code=line.account_code,
+                    debit=line.debit,
+                    credit=line.credit,
+                    memo=line.memo,
+                    tax_metadata=line.tax_metadata,
+                )
+                for line in event.lines
+            ]
+        else:
+            if not (event.debit_account and event.credit_account and event.amount is not None):
+                raise ValueError("Invalid JournalEntryCreated payload: missing legacy fields")
+            self.lines = [
+                JournalLine(account_id=None, account_code=event.debit_account, debit=event.amount, credit=Decimal('0')),
+                JournalLine(account_id=None, account_code=event.credit_account, debit=Decimal('0'), credit=event.amount),
+            ]
+        self._validate_lines(self.lines)
         self.entity_id = event.entity_id
+
+    @staticmethod
+    def _validate_lines(lines: list[JournalLine]) -> None:
+        if len(lines) < 2:
+            raise ValueError("Journal entries must have at least two lines")
+        total_debit = sum((line.debit for line in lines), Decimal('0'))
+        total_credit = sum((line.credit for line in lines), Decimal('0'))
+        if total_debit != total_credit:
+            raise ValueError("Journal entry debits and credits must balance")
 
     def _on_journalentryposted(self, event: JournalEntryPosted) -> None:
         self.status = "POSTED"
