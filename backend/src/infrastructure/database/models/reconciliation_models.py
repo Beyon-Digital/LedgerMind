@@ -13,6 +13,7 @@ class BankConnectionModel(Base):
     __tablename__ = 'bank_connections'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     provider: Mapped[str] = mapped_column(String(64), default='plaid-sandbox')
     status: Mapped[str] = mapped_column(String(32), default='CONNECTED')
@@ -24,6 +25,7 @@ class BankTransactionModel(Base):
     __tablename__ = 'read_bank_transactions'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     bank_connection_id: Mapped[str | None] = mapped_column(ForeignKey('bank_connections.id'), nullable=True)
     date: Mapped[date] = mapped_column(Date())

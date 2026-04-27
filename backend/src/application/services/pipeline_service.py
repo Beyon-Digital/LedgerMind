@@ -56,11 +56,11 @@ class PipelineService:
         container = build_container()
         await container.db.initialise()
         if pipeline_name == 'ai-suggestions':
-            return await AICopilotService(container.db, container.llm).generate_transaction_suggestions(payload['entity_id'])
+            return await AICopilotService(container.db, container.llm).generate_transaction_suggestions(payload.get('org_id', ''), payload['entity_id'])
         if pipeline_name == 'bank-sync':
-            return await ReconciliationService(container.db).sync_transactions(payload['entity_id'])
+            return await ReconciliationService(container.db).sync_transactions(payload.get('org_id', ''), payload['entity_id'])
         if pipeline_name == 'bank-webhook':
-            return await ReconciliationService(container.db).connect_bank(payload['entity_id'], payload.get('provider', 'plaid-webhook'))
+            return await ReconciliationService(container.db).connect_bank(payload.get('org_id', ''), payload['entity_id'], payload.get('provider', 'plaid-webhook'))
         if pipeline_name == 'tax-deadlines':
             return run_tax_scheduler_task.run(payload)
         raise ValueError('Unknown pipeline')

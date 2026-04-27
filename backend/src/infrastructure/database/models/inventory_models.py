@@ -13,6 +13,7 @@ class InventoryItemModel(Base):
     __tablename__ = 'read_inventory_items'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     sku: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(255))

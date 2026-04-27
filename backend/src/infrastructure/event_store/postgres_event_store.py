@@ -14,6 +14,7 @@ from application.ports.event_store_port import EventStorePort
 from domain.ledger.aggregates import ChartOfAccountsAggregate, JournalEntryAggregate
 from domain.ledger.events import AccountCreated, JournalEntryCreated, JournalEntryLineData, JournalEntryPosted, JournalEntryVoided
 from domain.shared.base_event import DomainEvent
+from infrastructure.database.models.auth_models import LegalEntityModel
 from infrastructure.database.models.event_store_model import DomainEventRecord
 from infrastructure.database.models.ledger_models import AccountReadModel, JournalEntryReadModel, JournalLineReadModel
 
@@ -38,6 +39,8 @@ class PostgresEventStore(EventStorePort):
                 session.add(
                     DomainEventRecord(
                         id=str(event.event_id),
+                        org_id=str(actor_metadata.get('org_id') or ''),
+                        entity_id=str(getattr(event, 'entity_id', '')) or None,
                         aggregate_id=str(event.aggregate_id),
                         aggregate_type=event.aggregate_type,
                         event_type=event.event_type,
@@ -75,6 +78,8 @@ class PostgresEventStore(EventStorePort):
     async def get_audit_log(self, filters: dict) -> list[dict]:
         async with self._db.session() as session:
             stmt = select(DomainEventRecord).order_by(DomainEventRecord.occurred_at.desc())
+            if org_id := filters.get('org_id'):
+                stmt = stmt.where(DomainEventRecord.org_id == org_id)
             if aggregate_id := filters.get('aggregate_id'):
                 stmt = stmt.where(DomainEventRecord.aggregate_id == aggregate_id)
             rows = await session.execute(stmt)
@@ -116,10 +121,16 @@ class PostgresEventStore(EventStorePort):
     async def project(self, events: list[DomainEvent]) -> None:
         async with self._db.session() as session:
             for event in events:
+                entity_id = str(getattr(event, 'entity_id', '')) or None
+                org_id = ''
+                if entity_id:
+                    entity = await session.get(LegalEntityModel, entity_id)
+                    org_id = entity.org_id if entity else ''
                 if isinstance(event, AccountCreated):
                     session.add(
                         AccountReadModel(
                             id=f'{event.entity_id}:{event.account_code}',
+                            org_id=org_id,
                             entity_id=str(event.entity_id),
                             code=event.account_code,
                             name=event.account_name,
@@ -152,6 +163,7 @@ class PostgresEventStore(EventStorePort):
                     total_amount = sum((line.debit for line in lines), Decimal('0'))
                     entry = JournalEntryReadModel(
                         id=str(event.aggregate_id),
+                        org_id=org_id,
                         entity_id=str(event.entity_id),
                         entry_date=event.entry_date,
                         description=event.description,
@@ -167,6 +179,8 @@ class PostgresEventStore(EventStorePort):
                         session.add(
                             JournalLineReadModel(
                                 id=f'{event.aggregate_id}:{idx}',
+                                org_id=org_id,
+                                entity_id=str(event.entity_id),
                                 entry_id=str(event.aggregate_id),
                                 account_code=line.account_code,
                                 account_name=account.name if account else line.account_code,
