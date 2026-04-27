@@ -10,18 +10,16 @@ from api.dependencies import get_container, get_current_actor, require_role
 from application.common import ActorMetadata, Role
 from application.services.subscription_service import SubscriptionService
 from application.services.token_usage_service import TokenUsageService
+from config.adapter_registry import resolve_payment_adapter
 from config.settings import settings
 from infrastructure.database.models.auth_models import OrganisationModel
-from infrastructure.payments.razorpay_adapter import RazorpayAdapter
-from infrastructure.payments.stub_payment_adapter import StubPaymentAdapter
 
 router = APIRouter(prefix='/billing', tags=['billing'])
 
 
 def _get_gateway():
-    if settings.razorpay_key_id:
-        return RazorpayAdapter()
-    return StubPaymentAdapter()
+    adapter, _ = resolve_payment_adapter(settings)
+    return adapter
 
 
 @router.get('/plans')

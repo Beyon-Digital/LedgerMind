@@ -9,6 +9,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "LedgerMind"
     app_env: str = "development"
+
+    @property
+    def normalized_env(self) -> str:
+        return self.app_env.strip().lower()
+
+    @property
+    def is_production(self) -> bool:
+        return self.normalized_env in {"production", "prod"}
     secret_key: str = "dev-secret-key"
     allowed_origins: list[str] = Field(
         default_factory=lambda: ["http://jae.local:3060"]
@@ -32,6 +40,11 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4.1-mini"
 
     bank_adapter: str = "plaid"
+
+    email_adapter: str = "auto"
+    sms_adapter: str = "auto"
+    payment_adapter: str = "auto"
+    signing_adapter: str = "stub"
     plaid_client_id: str = ""
     plaid_secret: str = ""
     plaid_env: str = "sandbox"
