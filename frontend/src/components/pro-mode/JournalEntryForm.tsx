@@ -101,7 +101,7 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
             <input value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} placeholder="Line description" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
             <input value={line.debit} onChange={(e) => updateLine(index, "debit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-debit-blue focus:border-debit-blue focus:outline-none" />
             <input value={line.credit} onChange={(e) => updateLine(index, "credit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-credit-purple focus:border-credit-purple focus:outline-none" />
-            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length <= 2} className="p-1.5 text-gray-400 hover:text-ledger-red disabled:opacity-30">
+            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length <= 2} className="p-1.5 rounded-lg text-gray-400 hover:text-ledger-red disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red" aria-label="Remove line item" title="Remove line item">
               <Trash2 className="h-4 w-4" />
             </button>
           </div>

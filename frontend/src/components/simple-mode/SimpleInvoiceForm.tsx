@@ -89,7 +89,7 @@ export function SimpleInvoiceForm({ onSubmit, submitting }: { onSubmit?: (data: 
               {index === 0 && <label className="mb-1 block text-xs font-medium text-gray-500">Unit Price</label>}
               <input value={line.unitPrice} onChange={(e) => updateLine(index, "unitPrice", e.target.value)} type="number" step="0.01" placeholder="0.00" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none" />
             </div>
-            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length === 1} className="p-2 text-gray-400 hover:text-ledger-red disabled:opacity-30">
+            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length === 1} className="p-2 rounded-lg text-gray-400 hover:text-ledger-red disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red" aria-label="Remove line item" title="Remove line item">
               <Trash2 className="h-4 w-4" />
             </button>
           </div>
