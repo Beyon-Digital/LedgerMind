@@ -1,0 +1,9 @@
+mutation RelayPrepareTaxFilingFlowMutation($input: PrepareTaxFilingInput!) {
+  prepareTaxFiling(input: $input) {
+    id
+    jurisdiction
+    periodStart
+    periodEnd
+    status
+  }
+}

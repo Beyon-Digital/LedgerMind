@@ -1,0 +1,9 @@
+mutation RelayReceiveInventoryFlowMutation($input: ReceiveInventoryInput!) {
+  receiveInventory(input: $input) {
+    id
+    sku
+    quantity
+    totalValue
+    updatedAt
+  }
+}
