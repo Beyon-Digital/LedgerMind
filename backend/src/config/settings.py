@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.normalized_env in {"production", "prod"}
+
+    @property
+    def adapter_policy_enforce_no_stub_in_production(self) -> bool:
+        return self.is_production and self.disallow_stub_adapters_in_production
     secret_key: str = "dev-secret-key"
     allowed_origins: list[str] = Field(
         default_factory=lambda: ["http://jae.local:3060"]
@@ -45,6 +49,8 @@ class Settings(BaseSettings):
     sms_adapter: str = "auto"
     payment_adapter: str = "auto"
     signing_adapter: str = "stub"
+    disallow_stub_adapters_in_production: bool = True
+    critical_stub_modules: str = "email,sms,payments"
     plaid_client_id: str = ""
     plaid_secret: str = ""
     plaid_env: str = "sandbox"

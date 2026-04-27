@@ -10,7 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.graphql.router import graphql_router
 from api.middleware import EntityScopeMiddleware, JWTAuthMiddleware, RateLimitMiddleware
 from api.v1 import auth, ledger, invoices, payroll, inventory, reconciliation, reports, copilot, pipelines, audit, billing, tax_filing, i18n, catalog, orgs, roles
-from config.adapter_registry import AdapterPolicyError, adapter_policy_violations, build_container, collect_adapter_capabilities
+from config.adapter_registry import (
+    AdapterPolicyError,
+    adapter_policy_violations,
+    build_container,
+    collect_adapter_capabilities,
+    feature_runtime_violations,
+)
 from config.settings import settings
 
 
@@ -48,14 +54,20 @@ app.include_router(graphql_router, prefix='/api/graphql')
 async def health() -> dict | JSONResponse:
     capabilities = collect_adapter_capabilities(settings)
     violations = adapter_policy_violations(settings, capabilities)
-    if violations:
+    feature_errors = {
+        feature: issues
+        for feature in ('digital_signing', 'tax_filing')
+        if (issues := feature_runtime_violations(feature, capabilities))
+    }
+    if violations or feature_errors:
         return JSONResponse(
             status_code=503,
             content={
                 'status': 'degraded',
-                'reason': 'stub_adapters_configured',
+                'reason': 'stub_adapters_configured' if violations else 'feature_blocked_by_stub_adapter_mode',
                 'env': settings.app_env,
                 'errors': violations,
+                'feature_errors': feature_errors,
             },
         )
     return {
