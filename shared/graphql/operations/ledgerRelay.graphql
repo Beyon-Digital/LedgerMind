@@ -1,0 +1,17 @@
+mutation RelayCreateJournalEntryFlowMutation($input: CreateJournalEntryInput!) {
+  createJournalEntry(input: $input) {
+    id
+    entityId
+    description
+    status
+    totalAmount
+    createdAt
+  }
+}
+
+mutation RelayPostJournalEntryFlowMutation($entryId: GlobalID!) {
+  postJournalEntry(entryId: $entryId) {
+    id
+    status
+  }
+}

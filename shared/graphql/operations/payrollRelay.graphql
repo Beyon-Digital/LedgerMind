@@ -1,0 +1,8 @@
+mutation RelayCreatePayrollRunFlowMutation($input: CreatePayrollRunInput!) {
+  createPayrollRun(input: $input) {
+    id
+    period
+    employeeCount
+    status
+  }
+}
