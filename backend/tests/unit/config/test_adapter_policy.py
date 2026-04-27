@@ -5,6 +5,7 @@ import pytest
 from config.adapter_registry import (
     AdapterPolicyError,
     adapter_policy_violations,
+    build_container,
     validate_adapter_policy,
     collect_adapter_capabilities,
     feature_runtime_violations,
@@ -76,6 +77,29 @@ def test_feature_runtime_violation_for_stub_digital_signing(monkeypatch: pytest.
     capabilities = collect_adapter_capabilities(settings)
     violations = feature_runtime_violations('digital_signing', capabilities)
 
-    assert len(violations) == 1
-    assert 'stub' in violations[0]
-    assert 'digital_signing' in violations[0]
+    assert len(violations) >= 1
+    assert any('stub' in msg for msg in violations)
+    assert any('digital_signing' in msg for msg in violations)
+
+
+def test_feature_runtime_violation_reports_stub_only_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('PAYMENT_ADAPTER', 'stub')
+    get_settings.cache_clear()
+
+    settings = get_settings()
+    capabilities = collect_adapter_capabilities(settings)
+    violations = feature_runtime_violations('tax_filing', capabilities)
+
+    assert any('only stub adapters are configured' in msg for msg in violations)
+    assert any('payments' in msg for msg in violations)
+
+
+def test_startup_container_fails_when_production_uses_stub_critical_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('EMAIL_ADAPTER', 'stub')
+    monkeypatch.setenv('SMS_ADAPTER', 'stub')
+    monkeypatch.setenv('PAYMENT_ADAPTER', 'stub')
+    get_settings.cache_clear()
+
+    with pytest.raises(AdapterPolicyError):
+        build_container()
