@@ -9,7 +9,7 @@ from infrastructure.database.base import Base
 
 
 class DomainEventRecord(Base):
-    __tablename__ = 'domain_events'
+    __tablename__ = 'financial_domain_events'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     aggregate_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -21,3 +21,5 @@ class DomainEventRecord(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)
     correlation_id: Mapped[str | None] = mapped_column(Text(), nullable=True)
     causation_id: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    stream_namespace: Mapped[str] = mapped_column(String(64), default='accounting', index=True)
+    stream_metadata: Mapped[dict] = mapped_column(JSON, default=dict)

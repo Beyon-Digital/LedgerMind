@@ -25,6 +25,9 @@ EVENT_TYPES: dict[str, type[DomainEvent]] = {
     'AccountCreated': AccountCreated,
 }
 
+ACCOUNTING_STREAM_NAMESPACE = 'accounting'
+ACCOUNTING_AGGREGATE_TYPES = {'JournalEntry', 'ChartOfAccounts'}
+
 
 class PostgresEventStore(EventStorePort):
     def __init__(self, db) -> None:
@@ -35,11 +38,12 @@ class PostgresEventStore(EventStorePort):
             return
         async with self._db.session() as session:
             for event in events:
+                self._validate_accounting_event(event.aggregate_type)
                 session.add(
                     DomainEventRecord(
                         id=str(event.event_id),
                         aggregate_id=str(event.aggregate_id),
-                        aggregate_type=event.aggregate_type,
+                        aggregate_type=self._to_stream_aggregate_type(event.aggregate_type),
                         event_type=event.event_type,
                         event_version=event.event_version,
                         payload=self._serialize_event(event),
@@ -47,26 +51,35 @@ class PostgresEventStore(EventStorePort):
                         occurred_at=event.occurred_at,
                         correlation_id=str(actor_metadata.get('correlation_id') or ''),
                         causation_id=str(actor_metadata.get('causation_id') or ''),
+                        stream_namespace=ACCOUNTING_STREAM_NAMESPACE,
+                        stream_metadata={
+                            'retention_policy': 'financial-record-retention',
+                            'replay_policy': 'accounting-only',
+                        },
                     )
                 )
             await session.commit()
         await self.project(events)
 
     async def load(self, aggregate_id: UUID, aggregate_type: str) -> list[DomainEvent]:
+        self._validate_accounting_event(aggregate_type)
         async with self._db.session() as session:
             rows = await session.execute(
                 select(DomainEventRecord)
                 .where(DomainEventRecord.aggregate_id == str(aggregate_id))
-                .where(DomainEventRecord.aggregate_type == aggregate_type)
+                .where(DomainEventRecord.stream_namespace == ACCOUNTING_STREAM_NAMESPACE)
+                .where(DomainEventRecord.aggregate_type == self._to_stream_aggregate_type(aggregate_type))
                 .order_by(DomainEventRecord.occurred_at.asc())
             )
             return [self._deserialize_event(row.payload) for row in rows.scalars().all()]
 
     async def load_all_since(self, since_version: int, aggregate_type: str) -> list[DomainEvent]:
+        self._validate_accounting_event(aggregate_type)
         async with self._db.session() as session:
             rows = await session.execute(
                 select(DomainEventRecord)
-                .where(DomainEventRecord.aggregate_type == aggregate_type)
+                .where(DomainEventRecord.stream_namespace == ACCOUNTING_STREAM_NAMESPACE)
+                .where(DomainEventRecord.aggregate_type == self._to_stream_aggregate_type(aggregate_type))
                 .where(DomainEventRecord.event_version >= since_version)
                 .order_by(DomainEventRecord.occurred_at.asc())
             )
@@ -74,7 +87,11 @@ class PostgresEventStore(EventStorePort):
 
     async def get_audit_log(self, filters: dict) -> list[dict]:
         async with self._db.session() as session:
-            stmt = select(DomainEventRecord).order_by(DomainEventRecord.occurred_at.desc())
+            stmt = (
+                select(DomainEventRecord)
+                .where(DomainEventRecord.stream_namespace == ACCOUNTING_STREAM_NAMESPACE)
+                .order_by(DomainEventRecord.occurred_at.desc())
+            )
             if aggregate_id := filters.get('aggregate_id'):
                 stmt = stmt.where(DomainEventRecord.aggregate_id == aggregate_id)
             rows = await session.execute(stmt)
@@ -82,7 +99,7 @@ class PostgresEventStore(EventStorePort):
                 {
                     'id': row.id,
                     'aggregate_id': row.aggregate_id,
-                    'aggregate_type': row.aggregate_type,
+                    'aggregate_type': self._from_stream_aggregate_type(row.aggregate_type),
                     'event_type': row.event_type,
                     'occurred_at': row.occurred_at.isoformat(),
                     'actor_id': row.metadata_json.get('actor_id', ''),
@@ -93,6 +110,7 @@ class PostgresEventStore(EventStorePort):
             ]
 
     async def replay(self, aggregate_id: str, aggregate_type: str) -> dict[str, Any]:
+        self._validate_accounting_event(aggregate_type)
         events = await self.load(UUID(aggregate_id), aggregate_type)
         if aggregate_type == 'JournalEntry':
             aggregate = JournalEntryAggregate.reconstitute(events)
@@ -112,6 +130,24 @@ class PostgresEventStore(EventStorePort):
                 'accounts': aggregate.accounts,
             }
         return {'aggregate_id': aggregate_id, 'aggregate_type': aggregate_type, 'event_count': len(events)}
+
+    @staticmethod
+    def _to_stream_aggregate_type(aggregate_type: str) -> str:
+        return aggregate_type if aggregate_type.startswith(f'{ACCOUNTING_STREAM_NAMESPACE}.') else f'{ACCOUNTING_STREAM_NAMESPACE}.{aggregate_type}'
+
+    @staticmethod
+    def _from_stream_aggregate_type(stream_aggregate_type: str) -> str:
+        prefix = f'{ACCOUNTING_STREAM_NAMESPACE}.'
+        return stream_aggregate_type[len(prefix) :] if stream_aggregate_type.startswith(prefix) else stream_aggregate_type
+
+    @staticmethod
+    def _validate_accounting_event(aggregate_type: str) -> None:
+        aggregate_root = PostgresEventStore._from_stream_aggregate_type(aggregate_type)
+        if aggregate_root not in ACCOUNTING_AGGREGATE_TYPES:
+            raise ValueError(
+                f'Unsupported aggregate_type "{aggregate_type}" for accounting event store. '
+                'Collaboration events must be persisted in the collaboration store.'
+            )
 
     async def project(self, events: list[DomainEvent]) -> None:
         async with self._db.session() as session:

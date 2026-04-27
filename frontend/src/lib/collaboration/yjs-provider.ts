@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 
 const HOCUSPOCUS_URL = import.meta.env.VITE_HOCUSPOCUS_URL ?? "ws://jae.local:1234";
+const COLLABORATION_NAMESPACE = "collaboration";
 
 type Listener = (state: Record<string, unknown>) => void;
 type MetaListener = (meta: { status: string; presence: number }) => void;
@@ -17,6 +18,10 @@ export interface CollaborationProvider {
   readonly isConnected: boolean;
   readonly presence: number;
   readonly status: string;
+}
+
+function toCollaborationDocumentName(documentId: string): string {
+  return `${COLLABORATION_NAMESPACE}:${documentId}`;
 }
 
 export function createCollaborationProvider(): CollaborationProvider {
@@ -50,7 +55,7 @@ export function createCollaborationProvider(): CollaborationProvider {
       formMap = ydoc.getMap<string>("form");
       provider = new HocuspocusProvider({
         url: HOCUSPOCUS_URL,
-        name: documentId,
+        name: toCollaborationDocumentName(documentId),
         document: ydoc,
       });
       formMap.observe(() => emitState());
