@@ -69,3 +69,37 @@ def test_auth_ledger_and_audit_flow() -> None:
         audit = client.get("/api/v1/audit", headers=headers)
         assert audit.status_code == 200
         assert len(audit.json()) >= 3
+
+
+def test_cross_org_access_rejected_for_guessed_entity_and_resource_ids() -> None:
+    with TestClient(app) as client:
+        _, org1_headers, org1_entity_id = _register_user(client)
+        _, org2_headers, org2_entity_id = _register_user(client)
+
+        # org1 creates data inside its own tenant scope
+        created = client.post(
+            "/api/v1/invoices",
+            headers=org1_headers,
+            json={
+                "entity_id": org1_entity_id,
+                "counterparty": "Acme Ltd",
+                "issue_date": "2026-04-20",
+                "due_date": "2026-05-20",
+                "line_items": [{"description": "Consulting", "quantity": 1, "unit_price": "250.00", "tax_rate": "0.00"}],
+            },
+        )
+        assert created.status_code == 200
+        invoice_id = created.json()["id"]
+
+        # org2 guesses org1 entity id => blocked before hitting data layer
+        guessed_entity = client.get(f"/api/v1/invoices?entity_id={org1_entity_id}", headers=org2_headers)
+        assert guessed_entity.status_code == 403
+
+        # org2 guesses org1 invoice id => blocked by org_id filter at service/query layer
+        guessed_resource = client.post(f"/api/v1/invoices/{invoice_id}/send", headers=org2_headers)
+        assert guessed_resource.status_code == 400
+        assert guessed_resource.json()["detail"] == "Invoice not found"
+
+        # sanity check: org1 can still access its own invoice
+        own = client.post(f"/api/v1/invoices/{invoice_id}/send", headers=org1_headers)
+        assert own.status_code == 200

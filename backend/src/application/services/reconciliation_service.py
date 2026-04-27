@@ -17,19 +17,20 @@ class ReconciliationService:
     def __init__(self, db) -> None:
         self._db = db
 
-    async def list_connections(self, entity_id: str) -> list[dict]:
+    async def list_connections(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
-            rows = (await session.execute(select(BankConnectionModel).where(BankConnectionModel.entity_id == entity_id).order_by(BankConnectionModel.created_at.desc()))).scalars().all()
+            rows = (await session.execute(select(BankConnectionModel).where(BankConnectionModel.org_id == org_id, BankConnectionModel.entity_id == entity_id).order_by(BankConnectionModel.created_at.desc()))).scalars().all()
             return [self._serialize_connection(row) for row in rows]
 
-    async def connect_bank(self, entity_id: str, provider: str = 'plaid-sandbox') -> dict:
+    async def connect_bank(self, org_id: str, entity_id: str, provider: str = 'plaid-sandbox') -> dict:
         async with self._db.session() as session:
-            connection = BankConnectionModel(id=str(uuid4()), entity_id=entity_id, provider=provider, status='CONNECTED', last_sync_at=datetime.now(UTC))
+            connection = BankConnectionModel(id=str(uuid4()), org_id=org_id, entity_id=entity_id, provider=provider, status='CONNECTED', last_sync_at=datetime.now(UTC))
             session.add(connection)
             await session.flush()
             for offset, amount in enumerate([Decimal('8500.00'), Decimal('-3200.00'), Decimal('-1450.00')], start=1):
                 session.add(BankTransactionModel(
                     id=str(uuid4()),
+                    org_id=org_id,
                     entity_id=entity_id,
                     bank_connection_id=connection.id,
                     date=date.today() - timedelta(days=offset),
@@ -43,14 +44,15 @@ class ReconciliationService:
             await session.refresh(connection)
             return self._serialize_connection(connection)
 
-    async def sync_transactions(self, entity_id: str) -> dict:
+    async def sync_transactions(self, org_id: str, entity_id: str) -> dict:
         async with self._db.session() as session:
-            connection = (await session.execute(select(BankConnectionModel).where(BankConnectionModel.entity_id == entity_id).order_by(BankConnectionModel.created_at.desc()))).scalar_one_or_none()
+            connection = (await session.execute(select(BankConnectionModel).where(BankConnectionModel.org_id == org_id, BankConnectionModel.entity_id == entity_id).order_by(BankConnectionModel.created_at.desc()))).scalar_one_or_none()
             if connection is None:
                 logger.info('sync_transactions: no bank connection for entity %s, skipping', entity_id)
                 return {'imported': 0, 'connectionId': None}
             transaction = BankTransactionModel(
                 id=str(uuid4()),
+                org_id=org_id,
                 entity_id=entity_id,
                 bank_connection_id=connection.id,
                 date=date.today(),
@@ -65,14 +67,14 @@ class ReconciliationService:
             await session.commit()
             return {'imported': 1, 'connectionId': connection.id}
 
-    async def list_transactions(self, entity_id: str) -> list[dict]:
+    async def list_transactions(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
-            rows = (await session.execute(select(BankTransactionModel).where(BankTransactionModel.entity_id == entity_id).order_by(BankTransactionModel.date.desc(), BankTransactionModel.created_at.desc()))).scalars().all()
+            rows = (await session.execute(select(BankTransactionModel).where(BankTransactionModel.org_id == org_id, BankTransactionModel.entity_id == entity_id).order_by(BankTransactionModel.date.desc(), BankTransactionModel.created_at.desc()))).scalars().all()
             return [self._serialize_transaction(row) for row in rows]
 
-    async def match_transaction(self, transaction_id: str, journal_entry_id: str, category: str | None = None) -> dict:
+    async def match_transaction(self, org_id: str, transaction_id: str, journal_entry_id: str, category: str | None = None) -> dict:
         async with self._db.session() as session:
-            row = await session.get(BankTransactionModel, transaction_id)
+            row = (await session.execute(select(BankTransactionModel).where(BankTransactionModel.id == transaction_id, BankTransactionModel.org_id == org_id))).scalar_one_or_none()
             if row is None:
                 raise ValueError('Transaction not found')
             if row.reconciliation_status != 'UNMATCHED':
@@ -87,9 +89,9 @@ class ReconciliationService:
             await session.refresh(row)
             return self._serialize_transaction(row)
 
-    async def reconcile_transaction(self, transaction_id: str) -> dict:
+    async def reconcile_transaction(self, org_id: str, transaction_id: str) -> dict:
         async with self._db.session() as session:
-            row = await session.get(BankTransactionModel, transaction_id)
+            row = (await session.execute(select(BankTransactionModel).where(BankTransactionModel.id == transaction_id, BankTransactionModel.org_id == org_id))).scalar_one_or_none()
             if row is None:
                 raise ValueError('Transaction not found')
             if row.reconciliation_status != 'MATCHED':
@@ -100,9 +102,9 @@ class ReconciliationService:
             await session.refresh(row)
             return self._serialize_transaction(row)
 
-    async def summary(self, entity_id: str) -> dict:
+    async def summary(self, org_id: str, entity_id: str) -> dict:
         async with self._db.session() as session:
-            rows = (await session.execute(select(BankTransactionModel.reconciliation_status, func.count()).where(BankTransactionModel.entity_id == entity_id).group_by(BankTransactionModel.reconciliation_status))).all()
+            rows = (await session.execute(select(BankTransactionModel.reconciliation_status, func.count()).where(BankTransactionModel.org_id == org_id, BankTransactionModel.entity_id == entity_id).group_by(BankTransactionModel.reconciliation_status))).all()
             counts = {'UNMATCHED': 0, 'MATCHED': 0, 'RECONCILED': 0}
             for status, count in rows:
                 counts[status] = count

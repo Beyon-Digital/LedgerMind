@@ -22,7 +22,7 @@ async def list_messages(
     container=Depends(get_container),
 ):
     ensure_entity_access(entity_id, actor)
-    return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).list_messages(entity_id)
+    return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).list_messages(actor.org_id, entity_id)
 
 
 @router.post('/chat')
@@ -33,7 +33,7 @@ async def chat(
 ):
     ensure_entity_access(payload.entity_id, actor)
     return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).chat(
-        entity_id=payload.entity_id, message=payload.message
+        org_id=actor.org_id, entity_id=payload.entity_id, message=payload.message
     )
 
 
@@ -44,7 +44,7 @@ async def list_suggestions(
     container=Depends(get_container),
 ):
     ensure_entity_access(entity_id, actor)
-    return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).list_suggestions(entity_id)
+    return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).list_suggestions(actor.org_id, entity_id)
 
 
 @router.post('/suggestions/{suggestion_id}/approve')
@@ -54,7 +54,7 @@ async def approve_suggestion(
     container=Depends(get_container),
 ):
     try:
-        return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).set_suggestion_status(suggestion_id, 'approved')
+        return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).set_suggestion_status(actor.org_id, suggestion_id, 'approved')
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -66,7 +66,7 @@ async def reject_suggestion(
     container=Depends(get_container),
 ):
     try:
-        return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).set_suggestion_status(suggestion_id, 'rejected')
+        return await AICopilotService(container.db, container.llm, org_id=actor.org_id, user_id=actor.user_id).set_suggestion_status(actor.org_id, suggestion_id, 'rejected')
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

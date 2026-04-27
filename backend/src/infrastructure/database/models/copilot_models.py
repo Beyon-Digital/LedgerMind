@@ -13,6 +13,7 @@ class CopilotMessageModel(Base):
     __tablename__ = 'copilot_messages'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text())
@@ -23,6 +24,7 @@ class CopilotSuggestionModel(Base):
     __tablename__ = 'copilot_suggestions'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     type: Mapped[str] = mapped_column(String(64), index=True)
     description: Mapped[str] = mapped_column(Text())

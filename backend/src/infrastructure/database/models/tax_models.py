@@ -43,6 +43,8 @@ class AICompiledProgramModel(Base):
     __tablename__ = 'ai_compiled_programs'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    entity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     module_name: Mapped[str] = mapped_column(String(128), index=True)
     compiled_json: Mapped[dict] = mapped_column('compiled', JSON, default=dict)
     is_active: Mapped[bool] = mapped_column(default=False)

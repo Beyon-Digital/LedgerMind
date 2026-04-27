@@ -14,7 +14,7 @@ def run_bank_sync_task(self, payload: dict) -> dict:
         container = build_container()
         await container.db.initialise()
         service = ReconciliationService(container.db)
-        return await service.sync_transactions(payload['entity_id'])
+        return await service.sync_transactions(payload.get('org_id', ''), payload['entity_id'])
 
     return asyncio.run(_run())
 
@@ -29,7 +29,7 @@ def run_bank_webhook_task(self, payload: dict) -> dict:
         await container.db.initialise()
         service = ReconciliationService(container.db)
         entity_id = payload['entity_id']
-        await service.connect_bank(entity_id, payload.get('provider', 'plaid-webhook'))
+        await service.connect_bank(payload.get('org_id', ''), entity_id, payload.get('provider', 'plaid-webhook'))
         return {'processed': True, 'entityId': entity_id}
 
     return asyncio.run(_run())

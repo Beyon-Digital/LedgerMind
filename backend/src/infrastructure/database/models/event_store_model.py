@@ -12,6 +12,8 @@ class DomainEventRecord(Base):
     __tablename__ = 'financial_domain_events'
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    entity_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     aggregate_id: Mapped[str] = mapped_column(String(36), index=True)
     aggregate_type: Mapped[str] = mapped_column(String(100), index=True)
     event_type: Mapped[str] = mapped_column(String(100), index=True)

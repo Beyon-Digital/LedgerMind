@@ -41,7 +41,7 @@ async def approve_filing(
 ):
     try:
         return await TaxFilingService(container.db, container.llm).approve_filing(
-            filing_id=filing_id, approver_id=actor.user_id
+            org_id=actor.org_id, filing_id=filing_id, approver_id=actor.user_id
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -58,6 +58,7 @@ async def submit_filing(
     try:
         from infrastructure.tax.base_tax_adapter import BaseTaxAdapter
         return await TaxFilingService(container.db, container.llm).submit_filing(
+            org_id=actor.org_id,
             filing_id=filing_id,
             approver_id=actor.user_id,
             tax_port=BaseTaxAdapter(),
@@ -73,7 +74,7 @@ async def list_filings(
     container=Depends(get_container),
 ):
     ensure_entity_access(entity_id, actor)
-    return await TaxFilingService(container.db, container.llm).list_filings(entity_id)
+    return await TaxFilingService(container.db, container.llm).list_filings(actor.org_id, entity_id)
 
 
 @router.get('/filings/{filing_id}')
@@ -83,7 +84,7 @@ async def get_filing(
     container=Depends(get_container),
 ):
     try:
-        return await TaxFilingService(container.db, container.llm).get_filing(filing_id)
+        return await TaxFilingService(container.db, container.llm).get_filing(actor.org_id, filing_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -102,6 +103,7 @@ async def get_tax_deadlines(
     async with container.db.session() as session:
         result = await session.execute(
             select(TaxFilingModel).where(
+                TaxFilingModel.org_id == actor.org_id,
                 TaxFilingModel.entity_id == entity_id,
                 TaxFilingModel.status.in_(['draft', 'pending_approval', 'submitted']),
             ).order_by(TaxFilingModel.period_end)

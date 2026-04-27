@@ -37,14 +37,14 @@ class RecordPaymentRequest(BaseModel):
 @router.get('/')
 async def list_invoices(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await InvoiceService(container.db).list_invoices(entity_id)
+    return await InvoiceService(container.db).list_invoices(actor.org_id, entity_id)
 
 
 @router.post('/')
 async def create_invoice(payload: CreateInvoiceRequest, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     ensure_entity_access(payload.entity_id, actor)
     try:
-        return await InvoiceService(container.db).create_invoice(**payload.model_dump())
+        return await InvoiceService(container.db).create_invoice(org_id=actor.org_id, **payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -52,7 +52,7 @@ async def create_invoice(payload: CreateInvoiceRequest, actor: ActorMetadata = D
 @router.post('/{invoice_id}/send')
 async def send_invoice(invoice_id: str, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     try:
-        return await InvoiceService(container.db).send_invoice(invoice_id)
+        return await InvoiceService(container.db).send_invoice(actor.org_id, invoice_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -60,7 +60,7 @@ async def send_invoice(invoice_id: str, actor: ActorMetadata = Depends(require_r
 @router.post('/{invoice_id}/payments')
 async def record_payment(invoice_id: str, payload: RecordPaymentRequest, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     try:
-        return await InvoiceService(container.db).record_payment(invoice_id, payload.amount)
+        return await InvoiceService(container.db).record_payment(actor.org_id, invoice_id, payload.amount)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -68,7 +68,7 @@ async def record_payment(invoice_id: str, payload: RecordPaymentRequest, actor: 
 @router.post('/{invoice_id}/write-off')
 async def write_off_invoice(invoice_id: str, actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT)), container=Depends(get_container)):
     try:
-        return await InvoiceService(container.db).write_off(invoice_id)
+        return await InvoiceService(container.db).write_off(actor.org_id, invoice_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -76,4 +76,4 @@ async def write_off_invoice(invoice_id: str, actor: ActorMetadata = Depends(requ
 @router.get('/aging')
 async def aging_summary(entity_id: str = Query(...), actor: ActorMetadata = Depends(require_role(Role.ORG_ADMIN, Role.ENTITY_CONTROLLER, Role.TEAM_ACCOUNTANT, Role.TEAM_VIEWER)), container=Depends(get_container)):
     ensure_entity_access(entity_id, actor)
-    return await InvoiceService(container.db).aging_summary(entity_id)
+    return await InvoiceService(container.db).aging_summary(actor.org_id, entity_id)

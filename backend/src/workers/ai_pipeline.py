@@ -15,6 +15,6 @@ def run_ai_pipeline_task(self, payload: dict) -> dict:
         await container.db.initialise()
         service = AICopilotService(container.db, container.llm)
         entity_id = payload['entity_id']
-        return await service.generate_transaction_suggestions(entity_id)
+        return await service.generate_transaction_suggestions(payload.get('org_id', ''), entity_id)
 
     return asyncio.run(_run())

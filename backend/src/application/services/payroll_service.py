@@ -14,12 +14,12 @@ class PayrollService:
     def __init__(self, db) -> None:
         self._db = db
 
-    async def list_runs(self, entity_id: str) -> list[dict]:
+    async def list_runs(self, org_id: str, entity_id: str) -> list[dict]:
         async with self._db.session() as session:
-            rows = (await session.execute(select(PayrollRunModel).where(PayrollRunModel.entity_id == entity_id).order_by(PayrollRunModel.created_at.desc()))).scalars().all()
+            rows = (await session.execute(select(PayrollRunModel).where(PayrollRunModel.org_id == org_id, PayrollRunModel.entity_id == entity_id).order_by(PayrollRunModel.created_at.desc()))).scalars().all()
             return [self._serialize(row) for row in rows]
 
-    async def create_run(self, *, entity_id: str, period: str, employee_count: int, gross_total: Decimal, tax_withheld: Decimal, currency: str = 'USD') -> dict:
+    async def create_run(self, *, org_id: str, entity_id: str, period: str, employee_count: int, gross_total: Decimal, tax_withheld: Decimal, currency: str = 'USD') -> dict:
         if employee_count <= 0:
             raise ValueError('Employee count must be positive')
         if gross_total <= 0:
@@ -28,6 +28,7 @@ class PayrollService:
             raise ValueError('Tax withheld cannot be negative')
         run = PayrollRunModel(
             id=str(uuid4()),
+            org_id=org_id,
             entity_id=entity_id,
             period=period,
             employee_count=employee_count,
@@ -43,9 +44,9 @@ class PayrollService:
             await session.refresh(run)
             return self._serialize(run)
 
-    async def transition(self, run_id: str, action: str) -> dict:
+    async def transition(self, org_id: str, run_id: str, action: str) -> dict:
         async with self._db.session() as session:
-            run = await session.get(PayrollRunModel, run_id)
+            run = (await session.execute(select(PayrollRunModel).where(PayrollRunModel.id == run_id, PayrollRunModel.org_id == org_id))).scalar_one_or_none()
             if run is None:
                 raise ValueError('Payroll run not found')
             aggregate = PayrollRunAggregate(status=run.status)
