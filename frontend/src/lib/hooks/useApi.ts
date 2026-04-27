@@ -29,6 +29,23 @@ import type {
   TrialBalanceRow,
 } from "@/types";
 
+async function graphqlRequest<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  const token = localStorage.getItem("ledgermind_token");
+  const response = await fetch("/api/graphql", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.errors?.length) {
+    throw new Error(payload.errors?.[0]?.message ?? response.statusText);
+  }
+  return payload.data as T;
+}
+
 export function useAccounts(entityId: string | undefined) {
   return useQuery({
     queryKey: ["accounts", entityId],
@@ -48,7 +65,31 @@ export function useJournalEntries(entityId: string | undefined) {
 export function useCreateJournalEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<JournalEntry>("/ledger/entries", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ createJournalEntry: { id: string } }>(
+        `mutation CreateJournalEntry($input: CreateJournalEntryInput!) { createJournalEntry(input: $input) { id } }`,
+        {
+          input: {
+            entityId: data.entity_id,
+            entryDate: data.entry_date,
+            description: data.description,
+            currency: data.currency,
+            reference: data.reference,
+            lines: [
+              {
+                accountCode: data.debit_account,
+                debit: data.amount,
+                credit: "0.00",
+              },
+              {
+                accountCode: data.credit_account,
+                debit: "0.00",
+                credit: data.amount,
+              },
+            ],
+          },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["journal-entries"] }),
   });
 }
@@ -64,7 +105,21 @@ export function useInvoices(entityId: string | undefined) {
 export function useCreateInvoice() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<Invoice>("/invoices/", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ createInvoice: { id: string } }>(
+        `mutation CreateInvoice($input: CreateInvoiceInput!) { createInvoice(input: $input) { id } }`,
+        {
+          input: {
+            entityId: data.entity_id,
+            counterparty: data.counterparty,
+            issueDate: data.issue_date,
+            dueDate: data.due_date,
+            currency: data.currency,
+            notes: data.notes,
+            lineItems: data.line_items,
+          },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["invoices"] }),
   });
 }
@@ -97,7 +152,20 @@ export function usePayrollRuns(entityId: string | undefined) {
 export function useCreatePayrollRun() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<PayrollRun>("/payroll/runs", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ createPayrollRun: { id: string } }>(
+        `mutation CreatePayrollRun($input: CreatePayrollRunInput!) { createPayrollRun(input: $input) { id } }`,
+        {
+          input: {
+            entityId: data.entity_id,
+            period: data.period,
+            employeeCount: data.employee_count,
+            grossTotal: data.gross_total,
+            taxWithheld: data.tax_withheld,
+            currency: data.currency,
+          },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["payroll-runs"] }),
   });
 }
@@ -121,7 +189,20 @@ export function useInventoryItems(entityId: string | undefined) {
 export function useReceiveInventoryItem() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<InventoryItem>("/inventory/items", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ receiveInventory: { id: string } }>(
+        `mutation ReceiveInventory($input: ReceiveInventoryInput!) { receiveInventory(input: $input) { id } }`,
+        {
+          input: {
+            entityId: data.entity_id,
+            sku: data.sku,
+            name: data.name,
+            quantity: data.quantity,
+            unitCost: data.unit_cost,
+            currency: data.currency,
+          },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["inventory"] }),
   });
 }
@@ -145,7 +226,11 @@ export function useBankConnections(entityId: string | undefined) {
 export function useConnectBank() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<BankConnection>("/reconciliation/connections", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ connectBank: { id: string } }>(
+        `mutation ConnectBank($input: ConnectBankInput!) { connectBank(input: $input) { id } }`,
+        { input: { entityId: data.entity_id, provider: data.provider } },
+      ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["bank-connections"] });
       qc.invalidateQueries({ queryKey: ["bank-transactions"] });
@@ -303,7 +388,18 @@ export function useTaxFilings(entityId: string | undefined) {
 export function usePrepareFiling() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Record<string, unknown>) => api.post<TaxFiling>("/tax/filings/prepare", data),
+    mutationFn: (data: Record<string, unknown>) =>
+      graphqlRequest<{ prepareTaxFiling: { id: string } }>(
+        `mutation PrepareTaxFiling($input: PrepareTaxFilingInput!) { prepareTaxFiling(input: $input) { id } }`,
+        {
+          input: {
+            entityId: data.entity_id,
+            periodStart: data.period_start,
+            periodEnd: data.period_end,
+            jurisdiction: data.jurisdiction,
+          },
+        },
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["tax-filings"] }),
   });
 }
