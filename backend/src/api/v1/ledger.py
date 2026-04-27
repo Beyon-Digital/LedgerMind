@@ -11,7 +11,7 @@ from api.dependencies import ensure_entity_access, get_container, require_role
 from application.common import ActorMetadata, Role
 from application.commands.ledger_commands import CreateAccountHandler, CreateJournalEntryHandler, PostJournalEntryHandler, VoidJournalEntryHandler
 from application.queries.ledger_queries import GetTrialBalanceQueryHandler, ListAccountsQueryHandler, ListJournalEntriesQueryHandler
-from domain.ledger.commands import CreateJournalEntry
+from domain.ledger.commands import CreateJournalEntry, JournalEntryLine
 
 router = APIRouter(prefix='/ledger', tags=['ledger'])
 
@@ -28,11 +28,18 @@ class CreateEntryRequest(BaseModel):
     entity_id: str
     entry_date: date
     description: str
-    debit_account: str
-    credit_account: str
-    amount: Decimal = Field(gt=0)
+    lines: list['CreateEntryLineRequest']
     currency: str = 'USD'
     reference: str | None = None
+
+
+class CreateEntryLineRequest(BaseModel):
+    account_id: str | None = None
+    account_code: str
+    debit: Decimal = Field(default=Decimal('0'), ge=0)
+    credit: Decimal = Field(default=Decimal('0'), ge=0)
+    memo: str | None = None
+    tax_metadata: dict[str, str | int | float | bool | None] | None = None
 
 
 class VoidEntryRequest(BaseModel):
@@ -71,9 +78,17 @@ async def create_entry(payload: CreateEntryRequest, actor: ActorMetadata = Depen
     command = CreateJournalEntry(
         entry_date=payload.entry_date,
         description=payload.description,
-        debit_account=payload.debit_account,
-        credit_account=payload.credit_account,
-        amount=payload.amount,
+        lines=[
+            JournalEntryLine(
+                account_id=UUID(line.account_id) if line.account_id else None,
+                account_code=line.account_code,
+                debit=line.debit,
+                credit=line.credit,
+                memo=line.memo,
+                tax_metadata=line.tax_metadata,
+            )
+            for line in payload.lines
+        ],
         currency=payload.currency,
         created_by=UUID(actor.user_id),
         entity_id=UUID(payload.entity_id),

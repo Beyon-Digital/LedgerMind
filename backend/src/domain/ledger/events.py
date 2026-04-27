@@ -1,20 +1,36 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 from domain.shared.base_event import DomainEvent
+
+
+@dataclass(frozen=True)
+class JournalEntryLineData:
+    account_id: UUID | None
+    account_code: str
+    debit: Decimal
+    credit: Decimal
+    memo: str | None = None
+    tax_metadata: dict[str, Any] | None = None
+
 
 @dataclass(frozen=True)
 class JournalEntryCreated(DomainEvent):
     entry_date: date
     description: str
-    debit_account: str
-    credit_account: str
-    amount: Decimal
+    lines: list[JournalEntryLineData]
     currency: str
     reference: str | None
     created_by: UUID
     entity_id: UUID
+    payload_version: int = 2
+
+    # Legacy v1 payload fields retained for backward compatibility with old streams.
+    debit_account: str | None = None
+    credit_account: str | None = None
+    amount: Decimal | None = None
 
 @dataclass(frozen=True)
 class JournalEntryPosted(DomainEvent):

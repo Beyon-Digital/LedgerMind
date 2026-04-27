@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import is_dataclass
 from dataclasses import fields
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, get_args, get_origin
 from uuid import UUID
 
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy import select
 from application.common import JournalEntryStatus
 from application.ports.event_store_port import EventStorePort
 from domain.ledger.aggregates import ChartOfAccountsAggregate, JournalEntryAggregate
-from domain.ledger.events import AccountCreated, JournalEntryCreated, JournalEntryPosted, JournalEntryVoided
+from domain.ledger.events import AccountCreated, JournalEntryCreated, JournalEntryLineData, JournalEntryPosted, JournalEntryVoided
 from domain.shared.base_event import DomainEvent
 from infrastructure.database.models.event_store_model import DomainEventRecord
 from infrastructure.database.models.ledger_models import AccountReadModel, JournalEntryReadModel, JournalLineReadModel
@@ -127,44 +128,55 @@ class PostgresEventStore(EventStorePort):
                         )
                     )
                 elif isinstance(event, JournalEntryCreated):
+                    lines: list[JournalEntryLineData]
+                    if event.payload_version >= 2 and event.lines:
+                        lines = event.lines
+                    else:
+                        if not (event.debit_account and event.credit_account and event.amount is not None):
+                            raise ValueError('Invalid JournalEntryCreated payload: missing line data')
+                        lines = [
+                            JournalEntryLineData(
+                                account_id=None,
+                                account_code=event.debit_account,
+                                debit=event.amount,
+                                credit=Decimal('0'),
+                            ),
+                            JournalEntryLineData(
+                                account_id=None,
+                                account_code=event.credit_account,
+                                debit=Decimal('0'),
+                                credit=event.amount,
+                            ),
+                        ]
+
+                    total_amount = sum((line.debit for line in lines), Decimal('0'))
                     entry = JournalEntryReadModel(
                         id=str(event.aggregate_id),
                         entity_id=str(event.entity_id),
                         entry_date=event.entry_date,
                         description=event.description,
                         status=JournalEntryStatus.DRAFT,
-                        total_amount=event.amount,
+                        total_amount=total_amount,
                         currency=event.currency,
                         reference=event.reference,
                         created_by=str(event.created_by),
                     )
                     session.add(entry)
-                    debit_account = await session.get(AccountReadModel, f'{event.entity_id}:{event.debit_account}')
-                    credit_account = await session.get(AccountReadModel, f'{event.entity_id}:{event.credit_account}')
-                    session.add_all([
-                        JournalLineReadModel(
-                            id=f'{event.aggregate_id}:1',
-                            entry_id=str(event.aggregate_id),
-                            account_code=event.debit_account,
-                            account_name=debit_account.name if debit_account else event.debit_account,
-                            description=event.description,
-                            debit=event.amount,
-                            credit=Decimal('0'),
-                        ),
-                        JournalLineReadModel(
-                            id=f'{event.aggregate_id}:2',
-                            entry_id=str(event.aggregate_id),
-                            account_code=event.credit_account,
-                            account_name=credit_account.name if credit_account else event.credit_account,
-                            description=event.description,
-                            debit=Decimal('0'),
-                            credit=event.amount,
-                        ),
-                    ])
-                    if debit_account:
-                        debit_account.balance = (debit_account.balance or Decimal('0')) + event.amount
-                    if credit_account:
-                        credit_account.balance = (credit_account.balance or Decimal('0')) - event.amount
+                    for idx, line in enumerate(lines, start=1):
+                        account = await session.get(AccountReadModel, f'{event.entity_id}:{line.account_code}')
+                        session.add(
+                            JournalLineReadModel(
+                                id=f'{event.aggregate_id}:{idx}',
+                                entry_id=str(event.aggregate_id),
+                                account_code=line.account_code,
+                                account_name=account.name if account else line.account_code,
+                                description=line.memo or event.description,
+                                debit=line.debit,
+                                credit=line.credit,
+                            )
+                        )
+                        if account:
+                            account.balance = (account.balance or Decimal('0')) + line.debit - line.credit
                 elif isinstance(event, JournalEntryPosted):
                     entry = await session.get(JournalEntryReadModel, str(event.aggregate_id))
                     if entry:
@@ -205,9 +217,31 @@ class PostgresEventStore(EventStorePort):
 
     @staticmethod
     def _restore_value(value: Any, annotation: Any) -> Any:
-        annotation_str = str(annotation)
         if value is None:
             return None
+
+        origin = get_origin(annotation)
+        args = get_args(annotation)
+
+        if origin is list:
+            item_type = args[0] if args else Any
+            return [PostgresEventStore._restore_value(item, item_type) for item in value]
+
+        if origin is dict:
+            return dict(value)
+
+        if origin is not None and type(None) in args:
+            real_type = next((arg for arg in args if arg is not type(None)), Any)
+            return PostgresEventStore._restore_value(value, real_type)
+
+        if isinstance(annotation, type) and is_dataclass(annotation):
+            kwargs = {
+                field.name: PostgresEventStore._restore_value(value.get(field.name), field.type)
+                for field in fields(annotation)
+            }
+            return annotation(**kwargs)
+
+        annotation_str = str(annotation)
         if annotation is UUID or 'UUID' in annotation_str:
             return UUID(value)
         if annotation is Decimal or 'Decimal' in annotation_str:
