@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { BookOpen } from "lucide-react";
+import { BookOpen, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "@/lib/api/client";
 import { useAuthStore } from "@/lib/stores/auth-store";
@@ -146,8 +146,9 @@ export function RegisterPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="mt-6 w-full rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
           >
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
             {submitting ? t("auth_creating_account") : t("auth_create_account")}
           </button>
           <p className="mt-4 text-center text-sm text-gray-500">

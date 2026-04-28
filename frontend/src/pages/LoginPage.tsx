@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { BookOpen } from "lucide-react";
+import { BookOpen, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "@/lib/api/client";
 import { useAuthStore } from "@/lib/stores/auth-store";
@@ -146,8 +146,9 @@ export function LoginPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
               >
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                 {submitting ? t("auth_signing_in") : t("auth_sign_in")}
               </button>
             </form>
@@ -167,8 +168,9 @@ export function LoginPage() {
                     type="button"
                     onClick={handleSendOtp}
                     disabled={!phone || submitting || countdown > 0}
-                    className="rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
+                    className="flex items-center justify-center gap-2 rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
                   >
+                    {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                     {countdown > 0
                       ? t("auth_resend_in", { seconds: countdown })
                       : otpSent
@@ -199,8 +201,9 @@ export function LoginPage() {
                   <button
                     type="submit"
                     disabled={otp.length < 6 || submitting}
-                    className="w-full rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-ledger-green px-4 py-2.5 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-60"
                   >
+                    {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
                     {submitting ? t("auth_verifying") : t("auth_verify_otp")}
                   </button>
                 </form>
