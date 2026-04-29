@@ -135,6 +135,7 @@ export function AccessPage() {
                     <button
                       onClick={() => deleteRole.mutate(role.id)}
                       className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500"
+                      aria-label={t("access_delete_role", "Delete role")}
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -165,7 +166,7 @@ export function AccessPage() {
           <div className="w-full max-w-2xl rounded-xl bg-white p-6 shadow-xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-semibold text-gray-900">{t("access_create_role")}</h3>
-              <button onClick={() => setShowRoleModal(false)} className="rounded p-1 text-gray-400 hover:text-gray-600">
+              <button onClick={() => setShowRoleModal(false)} aria-label={t("common_close", "Close")} className="rounded p-1 text-gray-400 hover:text-gray-600">
                 <X className="h-5 w-5" />
               </button>
             </div>
