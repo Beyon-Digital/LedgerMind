@@ -74,16 +74,16 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
 
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
-          <label className="mb-1 block text-sm font-medium text-gray-700">Date</label>
-          <input type="date" value={state.date} onChange={(e) => setState((prev) => ({ ...prev, date: e.target.value }))} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
+          <label htmlFor="journal-date" className="mb-1 block text-sm font-medium text-gray-700">Date</label>
+          <input id="journal-date" type="date" value={state.date} onChange={(e) => setState((prev) => ({ ...prev, date: e.target.value }))} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-gray-700">Description</label>
-          <input value={state.description} onChange={(e) => setState((prev) => ({ ...prev, description: e.target.value }))} placeholder="Transaction description" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
+          <label htmlFor="journal-description" className="mb-1 block text-sm font-medium text-gray-700">Description</label>
+          <input id="journal-description" value={state.description} onChange={(e) => setState((prev) => ({ ...prev, description: e.target.value }))} placeholder="Transaction description" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-gray-700">Reference</label>
-          <input value={state.reference} onChange={(e) => setState((prev) => ({ ...prev, reference: e.target.value }))} placeholder="Optional ref #" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
+          <label htmlFor="journal-reference" className="mb-1 block text-sm font-medium text-gray-700">Reference</label>
+          <input id="journal-reference" value={state.reference} onChange={(e) => setState((prev) => ({ ...prev, reference: e.target.value }))} placeholder="Optional ref #" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-debit-blue focus:outline-none focus:ring-1 focus:ring-debit-blue" />
         </div>
       </div>
 
@@ -97,11 +97,11 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
         </div>
         {state.lines.map((line, index) => (
           <div key={index} className="mb-2 grid grid-cols-[1fr_1fr_120px_120px_40px] gap-2">
-            <input value={line.accountCode} onChange={(e) => updateLine(index, "accountCode", e.target.value)} placeholder="Account code" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
-            <input value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} placeholder="Line description" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
-            <input value={line.debit} onChange={(e) => updateLine(index, "debit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-debit-blue focus:border-debit-blue focus:outline-none" />
-            <input value={line.credit} onChange={(e) => updateLine(index, "credit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-credit-purple focus:border-credit-purple focus:outline-none" />
-            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length <= 2} className="p-1.5 rounded-lg text-gray-400 hover:text-ledger-red disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red" aria-label="Remove line item" title="Remove line item">
+            <input aria-label={`Account code for line ${index + 1}`} value={line.accountCode} onChange={(e) => updateLine(index, "accountCode", e.target.value)} placeholder="Account code" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
+            <input aria-label={`Description for line ${index + 1}`} value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} placeholder="Line description" className="rounded border border-gray-300 px-2 py-1.5 text-sm focus:border-debit-blue focus:outline-none" />
+            <input aria-label={`Debit amount for line ${index + 1}`} value={line.debit} onChange={(e) => updateLine(index, "debit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-debit-blue focus:border-debit-blue focus:outline-none" />
+            <input aria-label={`Credit amount for line ${index + 1}`} value={line.credit} onChange={(e) => updateLine(index, "credit", e.target.value)} type="number" step="0.01" placeholder="0.00" className="rounded border border-gray-300 px-2 py-1.5 text-right font-mono text-sm text-credit-purple focus:border-credit-purple focus:outline-none" />
+            <button type="button" onClick={() => removeLine(index)} disabled={state.lines.length <= 2} className="p-1.5 rounded-lg text-gray-400 hover:text-ledger-red disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red" aria-label={`Remove line ${index + 1}`} title="Remove line item">
               <Trash2 className="h-4 w-4" />
             </button>
           </div>
