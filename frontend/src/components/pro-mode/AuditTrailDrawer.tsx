@@ -13,11 +13,15 @@ export function AuditTrailDrawer({ open, onClose, entries, title = "Audit Trail"
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-black/30" onClick={onClose} />
+      <div className="fixed inset-0 z-40 bg-black/30" onClick={onClose} aria-hidden="true" />
       <div className="fixed inset-y-0 right-0 z-50 w-96 bg-white shadow-xl border-l border-gray-200 flex flex-col">
         <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3">
           <h3 className="font-semibold text-gray-900">{title}</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+          <button
+            onClick={onClose}
+            className="rounded-md p-1 text-gray-400 hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+            aria-label="Close audit trail"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
