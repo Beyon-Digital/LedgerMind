@@ -57,6 +57,7 @@ export function AccessPage() {
       <div className="flex gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1 w-fit">
         {(["members", "roles"] as Tab[]).map((tabKey) => (
           <button
+            type="button"
             key={tabKey}
             onClick={() => setTab(tabKey)}
             className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${
@@ -72,7 +73,7 @@ export function AccessPage() {
         <div className="rounded-xl border border-gray-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
             <h2 className="text-lg font-semibold text-gray-900">{t("access_members")}</h2>
-            <button className="flex items-center gap-2 rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90">
+            <button type="button" className="flex items-center gap-2 rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90">
               <UserPlus className="h-4 w-4" /> {t("access_invite")}
             </button>
           </div>
@@ -111,6 +112,7 @@ export function AccessPage() {
         <div className="space-y-4">
           <div className="flex justify-end">
             <button
+              type="button"
               onClick={() => setShowRoleModal(true)}
               className="flex items-center gap-2 rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90"
             >
@@ -133,8 +135,15 @@ export function AccessPage() {
                   </div>
                   {!role.is_system && (
                     <button
-                      onClick={() => deleteRole.mutate(role.id)}
-                      className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500"
+                      type="button"
+                      aria-label="Delete role"
+                      title="Delete role"
+                      onClick={() => {
+                        if (window.confirm("Are you sure you want to delete this role?")) {
+                          deleteRole.mutate(role.id);
+                        }
+                      }}
+                      className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -165,7 +174,13 @@ export function AccessPage() {
           <div className="w-full max-w-2xl rounded-xl bg-white p-6 shadow-xl">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-lg font-semibold text-gray-900">{t("access_create_role")}</h3>
-              <button onClick={() => setShowRoleModal(false)} className="rounded p-1 text-gray-400 hover:text-gray-600">
+              <button
+                type="button"
+                onClick={() => setShowRoleModal(false)}
+                aria-label="Close modal"
+                title="Close"
+                className="rounded p-1 text-gray-400 hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
