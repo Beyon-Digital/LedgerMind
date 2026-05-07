@@ -7,3 +7,6 @@
 ## 2024-05-03 - Unintended Form Submissions and Destructive Actions
 **Learning:** Destructive actions on icon-only buttons (like deleting a role) without a confirmation step can easily lead to accidental data loss. Furthermore, buttons missing explicit `type="button"` can cause unintended form submissions if they exist within a `<form>` element.
 **Action:** Always wrap destructive actions in a confirmation dialog (e.g., `window.confirm`), and ensure all non-submit `<button>` tags include `type="button"`.
+## 2024-05-18 - Improved floating action button accessibility
+**Learning:** Icon-only floating action buttons are heavily used in modern web apps, but are often missing simple UX touches like titles and `type="button"`, causing confusion for screen readers and mouse users alike.
+**Action:** Always verify floating action buttons have `type="button"`, a clear `aria-label`, a matching `title` for mouse hover, and explicit focus states like `focus-visible:ring-2` to ensure accessibility across all device types.
