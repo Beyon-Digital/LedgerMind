@@ -23,7 +23,9 @@ export function EntitySwitcher() {
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
+        className="flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green focus-visible:ring-offset-1"
+        aria-expanded={open}
+        aria-haspopup="listbox"
       >
         {displayName}
         <ChevronDown className="h-4 w-4" />

@@ -7,3 +7,7 @@
 ## 2024-05-03 - Unintended Form Submissions and Destructive Actions
 **Learning:** Destructive actions on icon-only buttons (like deleting a role) without a confirmation step can easily lead to accidental data loss. Furthermore, buttons missing explicit `type="button"` can cause unintended form submissions if they exist within a `<form>` element.
 **Action:** Always wrap destructive actions in a confirmation dialog (e.g., `window.confirm`), and ensure all non-submit `<button>` tags include `type="button"`.
+
+## 2024-05-15 - Missing Focus Rings on Custom Controls
+**Learning:** Custom interactive elements (like the pill-shaped mode toggle and custom dropdowns) often lose their default browser focus rings when styled with Tailwind, making them inaccessible to keyboard users.
+**Action:** Standardize adding `focus-visible:ring-2 focus-visible:outline-none` (with optional `ring-offset`) to all non-standard buttons and interactive controls across the app.
