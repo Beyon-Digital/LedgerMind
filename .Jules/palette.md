@@ -7,3 +7,6 @@
 ## 2024-05-03 - Unintended Form Submissions and Destructive Actions
 **Learning:** Destructive actions on icon-only buttons (like deleting a role) without a confirmation step can easily lead to accidental data loss. Furthermore, buttons missing explicit `type="button"` can cause unintended form submissions if they exist within a `<form>` element.
 **Action:** Always wrap destructive actions in a confirmation dialog (e.g., `window.confirm`), and ensure all non-submit `<button>` tags include `type="button"`.
+## 2026-05-13 - [OrgSettingsPage Accessibility]
+**Learning:** Discovered an icon-only edit button (Pencil) in the entity list lacking aria-label, title, type=button, and focus indicators.
+**Action:** Add full accessibility attributes and focus indicators to icon-only interactive elements in settings lists.

@@ -170,7 +170,12 @@ export function OrgSettingsPage() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <button className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+                <button
+                  type="button"
+                  aria-label="Edit entity"
+                  title="Edit entity"
+                  className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+                >
                   <Pencil className="h-4 w-4" />
                 </button>
               </div>
