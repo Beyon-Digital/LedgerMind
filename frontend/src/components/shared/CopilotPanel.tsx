@@ -20,7 +20,7 @@ export function CopilotPanel() {
   return (
     <>
       {!open && (
-        <button onClick={() => setOpen(true)} className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-credit-purple text-white shadow-lg hover:bg-credit-purple/90" aria-label="Open AI Copilot">
+        <button type="button" title="Open AI Copilot" onClick={() => setOpen(true)} className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-credit-purple text-white shadow-lg hover:bg-credit-purple/90 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-credit-purple focus-visible:outline-none" aria-label="Open AI Copilot">
           <Bot className="h-6 w-6" />
         </button>
       )}
@@ -32,7 +32,7 @@ export function CopilotPanel() {
               <Bot className="h-5 w-5 text-credit-purple" />
               <span className="font-semibold text-gray-900">AI Copilot</span>
             </div>
-            <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-gray-600" aria-label="Close Copilot"><X className="h-5 w-5" /></button>
+            <button type="button" title="Close Copilot" onClick={() => setOpen(false)} className="rounded-md text-gray-400 hover:text-gray-600 focus-visible:ring-2 focus-visible:ring-gray-300 focus-visible:outline-none" aria-label="Close Copilot"><X className="h-5 w-5" /></button>
           </div>
 
           <div className="flex-1 space-y-3 overflow-y-auto p-4">
@@ -47,7 +47,7 @@ export function CopilotPanel() {
           <div className="border-t border-gray-200 p-3">
             <div className="flex gap-2">
               <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSend()} placeholder="Ask about your finances..." className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-credit-purple focus:outline-none focus:ring-1 focus:ring-credit-purple" />
-              <button onClick={handleSend} disabled={copilotChat.isPending || !input.trim()} className="rounded-lg bg-credit-purple px-3 py-2 text-white hover:bg-credit-purple/90 disabled:opacity-50 disabled:cursor-not-allowed" aria-label="Send message">
+              <button type="button" title="Send message" onClick={handleSend} disabled={copilotChat.isPending || !input.trim()} className="rounded-lg bg-credit-purple px-3 py-2 text-white hover:bg-credit-purple/90 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-credit-purple focus-visible:outline-none" aria-label="Send message">
                 {copilotChat.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               </button>
             </div>
