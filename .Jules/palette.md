@@ -11,3 +11,7 @@
 ## 2023-10-27 - Icon-only buttons lacking focus/tooltips
 **Learning:** Icon-only buttons (like those in `CopilotPanel`) frequently omit `title` attributes for tooltips and lack explicit keyboard focus indicators (`focus-visible:ring-2`). Without `type="button"`, they also risk triggering unintended form submissions.
 **Action:** When adding or auditing icon-only buttons, always ensure they include `aria-label`, `title`, explicit `focus-visible` styling, and `type="button"`.
+
+## 2026-05-18 - Custom Dropdown Accessibility
+**Learning:** Custom dropdown components often lack proper ARIA roles and attributes (like `role="menu"`, `role="menuitem"`, `aria-expanded`), making them difficult to navigate for screen reader users. Additionally, keyboard focus indicators are frequently missing.
+**Action:** When implementing custom dropdowns, always include standard ARIA attributes for menus and ensure keyboard focus is visibly indicated on all interactive elements.
