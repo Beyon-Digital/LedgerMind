@@ -1,4 +1,5 @@
 import { clsx } from "clsx";
+import { FileText } from "lucide-react";
 import type { JournalEntry, JournalEntryStatus } from "@/types";
 
 interface LedgerTableProps {
@@ -32,7 +33,11 @@ export function LedgerTable({ entries, onSelect, onPost, onVoid }: LedgerTablePr
         <tbody className="divide-y divide-gray-100">
           {entries.length === 0 && (
             <tr>
-              <td colSpan={7} className="px-4 py-8 text-center text-gray-400">No journal entries found</td>
+              <td colSpan={7} className="px-4 py-12 text-center">
+                <FileText className="mx-auto h-8 w-8 text-gray-300" />
+                <p className="mt-2 text-sm font-medium text-gray-900">No journal entries found</p>
+                <p className="mt-1 text-sm text-gray-500">Get started by creating a new journal entry.</p>
+              </td>
             </tr>
           )}
           {entries.map((entry) => {
@@ -58,16 +63,22 @@ export function LedgerTable({ entries, onSelect, onPost, onVoid }: LedgerTablePr
                   <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
                     {entry.status === "DRAFT" && onPost && (
                       <button
+                        type="button"
                         onClick={() => onPost(entry.id)}
-                        className="rounded px-2 py-1 text-xs font-medium text-ledger-green hover:bg-green-50"
+                        className="rounded px-2 py-1 text-xs font-medium text-ledger-green hover:bg-green-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green"
                       >
                         Post
                       </button>
                     )}
                     {entry.status === "DRAFT" && onVoid && (
                       <button
-                        onClick={() => onVoid(entry.id)}
-                        className="rounded px-2 py-1 text-xs font-medium text-ledger-red hover:bg-red-50"
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm("Are you sure you want to void this journal entry? This action cannot be undone.")) {
+                            onVoid(entry.id);
+                          }
+                        }}
+                        className="rounded px-2 py-1 text-xs font-medium text-ledger-red hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red"
                       >
                         Void
                       </button>

@@ -11,3 +11,6 @@
 ## 2023-10-27 - Icon-only buttons lacking focus/tooltips
 **Learning:** Icon-only buttons (like those in `CopilotPanel`) frequently omit `title` attributes for tooltips and lack explicit keyboard focus indicators (`focus-visible:ring-2`). Without `type="button"`, they also risk triggering unintended form submissions.
 **Action:** When adding or auditing icon-only buttons, always ensure they include `aria-label`, `title`, explicit `focus-visible` styling, and `type="button"`.
+## 2024-05-20 - Destructive Action Protection in Tables
+**Learning:** Inline actions in data tables (like "Void" or "Delete" rows) are prone to accidental clicks due to their proximity. A simple visual button without an interuptive confirmation step fails to protect users from irreversible mistakes.
+**Action:** Always wrap destructive table actions (e.g., `onVoid`, `onDelete`) in a `window.confirm` dialog before executing the action handler.
