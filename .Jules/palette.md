@@ -11,3 +11,6 @@
 ## 2023-10-27 - Icon-only buttons lacking focus/tooltips
 **Learning:** Icon-only buttons (like those in `CopilotPanel`) frequently omit `title` attributes for tooltips and lack explicit keyboard focus indicators (`focus-visible:ring-2`). Without `type="button"`, they also risk triggering unintended form submissions.
 **Action:** When adding or auditing icon-only buttons, always ensure they include `aria-label`, `title`, explicit `focus-visible` styling, and `type="button"`.
+## 2024-05-15 - Destructive Action Protection in Financial Tables
+**Learning:** Inline actions in dense financial tables (like LedgerTable) are prone to accidental clicks. Destructive actions like "Void" need explicit confirmation to prevent irrecoverable accounting errors.
+**Action:** Always wrap destructive row-level actions in financial tables with a confirmation dialog, even if they are just small text links/buttons.

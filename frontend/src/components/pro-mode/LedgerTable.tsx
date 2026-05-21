@@ -58,16 +58,22 @@ export function LedgerTable({ entries, onSelect, onPost, onVoid }: LedgerTablePr
                   <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
                     {entry.status === "DRAFT" && onPost && (
                       <button
+                        type="button"
                         onClick={() => onPost(entry.id)}
-                        className="rounded px-2 py-1 text-xs font-medium text-ledger-green hover:bg-green-50"
+                        className="rounded px-2 py-1 text-xs font-medium text-ledger-green hover:bg-green-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green"
                       >
                         Post
                       </button>
                     )}
                     {entry.status === "DRAFT" && onVoid && (
                       <button
-                        onClick={() => onVoid(entry.id)}
-                        className="rounded px-2 py-1 text-xs font-medium text-ledger-red hover:bg-red-50"
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm("Are you sure you want to void this journal entry? This action cannot be undone.")) {
+                            onVoid(entry.id);
+                          }
+                        }}
+                        className="rounded px-2 py-1 text-xs font-medium text-ledger-red hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-red"
                       >
                         Void
                       </button>
