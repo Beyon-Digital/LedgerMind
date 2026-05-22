@@ -1,4 +1,5 @@
-import { Plus, Trash2, AlertCircle, Check, Users } from "lucide-react";
+import { useState } from "react";
+import { Plus, Trash2, AlertCircle, Check, Users, Loader2 } from "lucide-react";
 import { clsx } from "clsx";
 import { useCollaborativeState } from "@/lib/collaboration/useCollaborativeState";
 
@@ -16,7 +17,8 @@ interface JournalDraftState {
   lines: FormLine[];
 }
 
-export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => void }) {
+export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => void | Promise<void> }) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const { state, setState, connection } = useCollaborativeState<JournalDraftState>(
     "ledger-draft-room",
     {
@@ -56,10 +58,16 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
   const totalCredit = state.lines.reduce((sum, line) => sum + Number(line.credit || 0), 0);
   const isBalanced = Math.abs(totalDebit - totalCredit) < 0.005 && totalDebit > 0;
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!isBalanced) return;
-    onSubmit?.({ date: state.date, description: state.description, reference: state.reference, lines: state.lines });
+    if (!isBalanced || isSubmitting) return;
+
+    setIsSubmitting(true);
+    try {
+      await onSubmit?.({ date: state.date, description: state.description, reference: state.reference, lines: state.lines });
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -130,8 +138,20 @@ export function JournalEntryForm({ onSubmit }: { onSubmit?: (data: unknown) => v
         <button type="button" className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
           Save as Draft
         </button>
-        <button type="submit" disabled={!isBalanced} className="rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:opacity-50">
-          Post Entry
+        <button
+          type="submit"
+          disabled={!isBalanced || isSubmitting}
+          title={!isBalanced ? "Debits must equal credits to post entry" : ""}
+          className="inline-flex items-center gap-2 rounded-lg bg-ledger-green px-4 py-2 text-sm font-medium text-white hover:bg-ledger-green/90 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Posting...
+            </>
+          ) : (
+            "Post Entry"
+          )}
         </button>
       </div>
     </form>
