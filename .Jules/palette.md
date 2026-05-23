@@ -11,3 +11,6 @@
 ## 2023-10-27 - Icon-only buttons lacking focus/tooltips
 **Learning:** Icon-only buttons (like those in `CopilotPanel`) frequently omit `title` attributes for tooltips and lack explicit keyboard focus indicators (`focus-visible:ring-2`). Without `type="button"`, they also risk triggering unintended form submissions.
 **Action:** When adding or auditing icon-only buttons, always ensure they include `aria-label`, `title`, explicit `focus-visible` styling, and `type="button"`.
+## 2024-05-04 - Global Header Keyboard Accessibility
+**Learning:** Interactive elements in global layout components (like toggles, entity switchers, and locale dropdowns) often miss explicit focus states (`focus-visible:ring`), making keyboard navigation difficult across the entire application.
+**Action:** Ensure all interactive elements in global headers have strong, high-contrast `focus-visible` styles and explicitly set `type="button"` to avoid default behaviors.

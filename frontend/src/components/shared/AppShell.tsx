@@ -93,7 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
       <div className="flex flex-1 flex-col overflow-hidden">
         <header className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 lg:px-6">
-          <button type="button" aria-label="Open navigation" className="p-2 text-gray-600 hover:text-gray-900 lg:hidden" onClick={() => setSidebarOpen(true)}>
+          <button type="button" aria-label="Open navigation" className="p-2 text-gray-600 hover:text-gray-900 lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green rounded-md" onClick={() => setSidebarOpen(true)}>
             <Menu className="h-6 w-6" />
           </button>
           <div className="ml-auto flex items-center gap-3">
@@ -106,8 +106,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {/* Locale switcher */}
             <div className="relative">
               <button
+                type="button"
                 onClick={() => setLocaleOpen((o) => !o)}
-                className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+                className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green"
               >
                 <Globe className="h-4 w-4" />
                 <span className="hidden sm:inline">{LOCALES.find((l) => l.code === i18n.language)?.label ?? "EN"}</span>
@@ -116,9 +117,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-lg border border-gray-200 bg-white shadow-lg">
                   {LOCALES.map((locale) => (
                     <button
+                      type="button"
                       key={locale.code}
                       onClick={() => switchLocale(locale.code)}
-                      className="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 first:rounded-t-lg last:rounded-b-lg"
+                      className="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:bg-gray-100 first:rounded-t-lg last:rounded-b-lg"
                     >
                       {locale.label}
                     </button>
@@ -126,7 +128,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
-            <button onClick={() => { logout(); navigate("/login"); }} className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">
+            <button type="button" onClick={() => { logout(); navigate("/login"); }} className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green">
               <LogOut className="h-4 w-4" /> {t("nav_logout")}
             </button>
           </div>
