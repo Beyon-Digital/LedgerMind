@@ -6,6 +6,7 @@ export function ModeToggle() {
 
   return (
     <button
+      type="button"
       onClick={toggleMode}
       className="relative flex items-center rounded-full bg-gray-200 p-0.5 text-xs font-medium"
       aria-label={`Switch to ${simpleMode ? "Pro" : "Simple"} mode`}
