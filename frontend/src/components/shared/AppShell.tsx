@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { clsx } from "clsx";
-import { BookOpen, FileText, Users, Package, ArrowLeftRight, BarChart3, Bot, Menu, LogOut, CreditCard, Building2, Shield, Globe, MessageSquare } from "lucide-react";
+import { BookOpen, FileText, Users, Package, ArrowLeftRight, BarChart3, Bot, Menu, LogOut, CreditCard, Building2, Shield, Globe, MessageSquare, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ModeToggle } from "./ModeToggle";
 import { EntitySwitcher } from "./EntitySwitcher";
@@ -106,19 +106,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {/* Locale switcher */}
             <div className="relative">
               <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={localeOpen}
                 onClick={() => setLocaleOpen((o) => !o)}
-                className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+                className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green"
               >
                 <Globe className="h-4 w-4" />
                 <span className="hidden sm:inline">{LOCALES.find((l) => l.code === i18n.language)?.label ?? "EN"}</span>
+                <ChevronDown className={clsx("h-3 w-3 transition-transform", localeOpen && "rotate-180")} />
               </button>
               {localeOpen && (
-                <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-lg border border-gray-200 bg-white shadow-lg">
+                <div
+                  className="absolute right-0 top-full z-50 mt-1 w-40 rounded-lg border border-gray-200 bg-white shadow-lg"
+                  role="listbox"
+                >
                   {LOCALES.map((locale) => (
                     <button
                       key={locale.code}
+                      type="button"
+                      role="option"
+                      aria-selected={i18n.language === locale.code}
                       onClick={() => switchLocale(locale.code)}
-                      className="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 first:rounded-t-lg last:rounded-b-lg"
+                      className="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 first:rounded-t-lg last:rounded-b-lg focus-visible:bg-gray-50 focus-visible:outline-none"
                     >
                       {locale.label}
                     </button>
@@ -126,7 +136,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
-            <button onClick={() => { logout(); navigate("/login"); }} className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">
+            <button
+              type="button"
+              onClick={() => { logout(); navigate("/login"); }}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ledger-green"
+            >
               <LogOut className="h-4 w-4" /> {t("nav_logout")}
             </button>
           </div>

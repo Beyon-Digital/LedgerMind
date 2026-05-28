@@ -11,3 +11,7 @@
 ## 2023-10-27 - Icon-only buttons lacking focus/tooltips
 **Learning:** Icon-only buttons (like those in `CopilotPanel`) frequently omit `title` attributes for tooltips and lack explicit keyboard focus indicators (`focus-visible:ring-2`). Without `type="button"`, they also risk triggering unintended form submissions.
 **Action:** When adding or auditing icon-only buttons, always ensure they include `aria-label`, `title`, explicit `focus-visible` styling, and `type="button"`.
+
+## 2024-05-18 - Missing ARIA attributes for custom dropdowns
+**Learning:** Custom dropdown menus built in the app (like EntitySwitcher and Locale Switcher) consistently lack standard Listbox ARIA roles (`aria-haspopup`, `aria-expanded`, `role="listbox"`, `role="option"`, `aria-selected`) and robust keyboard focus styling (`focus-visible`).
+**Action:** When creating new custom select-like dropdowns, apply the Listbox pattern by default to ensure accessibility for screen readers and keyboard users.

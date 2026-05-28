@@ -12,16 +12,16 @@ describe("ModeToggle", () => {
 
   it("renders a button that can be clicked", async () => {
     render(<ModeToggle />);
-    const button = screen.getByRole("button");
+    const button = screen.getByRole("switch");
     expect(button).toBeInTheDocument();
     await userEvent.click(button);
     // Button should still be present after click
-    expect(screen.getByRole("button")).toBeInTheDocument();
+    expect(screen.getByRole("switch")).toBeInTheDocument();
   });
 
   it("has the correct aria-label", () => {
     render(<ModeToggle />);
-    const button = screen.getByRole("button");
+    const button = screen.getByRole("switch");
     expect(button).toHaveAttribute("aria-label");
   });
 });
