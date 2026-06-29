@@ -1,9 +1,0 @@
-fragment ChannelFields on Channel {
-  id
-  name
-  displayName
-  description
-  type
-  isArchived
-  createdAt
-}

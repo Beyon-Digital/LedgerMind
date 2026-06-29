@@ -1,7 +1,0 @@
-fragment OrgFields on Organisation {
-  id
-  name
-  countryCode
-  subscriptionTier
-  createdAt
-}
