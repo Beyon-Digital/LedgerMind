@@ -1,0 +1,119 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/**
+ * Base styles wiring the Design_Tokens into the document.
+ *
+ * The Inter / JetBrains Mono webfonts are self-hosted by next/font (see
+ * app/layout.tsx), which exposes them as the `--font-inter` and
+ * `--font-jetbrains-mono` CSS variables consumed by the Tailwind font tokens.
+ */
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-bg text-ink font-sans;
+  }
+
+  /* Financial figures render with tabular (monospaced) numerals so columns of
+     amounts align on the decimal point. */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/**
+ * Marketing_Site (ui-spec §4) motion primitives.
+ *
+ * Pure CSS keyframes that let the anonymous landing page (app/(marketing))
+ * animate without any client JavaScript — the bento grid "simulates the UI
+ * working" (a scan line sweeping a receipt, data populating a JSON block, a
+ * chat bubble arriving) using only these declarative animations, so the public
+ * route needs no provider stack, token, or API access (Requirement 16.2, 16.4).
+ *
+ * All animations respect the user's reduced-motion preference.
+ */
+@layer utilities {
+  /* OCR: a horizontal scan line sweeping down a receipt. */
+  @keyframes mkt-scan {
+    0% {
+      transform: translateY(0%);
+      opacity: 0;
+    }
+    10% {
+      opacity: 1;
+    }
+    90% {
+      opacity: 1;
+    }
+    100% {
+      transform: translateY(1100%);
+      opacity: 0;
+    }
+  }
+
+  /* AI routing: JSON lines fading/rising into place, one after another. */
+  @keyframes mkt-populate {
+    0% {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* Chat Bridge: an incoming message bubble easing up into the thread. */
+  @keyframes mkt-arrive {
+    0% {
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  /* A soft pulsing status/connection dot. */
+  @keyframes mkt-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  .animate-mkt-scan {
+    animation: mkt-scan 3s ease-in-out infinite;
+  }
+
+  .animate-mkt-populate {
+    animation: mkt-populate 0.6s ease-out both;
+  }
+
+  .animate-mkt-arrive {
+    animation: mkt-arrive 0.7s ease-out both;
+  }
+
+  .animate-mkt-pulse {
+    animation: mkt-pulse 1.8s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-mkt-scan,
+    .animate-mkt-populate,
+    .animate-mkt-arrive,
+    .animate-mkt-pulse {
+      animation: none;
+    }
+  }
+}

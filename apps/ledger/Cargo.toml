@@ -1,0 +1,20 @@
+[package]
+name = "ledger"
+version = "0.1.0"
+edition = "2021"
+description = "Unified FinOps Engine — Rust core ledger (tonic gRPC server)"
+
+[[bin]]
+name = "ledger"
+path = "src/main.rs"
+
+[dependencies]
+tonic = "0.12"
+prost = "0.13"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[dev-dependencies]
+proptest = "1"

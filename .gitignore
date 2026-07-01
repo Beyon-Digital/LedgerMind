@@ -1,0 +1,51 @@
+# ---------- Node ----------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Build outputs
+dist/
+build/
+out/
+
+# Next.js
+.next/
+next-env.d.ts
+
+# Turborepo
+.turbo/
+
+# Coverage / test artifacts
+coverage/
+.nyc_output/
+
+# ---------- Python ----------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ---------- Rust ----------
+target/
+**/*.rs.bk
+
+# ---------- Environment & secrets ----------
+.env
+.env.local
+.env.*.local
+
+# ---------- OS / Editor ----------
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json
