@@ -45,8 +45,7 @@ import type { DocumentNode, OperationDefinitionNode } from "graphql";
 import { classifyError } from "./operations";
 
 /** The default GraphQL endpoint; overridable per deployment via the env var. */
-const DEFAULT_GRAPHQL_URL =
-  process.env.NEXT_PUBLIC_GRAPHQL_URL ?? "/graphql";
+const DEFAULT_GRAPHQL_URL = "http://jae.local:8000/graphql";
 
 /**
  * The live-state accessors and side effects the client depends on. The provider
