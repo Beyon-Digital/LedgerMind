@@ -70,7 +70,7 @@ mod tests {
     use async_graphql::Value;
 
     use super::*;
-    use crate::graphql::guards::{CODE_KEY, FORBIDDEN, UNAUTHENTICATED};
+    use crate::graphql::guards::{BAD_USER_INPUT, CODE_KEY, FORBIDDEN, UNAUTHENTICATED};
 
     fn extension(error: &Error, key: &str) -> Option<Value> {
         error
@@ -106,7 +106,7 @@ mod tests {
         );
         assert_ne!(PENDING, UNAUTHENTICATED);
         assert_ne!(PENDING, FORBIDDEN);
-        assert_ne!(PENDING, "BAD_USER_INPUT");
+        assert_ne!(PENDING, BAD_USER_INPUT);
     }
 
     #[test]

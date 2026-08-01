@@ -207,7 +207,9 @@ mod tests {
         let order = log
             .find("ORDER BY")
             .expect("the page query must carry an ORDER BY");
-        let limit = log.find("LIMIT").expect("the page query must carry a LIMIT");
+        let limit = log
+            .find("LIMIT")
+            .expect("the page query must carry a LIMIT");
         assert!(order < limit, "ORDER BY must precede LIMIT: {log}");
         assert!(
             log.contains(

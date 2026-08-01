@@ -36,6 +36,10 @@ http-body-util = "0.1"
 # that could drift from what the decoder accepts.
 jsonwebtoken = "9.3"
 proptest = "1"
+# Builds the exact-decimal column values the read-resolver tests feed through
+# `Monetary`. The same implementation the persistence layer maps `NUMERIC(28,4)`
+# with, so a test row is the shape a real row is.
+rust_decimal.workspace = true
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 # `ServiceExt::oneshot` drives the assembled router in-process, so a router test
 # needs no listener and no port.

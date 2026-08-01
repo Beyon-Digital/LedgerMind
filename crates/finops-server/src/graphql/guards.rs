@@ -70,6 +70,17 @@ pub const UNAUTHENTICATED: &str = "UNAUTHENTICATED";
 /// failed to a caller who is authenticated but not authorized.
 pub const FORBIDDEN: &str = "FORBIDDEN";
 
+/// The `extensions.code` for a request rejected on its own arguments.
+///
+/// The third and last of the frozen codes (Requirement 2.6), and the only one no
+/// guard ever emits: it belongs to resolver *input validation* — currently
+/// `resolve_transaction_ledger`'s negative-pagination rejection (Requirement
+/// 6.17). It lives beside the two denial codes because the three form one closed
+/// set that `apps/web` switches on, so a reader looking for "which codes can
+/// cross this boundary" finds all three in one place. It is a bare `const`
+/// rather than a [`Denial`] variant precisely because it is not a denial.
+pub const BAD_USER_INPUT: &str = "BAD_USER_INPUT";
+
 /// The extension key every denial sets.
 pub const CODE_KEY: &str = "code";
 
@@ -336,7 +347,13 @@ pub fn operation_guard(operation: &str) -> Option<impl Guard + Send + Sync + use
 /// `Option` that is `None` for an unauthenticated request. Both mean "no
 /// context", and both must deny, so flattening them here means no guard can
 /// treat a wiring omission as permission.
-fn tenant_context<'ctx>(ctx: &Context<'ctx>) -> Option<&'ctx TenantContext> {
+///
+/// Visible to the rest of the crate because the resolver bodies need the *same*
+/// context the guards judged, read the *same* way. A resolver that reached for
+/// `ctx.data` itself could pick up a different datum — or unwrap the `Option`
+/// and panic on the unauthenticated case the guards are supposed to have
+/// excluded — so there is deliberately one reader.
+pub(crate) fn tenant_context<'ctx>(ctx: &Context<'ctx>) -> Option<&'ctx TenantContext> {
     ctx.data_opt::<Option<TenantContext>>()?.as_ref()
 }
 
