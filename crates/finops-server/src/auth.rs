@@ -215,11 +215,7 @@ mod tests {
     #[test]
     fn the_scheme_is_case_insensitive_and_the_token_is_trimmed() {
         for value in ["Bearer abc", "bearer abc", "BEARER abc", "BeArEr   abc  "] {
-            assert_eq!(
-                bearer_token(&headers(value)),
-                Some("abc"),
-                "{value:?}"
-            );
+            assert_eq!(bearer_token(&headers(value)), Some("abc"), "{value:?}");
         }
     }
 

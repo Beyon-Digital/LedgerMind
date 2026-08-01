@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Only the executor core is needed: the crate's default features add a
+# playground, a GraphiQL renderer, an e-mail validator, and a temp-file
+# uploader, none of which this server serves.
+async-graphql = { version = "7", default-features = false }
 # `ws` carries the `/ws/chat` upgrade; the rest of the surface needs only the
 # default feature set.
 axum = { version = "0.8", features = ["ws"] }
