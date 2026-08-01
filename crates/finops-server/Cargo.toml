@@ -11,6 +11,7 @@ rust-version.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 finops-copilot = { path = "../finops-copilot" }
+finops-core = { path = "../finops-core" }
 finops-db = { path = "../finops-db" }
 finops-ledger = { path = "../finops-ledger" }
 serde = { version = "1.0", features = ["derive"] }
@@ -22,6 +23,10 @@ uuid = "1.8"
 
 [dev-dependencies]
 http-body-util = "0.1"
+# Mints the bearer tokens the authentication-layer tests present; the same
+# implementation `finops-core` verifies with, so a test token is not a fixture
+# that could drift from what the decoder accepts.
+jsonwebtoken = "9.3"
 proptest = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 # `ServiceExt::oneshot` drives the assembled router in-process, so a router test

@@ -42,6 +42,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     http::{StatusCode, header},
+    middleware,
     response::IntoResponse,
     routing::{get, post},
 };
@@ -50,6 +51,7 @@ use finops_db::Registry;
 use finops_ledger::LedgerCore;
 
 use crate::{
+    auth::inject_tenant_context,
     realtime::{RealtimeHub, ws_chat},
     vault::ObjectStore,
 };
@@ -172,10 +174,29 @@ impl AppState {
 /// Method routing is exact, not incidental: `/graphql` accepts `POST` only and
 /// `/ws/chat` accepts `GET` only, so a wrong-method request is answered `405`
 /// by the router instead of reaching a handler that has to re-check.
+///
+/// # Where authentication attaches
+///
+/// The authentication layer ([`crate::auth::inject_tenant_context`]) is a
+/// `route_layer` on `/graphql`'s `POST` route rather than a router-wide `layer`,
+/// and the scope is load-bearing three times over:
+///
+/// - `/health` never runs it, so Requirement 1.2's bypass holds structurally: a
+///   missing signing secret cannot turn a liveness probe into a `500`;
+/// - `/ws/chat` never runs it, so the per-envelope authentication of
+///   Requirement 6.16 is not shadowed by header authentication;
+/// - `route_layer` rather than `layer` means a wrong-method `/graphql` request
+///   is answered `405` without a token being consulted first.
+///
+/// The layer rejects nothing (Requirement 6.7): it resolves the bearer into an
+/// `Option<TenantContext>` extension and hands the request on either way.
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route(HEALTH_PATH, get(health))
-        .route(GRAPHQL_PATH, post(graphql_unavailable))
+        .route(
+            GRAPHQL_PATH,
+            post(graphql_unavailable).route_layer(middleware::from_fn(inject_tenant_context)),
+        )
         .route(WS_CHAT_PATH, get(ws_chat))
         .with_state(state)
 }
