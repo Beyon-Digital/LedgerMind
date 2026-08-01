@@ -6,11 +6,24 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# `ws` carries the `/ws/chat` upgrade; the rest of the surface needs only the
+# default feature set.
+axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+finops-copilot = { path = "../finops-copilot" }
+finops-db = { path = "../finops-db" }
+finops-ledger = { path = "../finops-ledger" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json.workspace = true
+thiserror = "2.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 url = "2.5"
 uuid = "1.8"
 
 [dev-dependencies]
+http-body-util = "0.1"
 proptest = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+# `ServiceExt::oneshot` drives the assembled router in-process, so a router test
+# needs no listener and no port.
+tower = { version = "0.5", features = ["util"] }
