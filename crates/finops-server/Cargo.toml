@@ -40,6 +40,17 @@ proptest = "1"
 # `Monetary`. The same implementation the persistence layer maps `NUMERIC(28,4)`
 # with, so a test row is the shape a real row is.
 rust_decimal.workspace = true
+# Seeds and observes the live PostgreSQL the pagination property (task 4.8) runs
+# against: the generated row sets are inserted with it, and the "zero database
+# statements" half is *observed* through `pg_stat_statements` with it rather than
+# inferred from the resolver's source order.
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio-rustls",
+    "postgres",
+] }
+# Starts that PostgreSQL, the same image and crate version `finops-db`'s
+# container-backed properties use.
+testcontainers = "0.27.3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 # `ServiceExt::oneshot` drives the assembled router in-process, so a router test
 # needs no listener and no port.

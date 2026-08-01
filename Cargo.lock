@@ -1864,6 +1864,8 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sqlx",
+ "testcontainers",
  "thiserror",
  "tokio",
  "tower 0.5.3",
