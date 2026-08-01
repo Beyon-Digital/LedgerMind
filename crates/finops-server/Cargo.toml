@@ -26,6 +26,10 @@ url = "2.5"
 uuid = "1.8"
 
 [dev-dependencies]
+# Parses both sides of the SDL equivalence property (task 4.6) into an AST, so
+# nullability and argument lists are compared structurally rather than by string
+# matching. It is async-graphql's own parser, already in the dependency graph.
+async-graphql-parser = "7"
 http-body-util = "0.1"
 # Mints the bearer tokens the authentication-layer tests present; the same
 # implementation `finops-core` verifies with, so a test token is not a fixture

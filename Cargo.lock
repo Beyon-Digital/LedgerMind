@@ -1851,6 +1851,7 @@ name = "finops-server"
 version = "0.1.0"
 dependencies = [
  "async-graphql",
+ "async-graphql-parser",
  "axum 0.8.9",
  "chrono",
  "finops-copilot",
