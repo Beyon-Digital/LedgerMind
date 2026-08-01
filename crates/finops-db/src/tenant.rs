@@ -855,6 +855,7 @@ mod pooled_connection_property_tests {
         core::{IntoContainerPort, WaitFor},
         runners::AsyncRunner,
     };
+    use tokio::runtime::Runtime;
 
     use super::*;
     use crate::entities::chart_of_account;
@@ -994,6 +995,16 @@ mod pooled_connection_property_tests {
                 url: format!("postgresql://postgres:postgres@{host}:{port}/postgres"),
                 _container: Some(container),
             })
+        }
+
+        /// Drops the harness from inside `runtime`, because the testcontainers
+        /// container teardown runs asynchronously in `Drop` and panics with
+        /// "there is no reactor running" when the value is dropped outside a
+        /// live Tokio runtime context.
+        fn shutdown(self, runtime: &Runtime) {
+            runtime.block_on(async move {
+                drop(self);
+            });
         }
     }
 
@@ -1630,7 +1641,7 @@ mod pooled_connection_property_tests {
                 )
             });
         runtime.block_on(database.registry.close_all());
-        drop(harness);
+        harness.shutdown(&runtime);
     }
 
     /// Feature: unified-rust-backend, Property P2: `search_path` never leaks
@@ -1694,6 +1705,6 @@ mod pooled_connection_property_tests {
                 )
             });
         runtime.block_on(database.registry.close_all());
-        drop(harness);
+        harness.shutdown(&runtime);
     }
 }
