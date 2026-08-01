@@ -7,6 +7,10 @@
     "2.9 [PBT] Property test: resolution ordering and routing failures": {
       "status": "passed",
       "lastRunTimestamp": 1785568273155
+    },
+    "2.13 [PBT] Property test: migration idempotence and append-only enforcement": {
+      "status": "passed",
+      "lastRunTimestamp": 1785572854674
     }
   },
   "executionHistory": {

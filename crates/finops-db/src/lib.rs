@@ -5,6 +5,7 @@ pub mod entities;
 mod error;
 pub mod migrations;
 mod migrator;
+pub mod provisioning;
 mod registry;
 mod tenant;
 pub mod tenant_repository;

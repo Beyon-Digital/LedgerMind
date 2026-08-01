@@ -77,6 +77,18 @@ impl Registry {
         self.silos.insert(dsn.into(), Arc::new(connection));
     }
 
+    /// Drain the Global Catalog connection's log, so provisioning tests can
+    /// assert what did — and did not — reach the catalog.
+    #[cfg(test)]
+    pub(crate) fn into_global_catalog_transaction_log(self) -> (usize, String) {
+        let connection = match Arc::try_unwrap(self.global_catalog) {
+            Ok(connection) => connection,
+            Err(_) => panic!("global catalog still has outstanding handles"),
+        };
+        let log = connection.into_transaction_log();
+        (log.len(), format!("{log:?}"))
+    }
+
     #[cfg(test)]
     pub(crate) fn into_tenant_pool_transaction_log(self) -> (usize, String) {
         let connection = match Arc::try_unwrap(self.tenant_pool) {
