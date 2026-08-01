@@ -11,5 +11,7 @@
 //! migrations themselves are self-contained and carry no target-selection logic.
 
 pub mod m0001_create_global_catalog;
+pub mod m0001_create_tenant_template_tables;
+pub mod m0002_enforce_events_append_only;
 
 pub use m0001_create_global_catalog::GLOBAL_CATALOG_SCHEMA;
