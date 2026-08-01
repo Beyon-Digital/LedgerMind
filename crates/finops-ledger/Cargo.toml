@@ -33,5 +33,8 @@ protoc-bin-vendored = { version = "3.2", optional = true }
 tonic-build = { version = "0.12", optional = true }
 
 [dev-dependencies]
+# Carried over with the two moved ledger proptests (property P9); the same major
+# version the Legacy `apps/ledger` dev-dependency pinned.
+proptest = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }

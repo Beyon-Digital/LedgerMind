@@ -1711,6 +1711,7 @@ name = "finops-ledger"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "proptest",
  "prost 0.13.5",
  "protoc-bin-vendored",
  "sha2",
