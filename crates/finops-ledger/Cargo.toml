@@ -4,3 +4,11 @@ description = "In-process ledger core for the unified FinOps backend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+# `LedgerCore` is held as `Arc<dyn LedgerCore>`, and native `async fn` in traits
+# is not dyn-compatible, so the port is declared through `async_trait`.
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
