@@ -4,11 +4,34 @@ description = "In-process ledger core for the unified FinOps backend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+build = "build.rs"
+
+[features]
+# The default set is deliberately EMPTY: the retained gRPC wire surface must be
+# off unless a deployment explicitly asks for it (Requirement 1.9). Every
+# `grpc`-only dependency is optional and named here, so the default build never
+# compiles tonic, prost, or the protobuf compiler.
+default = []
+grpc = ["dep:prost", "dep:protoc-bin-vendored", "dep:tonic", "dep:tonic-build"]
 
 [dependencies]
 # `LedgerCore` is held as `Arc<dyn LedgerCore>`, and native `async fn` in traits
 # is not dyn-compatible, so the port is declared through `async_trait`.
 async-trait = "0.1"
+# Versions match the Legacy `apps/ledger` service exactly. This is a port of a
+# frozen wire contract, so the codegen that produced the contract's Rust types
+# is pinned rather than upgraded.
+prost = { version = "0.13", optional = true }
+tonic = { version = "0.12", optional = true }
+
+[build-dependencies]
+# `prost-build` (via `tonic-build`) requires a `protoc` binary on PATH, which is
+# not guaranteed on developer machines or in CI. The vendored binary makes the
+# `grpc` feature build self-contained; it is optional, so the default build
+# neither downloads nor runs it.
+protoc-bin-vendored = { version = "3.2", optional = true }
+tonic-build = { version = "0.12", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
