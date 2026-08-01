@@ -1,0 +1,62 @@
+{
+  "artifacts": {
+    "corpus": "golden-corpus.json",
+    "entry_count": 28,
+    "format_money": "format-money.json",
+    "frozen_operation_count": 15,
+    "graphql_introspection": "schema.introspection.json",
+    "graphql_sdl": "schema.graphql",
+    "grounding_context": "grounding-context.json"
+  },
+  "capture_environment": {
+    "compose_file": "docker-compose.yml",
+    "dedicated_environment": "local_compose",
+    "minimum_tenant_count": 2,
+    "postgres_required": true,
+    "redis_required": true,
+    "stub_url_shape": {
+      "permission": "r",
+      "provider_shape": "azure_blob",
+      "query_parameters": [
+        "sp",
+        "st",
+        "se",
+        "sig"
+      ],
+      "signature": "deterministic_hmac_sha256_fixed_test_key"
+    },
+    "tenant_schemas": [
+      "corpus_tenant_a",
+      "corpus_tenant_b"
+    ]
+  },
+  "capture_execution": {
+    "ledger_transport": "faithful_in_process_stub",
+    "legacy_service_transport": "unix_socket",
+    "mode": "sandbox_unix_socket_fallback",
+    "postgres_transport": "unix_socket",
+    "reason": "container cgroup/network namespaces unavailable",
+    "redis_transport": "unix_socket",
+    "semantic_contract_unchanged": true
+  },
+  "fixture_names": [
+    "empty_two_tenants",
+    "cross_tenant_baseline",
+    "copilot_workflows"
+  ],
+  "legacy_commit_sha": "bb03ffd83d9547136f04d816b68a166108df83b6",
+  "p12_scope": {
+    "does_not_verify": "live cloud integration",
+    "live_provider_tests": "opt-in, credentialed, and skipped by default",
+    "verifies": [
+      "port wiring",
+      "presigned URL assembly",
+      "document ownership and denial paths"
+    ]
+  },
+  "provider_pins": {
+    "COPILOT_LM_PROVIDER": "mock",
+    "DOCUMENT_STORE_PROVIDER": "stub"
+  },
+  "schema_version": 1
+}

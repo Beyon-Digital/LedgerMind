@@ -1,0 +1,883 @@
+{
+  "entries": [
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "query.getAccountBalances",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query GetAccountBalances($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId accountNumber accountName balance } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "getAccountBalances": [
+            {
+              "accountId": "fa2ae861-c052-5ece-8690-a934047e8ffc",
+              "accountName": "Cash A",
+              "accountNumber": "1001",
+              "balance": "1000.0000"
+            }
+          ]
+        }
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "query.getTransactionLedger",
+      "operation": "getTransactionLedger",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) { getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) { totalCount entries { id postedAt description debits credits } } }",
+        "variables": {
+          "limit": 25,
+          "offset": 0,
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "getTransactionLedger": {
+            "entries": [
+              {
+                "credits": "0.0000",
+                "debits": "100.0000",
+                "description": "Corpus entry for tenant A",
+                "id": "97bc4995-937d-5241-aebc-c684fe493a9e",
+                "postedAt": "2025-01-15T12:00:00+00:00"
+              }
+            ],
+            "totalCount": 1
+          }
+        }
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "query.getPrivateDocumentUrl",
+      "operation": "getPrivateDocumentUrl",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query GetPrivateDocumentUrl($tenantId: ID!, $documentId: ID!) { getPrivateDocumentUrl(tenantId: $tenantId, documentId: $documentId) { documentId authorizedUrl expiresAt } }",
+        "variables": {
+          "documentId": "3a30e80e-306d-5ec1-80c1-7d4131ef5640",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "getPrivateDocumentUrl": {
+            "authorizedUrl": "https://stub.blob.core.windows.net/private-documents/corpus_tenant_a/invoice.pdf?sp=r&st=2026-07-28T19%3A31%3A10Z&se=2026-07-28T19%3A46%3A10Z&sig=Wl4trNvZBLJqcxt7iSXaSbhpPvNeMv5ot0IV5ABB7%2BU%3D",
+            "documentId": "3a30e80e-306d-5ec1-80c1-7d4131ef5640",
+            "expiresAt": "2026-07-28T19:46:10.326221+00:00"
+          }
+        }
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "query.copilotSuggestions",
+      "operation": "copilotSuggestions",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query CopilotSuggestions($tenantId: ID!) { copilotSuggestions(tenantId: $tenantId) { id suggestionType payload proposedAmount status } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotSuggestions": [
+            {
+              "id": "33333333-3333-4333-8333-333333333333",
+              "payload": {
+                "aggregate_id": "corpus-aggregate-1",
+                "description": "Preseeded corpus journal entry",
+                "expected_version": 0,
+                "lines": [
+                  {
+                    "account_number": "1001",
+                    "credit_amount": "0.0000",
+                    "debit_amount": "42.5000"
+                  }
+                ]
+              },
+              "proposedAmount": "42.5000",
+              "status": "PENDING",
+              "suggestionType": "JOURNAL_ENTRY"
+            }
+          ]
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "query.copilotChatSession",
+      "operation": "copilotChatSession",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query CopilotChatSession($tenantId: ID!, $sessionId: UUID!) { copilotChatSession(tenantId: $tenantId, sessionId: $sessionId) { id ownerUserId title turns { id turnIndex userMessage assistantAnswer proposedAction actionOutcome } } }",
+        "variables": {
+          "sessionId": "66666666-6666-4666-8666-666666666666",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotChatSession": {
+            "id": "66666666-6666-4666-8666-666666666666",
+            "ownerUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "title": "Corpus session",
+            "turns": [
+              {
+                "actionOutcome": "NONE",
+                "assistantAnswer": "The seeded ledger entry was posted.",
+                "id": "77777777-7777-4777-8777-777777777777",
+                "proposedAction": null,
+                "turnIndex": 0,
+                "userMessage": "What changed?"
+              }
+            ]
+          }
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "query.copilotAutomations",
+      "operation": "copilotAutomations",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query CopilotAutomations($tenantId: ID!) { copilotAutomations(tenantId: $tenantId) { id name trigger steps action requiredScope } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotAutomations": [
+            {
+              "action": {
+                "name": "bookManualJournalEntry"
+              },
+              "id": "88888888-8888-4888-8888-888888888888",
+              "name": "Corpus close checklist",
+              "requiredScope": "ledger:write",
+              "steps": [
+                {
+                  "module": "categorize"
+                },
+                {
+                  "module": "review"
+                }
+              ],
+              "trigger": {
+                "cron": "0 18 * * 5",
+                "type": "schedule"
+              }
+            }
+          ]
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.bookManualJournalEntry",
+      "operation": "bookManualJournalEntry",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation BookManualJournalEntry($tenantId: ID!, $input: JournalEntryInput!) { bookManualJournalEntry(tenantId: $tenantId, input: $input) { success aggregateVersion errorDetails } }",
+        "variables": {
+          "input": {
+            "description": "Corpus manual entry",
+            "lines": [
+              {
+                "accountNumber": "1001",
+                "creditAmount": "0.0000",
+                "debitAmount": "125.2500"
+              },
+              {
+                "accountNumber": "2001",
+                "creditAmount": "125.2500",
+                "debitAmount": "0.0000"
+              }
+            ],
+            "valueDate": "2025-01-15"
+          },
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "bookManualJournalEntry": {
+            "aggregateVersion": 1,
+            "errorDetails": null,
+            "success": true
+          }
+        }
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.overrideAiReconciliation",
+      "operation": "overrideAiReconciliation",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation OverrideAiReconciliation($tenantId: ID!, $input: ReconciliationOverrideInput!) { overrideAiReconciliation(tenantId: $tenantId, input: $input) { success reconciledAt } }",
+        "variables": {
+          "input": {
+            "bankTransactionId": "99999999-9999-4999-8999-999999999999",
+            "matchedSystemEntityId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "overrideReason": "Corpus-approved match"
+          },
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "overrideAiReconciliation": {
+            "reconciledAt": "2026-07-28T19:31:12.213618+00:00",
+            "success": true
+          }
+        }
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.copilotSuggest",
+      "operation": "copilotSuggest",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotSuggest($tenantId: ID!, $input: CopilotSuggestInput!) { copilotSuggest(tenantId: $tenantId, input: $input) { id suggestionType payload proposedAmount status } }",
+        "variables": {
+          "input": {
+            "aggregateId": "corpus-suggest-aggregate",
+            "expectedVersion": 0,
+            "payload": {
+              "source": "golden-corpus"
+            },
+            "proposedAmount": "318204.1000",
+            "suggestionType": "JOURNAL_ENTRY",
+            "transactionText": "Corpus office purchase"
+          },
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotSuggest": {
+            "id": "b853d335-c48c-4dd5-b360-efcda156024a",
+            "payload": {
+              "rationale": "Scripted categorization from the captured Legacy mock.",
+              "source": "golden-corpus",
+              "suggested_account": "1001-Cash A"
+            },
+            "proposedAmount": "318204.1000",
+            "status": "PENDING",
+            "suggestionType": "JOURNAL_ENTRY"
+          }
+        }
+      },
+      "normalization": {
+        "generated_uuid_paths": [
+          "/data/copilotSuggest/id"
+        ]
+      },
+      "scripted": {
+        "TENANT: 11111111-1111-4111-8111-111111111111": {
+          "rationale": "Scripted categorization from the captured Legacy mock.",
+          "reasoning": "The fixture account is the deterministic best match.",
+          "suggested_account": "1001-Cash A"
+        }
+      },
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "mutation.copilotAcceptSuggestion",
+      "operation": "copilotAcceptSuggestion",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotAcceptSuggestion($tenantId: ID!, $suggestionId: UUID!) { copilotAcceptSuggestion(tenantId: $tenantId, suggestionId: $suggestionId) { success aggregateVersion errorDetails } }",
+        "variables": {
+          "suggestionId": "33333333-3333-4333-8333-333333333333",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotAcceptSuggestion": {
+            "aggregateVersion": 1,
+            "errorDetails": null,
+            "success": true
+          }
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.copilotProposeReconciliation",
+      "operation": "copilotProposeReconciliation",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotProposeReconciliation($tenantId: ID!, $input: CopilotProposeReconciliationInput!) { copilotProposeReconciliation(tenantId: $tenantId, input: $input) { id bankTransactionId matchedSystemEntityId matchConfidence proposedAmount outcome } }",
+        "variables": {
+          "input": {
+            "bankTransaction": "Corpus bank line 73.25",
+            "bankTransactionId": "99999999-9999-4999-8999-999999999999",
+            "candidates": [
+              {
+                "description": "Seeded cash ledger entry",
+                "systemEntityId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+              },
+              {
+                "description": "Alternate candidate",
+                "systemEntityId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+              }
+            ],
+            "proposedAmount": "73.2500"
+          },
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotProposeReconciliation": {
+            "bankTransactionId": "99999999-9999-4999-8999-999999999999",
+            "id": "e42b4bb2-8088-474a-86fb-864ba0ba7b11",
+            "matchConfidence": "0.8750",
+            "matchedSystemEntityId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "outcome": "PENDING",
+            "proposedAmount": "73.2500"
+          }
+        }
+      },
+      "normalization": {
+        "generated_uuid_paths": [
+          "/data/copilotProposeReconciliation/id"
+        ]
+      },
+      "scripted": {
+        "TENANT: 11111111-1111-4111-8111-111111111111": {
+          "match_confidence": "0.8750",
+          "rationale": "Scripted reconciliation from the captured Legacy mock."
+        }
+      },
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "mutation.copilotAcceptReconciliation",
+      "operation": "copilotAcceptReconciliation",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotAcceptReconciliation($tenantId: ID!, $proposalId: UUID!, $overrideReason: String!) { copilotAcceptReconciliation(tenantId: $tenantId, proposalId: $proposalId, overrideReason: $overrideReason) { success reconciledAt } }",
+        "variables": {
+          "overrideReason": "Corpus acceptance",
+          "proposalId": "44444444-4444-4444-8444-444444444444",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotAcceptReconciliation": {
+            "reconciledAt": "2026-07-28T19:31:13.875511+00:00",
+            "success": true
+          }
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "copilot_workflows",
+      "id": "mutation.copilotRejectReconciliation",
+      "operation": "copilotRejectReconciliation",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotRejectReconciliation($tenantId: ID!, $proposalId: UUID!) { copilotRejectReconciliation(tenantId: $tenantId, proposalId: $proposalId) { id bankTransactionId matchedSystemEntityId matchConfidence proposedAmount outcome } }",
+        "variables": {
+          "proposalId": "55555555-5555-4555-8555-555555555555",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotRejectReconciliation": {
+            "bankTransactionId": "33788735-eb6b-5f5a-9ac6-d61859d7152f",
+            "id": "55555555-5555-4555-8555-555555555555",
+            "matchConfidence": "0.8750",
+            "matchedSystemEntityId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "outcome": "REJECTED",
+            "proposedAmount": "73.2500"
+          }
+        }
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.copilotChat",
+      "operation": "copilotChat",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotChat($tenantId: ID!, $message: String!) { copilotChat(tenantId: $tenantId, message: $message) { id turnIndex userMessage assistantAnswer proposedAction actionOutcome } }",
+        "variables": {
+          "message": "Summarize the seeded ledger.",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotChat": {
+            "actionOutcome": "NONE",
+            "assistantAnswer": "Tenant A has one seeded cash account and one ledger entry.",
+            "id": "14671484-f687-426e-b78b-029a83cda97b",
+            "proposedAction": null,
+            "turnIndex": 0,
+            "userMessage": "Summarize the seeded ledger."
+          }
+        }
+      },
+      "normalization": {
+        "generated_uuid_paths": [
+          "/data/copilotChat/id"
+        ]
+      },
+      "scripted": {
+        "TENANT: 11111111-1111-4111-8111-111111111111": {
+          "answer": "Tenant A has one seeded cash account and one ledger entry.",
+          "next_thought": "The fixture grounding is sufficient.",
+          "next_tool_args": {},
+          "next_tool_name": "finish",
+          "proposed_action": "NONE",
+          "reasoning": "Answer directly from deterministic grounding."
+        }
+      },
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "mutation.copilotCreateAutomation",
+      "operation": "copilotCreateAutomation",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "mutation CopilotCreateAutomation($tenantId: ID!, $input: CopilotCreateAutomationInput!) { copilotCreateAutomation(tenantId: $tenantId, input: $input) { id name trigger steps action requiredScope } }",
+        "variables": {
+          "input": {
+            "action": {
+              "name": "bookManualJournalEntry"
+            },
+            "name": "Corpus review workflow",
+            "steps": [
+              {
+                "module": "categorize"
+              }
+            ],
+            "trigger": {
+              "type": "manual"
+            }
+          },
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": {
+          "copilotCreateAutomation": {
+            "action": {
+              "name": "bookManualJournalEntry"
+            },
+            "id": "f3214093-7589-4c73-80be-f9843f3c0c76",
+            "name": "Corpus review workflow",
+            "requiredScope": "ledger:write",
+            "steps": [
+              {
+                "module": "categorize"
+              }
+            ],
+            "trigger": {
+              "type": "manual"
+            }
+          }
+        }
+      },
+      "normalization": {
+        "generated_uuid_paths": [
+          "/data/copilotCreateAutomation/id"
+        ]
+      },
+      "scripted": {},
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authentication.missingBearer",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "none",
+        "document": "query MissingBearer($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "UNAUTHENTICATED"
+            },
+            "locations": [
+              {
+                "column": 39,
+                "line": 1
+              }
+            ],
+            "message": "Missing authorization: no tenant context was resolved",
+            "path": [
+              "getAccountBalances"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authentication.invalidSignature",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "invalid_signature",
+        "document": "query InvalidSignature($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "UNAUTHENTICATED"
+            },
+            "locations": [
+              {
+                "column": 42,
+                "line": 1
+              }
+            ],
+            "message": "Missing authorization: no tenant context was resolved",
+            "path": [
+              "getAccountBalances"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authentication.expiredToken",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "expired",
+        "document": "query ExpiredToken($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "UNAUTHENTICATED"
+            },
+            "locations": [
+              {
+                "column": 38,
+                "line": 1
+              }
+            ],
+            "message": "Missing authorization: no tenant context was resolved",
+            "path": [
+              "getAccountBalances"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authorization.tenantMismatch",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query TenantMismatch($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId } }",
+        "variables": {
+          "tenantId": "22222222-2222-4222-8222-222222222222"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "FORBIDDEN"
+            },
+            "locations": [
+              {
+                "column": 40,
+                "line": 1
+              }
+            ],
+            "message": "Authorization failure: tenantId does not match the authenticated tenant context",
+            "path": [
+              "getAccountBalances"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authorization.missingScope",
+      "operation": "getAccountBalances",
+      "request": {
+        "auth_profile": "tenant_a_no_scopes",
+        "document": "query MissingScope($tenantId: ID!) { getAccountBalances(tenantId: $tenantId) { accountId } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "FORBIDDEN"
+            },
+            "locations": [
+              {
+                "column": 38,
+                "line": 1
+              }
+            ],
+            "message": "Authorization failure: required scope is not granted",
+            "path": [
+              "getAccountBalances"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.authorization.documentNotOwned",
+      "operation": "getPrivateDocumentUrl",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query DocumentNotOwned($tenantId: ID!, $documentId: ID!) { getPrivateDocumentUrl(tenantId: $tenantId, documentId: $documentId) { documentId authorizedUrl expiresAt } }",
+        "variables": {
+          "documentId": "4d5f41c1-024a-55b2-af11-cdbb7aa11f10",
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "FORBIDDEN"
+            },
+            "locations": [
+              {
+                "column": 60,
+                "line": 1
+              }
+            ],
+            "message": "Authorization failure: the requested document is not owned by this tenant",
+            "path": [
+              "getPrivateDocumentUrl"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.validation.negativeLimit",
+      "operation": "getTransactionLedger",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query NegativeLimit($tenantId: ID!) { getTransactionLedger(tenantId: $tenantId, limit: -1, offset: 0) { totalCount } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "BAD_USER_INPUT"
+            },
+            "locations": [
+              {
+                "column": 39,
+                "line": 1
+              }
+            ],
+            "message": "limit must be non-negative, got -1",
+            "path": [
+              "getTransactionLedger"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "cross_tenant_baseline",
+      "id": "error.validation.negativeOffset",
+      "operation": "getTransactionLedger",
+      "request": {
+        "auth_profile": "tenant_a_full",
+        "document": "query NegativeOffset($tenantId: ID!) { getTransactionLedger(tenantId: $tenantId, limit: 1, offset: -1) { totalCount } }",
+        "variables": {
+          "tenantId": "11111111-1111-4111-8111-111111111111"
+        }
+      },
+      "response": {
+        "data": null,
+        "errors": [
+          {
+            "extensions": {
+              "code": "BAD_USER_INPUT"
+            },
+            "locations": [
+              {
+                "column": 40,
+                "line": 1
+              }
+            ],
+            "message": "offset must be non-negative, got -1",
+            "path": [
+              "getTransactionLedger"
+            ]
+          }
+        ]
+      },
+      "scripted": null,
+      "transport": "graphql_http"
+    },
+    {
+      "fixture": "empty_two_tenants",
+      "id": "http.health",
+      "operation": "health",
+      "request": {
+        "method": "GET",
+        "path": "/health"
+      },
+      "response": {
+        "status": "ok"
+      },
+      "scripted": null,
+      "transport": "http"
+    },
+    {
+      "fixture": "empty_two_tenants",
+      "id": "ws.bridgeRouted",
+      "operation": "wsChat",
+      "request": {
+        "text_frame": "{\"scope\": \"bridge\", \"routing\": {\"tenant_id\": \"11111111-1111-4111-8111-111111111111\"}}"
+      },
+      "response": {
+        "scope": "bridge",
+        "status": "routed"
+      },
+      "scripted": null,
+      "transport": "websocket"
+    },
+    {
+      "fixture": "empty_two_tenants",
+      "id": "ws.invalidEnvelope",
+      "operation": "wsChat",
+      "request": {
+        "text_frame": "not-json"
+      },
+      "response": {
+        "detail": "invalid message envelope",
+        "status": "error"
+      },
+      "scripted": null,
+      "transport": "websocket"
+    },
+    {
+      "fixture": "empty_two_tenants",
+      "id": "ws.unsupportedScope",
+      "operation": "wsChat",
+      "request": {
+        "text_frame": "{\"scope\": \"carrier\", \"routing\": {}}"
+      },
+      "response": {
+        "detail": "unsupported scope",
+        "status": "error"
+      },
+      "scripted": null,
+      "transport": "websocket"
+    },
+    {
+      "fixture": "empty_two_tenants",
+      "id": "ws.dmMissingRecipient",
+      "operation": "wsChat",
+      "request": {
+        "text_frame": "{\"scope\": \"dm\", \"routing\": {}}"
+      },
+      "response": {
+        "detail": "dm requires recipient_user_id",
+        "status": "error"
+      },
+      "scripted": null,
+      "transport": "websocket"
+    }
+  ],
+  "legacy_commit_sha": "bb03ffd83d9547136f04d816b68a166108df83b6",
+  "provider_pins": {
+    "COPILOT_LM_PROVIDER": "mock",
+    "DOCUMENT_STORE_PROVIDER": "stub"
+  },
+  "schema_version": 1
+}

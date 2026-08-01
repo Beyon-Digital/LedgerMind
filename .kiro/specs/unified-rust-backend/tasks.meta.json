@@ -1,0 +1,856 @@
+{
+  "pbtResults": {
+    "1.9 [PBT] Property test: schema-name gate": {
+      "status": "passed",
+      "lastRunTimestamp": 1785269224845
+    },
+    "2.9 [PBT] Property test: resolution ordering and routing failures": {
+      "status": "passed",
+      "lastRunTimestamp": 1785568273155
+    }
+  },
+  "executionHistory": {
+    "1.1 Stand up the pinned Legacy capture environment (prerequisite to corpus capture)": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274739
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264295036
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785265681747
+      }
+    ],
+    "1.2 Create the Cargo workspace and pin the toolchain": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274746
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785265702305
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785265914203
+      }
+    ],
+    "1.3 Capture the golden corpus from the running Python service": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274753
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785265919783
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785267195269
+      }
+    ],
+    "1.4 Build the corpus comparator and wire replay into CI": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274760
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785267212924
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785267710469
+      }
+    ],
+    "1.5 [PBT] Property test: comparator is not permissive": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274773
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785267727956
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268076251
+      }
+    ],
+    "1.6 Implement `finops-core` money": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274782
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268093708
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268403005
+      }
+    ],
+    "1.7 [PBT] Property test: money round-trip and render equivalence": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274787
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268429646
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268660883
+      }
+    ],
+    "1.8 Port `assert_safe_schema_name` into `finops-core`": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274791
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268680217
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785268997202
+      }
+    ],
+    "1.9 [PBT] Property test: schema-name gate": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274796
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785269015435
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785269254468
+      }
+    ],
+    "1.10 Implement `finops-core` auth": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274800
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785269275274
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785269670579
+      }
+    ],
+    "1.11 [PBT] Property test: BOLA boundary": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274805
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785269727155
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785270082059
+      }
+    ],
+    "1.12 Implement `finops-core` chat envelope": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274810
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785270097576
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785270422402
+      }
+    ],
+    "2.1 Implement configuration and the connection registry": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274814
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785270442153
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785271105885
+      }
+    ],
+    "2.2 [PBT] Property test: configuration reports the first missing variable": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274818
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785271124333
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785271699294
+      }
+    ],
+    "2.3 [PBT] Property test: credentials never render": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274823
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785271713065
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785272078537
+      }
+    ],
+    "2.4 Define the SeaORM entities": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274830
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785272093046
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785272532234
+      }
+    ],
+    "2.5 Implement `tenant_txn` and target resolution": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274835
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785272555584
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785274346896
+      }
+    ],
+    "2.6 Add a compile-fail test for the transaction discipline": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274840
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785274369220
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785274777205
+      }
+    ],
+    "2.7 [PBT] Property test: tenant isolation across pooled-connection reuse": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274845
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785274799498
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785275770848
+      }
+    ],
+    "2.8 [PBT] Property test: `search_path` never leaks": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274849
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785275782632
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785276886094
+      }
+    ],
+    "2.9 [PBT] Property test: resolution ordering and routing failures": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274854
+      },
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785276899018
+      }
+    ],
+    "2.10 Hand-port the Global Catalog migration": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274858
+      }
+    ],
+    "2.11 Hand-port the tenant-template migrations": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274863
+      }
+    ],
+    "2.12 Implement the migrators": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274868
+      }
+    ],
+    "2.13 [PBT] Property test: migration idempotence and append-only enforcement": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274878
+      }
+    ],
+    "2.14 Implement provisioning and bootstrap": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274883
+      }
+    ],
+    "2.15 [PBT] Property test: no tenant marked provisioned on partial failure": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274887
+      }
+    ],
+    "2.16 Silo provisioning integration test": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274893
+      }
+    ],
+    "3.1 Define the `LedgerCore` port boundary": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274897
+      }
+    ],
+    "3.2 Implement `InProcessLedger` with the ported stub semantics": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274903
+      }
+    ],
+    "3.3 Retain the tonic surface behind a disabled feature": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274907
+      }
+    ],
+    "3.4 [PBT] Move the existing ledger property tests unchanged": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274912
+      }
+    ],
+    "4.1 Assemble application state and the router": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274916
+      }
+    ],
+    "4.2 Implement the authentication layer": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274921
+      }
+    ],
+    "4.3 Implement the guards": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274925
+      }
+    ],
+    "4.4 [PBT] Property test: guard precedence": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274929
+      }
+    ],
+    "4.5 Implement the GraphQL types and schema": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274934
+      }
+    ],
+    "4.6 [PBT] Property test: SDL equivalence": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274939
+      }
+    ],
+    "4.7 Implement the read resolvers": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274943
+      }
+    ],
+    "4.8 [PBT] Property test: pagination": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274948
+      }
+    ],
+    "4.9 Implement the command resolvers": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274962
+      }
+    ],
+    "4.10 [PBT] Property test: monetary pass-through": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274967
+      }
+    ],
+    "4.11 Implement the object store port and document lookup": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274977
+      }
+    ],
+    "4.12 Implement the three adapters": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274981
+      }
+    ],
+    "4.13 [PBT] Property test: adapter conformance suite and known-answer vectors": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274986
+      }
+    ],
+    "4.14 Add opt-in live-provider integration tests": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274990
+      }
+    ],
+    "4.15 Add degraded-mode and concurrency coverage": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274995
+      }
+    ],
+    "4.16 [PBT] Property test: perimeter behavioural equivalence": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264274999
+      }
+    ],
+    "5.1 Port the pure routing functions": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275004
+      }
+    ],
+    "5.2 [PBT] Property test: channel key": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275008
+      }
+    ],
+    "5.3 [PBT] Property test: WebSocket routing branch table": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275013
+      }
+    ],
+    "5.4 Implement the connection manager": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275017
+      }
+    ],
+    "5.5 [PBT] Property test: connection-manager state model": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275023
+      }
+    ],
+    "5.6 Implement the Redis fanout": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275029
+      }
+    ],
+    "5.7 [PBT] Property test: fanout subscription model": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275033
+      }
+    ],
+    "5.8 Implement the hub dispatch": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275038
+      }
+    ],
+    "5.9 [PBT] Property test: persist before publish": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275043
+      }
+    ],
+    "5.10 [PBT] Property test: identity provenance and gate ordering": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275049
+      }
+    ],
+    "5.11 Cross-instance fan-out integration test": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275054
+      }
+    ],
+    "6.1 Port the errors, models, and payload type": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275065
+      }
+    ],
+    "6.2 Port the six signatures": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275070
+      }
+    ],
+    "6.3 [PBT] Property test: signature metadata and injection resistance — **Lane B (conformance, non-gating)**": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275075
+      }
+    ],
+    "6.4 Port the LM configuration and both offline modules": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275079
+      }
+    ],
+    "6.5 Wire the Lane A replay path used by corpus replay": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275083
+      }
+    ],
+    "6.6 [PBT] Property test: LM configuration and secret redaction": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275088
+      }
+    ],
+    "6.7 Implement grounding": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275092
+      }
+    ],
+    "6.8 [PBT] Property test: grounding render and fail-closed behaviour": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275096
+      }
+    ],
+    "6.9 Port the modules": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275101
+      }
+    ],
+    "6.10 [PBT] Property test: candidate selection": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275105
+      }
+    ],
+    "6.11 [PBT] Property test: chat grounding is per-invocation": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275110
+      }
+    ],
+    "6.12 Implement the record store": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275115
+      }
+    ],
+    "6.13 [PBT] Property test: store scoping and identity provenance": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275120
+      }
+    ],
+    "6.14 Implement the command gate": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275124
+      }
+    ],
+    "6.15 [PBT] Property test: deny-by-default": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275129
+      }
+    ],
+    "6.16 Implement the engine flows": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275133
+      }
+    ],
+    "6.17 [PBT] Property test: audit before effect": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275138
+      }
+    ],
+    "6.18 [PBT] Property test: chat action construction": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275148
+      }
+    ],
+    "6.19 Implement the automation runner": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275153
+      }
+    ],
+    "6.20 [PBT] Property test: exactly one terminal status": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275158
+      }
+    ],
+    "6.21 Implement the eval harness": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275162
+      }
+    ],
+    "6.22 [PBT] Property test: eval harness field selection and determinism — **Lane B (conformance, non-gating)**": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275167
+      }
+    ],
+    "6.23 Wire the copilot GraphQL surface": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275171
+      }
+    ],
+    "7.1 Add the `graph_state` column": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275176
+      }
+    ],
+    "7.2 Implement pipeline derivation and compilation": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275180
+      }
+    ],
+    "7.3 [PBT] Property test: graph state round-trip": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275185
+      }
+    ],
+    "8.1 Consolidate the property-test inventory and gates": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275190
+      }
+    ],
+    "8.2 Complete the Legacy test migration": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275194
+      }
+    ],
+    "8.3 [PBT] Property test: full behavioural equivalence": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275199
+      }
+    ],
+    "8.4 Execute the cutover": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275203
+      }
+    ],
+    "8.5 Record the accepted deviations": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785264275208
+      }
+    ],
+    "1. Workspace skeleton and golden-corpus capture (phase 0)": [
+      {
+        "executionId": "75affbb0-2429-49b9-9174-0f3e0073e284",
+        "chatSessionId": "375a4ab9-eab2-4b99-992c-daf4a7eb0354",
+        "timestamp": 1785270422407
+      }
+    ]
+  }
+}

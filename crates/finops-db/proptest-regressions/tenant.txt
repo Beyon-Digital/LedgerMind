@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 835fac0f3f667dc6222af666506caa20b22a9c9e2f7fee7541079239a458c67f # shrinks to case = RoutingCase { schema_suffix: "a", pool_query_marker: "a", silo_query_marker: "a", silo_dsn_suffix: "a", pool_tenant: 00000000-0000-0000-0000-000000000000, silo_tenant: 00000000-0000-0000-0000-000000000000, unknown_tenant: 00000000-0000-0000-0000-000000000000, empty_silo_tenant: 00000000-0000-0000-0000-000000000000, emptyish_dsn: None }

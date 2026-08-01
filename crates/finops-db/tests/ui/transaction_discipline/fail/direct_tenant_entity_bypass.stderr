@@ -1,0 +1,11 @@
+error[E0603]: module `chart_of_account` is private
+ --> tests/ui/transaction_discipline/fail/direct_tenant_entity_bypass.rs:1:26
+  |
+1 | use finops_db::entities::chart_of_account;
+  |                          ^^^^^^^^^^^^^^^^ private module
+  |
+note: the module `chart_of_account` is defined here
+ --> src/entities/mod.rs
+  |
+  | pub(crate) mod chart_of_account;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

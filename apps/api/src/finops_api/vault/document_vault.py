@@ -45,11 +45,15 @@ hardcoded), mirroring the env-var pattern in :mod:`finops_api.db.config`.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
+from urllib.parse import urlencode
 
 import strawberry
 from azure.storage.blob import BlobSasPermissions, generate_blob_sas
@@ -71,10 +75,14 @@ __all__ = [
     "AZURE_STORAGE_ACCOUNT_NAME_ENV",
     "AZURE_STORAGE_ACCOUNT_URL_ENV",
     "AZURE_STORAGE_ACCOUNT_KEY_ENV",
+    "DOCUMENT_STORE_PROVIDER_ENV",
+    "PROVIDER_AZURE_BLOB",
+    "PROVIDER_STUB",
     "tenant_documents",
     "load_vault_settings",
     "lookup_document",
     "mint_read_sas",
+    "mint_stub_read_url",
     "resolve_private_document_url",
 ]
 
@@ -86,6 +94,15 @@ SAS_TTL = timedelta(minutes=15)
 AZURE_STORAGE_ACCOUNT_NAME_ENV = "AZURE_STORAGE_ACCOUNT_NAME"
 AZURE_STORAGE_ACCOUNT_URL_ENV = "AZURE_STORAGE_ACCOUNT_URL"
 AZURE_STORAGE_ACCOUNT_KEY_ENV = "AZURE_STORAGE_ACCOUNT_KEY"
+
+#: Provider pin used by corpus capture. Absence preserves the Legacy Azure path.
+DOCUMENT_STORE_PROVIDER_ENV = "DOCUMENT_STORE_PROVIDER"
+PROVIDER_AZURE_BLOB = "azure_blob"
+PROVIDER_STUB = "stub"
+
+#: Public test material: deterministic by design and never used by a live store.
+_STUB_ACCOUNT_URL = "https://stub.blob.core.windows.net"
+_STUB_SIGNING_KEY = b"ledgermind-corpus-stub-signing-key-v1"
 
 
 # --------------------------------------------------------------------------- #
@@ -377,6 +394,67 @@ def mint_read_sas(
     )
 
 
+def mint_stub_read_url(record: DocumentRecord, *, now: datetime) -> SecureUrlResult:
+    """Mint a deterministic, Azure-shaped read URL without a network call.
+
+    The stub intentionally emits exactly ``sp``, ``st``, ``se``, and ``sig``.
+    Its signature is HMAC-SHA256 over the same stable request fields using a
+    fixed public test key. This is not a cloud credential or an Azure signature;
+    it exists so corpus capture exercises permission/window/signature parsing
+    instead of passing the SAS comparator vacuously with an opaque URL.
+    """
+
+    start = now.astimezone(timezone.utc)
+    expiry = start + SAS_TTL
+    start_text = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    expiry_text = expiry.strftime("%Y-%m-%dT%H:%M:%SZ")
+    permission = "r"
+    string_to_sign = "\n".join(
+        (
+            permission,
+            start_text,
+            expiry_text,
+            record.blob_container,
+            record.blob_path,
+        )
+    )
+    signature = base64.b64encode(
+        hmac.new(
+            _STUB_SIGNING_KEY,
+            string_to_sign.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    ).decode("ascii")
+    query = urlencode(
+        {
+            "sp": permission,
+            "st": start_text,
+            "se": expiry_text,
+            "sig": signature,
+        }
+    )
+    authorized_url = (
+        f"{_STUB_ACCOUNT_URL}/{record.blob_container}/{record.blob_path}?{query}"
+    )
+    return SecureUrlResult(
+        document_id=strawberry.ID(str(record.document_id)),
+        authorized_url=authorized_url,
+        expires_at=expiry.isoformat(),
+    )
+
+
+def _selected_document_store_provider() -> str:
+    """Return the selected Legacy capture adapter, rejecting unknown values."""
+
+    provider = os.environ.get(DOCUMENT_STORE_PROVIDER_ENV, PROVIDER_AZURE_BLOB)
+    provider = provider.strip()
+    if provider not in {PROVIDER_AZURE_BLOB, PROVIDER_STUB}:
+        raise VaultConfigurationError(
+            f"unsupported {DOCUMENT_STORE_PROVIDER_ENV} value: {provider!r}"
+        )
+    return provider
+
+
 def _authorization_error() -> GraphQLError:
     """Build the ``Authorization_Error`` returned when ownership fails.
 
@@ -434,6 +512,10 @@ async def resolve_private_document_url(
         raise _authorization_error()
 
     issue_time = now if now is not None else datetime.now(timezone.utc)
+    provider = _selected_document_store_provider()
+    if provider == PROVIDER_STUB:
+        return mint_stub_read_url(record, now=issue_time)
+
     return mint_read_sas(
         record,
         now=issue_time,

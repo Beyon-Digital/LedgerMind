@@ -1,0 +1,45 @@
+{
+  "fixtures": [
+    {
+      "caps": null,
+      "name": "empty",
+      "render": "TENANT: grounding-empty\nACCOUNTS (0):\nLEDGER_ENTRIES (0):\nRECENT_EVENTS (0):",
+      "source_counts": {
+        "accounts": 0,
+        "ledger_entries": 0,
+        "recent_events": 0
+      }
+    },
+    {
+      "caps": null,
+      "name": "null_amount_fallback",
+      "null_amount_fallback": "0.0000",
+      "render": "TENANT: grounding-null-amounts\nACCOUNTS (1):\n- [0000] Null fallback (ASSET) balance=0.0000 active\nLEDGER_ENTRIES (1):\n- 2025-01-15T12:00:00+00:00 account=account-null journal=journal-null debit=0.0000 credit=0.0000\nRECENT_EVENTS (0):",
+      "source_counts": {
+        "accounts": 1,
+        "ledger_entries": 1,
+        "recent_events": 0
+      }
+    },
+    {
+      "caps": {
+        "accounts": 2,
+        "ledger_entries": 2,
+        "recent_events": 2
+      },
+      "name": "cap_exceeded",
+      "render": "TENANT: grounding-cap-exceeded\nACCOUNTS (2):\n- [0000] Account 0 (ASSET) balance=0.0000 active\n- [0001] Account 1 (ASSET) balance=1.0000 inactive\nLEDGER_ENTRIES (2):\n- 2025-01-15T12:00:00+00:00 account=account-0 journal=journal-0 debit=0.0000 credit=0.0000 Entry 0\n- 2025-01-15T12:01:00+00:00 account=account-1 journal=journal-1 debit=1.0000 credit=0.0000 Entry 1\nRECENT_EVENTS (2):\n- 2025-01-15T12:00:30+00:00 JournalEntry#aggregate-0 v0 EntryPosted\n- 2025-01-15T12:01:30+00:00 JournalEntry#aggregate-1 v1 EntryPosted",
+      "rendered_counts": {
+        "accounts": 2,
+        "ledger_entries": 2,
+        "recent_events": 2
+      },
+      "source_counts": {
+        "accounts": 3,
+        "ledger_entries": 3,
+        "recent_events": 3
+      }
+    }
+  ],
+  "schema_version": 1
+}

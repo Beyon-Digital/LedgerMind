@@ -49,3 +49,9 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+
+# ---------- Local capture/test runtimes ----------
+# Ephemeral PostgreSQL data directories created by the corpus-capture and
+# persistence property harnesses. Binary server state, never source.
+.capture-runtime/

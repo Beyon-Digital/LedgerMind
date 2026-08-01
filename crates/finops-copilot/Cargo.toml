@@ -1,0 +1,9 @@
+[package]
+name = "finops-copilot"
+description = "AI copilot for the unified FinOps backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dsir.workspace = true

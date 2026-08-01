@@ -123,7 +123,13 @@ async def get_graphql_context(request: Request) -> dict[str, object]:
                 # context unresolved so guarded resolvers emit a GraphQL error.
                 tenant_context = None
 
-    return {"tenant_context": tenant_context, "request": request}
+    registry = _get_registry(request)
+    return {
+        "tenant_context": tenant_context,
+        "request": request,
+        "registry": registry,
+        "catalog": registry.global_catalog_engine if registry is not None else None,
+    }
 
 
 # GraphQL endpoint (Strawberry) — the context injects the resolved TenantContext.

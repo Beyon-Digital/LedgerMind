@@ -1,0 +1,6 @@
+[package]
+name = "finops-ledger"
+description = "In-process ledger core for the unified FinOps backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true

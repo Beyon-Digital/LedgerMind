@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/ui/transaction_discipline/fail/chart_query_with_database_connection.rs:5:41
+  |
+5 |     let _ = find_chart_of_account_by_id(connection, id).await;
+  |             --------------------------- ^^^^^^^^^^ expected `&DatabaseTransaction`, found `&DatabaseConnection`
+  |             |
+  |             arguments to this function are incorrect
+  |
+  = note: expected reference `&DatabaseTransaction`
+             found reference `&DatabaseConnection`
+note: function defined here
+ --> src/tenant_repository.rs
+  |
+  | pub async fn find_chart_of_account_by_id(
+  |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^

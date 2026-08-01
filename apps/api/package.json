@@ -7,6 +7,11 @@
     "dev": "uv run uvicorn finops_api.main:app --reload --port 8000 --env-file .env",
     "build": "uv sync",
     "lint": "uv run ruff check src",
-    "test": "uv run pytest"
+    "test": "uv run pytest",
+    "capture:up": "docker compose -f ../../docker-compose.yml --env-file .env.capture up -d --wait",
+    "capture:prepare": "uv run python -m finops_api.corpus.environment --env-file .env.capture --fixture cross_tenant_baseline",
+    "capture:run": "uv run python -m finops_api.corpus.capture --env-file .env.capture",
+    "capture:serve": "uv run uvicorn finops_api.main:app --port 8000 --env-file .env.capture",
+    "capture:down": "docker compose -f ../../docker-compose.yml --env-file .env.capture down"
   }
 }

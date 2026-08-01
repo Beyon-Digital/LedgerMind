@@ -1,0 +1,23 @@
+name: Golden corpus replay
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  corpus-replay:
+    name: Corpus comparator and replay contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out workspace
+        uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.92.0
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Replay captured corpus through comparator
+        run: cargo test -p finops-server --test corpus_replay_ci
+      - name: Test comparator normalization rules
+        run: cargo test -p finops-server --lib corpus::tests
