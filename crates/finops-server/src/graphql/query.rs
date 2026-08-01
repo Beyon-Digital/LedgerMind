@@ -170,7 +170,11 @@ fn database_error(error: impl std::fmt::Display) -> Error {
 /// error instead of panicking. A resolver that panicked would take the request's
 /// task down rather than answering, and Requirement 1.14's posture is that the
 /// process keeps running.
-fn app_state<'ctx>(ctx: &Context<'ctx>) -> Result<&'ctx AppState> {
+///
+/// `pub(super)` because [`super::mutation`] resolves state through this same
+/// function rather than through a copy of it: both roots then agree on what an
+/// absent datum means, and there is one place to change if that answer changes.
+pub(super) fn app_state<'ctx>(ctx: &Context<'ctx>) -> Result<&'ctx AppState> {
     ctx.data_opt::<AppState>()
         .ok_or_else(|| Error::new("Server misconfiguration: no application state is installed"))
 }
@@ -193,7 +197,9 @@ fn require_registry(state: &AppState) -> Result<&Registry> {
 /// the presence of a guard attribute would grant access the moment someone
 /// removed the attribute. Deny-by-default (Requirement 6.14) has to hold here
 /// too, and it costs one line to make it hold.
-fn require_tenant_context<'ctx>(ctx: &Context<'ctx>) -> Result<&'ctx TenantContext> {
+///
+/// Shared with [`super::mutation`] for the reason given on [`app_state`].
+pub(super) fn require_tenant_context<'ctx>(ctx: &Context<'ctx>) -> Result<&'ctx TenantContext> {
     super::guards::tenant_context(ctx).ok_or_else(|| Error::from(Denial::Unauthenticated))
 }
 

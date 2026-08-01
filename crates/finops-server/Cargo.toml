@@ -13,7 +13,11 @@ async-graphql = { version = "7", default-features = false }
 # `ws` carries the `/ws/chat` upgrade; the rest of the surface needs only the
 # default feature set.
 axum = { version = "0.8", features = ["ws"] }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `clock` is declared explicitly, not inherited: `overrideAiReconciliation`
+# stamps `reconciledAt` from the wall clock, and a feature reaching this crate
+# only through another workspace member's feature unification would break the
+# moment that member stopped needing it.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 finops-copilot = { path = "../finops-copilot" }
 finops-core = { path = "../finops-core" }
 finops-db = { path = "../finops-db" }
@@ -23,9 +27,15 @@ serde_json.workspace = true
 thiserror = "2.0"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 url = "2.5"
-uuid = "1.8"
+# `v4` mints the fresh `aggregate_id` every manual journal entry opens its own
+# event stream under.
+uuid = { version = "1.8", features = ["v4"] }
 
 [dev-dependencies]
+# Declares the `LedgerCore` test doubles the command-resolver tests substitute
+# for the shipped in-process ledger; the same macro `finops-ledger` declares the
+# trait with, so a double is the shape an implementation is.
+async-trait = "0.1"
 # Parses both sides of the SDL equivalence property (task 4.6) into an AST, so
 # nullability and argument lists are compared structurally rather than by string
 # matching. It is async-graphql's own parser, already in the dependency graph.
