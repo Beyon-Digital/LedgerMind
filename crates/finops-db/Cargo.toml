@@ -18,6 +18,10 @@ sea-orm = { version = "1.1", default-features = false, features = [
     "with-uuid",
     "postgres-array",
 ] }
+sea-orm-migration = { version = "1.1", default-features = false, features = [
+    "runtime-tokio-rustls",
+    "sqlx-postgres",
+] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio-rustls",
     "postgres",

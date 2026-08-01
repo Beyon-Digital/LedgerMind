@@ -3,6 +3,7 @@
 mod config;
 pub mod entities;
 mod error;
+pub mod migrations;
 mod registry;
 mod tenant;
 pub mod tenant_repository;
