@@ -14,12 +14,14 @@
 //! both a hazard and a lint. Blocking on the exchange keeps the guarded region
 //! synchronous.
 //!
-//! What is *not* asserted here: the `UNAUTHENTICATED` error body. That is the
-//! `TenantCtx` guard's obligation and arrives with task 4.3; until the executor
-//! is installed, "the request reached the executor" is observable as the
-//! placeholder's `503`. The assertions are therefore written as "not 401, and
-//! the handler ran", which stays true once the executor replaces the
-//! placeholder.
+//! Since task 4.5 installed the real executor, "the request reached the
+//! executor" is observable directly: every exchange below drives a **guarded**
+//! operation (`getAccountBalances`), so an unusable bearer answers `200 OK`
+//! carrying `extensions.code = "UNAUTHENTICATED"` in the body — the shape
+//! Requirement 6.8 freezes — and a usable one gets past the guards and reaches
+//! the resolver. The assertions remain "not 401, and the request was executed";
+//! what changed is that the evidence is now the GraphQL body rather than a
+//! placeholder status.
 
 use std::{
     env,
@@ -147,9 +149,30 @@ fn graphql_request(bearer: Option<&str>) -> Request<Body> {
         builder = builder.header(header::AUTHORIZATION, bearer);
     }
 
+    // A *guarded* operation, and the tenant the valid claims below authorize, so
+    // that a usable bearer passes the guards and an unusable one is denied by
+    // them. `{ __typename }` would have been answered identically either way and
+    // would therefore have observed nothing about the layer's output.
     builder
-        .body(Body::from(r#"{"query":"{ __typename }"}"#))
+        .body(Body::from(
+            r#"{"query":"query A($t: ID!) { getAccountBalances(tenantId: $t) { accountId } }",
+                "variables":{"t":"tenant-a"}}"#,
+        ))
         .expect("the request builds")
+}
+
+/// Reads the first error's `extensions.code` off a GraphQL response body.
+fn error_code(body: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(body).expect("the body is JSON");
+
+    Some(
+        parsed["errors"]
+            .get(0)?
+            .get("extensions")?
+            .get("code")?
+            .as_str()?
+            .to_owned(),
+    )
 }
 
 fn sign(claims: &Value, secret: &str) -> String {
@@ -254,22 +277,34 @@ fn no_unusable_bearer_ever_produces_401() {
         );
         assert_eq!(
             status,
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::OK,
             "{name} did not reach the executor: {body}"
+        );
+        assert_eq!(
+            error_code(&body).as_deref(),
+            Some("UNAUTHENTICATED"),
+            "{name} must be denied in the response body, not by the transport: {body}"
         );
     }
 }
 
 /// The other half of Requirement 6.7: a *usable* credential is admitted by the
 /// same path, so the layer's behaviour does not fork on the outcome.
+///
+/// The claims below carry `tenant-a` and `ledger:read`, which is exactly what
+/// `getAccountBalances` demands, so this request gets *past* both guards. That is
+/// the observation: the code is no longer an authorization verdict.
 #[test]
 fn a_valid_bearer_is_admitted_by_the_same_path() {
     let _environment = SecretEnvironment::configured();
     let bearer = format!("Bearer {}", sign(&valid_claims(), TEST_SECRET));
 
-    let (status, _) = exchange(router(), graphql_request(Some(&bearer)));
+    let (status, body) = exchange(router(), graphql_request(Some(&bearer)));
 
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let code = error_code(&body);
+    assert_ne!(code.as_deref(), Some("UNAUTHENTICATED"), "{body}");
+    assert_ne!(code.as_deref(), Some("FORBIDDEN"), "{body}");
 }
 
 /// Requirement 6.6: the misconfiguration is a server fault. Asserted against
@@ -304,9 +339,14 @@ fn a_missing_signing_secret_is_a_server_error_not_an_authentication_failure() {
 fn a_missing_secret_does_not_penalize_a_request_that_offered_no_credential() {
     let _environment = SecretEnvironment::missing();
 
-    let (status, _) = exchange(router(), graphql_request(None));
+    let (status, body) = exchange(router(), graphql_request(None));
 
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        error_code(&body).as_deref(),
+        Some("UNAUTHENTICATED"),
+        "{body}"
+    );
 }
 
 /// Requirement 1.2: `/health` is the only bypass, and the layer's scope is what

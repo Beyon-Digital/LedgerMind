@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    http::{StatusCode, header},
+    http::header,
     middleware,
     response::IntoResponse,
     routing::{get, post},
@@ -52,6 +52,7 @@ use finops_ledger::LedgerCore;
 
 use crate::{
     auth::inject_tenant_context,
+    graphql::schema::{build_schema, execute},
     realtime::{RealtimeHub, ws_chat},
     vault::ObjectStore,
 };
@@ -70,17 +71,6 @@ pub const WS_CHAT_PATH: &str = "/ws/chat";
 /// and a literal cannot acquire whitespace or key reordering from a serializer
 /// upgrade.
 pub const HEALTH_BODY: &str = r#"{"status":"ok"}"#;
-
-/// Body returned by `POST /graphql` until the executor is installed.
-///
-/// Shaped so it **cannot** be mistaken for a GraphQL response: it carries
-/// neither `data` nor `errors`, and it is served with `503 Service Unavailable`
-/// rather than the `200 OK` every GraphQL outcome — including
-/// `UNAUTHENTICATED` and `FORBIDDEN` — is required to use. A client that treats
-/// this as a GraphQL error body will fail loudly instead of silently reading a
-/// fabricated result.
-pub const GRAPHQL_UNAVAILABLE_BODY: &str =
-    r#"{"status":"unimplemented","detail":"GraphQL executor not installed (spec phase 3)"}"#;
 
 /// Everything a request handler may need, assembled once at startup.
 ///
@@ -190,12 +180,27 @@ impl AppState {
 ///
 /// The layer rejects nothing (Requirement 6.7): it resolves the bearer into an
 /// `Option<TenantContext>` extension and hands the request on either way.
+///
+/// # The GraphQL route carries its own state
+///
+/// The schema is built here, once, from a clone of `state` — so the executor and
+/// the WebSocket handler share the same assembled components (Requirement 1.15)
+/// — and is then attached to the `POST /graphql` route as *that route's* state.
+/// It is not a member of [`AppState`] because the schema holds an `AppState` in
+/// its `Data`, which resolvers reach the registry, the ledger, and the vault
+/// through; putting the schema inside the state it contains would be circular.
+/// `MethodRouter::with_state` closes over the schema and re-declares the route's
+/// outer state as `AppState`, so the router still has exactly one state type.
 pub fn build_router(state: AppState) -> Router {
+    let schema = build_schema(state.clone());
+
     Router::new()
         .route(HEALTH_PATH, get(health))
         .route(
             GRAPHQL_PATH,
-            post(graphql_unavailable).route_layer(middleware::from_fn(inject_tenant_context)),
+            post(execute)
+                .route_layer(middleware::from_fn(inject_tenant_context))
+                .with_state::<AppState>(schema),
         )
         .route(WS_CHAT_PATH, get(ws_chat))
         .with_state(state)
@@ -209,21 +214,6 @@ pub fn build_router(state: AppState) -> Router {
 /// token, so it cannot consult one even by accident.
 async fn health() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], HEALTH_BODY)
-}
-
-/// Serves `POST /graphql` until the executor is installed (task 4.5).
-///
-/// The GraphQL types, the merged `RootQuery`/`RootMutation`, the guards, and the
-/// resolvers are separate tasks; the route is registered now because
-/// Requirement 1.1 is about the router's shape, and because a `503` here is
-/// unambiguous while an absent route would be indistinguishable from a
-/// deployment mistake.
-async fn graphql_unavailable() -> impl IntoResponse {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        [(header::CONTENT_TYPE, "application/json")],
-        GRAPHQL_UNAVAILABLE_BODY,
-    )
 }
 
 #[cfg(test)]
@@ -253,18 +243,6 @@ mod tests {
             1,
             "the frozen body carries exactly one member"
         );
-    }
-
-    /// The placeholder must not be mistakable for a GraphQL response, or a
-    /// client could read `errors: []` as success.
-    #[test]
-    fn the_graphql_placeholder_is_not_shaped_like_a_graphql_response() {
-        let parsed: Value =
-            serde_json::from_str(GRAPHQL_UNAVAILABLE_BODY).expect("the body is valid JSON");
-
-        assert!(parsed.get("data").is_none());
-        assert!(parsed.get("errors").is_none());
-        assert_eq!(parsed["status"], "unimplemented");
     }
 
     #[test]

@@ -123,11 +123,16 @@ async fn health_accepts_get_only() {
     }
 }
 
-/// The GraphQL route is registered by the same router, which is what Requirement
-/// 1.1 asks for. The executor behind it is task 4.5, so this asserts the
-/// placeholder is unmistakably a placeholder rather than a GraphQL response.
+/// The GraphQL route is registered by the same router (Requirement 1.1) and is
+/// now backed by the real executor (task 4.5).
+///
+/// `__typename` is the right probe here: it is answered by the executor itself
+/// with the **root type's name**, so a `200` carrying `"RootQuery"` is evidence
+/// both that the schema is installed and that its root is named the frozen name
+/// `apps/web` sends operations against — and it needs no credential, since an
+/// introspection meta-field carries no guard.
 #[tokio::test]
-async fn graphql_is_routed_and_reports_the_executor_as_unavailable() {
+async fn graphql_is_routed_to_the_executor() {
     let (status, body, content_type) = send(
         Request::builder()
             .method("POST")
@@ -140,15 +145,39 @@ async fn graphql_is_routed_and_reports_the_executor_as_unavailable() {
 
     assert_eq!(
         status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "a placeholder must not answer 200, the status every real GraphQL outcome uses"
+        StatusCode::OK,
+        "every GraphQL outcome is 200, including a denial: {body}"
     );
     assert_eq!(content_type.as_deref(), Some("application/json"));
 
     let parsed: Value = serde_json::from_str(&body).expect("the body is JSON");
-    assert!(parsed.get("data").is_none(), "{body}");
     assert!(parsed.get("errors").is_none(), "{body}");
-    assert_eq!(parsed["status"], "unimplemented");
+    assert_eq!(parsed["data"]["__typename"], "RootQuery", "{body}");
+}
+
+/// A guarded field on the same route denies in the **body**, at `200`, with the
+/// frozen code — the perimeter is live even though the resolver behind it is not.
+#[tokio::test]
+async fn an_unauthenticated_guarded_field_is_denied_in_the_body_at_200() {
+    let (status, body, _) = send(
+        Request::builder()
+            .method("POST")
+            .uri(GRAPHQL_PATH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"query":"{ getAccountBalances(tenantId: \"tenant-a\") { accountId } }"}"#,
+            ))
+            .expect("the request builds"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parsed: Value = serde_json::from_str(&body).expect("the body is JSON");
+    assert_eq!(
+        parsed["errors"][0]["extensions"]["code"], "UNAUTHENTICATED",
+        "{body}"
+    );
+    assert!(parsed["data"].is_null(), "{body}");
 }
 
 #[tokio::test]
@@ -258,7 +287,8 @@ async fn one_router_serves_all_three_paths_in_one_process() {
         )
         .await,
     );
-    assert!(graphql.starts_with("HTTP/1.1 503"), "{graphql}");
+    assert!(graphql.starts_with("HTTP/1.1 200"), "{graphql}");
+    assert!(graphql.contains(r#""__typename":"RootQuery""#), "{graphql}");
 
     // /ws/chat: the upgrade itself, which is the obligation of Requirement 1.1.
     let raw_upgrade = raw_exchange(

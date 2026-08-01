@@ -20,5 +20,9 @@ pub use graphql::guards::{
     chain_verdict, guard_chain, operation_guard, required_scopes, scope_verdict,
     tenant_ctx_verdict,
 };
+pub use graphql::{
+    FinopsSchema, MUTATION_OPERATIONS, QUERY_OPERATIONS, ROOT_MUTATION_TYPE, ROOT_QUERY_TYPE,
+    RootMutation, RootQuery, build_schema, sdl,
+};
 pub use realtime::RealtimeHub;
 pub use vault::{DOCUMENT_STORE_PROVIDER_ENV, ObjectStore, PRESIGN_TTL, select_object_store};
