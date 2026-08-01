@@ -1861,6 +1861,7 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "proptest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "thiserror",
