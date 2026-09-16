@@ -1,0 +1,102 @@
+# P9 cutover e2e: ONE Rust core replaces apps/api + apps/ledger.
+# Uses the machine's SHARED docker instances (container `postgres` on :5432
+# and `zealous_fermat` redis on :6379 — same instances every other app
+# targets). Core owns its migrations and self-bootstraps its schemas, so only
+# the two databases must pre-exist on the shared instance:
+#   docker exec postgres createdb -U postgres global_catalog
+#   docker exec postgres createdb -U postgres tenant_pool
+services:
+  core:
+    build:
+      context: ./apps/core
+      dockerfile: Dockerfile
+      additional_contexts:
+        # The core's Cargo.toml intentionally points at the canonical external
+        # SDK. BuildKit makes that sibling repository available without copying
+        # the entire parent GitHub directory into the primary context.
+        py-mono: ../Py-mono
+    environment:
+      GLOBAL_CATALOG_HOST: host.docker.internal
+      GLOBAL_CATALOG_PORT: "5432"
+      GLOBAL_CATALOG_DB: global_catalog
+      GLOBAL_CATALOG_USER: postgres
+      GLOBAL_CATALOG_PASSWORD: postgres
+      TENANT_POOL_HOST: host.docker.internal
+      TENANT_POOL_PORT: "5432"
+      TENANT_POOL_DB: tenant_pool
+      TENANT_POOL_USER: postgres
+      TENANT_POOL_PASSWORD: postgres
+      JWT_SIGNING_SECRET: dev-compose-secret-change-me
+      # Canonical external auth — local BeyonDigital legacy config. The auth
+      # service pins its issuer to http://127.0.0.1:8001 (its discovery `iss`),
+      # so the verifier's expected issuer must be exactly that string; JWKS is
+      # fetched through host.docker.internal because 127.0.0.1 inside this
+      # container is not the host.
+      AUTH_SERVICE_ISSUER_URL: http://127.0.0.1:8001
+      AUTH_SERVICE_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
+      AUTH_SERVICE_JWKS_URL: http://host.docker.internal:8001/.well-known/jwks.json
+      COPILOT_LM_PROVIDER: mock
+      REDIS_URL: redis://host.docker.internal:6379
+      # Dev-issuer fallback, INERT while canonical auth is configured above
+      # (main.rs refuses to mount /dev/token in that case).
+      CORE_DEV_AUTH: "1"
+      # Local vault credentials: SAS signing is offline HMAC, so any base64
+      # key mints real URLs against the named (local-only) account endpoint.
+      AZURE_STORAGE_ACCOUNT_NAME: devvault
+      AZURE_STORAGE_ACCOUNT_URL: https://devvault.blob.core.windows.net
+      AZURE_STORAGE_ACCOUNT_KEY: dGVzdC1rZXk=
+    restart: unless-stopped
+    # Slim runtime ships bash but no curl/wget — probe the listener directly.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Host 8101 -> container 8000 (host 8000 collides with other tooling).
+      - "8101:8000"
+
+  web:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./:/app:cached
+      # The web workspace links the canonical external SDK via
+      # file:../../../Py-mono/sdk/auth/ts, which resolves to /Py-mono here.
+      # Keep the source available so the package lifecycle hook can build its
+      # generated browser exports before Next.js starts.
+      - ../Py-mono/sdk/auth/ts:/Py-mono/sdk/auth/ts
+      - ledgermind-auth-sdk-node-modules:/Py-mono/sdk/auth/ts/node_modules
+    depends_on:
+      - core
+    environment:
+      # Browser-facing URLs: the dashboard JS runs in the HOST browser, so it
+      # must use the published host port, not the compose-internal name.
+      NEXT_PUBLIC_GRAPHQL_URL: http://localhost:8101/graphql
+      NEXT_PUBLIC_WS_URL: ws://localhost:8101/ws/chat
+      # Canonical local (legacy) auth client, from the auth service's dev
+      # bootstrap manifest: public PKCE client `py-mono-control-plane-local`
+      # with audience http://127.0.0.1:8001/control-plane/v1. The sign-in gate
+      # refuses to render the button until all three are set.
+      NEXT_PUBLIC_AUTH_ISSUER_URL: http://127.0.0.1:8001
+      NEXT_PUBLIC_AUTH_CLIENT_ID: ledgermind
+      NEXT_PUBLIC_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
+    command: >-
+      sh -c "if [ ! -x /app/node_modules/.bin/next ]; then npm ci; fi
+      && if [ ! -x /Py-mono/sdk/auth/ts/node_modules/.bin/tsup ]; then
+      npm --prefix /Py-mono/sdk/auth/ts install --no-package-lock
+      --include=optional --os=linux --cpu=x64 --libc=musl; fi
+      && npm run dev -w @finops/web -- -p 3000"
+    ports:
+      # Host 5198 -> container 3000. 5198 is the callback origin registered for
+      # the legacy local browser client (`http://localhost:5198/auth/callback`,
+      # see auth_service control_plane/bootstrap.rs LOCAL_BROWSER_REDIRECT_URIS).
+      # The app derives its redirect from window.location.origin, so it must be
+      # served on a registered origin — not the previous host port 3000.
+      - "5198:3000"
+
+volumes:
+  ledgermind-auth-sdk-node-modules:

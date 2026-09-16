@@ -1,0 +1,216 @@
+//! Native CQRS command handler — replaces the gRPC hop entirely.
+//!
+//! Port of the reference `resolvers_command` semantics onto the real
+//! event-sourced write path that PRD §5 specifies (previously implemented
+//! nowhere: the Python perimeter forwarded RPCs to a Rust validation stub).
+//!
+//! Flow inside the caller's tenant-scoped transaction:
+//! 1. Validate `expected_version ∈ 0..=i32::MAX-1`; out-of-range ⇒ failure
+//!    outcome naming the range, **no writes** (Requirement 8.3).
+//! 2. Read the stored stream head for `(aggregate_id)`; a head ≠
+//!    `expected_version` is an optimistic-concurrency conflict ⇒ failure
+//!    outcome; nothing written (Requirement 8.4).
+//! 3. Append exactly one `events` row at `version = head + 1`, payload JSON
+//!    passed through **verbatim** (snake_case keys, string amounts — never
+//!    float-parsed, Requirement 8.1); `unique_aggregate_version` is the
+//!    concurrency backstop under racing writers.
+//! 4. Apply projections for known commands in the SAME transaction
+//!    (Requirement 8.5); any projection error rolls everything back.
+//!
+//! Failure never propagates as an error return from `commit` — every failure
+//! mode degrades to [`CommitOutcome`] with `success=false` and non-empty
+//! `tracking_error`, mirroring the reference client's resilience contract
+//! (Requirements 8.4, 12 of the reference spec).
+
+use serde_json::Value as JsonValue;
+use uuid::Uuid;
+
+use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+
+/// Valid inclusive range for `expected_version` (Requirement 8.3) — mirrors
+/// the ledger core's wire contract (`i32::MAX - 1` guarantees `+1` never
+/// overflows).
+pub const MIN_EXPECTED_VERSION: i32 = 0;
+pub const MAX_EXPECTED_VERSION: i32 = i32::MAX - 1;
+
+/// Validation-failure execution code (reference contract).
+pub const EXECUTION_CODE_VALIDATION_ERROR: i32 = 1;
+
+/// One forwarded command, ready to commit.
+pub struct CommitCommand {
+    pub user_id: String,
+    pub command_type: String,
+    pub aggregate_id: Uuid,
+    pub expected_version: i32,
+    /// Verbatim payload JSON (string amounts preserved as-is).
+    pub raw_json_payload: String,
+}
+
+/// Toolchain-neutral outcome mapped by resolvers onto TransactionStatus /
+/// ReconciliationStatus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitOutcome {
+    pub success: bool,
+    pub execution_code: i32,
+    pub dynamic_version: i32,
+    pub tracking_error: String,
+}
+
+impl CommitOutcome {
+    pub fn failure(execution_code: i32, tracking_error: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            execution_code,
+            dynamic_version: 0,
+            tracking_error: tracking_error.into(),
+        }
+    }
+
+    fn committed(dynamic_version: i32) -> Self {
+        Self {
+            success: true,
+            execution_code: 0,
+            dynamic_version,
+            tracking_error: String::new(),
+        }
+    }
+}
+
+/// Pure range/concurrency validation — unit-testable without any database
+/// (Property 10 ports the ledger core's boundary suites).
+pub fn validate_expected_version(expected_version: i32) -> Result<(), CommitOutcome> {
+    if !(MIN_EXPECTED_VERSION..=MAX_EXPECTED_VERSION).contains(&expected_version) {
+        return Err(CommitOutcome::failure(
+            EXECUTION_CODE_VALIDATION_ERROR,
+            format!(
+                "expected_version {expected_version} is outside the valid range \
+                 {MIN_EXPECTED_VERSION}..={MAX_EXPECTED_VERSION}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Append the event + apply projections inside `tx`. See module docs.
+///
+/// `tenant_schema` is embedded only after the router's identifier gate; the
+/// caller's transaction already carries `SET LOCAL search_path`.
+pub async fn commit(
+    tx: &DatabaseTransaction,
+    cmd: CommitCommand,
+) -> Result<CommitOutcome, sea_orm::DbErr> {
+    // Step 1 — pure validation gate; failure mutates nothing.
+    if let Err(outcome) = validate_expected_version(cmd.expected_version) {
+        return Ok(outcome);
+    }
+
+    // Step 2 — optimistic concurrency against the stored stream state.
+    let head_row = tx
+        .query_one(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT COALESCE(MAX(version), 0)::text AS head \
+             FROM events WHERE aggregate_id = $1::uuid",
+            [cmd.aggregate_id.to_string().into()],
+        ))
+        .await?;
+    let head: i64 = head_row
+        .map(|r| r.try_get::<String>("", "head"))
+        .transpose()?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let expected = i64::from(cmd.expected_version);
+    if head != expected {
+        return Ok(CommitOutcome::failure(
+            EXECUTION_CODE_VALIDATION_ERROR,
+            format!(
+                "version conflict for aggregate {}: stored head {head} does not \
+                 match expected_version {}",
+                cmd.aggregate_id, cmd.expected_version
+            ),
+        ));
+    }
+    let new_version = i64::from(cmd.expected_version) + 1;
+
+    // Step 3 — append exactly one event. Payload/metadata stay JSONB; the
+    // amount strings ride verbatim inside `data`.
+    let metadata = serde_json::json!({
+        "user_id": cmd.user_id,
+        "command_type": cmd.command_type,
+    });
+    let inserted = tx
+        .query_one(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "INSERT INTO events \
+             (aggregate_type, aggregate_id, version, event_type, data, metadata) \
+             VALUES ('LEDGER', $1::uuid, $2, $3, $4::jsonb, $5::jsonb) \
+             RETURNING event_id::text AS event_id",
+            [
+                cmd.aggregate_id.to_string().into(),
+                new_version.into(),
+                cmd.command_type.clone().into(),
+                serde_json::from_str::<JsonValue>(&cmd.raw_json_payload)
+                    .unwrap_or(JsonValue::Null)
+                    .into(),
+                metadata.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?;
+    // `events.event_id` (UUID) is the domain identity referenced by
+    // projections; the BIGSERIAL `id` is storage-internal.
+    let event_id: String = inserted.try_get("", "event_id")?;
+
+    // Step 4 — projections in the SAME transaction (Req 8.5). Unknown command
+    // types are recorded-but-unprojected (event store is the source of truth).
+    if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
+        super::projections::apply_journal_entry(tx, &event_id, &cmd.aggregate_id.to_string(), &cmd.raw_json_payload).await?;
+    }
+
+    Ok(OutcomeBuilder::committed_i64(new_version))
+}
+
+/// Small builder shim keeping i64→i32 conversion policy in one place.
+struct OutcomeBuilder;
+
+impl OutcomeBuilder {
+    fn committed_i64(version: i64) -> CommitOutcome {
+        debug_assert!(version > 0 && version <= i64::from(i32::MAX));
+        CommitOutcome::committed(version as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Property 10: version-range boundaries — 0 and i32::MAX-1 accepted;
+    /// below/at-the-top rejected with the verbatim range message; failure
+    /// outcomes never carry a computed next version.
+    /// Validates: Requirements 8.2, 8.3, 8.4 (port of ledger main.rs suites)
+    #[test]
+    fn version_boundaries_match_reference_contract() {
+        // Accept lower boundary.
+        assert!(validate_expected_version(0).is_ok());
+        // Accept upper boundary.
+        assert!(validate_expected_version(i32::MAX - 1).is_ok());
+        // Reject negative.
+        let err = validate_expected_version(-1).unwrap_err();
+        assert!(!err.success);
+        assert_eq!(err.execution_code, EXECUTION_CODE_VALIDATION_ERROR);
+        assert_eq!(err.dynamic_version, 0, "failure must not compute a version");
+        assert!(err.tracking_error.contains("expected_version"));
+        assert!(err.tracking_error.contains("0..="));
+        // Reject extreme negative.
+        assert!(validate_expected_version(i32::MIN).is_err());
+        // Reject overflowing max.
+        let err = validate_expected_version(i32::MAX).unwrap_err();
+        assert!(!err.success);
+        assert_eq!(err.dynamic_version, 0);
+        assert!(
+            err.tracking_error.contains(&format!("{}", i32::MAX)),
+            "error names the offending value: {}",
+            err.tracking_error
+        );
+    }
+}

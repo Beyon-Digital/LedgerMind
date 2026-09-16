@@ -11,7 +11,7 @@
  *   *holds* the token, *decodes* its claims, and *surfaces* an unauthenticated
  *   state when no token is held.
  * - {@link decodeSession} performs NO signature verification — that is the
- *   server's job (`apps/api` `Auth_Guard`). The client merely reads the claims
+ *   server's job (`apps/core` `auth::resolve_tenant_context`). The client merely reads the claims
  *   it needs to populate the Context_Switcher and attach identity to requests.
  *
  * The decoded {@link AuthSession} feeds the `GraphQL_Client` and
@@ -19,13 +19,7 @@
  * initial `tenant_mappings`/`active_tenant_context`).
  */
 
-import {
-  createContext,
-  createElement,
-  useContext,
-  useMemo,
-  type ReactNode,
-} from "react";
+import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
 
 /**
  * One entry from the JWT's `tenant_mappings`, pairing a tenant identifier with
@@ -83,7 +77,7 @@ function base64UrlDecode(segment: string): string {
 /**
  * Map a raw `tenant_mappings` claim entry onto a {@link TenantMapping}.
  *
- * The server's claim shape (see `apps/api` `Auth_Guard`) is
+ * The server's claim shape (see `apps/core/src/auth.rs`) is
  * `{ tenant_id, schema_name, scopes }`. There is no dedicated `label` claim, so
  * a display label is derived: an explicit `label` if the issuer supplies one,
  * otherwise the `schema_name`, otherwise the `tenant_id` itself. Entries
@@ -144,21 +138,16 @@ export function decodeSession(token: string): AuthSession {
 
   const payload = claims as Record<string, unknown>;
 
-  const rawMappings = Array.isArray(payload.tenant_mappings)
-    ? payload.tenant_mappings
-    : [];
+  const rawMappings = Array.isArray(payload.tenant_mappings) ? payload.tenant_mappings : [];
   const tenantMappings = rawMappings
     .filter(
-      (entry): entry is Record<string, unknown> =>
-        typeof entry === "object" && entry !== null,
+      (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
     )
     .map(toTenantMapping)
     .filter((mapping): mapping is TenantMapping => mapping !== null);
 
   const activeTenantContext =
-    typeof payload.active_tenant_context === "string"
-      ? payload.active_tenant_context
-      : "";
+    typeof payload.active_tenant_context === "string" ? payload.active_tenant_context : "";
 
   return { token, tenantMappings, activeTenantContext };
 }
@@ -190,9 +179,13 @@ const AuthSessionContext = createContext<AuthSessionValue>(UNAUTHENTICATED);
  */
 export function AuthSessionProvider({
   token,
+  tenantMappingsOverride,
+  activeTenantContextOverride,
   children,
 }: {
   token: string | null;
+  tenantMappingsOverride?: TenantMapping[];
+  activeTenantContextOverride?: string;
   children: ReactNode;
 }): React.JSX.Element {
   const value = useMemo<AuthSessionValue>(() => {
@@ -201,13 +194,21 @@ export function AuthSessionProvider({
     }
 
     try {
-      return { session: decodeSession(token), isAuthenticated: true };
+      const decoded = decodeSession(token);
+      return {
+        session: {
+          ...decoded,
+          tenantMappings: tenantMappingsOverride ?? decoded.tenantMappings,
+          activeTenantContext: activeTenantContextOverride ?? decoded.activeTenantContext,
+        },
+        isAuthenticated: true,
+      };
     } catch {
       // A malformed/undecodable token is treated as no session at all rather
       // than crashing the provider — the app shows the unauthenticated state.
       return UNAUTHENTICATED;
     }
-  }, [token]);
+  }, [activeTenantContextOverride, tenantMappingsOverride, token]);
 
   return createElement(AuthSessionContext.Provider, { value }, children);
 }

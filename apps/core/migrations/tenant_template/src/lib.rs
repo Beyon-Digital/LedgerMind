@@ -1,0 +1,33 @@
+//! Tenant template migrator — the schema-agnostic ordered set (Req 12.1).
+//!
+//! The applier (`core_lib::db::provisioning`) pins the connection's
+//! `search_path` to a validated, SQL-safe target schema before invoking
+//! [`Migrator::up`], so every unqualified object resolves into exactly one
+//! tenant's schema and each target carries its own `seaql_migrations` version
+//! table.
+
+pub use sea_orm_migration::prelude::*;
+
+mod m20260824_000101_create_tenant_template_tables;
+mod m20260824_000102_enforce_events_append_only;
+mod m20260824_000103_create_tenant_documents;
+mod m20260824_000104_create_ai_tables;
+
+use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
+use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
+use m20260824_000103_create_tenant_documents::Migration as M20260824_000103;
+use m20260824_000104_create_ai_tables::Migration as M20260824_000104;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![
+            Box::new(M20260824_000101),
+            Box::new(M20260824_000102),
+            Box::new(M20260824_000103),
+            Box::new(M20260824_000104),
+        ]
+    }
+}

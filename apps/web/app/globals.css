@@ -9,8 +9,44 @@
  * app/layout.tsx), which exposes them as the `--font-inter` and
  * `--font-jetbrains-mono` CSS variables consumed by the Tailwind font tokens.
  */
+
+/**
+ * Design_Tokens (ui-spec §1) as RGB channel triplets; Tailwind composes
+ * `rgb(var(--color-*) / <alpha-value>)` from these (see tailwind.config.ts).
+ *
+ * Auto light/dark: the same custom properties are overridden under the OS
+ * `prefers-color-scheme` preference — no JavaScript and no class toggling.
+ */
+:root {
+  --color-bg: 247 249 252; /* #F7F9FC */
+  --color-surface: 255 255 255; /* #FFFFFF */
+  --color-ink: 26 31 54; /* #1A1F36 */
+  --color-muted: 79 86 107; /* #4F566B */
+  --color-accent: 99 91 255; /* #635BFF */
+  --color-border: 227 232 238; /* #E3E8EE */
+  --color-ok: 0 217 36; /* #00D924 */
+  --color-danger: 255 44 60; /* #FF2C3C */
+  --color-warn: 255 176 32; /* #FFB020 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: 13 16 28; /* #0D101C */
+    --color-surface: 22 27 46; /* #161B2E */
+    --color-ink: 236 239 247; /* #ECEFF7 */
+    --color-muted: 154 162 180; /* #9AA2B4 */
+    --color-accent: 122 115 255; /* #7A73FF */
+    --color-border: 44 50 71; /* #2C3247 */
+    --color-ok: 46 224 90; /* #2EE05A */
+    --color-danger: 255 77 92; /* #FF4D5E */
+    --color-warn: 255 187 64; /* #FFBB40 */
+  }
+}
+
 @layer base {
   html {
+    /* Native form controls, scrollbars, and UA styling follow the theme. */
+    color-scheme: light dark;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;

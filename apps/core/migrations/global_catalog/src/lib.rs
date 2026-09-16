@@ -1,0 +1,16 @@
+//! Global Catalog migrator — the single ordered migration set (Req 12.1).
+
+pub use sea_orm_migration::prelude::*;
+
+mod m20260824_000001_create_global_catalog;
+
+use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(M20260824_000001)]
+    }
+}

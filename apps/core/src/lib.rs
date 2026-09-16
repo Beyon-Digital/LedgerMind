@@ -1,0 +1,239 @@
+//! Unified FinOps Engine — unified Rust core library.
+//!
+//! The binary (`main.rs`) assembles state from this library; integration
+//! tests exercise it through [`app_router`].
+
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod errors;
+pub mod graphql;
+pub mod ledger;
+pub mod realtime;
+pub mod identifiers;
+pub mod render;
+pub mod vault;
+pub mod copilot;
+
+use std::sync::Arc;
+
+use axum::{extract::State, http::HeaderMap, response::IntoResponse, routing::get};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+/// Shared application state handed to every handler/resolver.
+///
+/// The DB registry is populated when the process is configured — production
+/// `main` builds it fail-fast from env (Requirement 1). Tests may exercise the
+/// perimeter without it: guarded resolver bodies then surface an internal
+/// error instead of silently degrading isolation.
+#[derive(Clone)]
+pub struct AppState {
+    pub schema:
+        Arc<graphql::Schema<graphql::RootQuery, graphql::RootMutation, graphql::EmptySubscription>>,
+    pub registry: Option<Arc<db::DbRegistry>>,
+    /// Canonical auth-service verifier. `None` is retained only for tests and
+    /// explicit local/dev compatibility, where the legacy HS256 path applies.
+    pub auth_verifier: Option<Arc<beyondigital_auth_sdk::Verifier>>,
+}
+
+/// Unauthenticated liveness probe (Requirement 4.4) — body parity with the
+/// reference `GET /health` (`{"status": "ok"}`).
+async fn health() -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({"status": "ok"}))
+}
+
+/// Comma-separated browser origins allowed to call the GraphQL perimeter from
+/// a web app (CORS). Defaults to the local Next.js dev server origins.
+pub const CORE_CORS_ORIGINS_ENV: &str = "CORE_CORS_ORIGINS";
+
+fn cors_layer() -> tower_http::cors::CorsLayer {
+    let origins = std::env::var(CORE_CORS_ORIGINS_ENV)
+        .unwrap_or_else(|_| "http://localhost:3000,http://127.0.0.1:3000".to_string());
+    let allowed: Vec<axum::http::HeaderName> = vec![
+        axum::http::header::AUTHORIZATION,
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderName::from_static(auth::TENANT_CONTEXT_HEADER),
+    ];
+    let list = origins
+        .split(',')
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .filter_map(|o| o.parse::<axum::http::HeaderValue>().ok())
+        .collect::<Vec<_>>();
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(list)
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers(allowed)
+        .max_age(std::time::Duration::from_secs(3600))
+}
+
+async fn graphql_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: async_graphql_axum::GraphQLRequest,
+) -> async_graphql_axum::GraphQLResponse {
+    // Resolve the tenant context from the bearer token; ANY authentication
+    // failure yields a None context so guarded fields surface GraphQL errors
+    // instead of HTTP 401 (Requirement 4.1). Production auth is delegated to
+    // the canonical issuer; HS256 is only the explicit local/test fallback.
+    let tenant_context = match (state.auth_verifier.as_ref(), state.registry.as_ref()) {
+        (Some(verifier), Some(registry)) => {
+            let requested_tenant = headers
+                .get(auth::TENANT_CONTEXT_HEADER)
+                .and_then(|value| value.to_str().ok());
+            match bearer_token(&headers) {
+                Some(token) => auth::resolve_external_tenant_context(
+                    verifier,
+                    registry,
+                    &token,
+                    requested_tenant,
+                )
+                .await
+                .ok(),
+                None => None,
+            }
+        }
+        // Never downgrade a canonical-auth deployment because the data plane
+        // is unavailable. The request remains unauthenticated instead.
+        (Some(_), None) => None,
+        (None, _) => {
+            let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+            bearer_token(&headers)
+                .map(|token| auth::resolve_tenant_context(&token, &secret).ok())
+                .unwrap_or(None)
+        }
+    };
+
+    let inner = request
+        .into_inner()
+        .data(graphql::PerimeterContext { tenant_context });
+    let query = match state.registry.clone() {
+        Some(registry) => inner.data(registry),
+        None => inner,
+    };
+    state.schema.execute(query).await.into()
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Return tenant mappings resolved from the canonical identity and LedgerMind's
+/// catalog assignments. Tenant membership never comes from client JWT claims.
+async fn canonical_tenants_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    let Some(verifier) = state.auth_verifier.as_ref() else {
+        return (axum::http::StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let Some(registry) = state.registry.as_ref() else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "auth data plane is not configured",
+        )
+            .into_response();
+    };
+    let Some(token) = bearer_token(&headers) else {
+        return (axum::http::StatusCode::UNAUTHORIZED, "missing bearer token").into_response();
+    };
+    let user = match verifier.verify(&token).await {
+        Ok(user) => user,
+        Err(_) => return (axum::http::StatusCode::UNAUTHORIZED, "invalid bearer token").into_response(),
+    };
+    let identity_id = match uuid::Uuid::parse_str(user.central_identity_id()) {
+        Ok(id) => id,
+        Err(_) => return (axum::http::StatusCode::UNAUTHORIZED, "malformed bearer subject").into_response(),
+    };
+    let rows = match registry
+        .catalog
+        .query_all(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT ta.tenant_id::text AS tenant_id, t.name, ta.granted_scopes \
+             FROM global_catalog.tenant_assignments ta \
+             JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
+             WHERE ta.user_id = $1::uuid ORDER BY ta.created_at ASC",
+            [identity_id.to_string().into()],
+        ))
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "catalog lookup failed").into_response(),
+    };
+
+    let mut mappings = Vec::with_capacity(rows.len());
+    for row in rows {
+        let tenant_id: String = match row.try_get("", "tenant_id") {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let label: String = match row.try_get("", "name") {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let granted_scopes: Vec<String> = match row.try_get("", "granted_scopes") {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let scopes = granted_scopes
+            .into_iter()
+            .filter(|scope| user.has_scope(scope))
+            .collect::<Vec<_>>();
+        mappings.push(serde_json::json!({
+            "tenant_id": tenant_id,
+            "label": label,
+            "scopes": scopes,
+        }));
+    }
+    let active = mappings
+        .first()
+        .and_then(|mapping| mapping.get("tenant_id"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    axum::Json(serde_json::json!({
+        "tenant_mappings": mappings,
+        "active_tenant_context": active,
+    }))
+    .into_response()
+}
+
+/// Assemble the router without a DB registry (perimeter-only; tests).
+pub fn app_router() -> axum::Router {
+    app_router_with(None)
+}
+
+/// Assemble the full axum router with a live data plane (production path).
+pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
+    let schema = graphql::build_schema();
+    let auth_verifier = auth::external_verifier_from_env()
+        .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
+    realtime::ws::route(axum::Router::new())
+        .route("/health", get(health))
+        .route("/auth/tenants", get(canonical_tenants_handler))
+        .route("/graphql", get(graphql_handler).post(graphql_handler))
+        .layer(cors_layer())
+        .with_state(AppState {
+            schema: Arc::new(schema),
+            registry,
+            auth_verifier,
+        })
+}
+
+/// Process-wide env-mutation lock shared by integration tests (JWT secret is
+/// process-global). Async-aware so guards may be held across awaits.
+static TESTS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn tests_env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    TESTS_ENV_LOCK.lock().await
+}

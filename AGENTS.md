@@ -1,0 +1,116 @@
+# AGENTS.md
+
+Unified FinOps Engine — a single Rust service (`apps/core`) serving the GraphQL
+perimeter, native CQRS ledger, document vault, realtime `/ws/chat`, and the
+dsir-backed AI copilot. Frontend: Next.js in `apps/web`. Architecture source of
+truth: `docs/prd.md`; UI rules: `docs/ui-spec.md`.
+
+## Workspace layout & toolchains
+
+Non-Node packages are bridged into Turbo via `package.json` script shims —
+always run tasks through the shim (or `turbo run`), which maps to the native
+toolchain:
+
+| Package | Path | Toolchain | Notes |
+|---|---|---|---|
+| `@finops/core` | `apps/core` | Rust/cargo | axum + SeaORM + async-graphql + dsir 0.1.1; replaces former `apps/api` (FastAPI) + `apps/ledger` (gRPC stub) |
+| `@finops/web` | `apps/web` | Node | Next.js 14 App Router, Tailwind, urql; endpoint via `NEXT_PUBLIC_GRAPHQL_URL`, WS via `NEXT_PUBLIC_WS_URL` |
+| `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
+| `@finops/config` | `packages/config` | Node | Shared eslint/prettier/tsconfig presets |
+
+- Package manager is **npm** (`packageManager: npm@10`). All deps are
+  **exact-pinned** — don't introduce ranges.
+- Run JS/TS tasks from repo root or the package dir: `npx turbo run lint
+  --filter=@finops/web`, etc.
+
+## apps/core specifics (Rust)
+
+- Config is env-only and **fail-fast**: `GLOBAL_CATALOG_{HOST,PORT,DB,USER,PASSWORD}`,
+  `TENANT_POOL_*` (same suffixes), `JWT_SIGNING_SECRET`,
+  `COPILOT_LM_PROVIDER` (`mock`|`azure_openai`; azure needs four
+  `AZURE_OPENAI_*` vars), `AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}` (vault),
+  `REDIS_URL`. Importing `core_lib` needs none of these; starting the binary
+  does.
+- Build/test/clippy (ALWAYS with `CARGO_INCREMENTAL=0`):
+
+  ```bash
+  cd apps/core
+  CARGO_INCREMENTAL=0 cargo test                                   # default suite
+  CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml   # Docker-backed
+  CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings
+  CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
+  ```
+
+- The container suite uses testcontainers-rs and skips cleanly without Docker
+  (a bare green run may have silently skipped DB-backed proofs).
+- Shared target dir: `apps/core/.cargo/config.toml` → `target-dir="../../target"`
+  and `tests-container/.cargo/config.toml` → `"../../../target"` (repo-root
+  `target/`). NEVER remove these — without them two ~4GB dep trees appear.
+- Slim profiles in `apps/core/Cargo.toml` (`line-tables-only` dev/test +
+  dependency debuginfo off) must stay — full debuginfo ≈10GB.
+- Cold build ≈25–45min (dsir→arrow→rig tree). Background long builds:
+  `nohup … > /tmp/x.log 2>&1 &` then poll `tail /tmp/x.log; pgrep -x cargo`.
+  Never run two cargo processes against the same target concurrently.
+
+## Domain invariants (property-test enforced — don't break)
+
+- Money is exact `Decimal`/Monetary_String over `NUMERIC(28,4)`, rendered ONLY
+  through `render::format_money` (exactly 4 fractional digits); timestamps only
+  through `render::format_utc_isoformat` (Python isoformat style, `+00:00`).
+  Never binary float anywhere.
+- The AI copilot is advisory-only: every ledger mutation flows through the
+  single Command_Gate (`copilot::command_gate`), which scope-checks, audits
+  BEFORE forwarding, and delegates to `ledger::commit`. Copilot code never
+  writes ledger tables directly.
+- Auth failures inside GraphQL become GraphQL errors (context yields no tenant;
+  guards raise UNAUTHENTICATED/FORBIDDEN) — never an HTTP 401 short-circuit on
+  `/graphql`. `GET /health` is the only unauthenticated route.
+- Optimistic concurrency: `expected_version` valid range `0..=i32::MAX-1`;
+  failure path must not advance the version.
+- Tenant isolation runs through `db::routing` (transaction-local `search_path`
+  behind the SQL-safe identifier gate). Never interpolate unvalidated schema
+  names.
+
+## Wire-parity contract
+
+Golden fixtures captured from the original Python reference live under
+`apps/core/tests/golden/` and are replayed by the parity suite: SDL snapshot,
+GraphQL request/response pairs (incl. error codes/messages), `/ws/chat` frame
+transcripts, health body. Any change that breaks the golden suite is a contract
+violation, not a refactor.
+
+## Migrations (two SeaORM sets)
+
+Owned by `apps/core/migrations/{global_catalog,tenant_template}` (raw-SQL
+revisions reproducing the historical Alembic head DDL exactly, plus the
+fold-in runtime tables). Applied programmatically by the idempotent bootstrap
+(`db::bootstrap`) at startup; per-tenant template application wraps
+`Migrator::up` in an OUTER transaction whose first statement is
+`SET LOCAL search_path TO "<schema>", public` (public REQUIRED for uuid-ossp).
+Schema changes are proven by `tests-container/tests/schema_diff.rs` against
+the frozen golden fixtures under `apps/core/tests/golden/schema_*.json`
+(captured from Alembic before `apps/api` was deleted; treat them as
+immutable inputs — regenerate only via git history if ever needed).
+
+## gRPC
+
+Retired. The native command path (`ledger::command::commit` + projections in
+one transaction) replaced the old tonic hop; `apps/ledger/proto/ledger.proto`
+is archived with the golden fixtures' era. The planned `--serve-grpc-compat`
+flag was dropped as unnecessary (documented deviation in
+`.kiro/specs/unified-core-port/tasks.md`).
+
+## Spec-driven development
+
+Features live under `.kiro/specs/<feature>/{requirements,design,tasks}.md`
+(EARS-format requirements). Each numbered property maps to exactly one
+property-based test whose docstring cites "Property N … Validates:
+Requirements X.Y" (≥100 iterations, deadline-free proptest). Tick `tasks.md`
+checkboxes and append dated Progress Log entries as you implement.
+
+## Style gates
+
+ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
+JS/TS package. Frontend follows the Stripe-like design tokens in
+`docs/ui-spec.md` / `apps/web/tailwind.config.ts` (tabular numerals for
+financial figures, semantic colors reserved for status).

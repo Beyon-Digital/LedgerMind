@@ -38,61 +38,49 @@
  * views, while {@link GraphQLProvider} is the ready-to-compose urql layer.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Provider as UrqlProvider } from "urql";
 
 import { CommandPaletteProvider } from "../../components/command-palette";
 import { JournalEntryForm } from "../../components/journal-entry-form";
 import { OverlayProvider } from "../../components/overlay-provider";
+import { SignInGate } from "../../components/sign-in-gate";
 import { AuthSessionProvider, useAuthSession } from "../../lib/auth/session";
 import { TenantContextProvider, useTenantContext } from "../../lib/auth/tenant-context";
 import { createGraphQLClient } from "../../lib/graphql/client";
+import {
+  AUTH_TOKEN_STORAGE_KEY,
+  canonicalAuthConfigured,
+  fetchCanonicalTenantMappings,
+  readTokenExpiry,
+  refreshCanonicalSession,
+  signOutCanonical,
+  type CanonicalTenantMapping,
+} from "../../lib/auth/canonical";
+
+/** Renew the access token this long before its `exp` claim elapses. */
+const TOKEN_RENEW_LEAD_MS = 60_000;
 
 /**
- * The `localStorage` key an external login/identity mechanism writes the bearer
- * JWT to. Reading it here is the single, clearly-marked seam where the
- * (out-of-scope) login flow injects the token.
+ * Read the bearer token minted by the canonical sign-in flow. The only way a
+ * token reaches this provider is the external auth service redirect — the PKCE
+ * callback (app/auth/callback) stores it; there is no manual token entry and
+ * no env-var token injection.
+ *
+ * Returns `null` when no canonical session is held, which drives the
+ * unauthenticated state (Req 1.3).
  */
-const AUTH_TOKEN_STORAGE_KEY = "finops.authToken";
-
-/**
- * Read the bearer JWT from an injectable source.
- *
- * ────────────────────────────────────────────────────────────────────────────
- * TOKEN INJECTION POINT (wire login here)
- * ────────────────────────────────────────────────────────────────────────────
- * Building a login / identity provider is **out of scope** for this spec (see
- * requirements, "Decisions confirmed during clarification" #2): the Web_App is
- * *assumed* to obtain a signed JWT (carrying `tenant_mappings` +
- * `active_tenant_context`) from an external mechanism. This spec only holds,
- * attaches, and handles the token.
- *
- * Until a real login is wired, the token is sourced, in order, from:
- *   1. `NEXT_PUBLIC_AUTH_TOKEN` — a build/runtime public env var (useful for
- *      local dev and previews); then
- *   2. `localStorage["finops.authToken"]` — where an external login flow (or a
- *      developer) can drop a token at runtime.
- *
- * Returns `null` when no token is available, which drives the unauthenticated
- * state (Req 1.3). Replace this function's body with the real session source
- * when login is implemented; nothing else in the provider stack needs to change.
- */
-function readInjectedToken(): string | null {
-  const fromEnv = process.env.NEXT_PUBLIC_AUTH_TOKEN;
-  if (typeof fromEnv === "string" && fromEnv.length > 0) {
-    return fromEnv;
+function readStoredToken(): string | null {
+  if (typeof window === "undefined") {
+    return null;
   }
-  if (typeof window !== "undefined") {
-    try {
-      const stored = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
-      if (stored !== null && stored.length > 0) {
-        return stored;
-      }
-    } catch {
-      // Accessing localStorage can throw in restricted contexts; treat as no token.
-    }
+  try {
+    const stored = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return stored !== null && stored.length > 0 ? stored : null;
+  } catch {
+    // Accessing localStorage can throw in restricted contexts; treat as no token.
+    return null;
   }
-  return null;
 }
 
 /**
@@ -137,6 +125,7 @@ export function GraphQLProvider({
         getTenantId: () => tenantRef.current,
         getEpoch: () => epochRef.current,
         onAuthError: () => onAuthRef.current?.(),
+        attachTenantHeader: canonicalAuthConfigured(),
       }),
     [],
   );
@@ -163,7 +152,7 @@ export function Providers({ children }: { children: React.ReactNode }): React.JS
  *
  * Composes, outermost → innermost:
  *
- *   AuthSessionProvider          ← holds the injected bearer JWT (Req 1.3, 5.1)
+ *   AuthSessionProvider          ← holds the canonical bearer token (Req 1.3, 5.1)
  *     → TenantContextProvider    ← active tenant + scopes + request epoch (Req 5)
  *       → GraphQLProvider (urql) ← attaches bearer + tenantId, epoch-guards (Req 1)
  *         → OverlayProvider      ← Slideover / Confirmation_Modal manager (Req 7)
@@ -181,34 +170,107 @@ export function Providers({ children }: { children: React.ReactNode }): React.JS
  * initiate-journal-entry command opens the actual form rather than a placeholder,
  * leaving no component orphaned.
  *
- * The bearer JWT comes from {@link readInjectedToken} (the login seam). A `401`
- * clears the held token, transitioning the app to the unauthenticated state
- * (Req 1.3).
+ * The bearer token comes from the canonical PKCE callback (see
+ * {@link readStoredToken}). A `401` — or an expiry that can no longer be
+ * renewed — clears the session, returning to the sign-in gate (Req 1.3).
  */
-export function DashboardProviders({
-  children,
-}: {
-  children: React.ReactNode;
-}): React.JSX.Element {
-  // Seed from the token source. On the server this reads the env var only
-  // (localStorage is client-only); the effect below re-reads on the client after
-  // hydration so a token dropped in localStorage by the external login flow is
-  // picked up without a full reload.
-  const [token, setToken] = useState<string | null>(() => readInjectedToken());
+export function DashboardProviders({ children }: { children: React.ReactNode }): React.JSX.Element {
+  // Seed from the canonical session. On the server this returns null (storage
+  // is client-only); the effect below re-reads after hydration so a token
+  // stored by the PKCE callback is picked up without a full reload.
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
+  const [canonicalTenants, setCanonicalTenants] = useState<{
+    mappings: CanonicalTenantMapping[];
+    active: string;
+  } | null>(null);
 
   useEffect(() => {
-    const injected = readInjectedToken();
+    const injected = readStoredToken();
     setToken((current) => (current === injected ? current : injected));
   }, []);
 
+  useEffect(() => {
+    if (!token || !canonicalAuthConfigured()) {
+      setCanonicalTenants(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchCanonicalTenantMappings(token)
+      .then((result) => {
+        if (!cancelled) {
+          setCanonicalTenants({
+            mappings: result.tenant_mappings,
+            active: result.active_tenant_context,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCanonicalTenants({ mappings: [], active: "" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  // Ending a session clears every stored credential (bearer, refresh token,
+  // and any in-flight PKCE state) so a reload stays signed out (Req 1.3).
+  const clearSession = useCallback(() => {
+    signOutCanonical();
+    setToken(null);
+  }, []);
+
+  // Silent renewal: shortly before the access token's `exp`, exchange the
+  // refresh token for a new session without re-prompting. An expired token
+  // with no usable refresh token drops to the sign-in gate; an undecodable
+  // token defers to the server's 401 path instead of guessing client-side.
+  useEffect(() => {
+    if (token === null || !canonicalAuthConfigured()) {
+      return;
+    }
+    const expiresAtMs = readTokenExpiry(token);
+    if (expiresAtMs === null) {
+      return;
+    }
+    const delayMs = Math.max(0, expiresAtMs - Date.now() - TOKEN_RENEW_LEAD_MS);
+    const timer = window.setTimeout(() => {
+      refreshCanonicalSession()
+        .then((renewed) => setToken(renewed))
+        .catch(() => clearSession());
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [clearSession, token]);
+
+  // No session → render the sign-in gate instead of the dashboard. This fills
+  // the login seam: without it every authenticated screen renders its empty
+  // state forever, because nothing can attach a bearer to GraphQL/WS traffic.
+  const [gateChecked, setGateChecked] = useState(false);
+  useEffect(() => {
+    // Re-check once after hydration; localStorage is only readable here.
+    setGateChecked(true);
+  }, []);
+  const showGate =
+    !gateChecked && token === null
+      ? false // SSR pass: render children shell to avoid hydration mismatch.
+      : token === null;
+
+  if (showGate) {
+    return <SignInGate />;
+  }
+
   return (
-    <AuthSessionProvider token={token}>
+    <AuthSessionProvider
+      token={token}
+      tenantMappingsOverride={canonicalTenants?.mappings.map((mapping) => ({
+        tenantId: mapping.tenant_id,
+        label: mapping.label,
+        scopes: mapping.scopes,
+      }))}
+      activeTenantContextOverride={canonicalTenants?.active}
+    >
       <TenantContextProvider>
-        <GraphQLProvider onUnauthenticated={() => setToken(null)}>
+        <GraphQLProvider onUnauthenticated={clearSession}>
           <OverlayProvider>
-            <CommandPaletteProvider
-              renderJournalEntryForm={() => <JournalEntryForm />}
-            >
+            <CommandPaletteProvider renderJournalEntryForm={() => <JournalEntryForm />}>
               {children}
             </CommandPaletteProvider>
           </OverlayProvider>

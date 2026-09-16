@@ -1,0 +1,106 @@
+{
+  "graphql": [
+    {
+      "name": "balances_no_token",
+      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a"
+      },
+      "bearer": null
+    },
+    {
+      "name": "balances_tenant_mismatch",
+      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-b"
+      },
+      "bearer": "{{TOKEN_FULL_ACCESS}}"
+    },
+    {
+      "name": "balances_no_scopes",
+      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a"
+      },
+      "bearer": "{{TOKEN_NO_SCOPES}}"
+    },
+    {
+      "name": "ledger_no_token",
+      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a",
+        "limit": -1,
+        "offset": 0
+      },
+      "bearer": null
+    },
+    {
+      "name": "ledger_negative_limit",
+      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a",
+        "limit": -1,
+        "offset": 0
+      },
+      "bearer": "{{TOKEN_FULL_ACCESS}}"
+    },
+    {
+      "name": "ledger_negative_offset",
+      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a",
+        "limit": 10,
+        "offset": -5
+      },
+      "bearer": "{{TOKEN_FULL_ACCESS}}"
+    },
+    {
+      "name": "journal_no_token",
+      "query": "mutation Book($tenantId: ID!, $input: JournalEntryInput!) {\n  bookManualJournalEntry(tenantId: $tenantId, input: $input) {\n    success\n    aggregateVersion\n    errorDetails\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a",
+        "input": {
+          "description": "Golden capture entry",
+          "valueDate": "2026-01-20",
+          "lines": [
+            {
+              "accountNumber": "1000",
+              "debitAmount": "1200.0000",
+              "creditAmount": "0.0000"
+            },
+            {
+              "accountNumber": "2000",
+              "debitAmount": "0.0000",
+              "creditAmount": "1200.0000"
+            }
+          ]
+        }
+      },
+      "bearer": null
+    },
+    {
+      "name": "journal_scope_denied",
+      "query": "mutation Book($tenantId: ID!, $input: JournalEntryInput!) {\n  bookManualJournalEntry(tenantId: $tenantId, input: $input) {\n    success\n    aggregateVersion\n    errorDetails\n  }\n}",
+      "variables": {
+        "tenantId": "tenant-a",
+        "input": {
+          "description": "Golden capture entry",
+          "valueDate": "2026-01-20",
+          "lines": [
+            {
+              "accountNumber": "1000",
+              "debitAmount": "1200.0000",
+              "creditAmount": "0.0000"
+            },
+            {
+              "accountNumber": "2000",
+              "debitAmount": "0.0000",
+              "creditAmount": "1200.0000"
+            }
+          ]
+        }
+      },
+      "bearer": "{{TOKEN_NO_SCOPES}}"
+    }
+  ]
+}

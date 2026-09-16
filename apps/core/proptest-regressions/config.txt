@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9f570c881f9069f4917a435a704d2a85c1c9ccc2bd0341b78a08993c505dd715 # shrinks to victim_idx = 0, mode = 0
+cc 52fad1c8502829c220155fe31f6db464bf9a14951d46199246720ba3f7d888b5 # shrinks to hosts = ["a", "a"], ports = [1, 1], dbs = ["a", "a"], users = ["a", "a"]

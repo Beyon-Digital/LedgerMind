@@ -6,13 +6,18 @@
   "license": "UNLICENSED",
   "scripts": {
     "dev": "next dev",
+    "predev": "npm --prefix ../../../Py-mono/sdk/auth/ts run build",
     "build": "next build",
+    "prebuild": "npm --prefix ../../../Py-mono/sdk/auth/ts run build",
     "start": "next start",
     "lint": "eslint . --ext .ts,.tsx --max-warnings=0",
+    "prelint": "npm --prefix ../../../Py-mono/sdk/auth/ts run build",
     "test": "vitest run --passWithNoTests",
+    "pretest": "npm --prefix ../../../Py-mono/sdk/auth/ts run build",
     "format": "prettier --check \"{app,components,lib}/**/*.{ts,tsx}\""
   },
   "dependencies": {
+    "@beyondigital/auth-sdk": "file:../../../Py-mono/sdk/auth/ts",
     "@finops/ui": "*",
     "@tanstack/react-table": "8.20.5",
     "decimal.js": "10.6.0",

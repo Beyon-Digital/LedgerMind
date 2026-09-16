@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,8 +16,11 @@ import { DashboardProviders } from "./providers";
  * Pins concrete, human-checkable examples of the ui-spec §1 visual contract so
  * the reused shell keeps looking and behaving like the Stripe-style system:
  *
- *   - 15.1 The Design_Tokens resolve to their ui-spec §1 values (bg / surface /
- *     ink / muted / accent / border, plus the semantic ok/danger/warn set).
+ *   - 15.1 The Design_Tokens resolve through theme-aware CSS custom
+ *     properties (bg / surface / ink / muted / accent / border, plus the
+ *     semantic ok/danger/warn set), with the light palette values and the
+ *     `prefers-color-scheme: dark` override pinned in app/globals.css — the
+ *     UI auto-switches light/dark with the OS preference, no JS involved.
  *   - 15.2 UI text uses Inter and financial figures use a monospace face with
  *     `tabular-nums` (asserted on the token wiring and a rendered MoneyCell).
  *   - 15.3 The shell renders a fixed 240px sidebar (`aside.w-60`) with a fluid
@@ -78,20 +84,35 @@ const themeExtend = tailwindConfig.theme?.extend ?? {};
 const tokenColors = (themeExtend.colors ?? {}) as Record<string, string>;
 const fontFamilies = (themeExtend.fontFamily ?? {}) as Record<string, string[]>;
 
-describe("Design_Tokens resolve to ui-spec §1 values (Req 15.1)", () => {
-  it("encodes the surface/text/accent/border palette exactly", () => {
-    expect(tokenColors.bg).toBe("#F7F9FC");
-    expect(tokenColors.surface).toBe("#FFFFFF");
-    expect(tokenColors.ink).toBe("#1A1F36");
-    expect(tokenColors.muted).toBe("#4F566B");
-    expect(tokenColors.accent).toBe("#635BFF");
-    expect(tokenColors.border).toBe("#E3E8EE");
+/** The stylesheet that owns the concrete light/dark token values. Resolved
+ * against the workspace root — vitest's working directory for this package. */
+const GLOBALS_CSS = join(process.cwd(), "app", "globals.css");
+
+describe("Design_Tokens resolve through theme-aware CSS variables (Req 15.1)", () => {
+  it("maps every semantic token to its CSS custom property", () => {
+    const semantic = ["bg", "surface", "ink", "muted", "accent", "border", "ok", "danger", "warn"];
+    for (const name of semantic) {
+      expect(tokenColors[name]).toBe(`rgb(var(--color-${name}) / <alpha-value>)`);
+    }
   });
 
-  it("encodes the semantic status palette (green/red/yellow)", () => {
-    expect(tokenColors.ok).toBe("#00D924");
-    expect(tokenColors.danger).toBe("#FF2C3C");
-    expect(tokenColors.warn).toBe("#FFB020");
+  it("pins the light palette values and a dark override in globals.css", () => {
+    const css = readFileSync(GLOBALS_CSS, "utf8");
+
+    // Light values (ui-spec §1) — pinned verbatim as RGB triplets.
+    expect(css).toContain("--color-bg: 247 249 252"); // #F7F9FC
+    expect(css).toContain("--color-surface: 255 255 255"); // #FFFFFF
+    expect(css).toContain("--color-ink: 26 31 54"); // #1A1F36
+    expect(css).toContain("--color-muted: 79 86 107"); // #4F566B
+    expect(css).toContain("--color-accent: 99 91 255"); // #635BFF
+    expect(css).toContain("--color-border: 227 232 238"); // #E3E8EE
+
+    // Auto dark theme: the same custom properties are overridden under the OS
+    // preference — no JavaScript and no class toggling is involved.
+    expect(css).toContain("prefers-color-scheme: dark");
+    expect(css).toContain("--color-bg: 13 16 28"); // #0D101C
+    expect(css).toContain("--color-surface: 22 27 46"); // #161B2E
+    expect(css).toContain("--color-ink: 236 239 247"); // #ECEFF7
   });
 });
 

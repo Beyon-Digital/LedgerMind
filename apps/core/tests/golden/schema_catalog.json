@@ -1,0 +1,387 @@
+{
+  "columns": [
+    [
+      "internal_dms",
+      "channel_key",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      255
+    ],
+    [
+      "internal_dms",
+      "created_at",
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "now()",
+      null
+    ],
+    [
+      "internal_dms",
+      "encrypted_payload",
+      "text",
+      "text",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "internal_dms",
+      "id",
+      "uuid",
+      "uuid",
+      "NO",
+      "uuid_generate_v4()",
+      null
+    ],
+    [
+      "internal_dms",
+      "recipient_id",
+      "uuid",
+      "uuid",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "internal_dms",
+      "sender_id",
+      "uuid",
+      "uuid",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "tenant_assignments",
+      "assigned_role",
+      "USER-DEFINED",
+      "user_role",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "tenant_assignments",
+      "created_at",
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "now()",
+      null
+    ],
+    [
+      "tenant_assignments",
+      "granted_scopes",
+      "ARRAY",
+      "_text",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "tenant_assignments",
+      "id",
+      "uuid",
+      "uuid",
+      "NO",
+      "uuid_generate_v4()",
+      null
+    ],
+    [
+      "tenant_assignments",
+      "tenant_id",
+      "uuid",
+      "uuid",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "tenant_assignments",
+      "user_id",
+      "uuid",
+      "uuid",
+      "NO",
+      null,
+      null
+    ],
+    [
+      "tenants",
+      "created_at",
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "now()",
+      null
+    ],
+    [
+      "tenants",
+      "db_connection_string",
+      "text",
+      "text",
+      "YES",
+      null,
+      null
+    ],
+    [
+      "tenants",
+      "id",
+      "uuid",
+      "uuid",
+      "NO",
+      "uuid_generate_v4()",
+      null
+    ],
+    [
+      "tenants",
+      "name",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      255
+    ],
+    [
+      "tenants",
+      "region",
+      "character varying",
+      "varchar",
+      "NO",
+      "'eastus2'::character varying",
+      31
+    ],
+    [
+      "tenants",
+      "target_schema_name",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      63
+    ],
+    [
+      "tenants",
+      "tier",
+      "USER-DEFINED",
+      "tenant_tier",
+      "NO",
+      "'STARTUP_POOL'::{SCHEMA}.tenant_tier",
+      null
+    ],
+    [
+      "users",
+      "created_at",
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "now()",
+      null
+    ],
+    [
+      "users",
+      "email",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      255
+    ],
+    [
+      "users",
+      "first_name",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      100
+    ],
+    [
+      "users",
+      "id",
+      "uuid",
+      "uuid",
+      "NO",
+      "uuid_generate_v4()",
+      null
+    ],
+    [
+      "users",
+      "is_active",
+      "boolean",
+      "bool",
+      "NO",
+      "true",
+      null
+    ],
+    [
+      "users",
+      "last_name",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      100
+    ],
+    [
+      "users",
+      "password_hash",
+      "character varying",
+      "varchar",
+      "NO",
+      null,
+      255
+    ]
+  ],
+  "constraints": [
+    [
+      "internal_dms",
+      "FOREIGN KEY",
+      "internal_dms_recipient_id_fkey",
+      [
+        "recipient_id"
+      ]
+    ],
+    [
+      "internal_dms",
+      "FOREIGN KEY",
+      "internal_dms_sender_id_fkey",
+      [
+        "sender_id"
+      ]
+    ],
+    [
+      "internal_dms",
+      "PRIMARY KEY",
+      "internal_dms_pkey",
+      [
+        "id"
+      ]
+    ],
+    [
+      "internal_dms",
+      "UNIQUE",
+      "internal_dms_channel_key_key",
+      [
+        "channel_key"
+      ]
+    ],
+    [
+      "tenant_assignments",
+      "FOREIGN KEY",
+      "tenant_assignments_tenant_id_fkey",
+      [
+        "tenant_id"
+      ]
+    ],
+    [
+      "tenant_assignments",
+      "FOREIGN KEY",
+      "tenant_assignments_user_id_fkey",
+      [
+        "user_id"
+      ]
+    ],
+    [
+      "tenant_assignments",
+      "PRIMARY KEY",
+      "tenant_assignments_pkey",
+      [
+        "id"
+      ]
+    ],
+    [
+      "tenant_assignments",
+      "UNIQUE",
+      "unique_user_tenant_assignment",
+      [
+        "user_id",
+        "tenant_id"
+      ]
+    ],
+    [
+      "tenants",
+      "PRIMARY KEY",
+      "tenants_pkey",
+      [
+        "id"
+      ]
+    ],
+    [
+      "users",
+      "PRIMARY KEY",
+      "users_pkey",
+      [
+        "id"
+      ]
+    ],
+    [
+      "users",
+      "UNIQUE",
+      "users_email_key",
+      [
+        "email"
+      ]
+    ]
+  ],
+  "enums": {
+    "tenant_tier": [
+      "STARTUP_POOL",
+      "ENTERPRISE_SILO"
+    ],
+    "user_role": [
+      "SYSTEM_ADMIN",
+      "COMPANY_OWNER",
+      "FINANCE_MANAGER",
+      "DATA_ENTRY",
+      "EXTERNAL_AUDITOR",
+      "CA_PARTNER"
+    ]
+  },
+  "indexes": [
+    [
+      "idx_internal_dms_channel",
+      "CREATE INDEX idx_internal_dms_channel ON {SCHEMA}.internal_dms USING btree (channel_key)"
+    ],
+    [
+      "idx_tenant_assignments_user",
+      "CREATE INDEX idx_tenant_assignments_user ON {SCHEMA}.tenant_assignments USING btree (user_id)"
+    ],
+    [
+      "internal_dms_channel_key_key",
+      "CREATE UNIQUE INDEX internal_dms_channel_key_key ON {SCHEMA}.internal_dms USING btree (channel_key)"
+    ],
+    [
+      "internal_dms_pkey",
+      "CREATE UNIQUE INDEX internal_dms_pkey ON {SCHEMA}.internal_dms USING btree (id)"
+    ],
+    [
+      "tenant_assignments_pkey",
+      "CREATE UNIQUE INDEX tenant_assignments_pkey ON {SCHEMA}.tenant_assignments USING btree (id)"
+    ],
+    [
+      "tenants_pkey",
+      "CREATE UNIQUE INDEX tenants_pkey ON {SCHEMA}.tenants USING btree (id)"
+    ],
+    [
+      "unique_user_tenant_assignment",
+      "CREATE UNIQUE INDEX unique_user_tenant_assignment ON {SCHEMA}.tenant_assignments USING btree (user_id, tenant_id)"
+    ],
+    [
+      "users_email_key",
+      "CREATE UNIQUE INDEX users_email_key ON {SCHEMA}.users USING btree (email)"
+    ],
+    [
+      "users_pkey",
+      "CREATE UNIQUE INDEX users_pkey ON {SCHEMA}.users USING btree (id)"
+    ]
+  ],
+  "tables": [
+    "internal_dms",
+    "tenant_assignments",
+    "tenants",
+    "users"
+  ]
+}

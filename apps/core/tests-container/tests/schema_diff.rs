@@ -1,0 +1,198 @@
+//! Migration re-baseline parity (task 3.4, Requirement 12.2).
+//!
+//! Applies the SeaORM sets into an ephemeral PostgreSQL and verifies that the
+//! result covers **every** object in the Alembic-head golden fixtures
+//! (`schema_catalog.json`, `schema_template.json`), with the template's extra
+//! tables being exactly the documented fold-in set. Index definitions carry
+//! the `{SCHEMA}` placeholder substitution matching the capture script.
+
+mod common;
+
+use common::{canonical_structure, create_database, settings_for, start_postgres};
+use core_lib::db::provisioner::apply_tenant_template;
+use sea_orm_migration::MigratorTrait;
+
+const DIFF_SCHEMA: &str = "tenant_diff_a";
+
+fn load_fixture(name: &str) -> serde_json::Value {
+    // Fixtures live in `{SCHEMA}`-placeholder space (see capture script);
+    // canonical_structure normalizes the actual side into the same space.
+    let path = format!(
+        "{}/../tests/golden/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture present"))
+        .expect("fixture parses")
+}
+
+/// Membership check: every fixture entry must appear in the actual set.
+fn assert_covers(component: &str, actual: &[serde_json::Value], fixture: &[serde_json::Value]) {
+    let actual_set: std::collections::HashSet<&serde_json::Value> = actual.iter().collect();
+    let mut missing: Vec<&serde_json::Value> =
+        fixture.iter().filter(|e| !actual_set.contains(e)).collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort_by_key(|v| v.to_string());
+    // For columns, show the actual counterpart next to each expectation.
+    let mut report = String::new();
+    for m in &missing {
+        report.push_str(&format!("  expected: {m}\n"));
+        if component.ends_with("columns") {
+            let key = &m[0];
+            let matches: Vec<&serde_json::Value> =
+                actual.iter().filter(|a| &a[0] == key).collect();
+            for a in matches {
+                report.push_str(&format!("  actual:   {a}\n"));
+            }
+        }
+    }
+    panic!(
+        "{component}: {} fixture entries not covered:\n{report}",
+        missing.len()
+    );
+}
+
+#[tokio::test]
+async fn seaorm_sets_cover_alembic_head_ddl() {
+    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+        eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
+        return;
+    }
+    let (_container, base_url, host, port_raw) = start_postgres().await;
+    let port: u16 = port_raw.parse().unwrap();
+
+    // Two distinct logical environments on one instance, mirroring the capture.
+    create_database(&base_url, "diff_global_catalog").await;
+    create_database(&base_url, "diff_tenant_pool").await;
+    let settings = settings_for(&host, port, "diff_global_catalog", "diff_tenant_pool");
+
+    // Apply the re-baselined sets.
+    let catalog_conn = core_lib::db::DbRegistry::from_settings(&settings)
+        .await
+        .expect("registry")
+        .dedicated_catalog_connection()
+        .await
+        .expect("catalog conn");
+    global_catalog_migration::Migrator::up(&catalog_conn, None)
+        .await
+        .expect("global catalog migrates");
+
+    let pool_registry = core_lib::db::DbRegistry::from_settings(&settings)
+        .await
+        .unwrap();
+    let pool_conn = pool_registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .expect("pool conn");
+    // Provisioning's step 1 (the template applier targets an existing schema).
+    sea_orm::ConnectionTrait::execute_unprepared(
+        &pool_conn,
+        &format!("CREATE SCHEMA IF NOT EXISTS \"{DIFF_SCHEMA}\""),
+    )
+    .await
+    .expect("create schema");
+    apply_tenant_template(&pool_conn, DIFF_SCHEMA)
+        .await
+        .expect("tenant template migrates");
+
+    // Introspect and compare against the Alembic-head fixtures.
+    let catalog_actual = canonical_structure(&catalog_conn, "global_catalog")
+        .await
+        .expect("introspect");
+    let pool_actual = canonical_structure(&pool_conn, DIFF_SCHEMA)
+        .await
+        .expect("introspect");
+
+    let catalog_fixture = load_fixture("schema_catalog.json");
+    let template_fixture = load_fixture("schema_template.json");
+
+    for component in ["tables", "columns", "constraints", "indexes"] {
+        assert_covers(
+            &format!("catalog.{component}"),
+            catalog_actual[component].as_array().unwrap(),
+            catalog_fixture[component].as_array().unwrap(),
+        );
+        assert_covers(
+            &format!("template.{component}"),
+            pool_actual[component].as_array().unwrap(),
+            template_fixture[component].as_array().unwrap(),
+        );
+    }
+
+    // Enum label maps compare as full subsets.
+    for (typname, labels) in catalog_fixture["enums"].as_object().unwrap() {
+        let actual_labels = catalog_actual["enums"][typname]
+            .as_array()
+            .unwrap_or_else(|| panic!("enum {typname} missing"));
+        for label in labels.as_array().expect("labels array") {
+            assert!(
+                actual_labels.contains(label),
+                "enum {typname} missing {label}"
+            );
+        }
+    }
+
+    // The template's extra tables are exactly the documented fold-in set
+    // (Requirement 12.3) — previously unversioned runtime tables.
+    let mut extra_tables: Vec<String> = pool_actual["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .filter(|t| !template_fixture["tables"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::Value::String(t.clone())))
+        .collect();
+    extra_tables.sort();
+    assert_eq!(
+        extra_tables,
+        vec![
+            "ai_action_audit",
+            "ai_automation_definitions",
+            "ai_automation_runs",
+            "ai_chat_sessions",
+            "ai_chat_turns",
+            "ai_reconciliation_proposals",
+            "ai_suggestions",
+            "tenant_documents",
+        ]
+    );
+
+    // Idempotency spot-check (Requirement 12.4): a second apply is a no-op.
+    apply_tenant_template(&pool_conn, DIFF_SCHEMA)
+        .await
+        .expect("second apply is a success no-op");
+
+    // Append-only enforcement survived the migration path: UPDATE is rejected.
+    let insert_row = sea_orm::ConnectionTrait::query_one(
+        &pool_conn,
+        sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "INSERT INTO \"{DIFF_SCHEMA}\".events (aggregate_type, aggregate_id, version, event_type, data, metadata) \
+                 VALUES ('LEDGER', uuid_generate_v4(), 1, 'X', '{{}}', '{{}}') RETURNING id::text AS id"
+            ),
+        ),
+    )
+    .await
+    .expect("insert works")
+    .expect("inserted row");
+    let id: String = insert_row.try_get("", "id").expect("id");
+
+    let update_err = sea_orm::ConnectionTrait::execute(
+        &pool_conn,
+        sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "UPDATE \"{DIFF_SCHEMA}\".events SET event_type = 'Y' WHERE id = '{id}'"
+            ),
+        ),
+    )
+    .await;
+    assert!(
+        update_err.is_err(),
+        "append-only trigger must reject UPDATE"
+    );
+}

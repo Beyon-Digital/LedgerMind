@@ -236,3 +236,46 @@ export function decodeReconciliationStatus(raw: unknown): ReconciliationStatus {
     reconciledAt: decodeString(node.reconciledAt),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Copilot reconciliation (advisory proposal + gate outcomes)
+// ---------------------------------------------------------------------------
+
+/** One candidate system entity scored against a bank line. */
+export interface ReconciliationCandidateInput {
+  systemEntityId: string;
+  description: string;
+}
+
+/** Input for `copilotProposeReconciliation`. */
+export interface CopilotProposeReconciliationInput {
+  bankTransactionId: string;
+  bankTransaction: string;
+  candidates: ReconciliationCandidateInput[];
+  proposedAmount: string | null;
+}
+
+/** An advisory bank↔system match returned by `copilotProposeReconciliation`. */
+export interface ReconciliationProposal {
+  id: string;
+  bankTransactionId: string;
+  matchedSystemEntityId: string;
+  /** Advisory confidence score as a string — never a number. */
+  matchConfidence: string;
+  proposedAmount: string | null;
+  outcome: string;
+}
+
+/** Decode a raw `ReconciliationProposalType`. */
+export function decodeReconciliationProposal(raw: unknown): ReconciliationProposal {
+  const node = (raw ?? {}) as Record<string, unknown>;
+  return {
+    id: decodeString(node.id),
+    bankTransactionId: decodeString(node.bankTransactionId),
+    matchedSystemEntityId: decodeString(node.matchedSystemEntityId),
+    matchConfidence: decodeString(node.matchConfidence),
+    proposedAmount:
+      typeof node.proposedAmount === "string" ? node.proposedAmount : null,
+    outcome: decodeString(node.outcome),
+  };
+}

@@ -1,0 +1,189 @@
+//! Shared testcontainers helpers for DB-backed integration tests.
+
+#![allow(dead_code)]
+
+use core_lib::config::{DbTarget, Settings};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbErr, Statement};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::ContainerAsync;
+use testcontainers_modules::postgres::Postgres;
+
+/// Start one PostgreSQL 16 container and return (container, base URL).
+pub async fn start_postgres() -> (
+    ContainerAsync<Postgres>,
+    String,
+    String,
+    String,
+) {
+    let container = Postgres::default()
+        .start()
+        .await
+        .expect("postgres container starts");
+    let host = container.get_host().await.expect("host");
+    let port = container.get_host_port_ipv4(5432).await.expect("port");
+    let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+    (container, url.clone(), host.to_string(), port.to_string())
+}
+
+/// Create an empty database over the admin connection.
+pub async fn create_database(base_url: &str, name: &str) {
+    let conn = Database::connect(base_url).await.expect("admin connect");
+    conn.execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+        .await
+        .expect("create database");
+}
+
+/// Build a `Settings` pair pointing both environments at distinct databases on
+/// the same container instance (mirrors the reference fixtures).
+pub fn settings_for(host: &str, port: u16, catalog_db: &str, pool_db: &str) -> Settings {
+    Settings {
+        global_catalog: DbTarget::new(host, port, catalog_db, "postgres", "postgres"),
+        tenant_pool: DbTarget::new(host, port, pool_db, "postgres", "postgres"),
+    }
+}
+
+/// Canonical introspection — the Rust mirror of
+/// `dump_alembic_head_schema._canonical_structure` (same queries, same shape).
+pub async fn canonical_structure(
+    conn: &DatabaseConnection,
+    schema: &str,
+) -> Result<serde_json::Value, DbErr> {
+    let exclude = "('alembic_version', 'seaql_migrations')";
+
+    let tables = query_strings(
+        conn,
+        &format!(
+            "SELECT table_name FROM information_schema.tables \
+             WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE' \
+             AND table_name NOT IN {exclude} ORDER BY table_name"
+        ),
+    )
+    .await?;
+
+    let column_rows = conn
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "SELECT table_name, column_name, data_type, udt_name, is_nullable, \
+                 column_default, character_maximum_length \
+                 FROM information_schema.columns \
+                 WHERE table_schema = '{schema}' AND table_name NOT IN {exclude} \
+                 ORDER BY table_name, column_name"
+            ),
+        ))
+        .await?;
+    let mut columns: Vec<serde_json::Value> = Vec::with_capacity(column_rows.len());
+    for row in column_rows {
+        let default: Option<String> = row
+            .try_get::<Option<String>>("", "column_default")?
+            .map(|d| d.replace(schema, "{SCHEMA}"));
+        columns.push(serde_json::json!([
+            row.try_get::<String>("", "table_name")?,
+            row.try_get::<String>("", "column_name")?,
+            row.try_get::<String>("", "data_type")?,
+            row.try_get::<String>("", "udt_name")?,
+            row.try_get::<String>("", "is_nullable")?,
+            default,
+            row.try_get::<Option<i32>>("", "character_maximum_length")?,
+        ]));
+    }
+    columns.sort_by_key(|a| a.to_string());
+
+    // Enums.
+    let enum_rows = conn
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "SELECT t.typname, e.enumlabel FROM pg_type t \
+                 JOIN pg_enum e ON e.enumtypid = t.oid \
+                 JOIN pg_namespace n ON n.oid = t.typnamespace \
+                 WHERE n.nspname = '{schema}' ORDER BY t.typname, e.enumsortorder"
+            ),
+        ))
+        .await?;
+    let mut enums_map: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for row in enum_rows {
+        enums_map
+            .entry(row.try_get::<String>("", "typname")?)
+            .or_default()
+            .push(row.try_get::<String>("", "enumlabel")?);
+    }
+
+    // Constraints grouped with ordered columns.
+    let constraint_rows = conn
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "SELECT tc.table_name, tc.constraint_type, tc.constraint_name, kcu.column_name \
+                 FROM information_schema.table_constraints tc \
+                 JOIN information_schema.key_column_usage kcu \
+                   ON tc.constraint_name = kcu.constraint_name \
+                  AND tc.constraint_schema = kcu.constraint_schema \
+                 WHERE tc.table_schema = '{schema}' \
+                   AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY') \
+                 ORDER BY tc.table_name, tc.constraint_type, tc.constraint_name, kcu.ordinal_position"
+            ),
+        ))
+        .await?;
+    let mut grouped: std::collections::BTreeMap<
+        (String, String, String),
+        Vec<String>,
+    > = std::collections::BTreeMap::new();
+    for row in constraint_rows {
+        grouped
+            .entry((
+                row.try_get::<String>("", "table_name")?,
+                row.try_get::<String>("", "constraint_type")?,
+                row.try_get::<String>("", "constraint_name")?,
+            ))
+            .or_default()
+            .push(row.try_get::<String>("", "column_name")?);
+    }
+    let mut constraints: Vec<serde_json::Value> = grouped
+        .into_iter()
+        .map(|((t, ty, n), cols)| serde_json::json!([t, ty, n, cols]))
+        .collect();
+    constraints.sort_by_key(|a| a.to_string());
+
+    // Indexes (definition text carries the schema name → placeholder it).
+    let index_rows = conn
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!(
+                "SELECT indexname, indexdef FROM pg_indexes \
+                 WHERE schemaname = '{schema}' AND tablename NOT IN {exclude} \
+                 ORDER BY indexname"
+            ),
+        ))
+        .await?;
+    let mut indexes: Vec<serde_json::Value> = Vec::with_capacity(index_rows.len());
+    for row in index_rows {
+        let def: String = row.try_get("", "indexdef")?;
+        indexes.push(serde_json::json!([
+            row.try_get::<String>("", "indexname")?,
+            def.replace(schema, "{SCHEMA}"),
+        ]));
+    }
+
+    Ok(serde_json::json!({
+        "tables": tables,
+        "columns": columns,
+        "enums": enums_map,
+        "constraints": constraints,
+        "indexes": indexes,
+    }))
+}
+
+async fn query_strings(conn: &DatabaseConnection, sql: &str) -> Result<Vec<String>, DbErr> {
+    let rows = conn
+        .query_all(Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_string()))
+        .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(row.try_get::<String>("", "table_name").map_err(|_| {
+            DbErr::Custom("query_strings expects a 'table_name' column".to_string())
+        })?);
+    }
+    Ok(out)
+}

@@ -1,0 +1,157 @@
+schema {
+  query: RootQuery
+  mutation: RootMutation
+}
+
+type AccountBalance {
+  accountId: ID!
+  accountNumber: String!
+  accountName: String!
+  balance: String!
+}
+
+type AutomationDefinitionType {
+  id: ID
+  name: String!
+  trigger: JSON!
+  steps: JSON!
+  action: JSON!
+  requiredScope: String
+}
+
+type ChatSessionType {
+  id: ID!
+  ownerUserId: ID
+  title: String
+  turns: [ChatTurnType!]!
+}
+
+type ChatTurnType {
+  id: ID
+  turnIndex: Int!
+  userMessage: String!
+  assistantAnswer: String!
+  proposedAction: String
+  actionOutcome: String
+}
+
+input CopilotCreateAutomationInput {
+  name: String!
+  trigger: JSON!
+  steps: JSON!
+  action: JSON!
+}
+
+input CopilotProposeReconciliationInput {
+  bankTransactionId: UUID!
+  bankTransaction: String!
+  candidates: [ReconciliationCandidateInput!]!
+  proposedAmount: String = null
+}
+
+input CopilotSuggestInput {
+  transactionText: String!
+  suggestionType: String! = "CATEGORIZATION"
+  proposedAmount: String = null
+  payload: JSON = null
+  aggregateId: String = null
+  expectedVersion: Int! = 0
+}
+
+"""
+The `JSON` scalar type represents JSON values as specified by [ECMA-404](https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf).
+"""
+scalar JSON @specifiedBy(url: "https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf")
+
+input JournalEntryInput {
+  description: String!
+  valueDate: String!
+  lines: [JournalLineInput!]!
+}
+
+input JournalLineInput {
+  accountNumber: String!
+  debitAmount: String!
+  creditAmount: String!
+}
+
+type LedgerEntry {
+  id: ID!
+  postedAt: String!
+  description: String!
+  debits: String!
+  credits: String!
+}
+
+type LedgerResult {
+  totalCount: Int!
+  entries: [LedgerEntry!]!
+}
+
+input ReconciliationCandidateInput {
+  systemEntityId: UUID!
+  description: String!
+}
+
+input ReconciliationOverrideInput {
+  bankTransactionId: UUID!
+  matchedSystemEntityId: UUID!
+  overrideReason: String!
+}
+
+type ReconciliationProposalType {
+  id: ID!
+  bankTransactionId: ID!
+  matchedSystemEntityId: ID!
+  matchConfidence: String!
+  proposedAmount: String
+  outcome: String!
+}
+
+type ReconciliationStatus {
+  success: Boolean!
+  reconciledAt: String!
+}
+
+type RootMutation {
+  bookManualJournalEntry(tenantId: ID!, input: JournalEntryInput!): TransactionStatus!
+  overrideAiReconciliation(tenantId: ID!, input: ReconciliationOverrideInput!): ReconciliationStatus!
+  copilotSuggest(tenantId: ID!, input: CopilotSuggestInput!): SuggestionType!
+  copilotAcceptSuggestion(tenantId: ID!, suggestionId: UUID!): TransactionStatus!
+  copilotProposeReconciliation(tenantId: ID!, input: CopilotProposeReconciliationInput!): ReconciliationProposalType!
+  copilotAcceptReconciliation(tenantId: ID!, proposalId: UUID!, overrideReason: String!): ReconciliationStatus!
+  copilotRejectReconciliation(tenantId: ID!, proposalId: UUID!): ReconciliationProposalType!
+  copilotChat(tenantId: ID!, message: String!, sessionId: UUID = null): ChatTurnType!
+  copilotCreateAutomation(tenantId: ID!, input: CopilotCreateAutomationInput!): AutomationDefinitionType!
+}
+
+type RootQuery {
+  getAccountBalances(tenantId: ID!): [AccountBalance!]!
+  getTransactionLedger(tenantId: ID!, limit: Int!, offset: Int!): LedgerResult!
+  getPrivateDocumentUrl(tenantId: ID!, documentId: ID!): SecureUrlResult!
+  copilotSuggestions(tenantId: ID!): [SuggestionType!]!
+  copilotChatSession(tenantId: ID!, sessionId: UUID!): ChatSessionType
+  copilotAutomations(tenantId: ID!): [AutomationDefinitionType!]!
+}
+
+type SecureUrlResult {
+  documentId: ID!
+  authorizedUrl: String!
+  expiresAt: String!
+}
+
+type SuggestionType {
+  id: ID!
+  suggestionType: String!
+  payload: JSON!
+  proposedAmount: String
+  status: String!
+}
+
+type TransactionStatus {
+  success: Boolean!
+  aggregateVersion: Int!
+  errorDetails: String
+}
+
+scalar UUID

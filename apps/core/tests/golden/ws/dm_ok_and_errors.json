@@ -1,0 +1,44 @@
+[
+  {
+    "sent": "{\"scope\": \"dm\", \"routing\": {\"recipient_user_id\": \"u-2\"}}",
+    "received": {
+      "status": "routed",
+      "scope": "dm"
+    }
+  },
+  {
+    "sent": "{\"scope\": \"unknown-scope\"}",
+    "received": {
+      "status": "error",
+      "detail": "unsupported scope"
+    }
+  },
+  {
+    "sent": "{\"scope\": \"bridge\"}",
+    "received": {
+      "status": "error",
+      "detail": "bridge requires tenant_id"
+    }
+  },
+  {
+    "sent": "{\"scope\": \"dm\", \"routing\": {}}",
+    "received": {
+      "status": "error",
+      "detail": "dm requires recipient_user_id"
+    }
+  },
+  {
+    "sent": "not-json-at-all",
+    "received": {
+      "status": "error",
+      "detail": "invalid message envelope"
+    }
+  },
+  {
+    "sent": "[\"wrong\", \"shape\"]",
+    "received": {
+      "status": "error",
+      "detail": "invalid message envelope"
+    }
+  }
+]

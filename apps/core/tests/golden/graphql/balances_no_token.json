@@ -1,0 +1,1 @@
+{"data": null, "errors": [{"message": "Missing authorization: no tenant context was resolved", "locations": [{"line": 2, "column": 3}], "path": ["getAccountBalances"], "extensions": {"code": "UNAUTHENTICATED"}}]}

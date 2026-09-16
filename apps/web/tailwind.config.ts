@@ -21,16 +21,19 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      // Semantic tokens resolve through CSS custom properties defined in
+      // app/globals.css, which also carries the `prefers-color-scheme: dark`
+      // overrides — the UI auto-switches light/dark with the OS preference.
       colors: {
-        bg: "#F7F9FC", // app background
-        surface: "#FFFFFF", // card surface
-        ink: "#1A1F36", // primary text
-        muted: "#4F566B", // secondary text
-        accent: "#635BFF", // blurple
-        border: "#E3E8EE", // 1px borders
-        ok: "#00D924",
-        danger: "#FF2C3C",
-        warn: "#FFB020",
+        bg: "rgb(var(--color-bg) / <alpha-value>)",
+        surface: "rgb(var(--color-surface) / <alpha-value>)",
+        ink: "rgb(var(--color-ink) / <alpha-value>)",
+        muted: "rgb(var(--color-muted) / <alpha-value>)",
+        accent: "rgb(var(--color-accent) / <alpha-value>)",
+        border: "rgb(var(--color-border) / <alpha-value>)",
+        ok: "rgb(var(--color-ok) / <alpha-value>)",
+        danger: "rgb(var(--color-danger) / <alpha-value>)",
+        warn: "rgb(var(--color-warn) / <alpha-value>)",
       },
       fontFamily: {
         sans: ["Inter", "var(--font-inter)", "system-ui", "sans-serif"],

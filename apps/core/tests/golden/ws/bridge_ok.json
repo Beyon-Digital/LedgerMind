@@ -1,0 +1,9 @@
+[
+  {
+    "sent": "{\"action\": \"publish_message\", \"scope\": \"bridge\", \"authentication_token\": \"{{TOKEN_FULL_ACCESS}}\", \"routing\": {\"tenant_id\": \"tenant-a\"}, \"payload\": {\"message_body\": \"hello\"}}",
+    "received": {
+      "status": "routed",
+      "scope": "bridge"
+    }
+  }
+]

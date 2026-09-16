@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 45f7e431a1e57833863d9c5740c10095868917ba4e476b8bf0f4462845461d23 # shrinks to grounding = "a 0a0,", message = "'0'0 '", answer = "  a ", proposed = "NONE"
+cc bdd87f3fc7c5f2593a9f0f1ecf109b214adc2d62c795cb614d8b242a963286e6 # shrinks to grounding = "a 0,0,", bank_line = "aa ,$ ", c1 = "a00", c2 = "a-a"

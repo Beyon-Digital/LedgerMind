@@ -3,6 +3,16 @@
 **Target Environment:** Microsoft Azure
 **Architecture Pattern:** Polyglot Hexagonal Architecture (Ports and Adapters) with Event Sourcing & CQRS
 ## 1. System Topology & Azure Infrastructure Mapping
+
+> **Implementation topology (post-unification, 2026-08):** the edge/ingestion
+> tiers below are served by ONE Rust binary — `apps/core` (axum GraphQL
+> perimeter, native CQRS ledger, document vault, `/ws/chat`, dsir copilot).
+> The former Python inbound adapter and the gRPC hop to a separate ledger pod
+> are retired; `ledger::commit` executes validation, event append, and
+> projections in a single transaction. Authoritative layout: root `AGENTS.md`;
+> port history: `.kiro/specs/unified-core-port/`. The remainder of this
+> section is retained as the original design record.
+
 The platform decouples edge network traffic, AI ingestion pipelines, and asynchronous communication workflows from the transactional core ledger. The infrastructure maps across three tiers: routing, computing, and data storage.
 ```
        [ Client Browser / UI App ]

@@ -21,6 +21,7 @@ import {
   decodeLedgerResult,
   decodeReconciliationStatus,
   decodeSecureUrlResult,
+  decodeReconciliationProposal,
   decodeTransactionStatus,
   type AccountBalance,
   type JournalEntryInput,
@@ -284,5 +285,139 @@ export async function overrideAiReconciliation(
   return {
     ok: true,
     data: decodeReconciliationStatus(result.data?.overrideAiReconciliation),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Copilot reconciliation capability
+// ---------------------------------------------------------------------------
+
+export const COPILOT_PROPOSE_RECONCILIATION = gql`
+  mutation CopilotProposeReconciliation($tenantId: ID!, $input: CopilotProposeReconciliationInput!) {
+    copilotProposeReconciliation(tenantId: $tenantId, input: $input) {
+      id
+      bankTransactionId
+      matchedSystemEntityId
+      matchConfidence
+      proposedAmount
+      outcome
+    }
+  }
+`;
+
+export const COPILOT_ACCEPT_RECONCILIATION = gql`
+  mutation CopilotAcceptReconciliation($tenantId: ID!, $proposalId: UUID!, $overrideReason: String!) {
+    copilotAcceptReconciliation(tenantId: $tenantId, proposalId: $proposalId, overrideReason: $overrideReason) {
+      success
+      reconciledAt
+    }
+  }
+`;
+
+export const COPILOT_REJECT_RECONCILIATION = gql`
+  mutation CopilotRejectReconciliation($tenantId: ID!, $proposalId: UUID!) {
+    copilotRejectReconciliation(tenantId: $tenantId, proposalId: $proposalId) {
+      id
+      outcome
+    }
+  }
+`;
+
+/** Variables for {@link proposeReconciliation}. */
+export interface ProposeReconciliationVars {
+  input: {
+    bankTransactionId: string;
+    bankTransaction: string;
+    candidates: { systemEntityId: string; description: string }[];
+    proposedAmount: string | null;
+  };
+}
+
+/**
+ * `copilotProposeReconciliation` — produce an advisory match proposal. Money,
+ * when carried, rides as a Monetary_String; the confidence in the response is
+ * an advisory score rendered as a string (never a float).
+ */
+export async function proposeReconciliation(
+  client: Client,
+  vars: ProposeReconciliationVars,
+): Promise<Result<import("./types").ReconciliationProposal>> {
+  const result = await client
+    .mutation<{ copilotProposeReconciliation?: unknown }>(
+      COPILOT_PROPOSE_RECONCILIATION,
+      { input: vars.input },
+    )
+    .toPromise();
+
+  if (result.error) {
+    return classifyError(result.error);
+  }
+  return {
+    ok: true,
+    data: decodeReconciliationProposal(result.data?.copilotProposeReconciliation),
+  };
+}
+
+/** Variables for {@link acceptReconciliation}. */
+export interface AcceptReconciliationVars {
+  proposalId: string;
+  overrideReason: string;
+}
+
+/**
+ * `copilotAcceptReconciliation` — enact a proposal through the single gate
+ * (`invoice:approve` enforced server-side); returns the reconciliation status.
+ */
+export async function acceptReconciliation(
+  client: Client,
+  vars: AcceptReconciliationVars,
+): Promise<Result<ReconciliationStatus>> {
+  const result = await client
+    .mutation<{ copilotAcceptReconciliation?: unknown }>(
+      COPILOT_ACCEPT_RECONCILIATION,
+      { proposalId: vars.proposalId, overrideReason: vars.overrideReason },
+    )
+    .toPromise();
+
+  if (result.error) {
+    return classifyError(result.error);
+  }
+  return {
+    ok: true,
+    data: decodeReconciliationStatus(result.data?.copilotAcceptReconciliation),
+  };
+}
+
+/** Variables for {@link rejectReconciliation}. */
+export interface RejectReconciliationVars {
+  proposalId: string;
+}
+
+/** `copilotRejectReconciliation` — record a rejection with no submission. */
+export async function rejectReconciliation(
+  client: Client,
+  vars: RejectReconciliationVars,
+): Promise<Result<{ id: string; outcome: string }>> {
+  const result = await client
+    .mutation<{
+      copilotRejectReconciliation?: { id?: unknown; outcome?: unknown };
+    }>(COPILOT_REJECT_RECONCILIATION, { proposalId: vars.proposalId })
+    .toPromise();
+
+  if (result.error) {
+    return classifyError(result.error);
+  }
+  return {
+    ok: true,
+    data: {
+      id:
+        typeof result.data?.copilotRejectReconciliation?.id === "string"
+          ? result.data.copilotRejectReconciliation.id
+          : "",
+      outcome:
+        typeof result.data?.copilotRejectReconciliation?.outcome === "string"
+          ? result.data.copilotRejectReconciliation.outcome
+          : "",
+    },
   };
 }

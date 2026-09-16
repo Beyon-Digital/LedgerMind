@@ -45,7 +45,7 @@ import type { DocumentNode, OperationDefinitionNode } from "graphql";
 import { classifyError } from "./operations";
 
 /** The default GraphQL endpoint; overridable per deployment via the env var. */
-const DEFAULT_GRAPHQL_URL = "http://jae.local:8000/graphql";
+const DEFAULT_GRAPHQL_URL = process.env.NEXT_PUBLIC_GRAPHQL_URL ?? "http://jae.local:8000/graphql";
 
 /**
  * The live-state accessors and side effects the client depends on. The provider
@@ -62,6 +62,8 @@ export interface GraphQLClientDeps {
   getEpoch(): number;
   /** Invoked when a `401`-class Authentication_Error is received (Req 1.3). */
   onAuthError(): void;
+  /** Attach the catalog tenant header for canonical external-auth requests. */
+  attachTenantHeader?: boolean;
   /** Optional endpoint override; defaults to {@link DEFAULT_GRAPHQL_URL}. */
   url?: string;
 }
@@ -136,21 +138,16 @@ export function createGraphQLClient(deps: GraphQLClientDeps): Client {
         ? { ...operation.variables, tenantId: getTenantId() }
         : operation.variables;
 
-      return makeOperation(
-        operation.kind,
-        { ...operation, variables },
-        { ...operation.context, epoch: getEpoch() } as Operation["context"] &
-          EpochContext,
-      );
+      return makeOperation(operation.kind, { ...operation, variables }, {
+        ...operation.context,
+        epoch: getEpoch(),
+      } as Operation["context"] & EpochContext);
     },
     // On the way back: drop a superseded response, else fire the auth side
     // effect for a 401. A 403 (authorization) is intentionally left to the view.
     onResult(result: OperationResult): OperationResult {
       const stampedEpoch = (result.operation.context as EpochContext).epoch;
-      if (
-        typeof stampedEpoch === "number" &&
-        stampedEpoch !== getEpoch()
-      ) {
+      if (typeof stampedEpoch === "number" && stampedEpoch !== getEpoch()) {
         return supersededResult(result);
       }
 
@@ -168,7 +165,15 @@ export function createGraphQLClient(deps: GraphQLClientDeps): Client {
     // and a superseded token is never reused (Req 1.1, 1.7).
     fetchOptions: (): RequestInit => {
       const token = getToken();
-      return token ? { headers: { Authorization: `Bearer ${token}` } } : {};
+      const tenantId = getTenantId();
+      return token
+        ? {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              ...(deps.attachTenantHeader && tenantId ? { "x-tenant-id": tenantId } : {}),
+            },
+          }
+        : {};
     },
     exchanges: [decorateExchange, cacheExchange, fetchExchange],
   });

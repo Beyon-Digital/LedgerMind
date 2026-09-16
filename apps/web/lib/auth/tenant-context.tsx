@@ -36,11 +36,7 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  useAuthSession,
-  type AuthSession,
-  type TenantMapping,
-} from "./session";
+import { useAuthSession, type AuthSession, type TenantMapping } from "./session";
 
 /**
  * The value exposed by {@link useTenantContext}.
@@ -60,10 +56,7 @@ export interface TenantContextValue {
 }
 
 /** Resolve the scopes of the mapping whose `tenantId` matches, else `[]`. */
-function resolveScopes(
-  mappings: readonly TenantMapping[],
-  tenantId: string,
-): string[] {
+function resolveScopes(mappings: readonly TenantMapping[], tenantId: string): string[] {
   const match = mappings.find((mapping) => mapping.tenantId === tenantId);
   return match ? match.scopes : [];
 }
@@ -99,32 +92,28 @@ const TenantContext = createContext<TenantContextValue>(DEFAULT_VALUE);
  * descendants. Must be mounted inside an `AuthSessionProvider` so it can derive
  * its mappings from the decoded session.
  */
-export function TenantContextProvider({
-  children,
-}: {
-  children: ReactNode;
-}): React.JSX.Element {
+export function TenantContextProvider({ children }: { children: ReactNode }): React.JSX.Element {
   const { session } = useAuthSession();
   const mappings = session?.tenantMappings ?? [];
 
-  const [activeTenantId, setActiveTenantId] = useState<string>(() =>
-    pickInitialTenant(session),
-  );
+  const [activeTenantId, setActiveTenantId] = useState<string>(() => pickInitialTenant(session));
   const [epoch, setEpoch] = useState<number>(0);
 
-  // The token of the session the current state was derived from. A change here
-  // means the session was superseded and the context must be re-initialized and
-  // the epoch advanced (Req 1.7).
-  const lastTokenRef = useRef<string | null>(session?.token ?? null);
+  // The context can change when canonical tenant discovery overlays mappings
+  // onto an already-held token, so track the complete session context rather
+  // than only the bearer token.
+  const sessionKey = session
+    ? JSON.stringify([session.token, session.activeTenantContext, session.tenantMappings])
+    : null;
+  const lastSessionKeyRef = useRef<string | null>(sessionKey);
 
   useEffect(() => {
-    const currentToken = session?.token ?? null;
-    if (currentToken !== lastTokenRef.current) {
-      lastTokenRef.current = currentToken;
+    if (sessionKey !== lastSessionKeyRef.current) {
+      lastSessionKeyRef.current = sessionKey;
       setActiveTenantId(pickInitialTenant(session));
       setEpoch((previous) => previous + 1);
     }
-  }, [session]);
+  }, [session, sessionKey]);
 
   const setActiveTenant = useCallback(
     (tenantId: string) => {
