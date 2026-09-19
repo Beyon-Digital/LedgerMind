@@ -35,6 +35,17 @@
   carries the NUMERIC(28,4) bound (`checked_*`), while component tax,
   subtotal, base reconcile, tax total, and gross stay bounded
   (`bounded_*`/`bounded_sum`).
+
+- 2026-09-19: E2E verification — full `/api/v1` golden path exercised
+  against docker postgres+redis (curl + psql verification): accounts,
+  journal, all reports, tax code/compute/post/report, 18-tool registry
+  with gated invoke (TOOL_INVOKED + COMMAND_SUBMITTED audit rows),
+  media upload/download/delete, auth/scope/error-envelope negatives.
+  `tests-container` suite ran for real (8/8). Found and fixed a
+  pre-existing grounding decode bug (`events.version` int4 → i64) that
+  500'd the copilot delegates on any tenant with events; re-verified
+  `chat`/`suggest`/`reconciliations` against a real OpenRouter model —
+  grounded answers reflect posted entries.
 # Implementation Plan — Financial Engines
 
 ## Tasks
