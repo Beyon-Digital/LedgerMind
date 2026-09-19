@@ -307,24 +307,50 @@ pub async fn download(
     backend: &MediaBackend,
     id: &str,
 ) -> Result<(MediaObject, Vec<u8>), MediaError> {
-    let object = get_object(registry, ctx, id).await?;
+    let mut object = get_object(registry, ctx, id).await?;
     let bytes = backend
         .get(&object.object_key)
         .await?
         .ok_or_else(|| MediaError::NotFound(format!("object bytes for '{id}' absent")))?;
+    // Direct-upload rows register with `checksum_sha256 = "pending"` — the
+    // first download verifies what actually landed: enforce the size cap
+    // against real bytes, then record the true checksum so later reads are
+    // pinned to verified content.
+    if object.checksum_sha256 == "pending" {
+        let cap = max_bytes()?;
+        if bytes.len() as u64 > cap {
+            let _ = backend.delete(&object.object_key).await;
+            let _ = delete_row(registry, ctx, &object.id).await;
+            return Err(MediaError::TooLarge {
+                size: bytes.len() as u64,
+                limit: cap,
+            });
+        }
+        let checksum = sha256_hex(&bytes);
+        let size = bytes.len() as i64;
+        let id_owned = object.id.clone();
+        scoped(registry, ctx, move |tx| {
+            Box::pin(async move {
+                tx.execute(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE media_objects SET checksum_sha256 = $2::varchar, \
+                     size_bytes = $3 WHERE id = $1::uuid",
+                    [id_owned.into(), checksum.into(), size.into()],
+                ))
+                .await
+                .map_err(db_err)?;
+                Ok(())
+            })
+        })
+        .await?;
+        object.checksum_sha256 = sha256_hex(&bytes);
+        object.size_bytes = bytes.len() as i64;
+    }
     Ok((object, bytes))
 }
 
-/// Delete a media object: registry row first (fails ⇒ keep bytes), then
-/// bytes (idempotent — absent bytes are fine).
-pub async fn delete(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-    backend: &MediaBackend,
-    id: &str,
-) -> Result<MediaObject, MediaError> {
-    let object = get_object(registry, ctx, id).await?;
-    let uuid = object.id.clone();
+async fn delete_row(registry: &DbRegistry, ctx: &TenantContext, id: &str) -> Result<(), MediaError> {
+    let uuid = id.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             tx.execute(Statement::from_sql_and_values(
@@ -337,8 +363,22 @@ pub async fn delete(
             Ok(())
         })
     })
-    .await?;
+    .await
+}
+
+/// Delete a media object: bytes first (a storage failure keeps the row so
+/// the delete stays retryable), then the registry row. Backend delete is
+/// idempotent on missing objects, so a retry after a partial failure
+/// converges.
+pub async fn delete(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    backend: &MediaBackend,
+    id: &str,
+) -> Result<MediaObject, MediaError> {
+    let object = get_object(registry, ctx, id).await?;
     backend.delete(&object.object_key).await?;
+    delete_row(registry, ctx, &object.id).await?;
     Ok(object)
 }
 

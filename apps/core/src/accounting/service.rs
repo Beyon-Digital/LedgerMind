@@ -26,6 +26,25 @@ use super::validation::{validate_journal_entry, JournalValidationError};
 /// Command type managing chart-of-accounts rows (projection-handled).
 pub const ACCOUNT_UPSERT_COMMAND: &str = "ACCOUNT_UPSERT";
 
+/// Deterministic account stream id — SHA-256 of `{tenant_id}:{number}` folded
+/// into an RFC-4122-versioned UUID, so one stream exists per
+/// (tenant, account_number) and concurrent creates can't fork the event
+/// history: the loser fails its `expected_version` check instead of
+/// committing a shadow stream the chart row never adopts.
+fn account_stream_id(ctx: &TenantContext, account_number: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(ctx.tenant_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(account_number.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50; // version 5
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+    Uuid::from_bytes(bytes)
+}
+
 /// Accounting failure taxonomy — distinct variants per failure mode.
 #[derive(Debug)]
 pub enum AccountingError {
@@ -195,8 +214,11 @@ pub async fn upsert_account(
         }));
     }
 
-    // Resolve the account stream head (None ⇒ new stream).
+    // Resolve the account stream head (None ⇒ new stream). The stream id is
+    // deterministic so concurrent creates converge on one stream — the second
+    // commit fails its expected_version check instead of forking history.
     let number = spec.account_number.clone();
+    let fresh_stream_id = account_stream_id(ctx, &spec.account_number).to_string();
     let stream = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let existing = tx
@@ -226,7 +248,7 @@ pub async fn upsert_account(
                         .unwrap_or(0);
                     Ok((id, head as i32))
                 }
-                None => Ok((Uuid::new_v4().to_string(), 0)),
+                None => Ok((fresh_stream_id.clone(), 0)),
             }
         })
     })
@@ -492,12 +514,12 @@ pub async fn general_ledger(
             let mut values: Vec<sea_orm::Value> = vec![account.id.clone().into()];
             let bounds = bound_clauses(&range_owned, &mut values)?;
             let sql = format!(
-                "SELECT id::text AS id, journal_entry_id::text AS journal_entry_id, \
-                 posted_at, description, debit_amount::text AS debit_amount, \
-                 credit_amount::text AS credit_amount \
-                 FROM projected_ledger_entries \
-                 WHERE account_id = $1::uuid {bounds} \
-                 ORDER BY posted_at ASC, id ASC"
+                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
+                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                 e.credit_amount::text AS credit_amount \
+                 FROM projected_ledger_entries e \
+                 WHERE e.account_id = $1::uuid {bounds} \
+                 ORDER BY e.posted_at ASC, e.id ASC"
             );
             let rows = tx
                 .query_all(Statement::from_sql_and_values(

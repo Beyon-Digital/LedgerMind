@@ -402,11 +402,15 @@ pub fn expand_taxed_entry(
                         format!("tax code '{code_name}' is inactive"),
                     ));
                 }
-                let direction = line
-                    .tax_direction
-                    .as_deref()
-                    .and_then(TaxDirection::parse)
-                    .unwrap_or(TaxDirection::Output);
+                let direction = match &line.tax_direction {
+                    None => TaxDirection::Output,
+                    Some(raw) => TaxDirection::parse(raw).ok_or_else(|| {
+                        TaxError::validation(
+                            &format!("lines[{i}].tax_direction"),
+                            format!("'{raw}' is not a direction (OUTPUT|INPUT)"),
+                        )
+                    })?,
+                };
                 let mode = if code.inclusive {
                     TaxMode::Inclusive
                 } else {
@@ -414,7 +418,11 @@ pub fn expand_taxed_entry(
                 };
                 let comp =
                     compute_tax_str(&line.amount, &code, Some(mode)).map_err(TaxError::Compute)?;
-                // Base amount on the named account.
+                // Base amount on the named account. Its position in the
+                // expanded line list is the posting's taxable-line identity
+                // (`taxed_line_seq`) so the report counts the base ONCE per
+                // taxed input line regardless of component count.
+                let base_line_seq = lines.len() as i64;
                 lines.push(mk_line(
                     &line.account_number,
                     comp.base_amount.clone(),
@@ -429,6 +437,7 @@ pub fn expand_taxed_entry(
                         "component": c.name,
                         "direction": direction.as_str(),
                         "base_amount": comp.base_amount,
+                        "line_seq": base_line_seq,
                     });
                     lines.push(mk_line(
                         &c.account_number,
@@ -498,15 +507,25 @@ pub async fn tax_report(
 
     let rows = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // Each taxed input line posts one row per component carrying the
+            // same base — group by the line identity first so the base counts
+            // once per (entry, line), then aggregate per code.
             tx.query_all(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 format!(
                     "SELECT tax_code, \
-                            SUM(base_amount)::text AS taxable_base, \
-                            COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0)::text AS collected, \
-                            COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0)::text AS paid \
-                     FROM tax_postings \
-                     WHERE TRUE {clause} \
+                            SUM(base)::text AS taxable_base, \
+                            COALESCE(SUM(collected), 0)::text AS collected, \
+                            COALESCE(SUM(paid), 0)::text AS paid \
+                     FROM ( \
+                       SELECT tax_code, journal_entry_id, taxed_line_seq, \
+                              MAX(base_amount) AS base, \
+                              COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
+                              COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
+                       FROM tax_postings \
+                       WHERE TRUE {clause} \
+                       GROUP BY tax_code, journal_entry_id, taxed_line_seq \
+                     ) per_line \
                      GROUP BY tax_code ORDER BY tax_code"
                 ),
                 values,

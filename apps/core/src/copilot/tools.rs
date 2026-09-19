@@ -430,11 +430,18 @@ async fn dispatch(
         "compute_tax" => {
             let code = arg_str(args, "code")?;
             let amount = arg_str(args, "amount")?;
-            let mode = arg_str_opt(args, "mode").and_then(|m| match m.to_uppercase().as_str() {
-                "EXCLUSIVE" => Some(tax::TaxMode::Exclusive),
-                "INCLUSIVE" => Some(tax::TaxMode::Inclusive),
-                _ => None,
-            });
+            let mode = match arg_str_opt(args, "mode") {
+                None => None,
+                Some(m) => match m.to_uppercase().as_str() {
+                    "EXCLUSIVE" => Some(tax::TaxMode::Exclusive),
+                    "INCLUSIVE" => Some(tax::TaxMode::Inclusive),
+                    _ => {
+                        return Err(ToolError::Arguments(format!(
+                            "invalid mode {m:?}; expected EXCLUSIVE or INCLUSIVE"
+                        )))
+                    }
+                },
+            };
             tax::compute(registry, ctx, code, amount, mode)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -499,6 +506,15 @@ async fn dispatch(
             let grant = media::upload_url(ctx, backend, filename)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Local backend grants carry no URL — bytes arrive through
+            // POST /api/v1/media, so no placeholder row is registered.
+            if grant.url.is_none() {
+                return Ok(serde_json::json!({
+                    "object_key": grant.object_key,
+                    "upload_url": serde_json::Value::Null,
+                    "expires_at": crate::render::format_utc_isoformat(grant.expires_at),
+                }));
+            }
             let object = media::register(
                 registry,
                 ctx,

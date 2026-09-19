@@ -5,10 +5,17 @@
 //! both, never neither… a zero-both line is allowed but inert); total debits
 //! must equal total credits exactly.
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use std::str::FromStr;
 
 use super::types::JournalEntrySpec;
+
+/// 4dp half-even quantization — every amount is validated AND stored at
+/// `NUMERIC(28,4)` scale, so what the balance check compares is byte-for-byte
+/// what Postgres persists (rounding is not distributive across lines).
+fn quantize(value: Decimal) -> Decimal {
+    value.round_dp_with_strategy(4, RoundingStrategy::MidpointNearestEven)
+}
 
 /// One validation failure, self-describing for the `BAD_USER_INPUT` envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,10 +55,12 @@ fn parse_amount(field: &str, raw: &str) -> Result<Decimal, JournalValidationErro
     Ok(value)
 }
 
-/// Validate a journal spec; on success return it unchanged.
+/// Validate a journal spec; on success return it with every amount rewritten
+/// to the canonical 4dp Monetary_String form.
 ///
 /// A fully zero line is permitted (inert) to keep parity with the permissive
-/// projection; the balance check uses exact `Decimal` sums.
+/// projection; the balance check uses exact `Decimal` sums quantized to the
+/// stored `NUMERIC(28,4)` scale.
 pub fn validate_journal_entry(
     spec: &JournalEntrySpec,
 ) -> Result<JournalEntrySpec, JournalValidationError> {
@@ -62,6 +71,7 @@ pub fn validate_journal_entry(
         ));
     }
 
+    let mut normalized = spec.clone();
     let mut total_debits = Decimal::ZERO;
     let mut total_credits = Decimal::ZERO;
     for (index, line) in spec.lines.iter().enumerate() {
@@ -71,22 +81,26 @@ pub fn validate_journal_entry(
                 "account_number must not be empty",
             ));
         }
-        let debit = parse_amount(
+        let debit = quantize(parse_amount(
             &format!("lines[{index}].debit_amount"),
             if line.debit_amount.is_empty() {
                 "0"
             } else {
                 &line.debit_amount
             },
-        )?;
-        let credit = parse_amount(
+        )?);
+        let credit = quantize(parse_amount(
             &format!("lines[{index}].credit_amount"),
             if line.credit_amount.is_empty() {
                 "0"
             } else {
                 &line.credit_amount
             },
-        )?;
+        )?);
+        // Rewrite the amounts to the exact stored Monetary_String form so the
+        // committed payload carries the same 4dp values that were balanced.
+        normalized.lines[index].debit_amount = crate::render::format_money(&debit);
+        normalized.lines[index].credit_amount = crate::render::format_money(&credit);
         if debit > Decimal::ZERO && credit > Decimal::ZERO {
             return Err(JournalValidationError::new(
                 format!("lines[{index}]"),
@@ -118,7 +132,7 @@ pub fn validate_journal_entry(
             ),
         ));
     }
-    Ok(spec.clone())
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -159,6 +173,31 @@ mod tests {
     fn rejects_two_sided_line() {
         let err = validate_journal_entry(&spec(vec![line("1000", "5", "5")])).unwrap_err();
         assert!(err.message.contains("both a debit and a credit"));
+    }
+
+    #[test]
+    fn sub_scale_rounding_cannot_launder_imbalance() {
+        // Regression (PR review): two 0.00005 debits vs one 0.00010 credit
+        // balanced pre-storage but NUMERIC(28,4) rounds each line to 0.0001 —
+        // validation must see the STORED (quantized) totals and reject.
+        let entry = spec(vec![
+            line("1000", "0.00005", "0"),
+            line("1000", "0.00005", "0"),
+            line("4000", "0", "0.00010"),
+        ]);
+        let err = validate_journal_entry(&entry).unwrap_err();
+        assert!(err.message.contains("unbalanced"), "{err}");
+    }
+
+    #[test]
+    fn accepts_sub_scale_input_that_stays_balanced_after_quantization() {
+        let entry = spec(vec![
+            line("1000", "0.00006", "0"),
+            line("4000", "0", "0.0001"),
+        ]);
+        let ok = validate_journal_entry(&entry).unwrap();
+        assert_eq!(ok.lines[0].debit_amount, "0.0001");
+        assert_eq!(ok.lines[1].credit_amount, "0.0001");
     }
 
     #[test]

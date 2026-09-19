@@ -135,14 +135,21 @@ pub async fn apply_journal_entry(
                     .get("base_amount")
                     .and_then(|v| v.as_str())
                     .unwrap_or("0");
+                // Index of the taxed base line in the entry — lets reports
+                // count the base once per taxed line across components.
+                let line_seq: i32 = tax
+                    .get("line_seq")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0) as i32;
                 let tax_amount = if debit != "0" { debit } else { credit };
                 tx.execute(Statement::from_sql_and_values(
                     sea_orm::DatabaseBackend::Postgres,
                     "INSERT INTO tax_postings \
                      (source_event_id, journal_entry_id, account_id, tax_code, \
-                      component_name, direction, base_amount, tax_amount, posted_at) \
+                      component_name, direction, taxed_line_seq, base_amount, tax_amount, \
+                      posted_at) \
                      VALUES ($1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, \
-                             $6::varchar, $7::numeric, $8::numeric, NOW())",
+                             $6::varchar, $7, $8::numeric, $9::numeric, NOW())",
                     [
                         source_event_id.into(),
                         journal_entry_id.into(),
@@ -150,6 +157,7 @@ pub async fn apply_journal_entry(
                         tax_code.into(),
                         component.into(),
                         direction.into(),
+                        line_seq.into(),
                         base_amount.into(),
                         tax_amount.into(),
                     ],

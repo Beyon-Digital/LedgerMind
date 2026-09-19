@@ -519,11 +519,23 @@ async fn compute_tax(
         Ok(r) => r,
         Err(r) => return r,
     };
-    let mode = body.mode.as_deref().and_then(|m| match m.to_uppercase().as_str() {
-        "EXCLUSIVE" => Some(TaxMode::Exclusive),
-        "INCLUSIVE" => Some(TaxMode::Inclusive),
-        _ => None,
-    });
+    let mode = match &body.mode {
+        None => None,
+        Some(m) => match m.to_uppercase().as_str() {
+            "EXCLUSIVE" => Some(TaxMode::Exclusive),
+            "INCLUSIVE" => Some(TaxMode::Inclusive),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": format!("invalid mode {m:?}; expected EXCLUSIVE or INCLUSIVE"),
+                        "field": "mode",
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
     match tax::compute(registry, &ctx, &body.code, &body.amount, mode).await {
         Ok(out) => Json(serde_json::json!({"computation": out})).into_response(),
         Err(e) => tax_error(e),
@@ -1010,6 +1022,17 @@ async fn media_upload_url(
         Ok(g) => g,
         Err(e) => return media_error(e),
     };
+    // Local backend hands out no direct-upload URL — clients POST bytes
+    // through `POST /api/v1/media`, so registering a row here would list an
+    // object whose bytes can never exist.
+    if grant.url.is_none() {
+        return Json(serde_json::json!({
+            "object_key": grant.object_key,
+            "upload_url": serde_json::Value::Null,
+            "expires_at": crate::render::format_utc_isoformat(grant.expires_at),
+        }))
+        .into_response();
+    }
     match media::register(
         registry,
         &ctx,
@@ -1086,11 +1109,9 @@ async fn download_media(
                     axum::http::header::CONTENT_DISPOSITION,
                     format!(
                         "attachment; filename=\"{}\"",
-                        object
-                            .original_filename
-                            .as_deref()
-                            .unwrap_or("file")
-                            .replace('"', "_")
+                        media::sanitize_filename(
+                            object.original_filename.as_deref().unwrap_or("file")
+                        )
                     ),
                 ),
             ],
