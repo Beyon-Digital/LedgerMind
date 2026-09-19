@@ -65,6 +65,7 @@ impl From<PersistenceError> for TaxError {
 /// One line of a taxed journal entry request (REST `/tax/post` and the
 /// copilot `post_taxed_entry` tool share this shape).
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaxedLineSpec {
     /// Ledger account receiving the base amount.
     pub account_number: String,
@@ -82,6 +83,7 @@ pub struct TaxedLineSpec {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaxedEntrySpec {
     pub description: String,
     #[serde(default)]
@@ -368,6 +370,12 @@ pub fn expand_taxed_entry(
             return Err(TaxError::validation(
                 &format!("lines[{i}].amount"),
                 "amount must not be negative",
+            ));
+        }
+        if !crate::tax::compute::in_domain(amount) {
+            return Err(TaxError::validation(
+                &format!("lines[{i}].amount"),
+                "amount exceeds the NUMERIC(28,4) domain",
             ));
         }
         let mk_line = |account_number: &str,

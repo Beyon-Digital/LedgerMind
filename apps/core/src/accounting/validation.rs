@@ -41,7 +41,13 @@ impl std::fmt::Display for JournalValidationError {
 
 impl std::error::Error for JournalValidationError {}
 
-/// Parse one Monetary_String into a non-negative `Decimal`.
+/// `NUMERIC(28,4)` domain bound: 28 significant digits, 4 fractional →
+/// |v| < 10^24. Values outside can still parse as `Decimal` but never store.
+fn in_domain(v: Decimal) -> bool {
+    v.abs() < Decimal::from(1_000_000_000_000_000_000_000_000u128)
+}
+
+/// Parse one Monetary_String into a non-negative, domain-bounded `Decimal`.
 fn parse_amount(field: &str, raw: &str) -> Result<Decimal, JournalValidationError> {
     let value = Decimal::from_str(raw.trim()).map_err(|e| {
         JournalValidationError::new(field, format!("amount {raw:?} is not a decimal ({e})"))
@@ -50,6 +56,12 @@ fn parse_amount(field: &str, raw: &str) -> Result<Decimal, JournalValidationErro
         return Err(JournalValidationError::new(
             field,
             format!("amount {raw:?} must be non-negative"),
+        ));
+    }
+    if !in_domain(value) {
+        return Err(JournalValidationError::new(
+            field,
+            format!("amount {raw:?} exceeds the NUMERIC(28,4) domain"),
         ));
     }
     Ok(value)
@@ -101,6 +113,10 @@ pub fn validate_journal_entry(
         // committed payload carries the same 4dp values that were balanced.
         normalized.lines[index].debit_amount = crate::render::format_money(&debit);
         normalized.lines[index].credit_amount = crate::render::format_money(&credit);
+        // Canonical account_number — one representation across validation,
+        // hashing, payload, and projection (whitespace variants would fork
+        // the deterministic account stream).
+        normalized.lines[index].account_number = line.account_number.trim().to_string();
         if debit > Decimal::ZERO && credit > Decimal::ZERO {
             return Err(JournalValidationError::new(
                 format!("lines[{index}]"),
@@ -118,8 +134,18 @@ pub fn validate_journal_entry(
                 ));
             }
         }
-        total_debits += debit;
-        total_credits += credit;
+        total_debits = total_debits.checked_add(debit).ok_or_else(|| {
+            JournalValidationError::new(
+                "lines",
+                "total debits overflow the NUMERIC(28,4) domain",
+            )
+        })?;
+        total_credits = total_credits.checked_add(credit).ok_or_else(|| {
+            JournalValidationError::new(
+                "lines",
+                "total credits overflow the NUMERIC(28,4) domain",
+            )
+        })?;
     }
 
     if total_debits != total_credits {

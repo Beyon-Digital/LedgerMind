@@ -76,6 +76,7 @@ pub struct Account {
 /// One validated journal line — debits/credits stay Monetary_Strings until
 /// the projection's text→numeric cast (never float-parsed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalLineSpec {
     pub account_number: String,
     #[serde(default)]
@@ -96,6 +97,7 @@ pub struct JournalLineSpec {
 
 /// A journal entry request prior to validation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct JournalEntrySpec {
     pub description: String,
     /// `YYYY-MM-DD` value date (validated shape only; stored inside `data`).

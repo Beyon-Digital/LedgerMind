@@ -89,6 +89,7 @@ pub struct ReportRange {
 
 /// Account create/update input.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AccountSpec {
     pub account_number: String,
     pub account_name: String,
@@ -162,7 +163,7 @@ pub async fn get_account(
     ctx: &TenantContext,
     account_number: &str,
 ) -> Result<Option<Account>, AccountingError> {
-    let number = account_number.to_string();
+    let number = account_number.trim().to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let row = tx
@@ -191,6 +192,12 @@ pub async fn upsert_account(
     ctx: &TenantContext,
     spec: &AccountSpec,
 ) -> Result<ledger::CommitOutcome, AccountingError> {
+    // One normalization policy for the account number — validation, stream
+    // hashing, payload, and the stored row all see the trimmed value.
+    let spec = &AccountSpec {
+        account_number: spec.account_number.trim().to_string(),
+        ..spec.clone()
+    };
     let account_type = AccountType::parse(&spec.account_type).ok_or_else(|| {
         AccountingError::Validation(JournalValidationError {
             field: "account_type".to_string(),

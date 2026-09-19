@@ -6,6 +6,19 @@
   rendering; tool args validate strictly (BAD_USER_INPUT naming the key);
   extractor rejections (Json/Bytes) map into the error envelope;
   `MEDIA_MAX_UPLOAD_BYTES=0` fails fast; tool renamed `create_tax_code`.
+
+- 2026-09-19: Review round 5 — inclusive residual reconciliation walks
+  backwards through components and finally the base so no component goes
+  negative on sub-scale grosses; Decimal arithmetic is checked end-to-end
+  with a NUMERIC(28,4) domain bound (amounts, rates, intermediates) so
+  oversized inputs return BAD_USER_INPUT instead of panicking; account
+  numbers normalize (trim) identically across validation, stream hashing,
+  payload and reads; concurrent event inserts surface as version-conflict
+  outcomes (REST 409) rather than 500s, and failed commits now return 409
+  with the outcome body; `GET /media/{id}` and the `get_media` tool fail
+  closed when read-SAS minting errors; tool parameter schemas and the REST
+  input structs now reject unknown keys (`additionalProperties: false` /
+  `deny_unknown_fields`).
 # Implementation Plan — Financial Engines
 
 ## Tasks

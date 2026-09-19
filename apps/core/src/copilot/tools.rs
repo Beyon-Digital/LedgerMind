@@ -50,6 +50,9 @@ fn params(properties: Value, required: &[&'static str]) -> Value {
         "type": "object",
         "properties": properties,
         "required": required,
+        // Mirrors the `deny_unknown_fields` deserializers: extra keys are
+        // rejected rather than silently ignored.
+        "additionalProperties": false,
     })
 }
 
@@ -99,6 +102,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                                 "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
                             },
                             "required": ["account_number"],
+                            "additionalProperties": false,
                         },
                     },
                 }),
@@ -128,6 +132,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                                 "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
                             },
                             "required": ["account_number", "amount", "side"],
+                            "additionalProperties": false,
                         },
                     },
                 }),
@@ -222,6 +227,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                                 "compound": {"type": "boolean"},
                             },
                             "required": ["name", "rate", "account_number"],
+                            "additionalProperties": false,
                         },
                     },
                 }),
@@ -623,18 +629,19 @@ async fn dispatch(
             let object = media::get_object(registry, ctx, id)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Fail closed — a signing failure surfaces as a tool service
+            // error rather than a grant that silently nulls out.
             let grant = backend
                 .read_grant(&object.object_key, chrono::Utc::now())
                 .await
-                .ok();
+                .map_err(|e| ToolError::Service(e.to_string()))?;
             Ok(serde_json::json!({
                 "object": object,
                 "content": {
                     "download_path": format!("/api/v1/media/{id}/download"),
-                    "read_url": grant.as_ref().and_then(|g| g.url.clone()),
-                    "read_url_expires_at": grant.map(|g| {
-                        crate::render::format_utc_isoformat(g.expires_at)
-                    }),
+                    "read_url": grant.url,
+                    "read_url_expires_at":
+                        crate::render::format_utc_isoformat(grant.expires_at),
                 }
             }))
         }

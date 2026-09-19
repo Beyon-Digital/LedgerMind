@@ -43,6 +43,7 @@ impl TaxDirection {
 
 /// One named percentage component inside a tax code.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaxComponentSpec {
     pub name: String,
     /// Decimal percent string, e.g. `"9"` for 9% — parsed to `rate/100`.
@@ -57,6 +58,7 @@ pub struct TaxComponentSpec {
 /// Create input for a tax code (Req 3.1 body shape). `id` and `is_active`
 /// are server-managed and not part of the request contract.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaxCodeSpec {
     pub code: String,
     pub name: String,

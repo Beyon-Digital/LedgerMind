@@ -6,8 +6,9 @@
 //! are quantized `round4` (half-even, Monetary_Strings). In inclusive mode
 //! the base is derived by dividing the gross by the effective divisor
 //! `D = 1 + Σ flat rates + compound products`; any rounding residual is
-//! folded into the LAST component so `base + Σ components == gross` holds
-//! exactly (Req 3.5).
+//! reconciled backwards through the components (never below zero) and
+//! finally into the base, so `base + Σ components == gross` holds exactly
+//! (Req 3.5).
 //!
 //! Validates: Requirements 3.2, 3.3, 3.4, 3.5.
 
@@ -17,6 +18,21 @@ use rust_decimal::{Decimal, RoundingStrategy};
 /// 4dp half-even quantization — the Monetary_Strings rounding rule.
 fn round4(v: Decimal) -> Decimal {
     v.round_dp_with_strategy(4, RoundingStrategy::MidpointNearestEven)
+}
+
+/// `NUMERIC(28,4)` domain bound: 28 significant digits with 4 fractional.
+pub(crate) fn in_domain(v: Decimal) -> bool {
+    v.abs() < Decimal::from(1_000_000_000_000_000_000_000_000u128)
+}
+
+fn checked_mul(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
+    a.checked_mul(b)
+        .ok_or(TaxComputeError::Overflow("multiplication".to_string()))
+}
+
+fn checked_add(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
+    a.checked_add(b)
+        .ok_or(TaxComputeError::Overflow("addition".to_string()))
 }
 
 /// Error when computing tax against a code's definition.
@@ -30,6 +46,8 @@ pub enum TaxComputeError {
     EmptyComponents,
     /// Given amount is negative.
     NegativeAmount,
+    /// A value or intermediate result left the NUMERIC(28,4) domain.
+    Overflow(String),
 }
 
 impl TaxComputeError {
@@ -41,6 +59,9 @@ impl TaxComputeError {
             }
             TaxComputeError::EmptyComponents => "tax code has no components".to_string(),
             TaxComputeError::NegativeAmount => "amount must not be negative".to_string(),
+            TaxComputeError::Overflow(op) => {
+                format!("{op} overflows the NUMERIC(28,4) domain")
+            }
         }
     }
 }
@@ -57,7 +78,7 @@ fn parse_rate(raw: &str, component: &str) -> Result<Decimal, TaxComputeError> {
         component: component.to_string(),
         rate: raw.to_string(),
     })?;
-    if pct < Decimal::ZERO {
+    if pct < Decimal::ZERO || !in_domain(pct) {
         return Err(TaxComputeError::Rate {
             component: component.to_string(),
             rate: raw.to_string(),
@@ -74,9 +95,9 @@ fn effective_divisor(code: &TaxCode) -> Result<Decimal, TaxComputeError> {
     for c in &code.components {
         let r = parse_rate(&c.rate, &c.name)?;
         if c.compound {
-            divisor += divisor * r;
+            divisor = checked_add(divisor, checked_mul(divisor, r)?)?;
         } else {
-            divisor += r;
+            divisor = checked_add(divisor, r)?;
         }
     }
     Ok(divisor)
@@ -93,8 +114,8 @@ fn apply_components(
     for c in &code.components {
         let r = parse_rate(&c.rate, &c.name)?;
         let taxable = if c.compound { subtotal } else { base };
-        let tax = round4(taxable * r);
-        subtotal += tax;
+        let tax = round4(checked_mul(taxable, r)?);
+        subtotal = checked_add(subtotal, tax)?;
         out.push((c.name.clone(), c.rate.clone(), c.account_number.clone(), tax));
     }
     Ok(out)
@@ -104,9 +125,9 @@ fn apply_components(
 ///
 /// `mode_override` picks the direction; `None` uses `code.inclusive`.
 /// - Exclusive: `given` is the net base → `gross = base + Σ tax`.
-/// - Inclusive: `given` is the gross → `base = round4(gross / D)`; component
-///   amounts are extracted and the last component absorbs residual so the
-///   identity `base + Σ tax == gross` is exact.
+/// - Inclusive: `given` is the gross → `base = round4(gross / D)`; the
+///   residual reconciles backwards through the components (never negative)
+///   and finally the base, so `base + Σ tax == gross` is exact.
 pub fn compute_tax(
     given: Decimal,
     code: &TaxCode,
@@ -117,6 +138,11 @@ pub fn compute_tax(
     }
     if given < Decimal::ZERO {
         return Err(TaxComputeError::NegativeAmount);
+    }
+    if !in_domain(given) {
+        return Err(TaxComputeError::Overflow(
+            "amount exceeds the NUMERIC(28,4) domain".to_string(),
+        ));
     }
     // Canonical Monetary_String scale: sub-scale input (e.g. "0.00015")
     // quantizes ONCE up front so the inclusive residual and the returned
@@ -129,7 +155,7 @@ pub fn compute_tax(
         TaxMode::Exclusive
     });
 
-    let base = match mode {
+    let mut base = match mode {
         TaxMode::Exclusive => round4(given),
         TaxMode::Inclusive => {
             let d = effective_divisor(code)?;
@@ -143,18 +169,36 @@ pub fn compute_tax(
     let mut rows = apply_components(base, code)?;
 
     if mode == TaxMode::Inclusive {
-        // Residual absorption: the last component makes
-        // base + Σ components == gross exactly.
+        // Residual reconciliation: `residual` walks backwards through the
+        // components, subtracting as much as each can hold — a component's
+        // own rounding can overshoot the gross on sub-scale inputs, and no
+        // component may go negative (posting validation rejects negatives).
         let sum: Decimal = rows.iter().map(|r| r.3).sum();
-        let residual = given - (base + sum);
-        if let Some(last) = rows.last_mut() {
-            last.3 = round4(last.3 + residual);
+        let mut residual = given - (base + sum);
+        for row in rows.iter_mut().rev() {
+            if residual == Decimal::ZERO {
+                break;
+            }
+            let adjusted = round4(row.3 + residual);
+            if adjusted < Decimal::ZERO {
+                residual = adjusted;
+                row.3 = Decimal::ZERO;
+            } else {
+                row.3 = adjusted;
+                residual = Decimal::ZERO;
+            }
+        }
+        if residual != Decimal::ZERO {
+            // Rounded components outgrew the gross even at zero tax —
+            // reconcile the base itself (base' = gross - Σ' ≥ 0 always:
+            // Σ' = gross - old_base when fully absorbed).
+            base = round4(checked_add(base, residual)?);
         }
     }
 
     let tax_total: Decimal = rows.iter().map(|r| r.3).sum();
     let gross = match mode {
-        TaxMode::Exclusive => base + tax_total,
+        TaxMode::Exclusive => checked_add(base, tax_total)?,
         TaxMode::Inclusive => given,
     };
 
@@ -289,6 +333,58 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2, 3.5
+    fn inclusive_residual_never_forces_components_negative() {
+        // Rounded components can overshoot a small gross (base 0.0002 at
+        // 33%+33%+0% taxes to 0.0004 > 0.0003) — the residual must walk
+        // backwards through components and never flip one negative, or the
+        // expanded journal would fail posting validation.
+        let c = code(
+            true,
+            &[("A", "33", false), ("B", "33", false), ("C", "0", false)],
+        );
+        let out = compute_tax_str("0.0003", &c, None).unwrap();
+        let sum: Decimal = out
+            .components
+            .iter()
+            .map(|c| dec(&c.tax_amount))
+            .sum();
+        assert_eq!(dec(&out.base_amount) + sum, dec(&out.gross_amount));
+        assert_eq!(out.gross_amount, "0.0003");
+        for comp in &out.components {
+            assert!(dec(&comp.tax_amount) >= Decimal::ZERO);
+        }
+        assert!(dec(&out.base_amount) >= Decimal::ZERO);
+    }
+
+    #[test]
+    // Validates: Requirements 3.1
+    fn out_of_domain_values_error_instead_of_panicking() {
+        let c = code(false, &[("GST", "18", false)]);
+        // Decimal::MAX — parses fine, outside NUMERIC(28,4).
+        assert!(matches!(
+            compute_tax_str("79228162514264337593543950335", &c, None),
+            Err(TaxComputeError::Overflow(_))
+        ));
+        // Huge rate rejected at parse.
+        let c2 = code(
+            false,
+            &[("GST", "79228162514264337593543950335", false)],
+        );
+        assert!(matches!(
+            compute_tax_str("100", &c2, None),
+            Err(TaxComputeError::Rate { .. })
+        ));
+        // Domain-legal amount × in-domain rate can still overflow the
+        // intermediate product — must surface as an error, not panic.
+        let c3 = code(false, &[("GST", "99999999999999999999999", false)]);
+        assert!(matches!(
+            compute_tax_str("999999999999999999999999", &c3, None),
+            Err(TaxComputeError::Overflow(_))
+        ));
+    }
+
+    #[test]
     // Validates: Requirements 3.2
     fn negative_and_garbage_amounts_rejected() {
         let c = code(false, &[("GST", "18", false)]);
@@ -396,6 +492,53 @@ mod tests {
             let sum: Decimal = out.components.iter().map(|k| dec(&k.tax_amount)).sum();
             prop_assert_eq!(dec(&out.base_amount) + sum, dec(&out.gross_amount));
             prop_assert_eq!(dec(&out.gross_amount), round4(dec(&amount)));
+            prop_assert!(dec(&out.base_amount) >= Decimal::ZERO);
+            for comp in &out.components {
+                prop_assert!(dec(&comp.tax_amount) >= Decimal::ZERO);
+            }
+        }
+
+        // Property: even at sub-cent inclusive grosses, every component stays
+        // non-negative while the gross identity holds — rounded components
+        // can overshoot when the base rounds down.
+        // Validates: Requirements 3.2, 3.5
+        #[test]
+        fn inclusive_tiny_amounts_stay_non_negative(
+            micros in 0u64..10u64,
+            components in proptest::collection::vec(
+                (proptest::string::string_regex("[A-Z]{1,4}").unwrap(),
+                 0u64..10_000u64,
+                 proptest::bool::ANY),
+                1..5,
+            ),
+        ) {
+            let amount = format!("0.{:04}", micros);
+            let specs: Vec<crate::tax::types::TaxComponentSpec> = components
+                .iter()
+                .map(|(name, rate4, compound)| crate::tax::types::TaxComponentSpec {
+                    name: name.clone(),
+                    rate: format!("{}.{:02}", rate4 / 100, rate4 % 100),
+                    account_number: "2100".into(),
+                    compound: *compound,
+                })
+                .collect();
+            let c = TaxCode {
+                id: None,
+                code: "T".into(),
+                name: "Test".into(),
+                jurisdiction: "IN".into(),
+                inclusive: true,
+                components: specs,
+                is_active: true,
+            };
+            let out = compute_tax_str(&amount, &c, None).unwrap();
+            let sum: Decimal = out.components.iter().map(|k| dec(&k.tax_amount)).sum();
+            prop_assert_eq!(dec(&out.base_amount) + sum, dec(&out.gross_amount));
+            prop_assert_eq!(dec(&out.gross_amount), round4(dec(&amount)));
+            prop_assert!(dec(&out.base_amount) >= Decimal::ZERO);
+            for comp in &out.components {
+                prop_assert!(dec(&comp.tax_amount) >= Decimal::ZERO);
+            }
         }
     }
 }

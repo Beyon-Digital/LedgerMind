@@ -292,13 +292,22 @@ async fn upsert_account(
         Err(r) => return r,
     };
     match accounting::upsert_account(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({
-            "success": outcome.success,
-            "aggregate_version": outcome.dynamic_version,
-            "execution_code": outcome.execution_code,
-            "tracking_error": outcome.tracking_error,
-        }))
-        .into_response(),
+        Ok(outcome) => {
+            // A committed event is 200; a rejected commit (version conflict)
+            // is 409 — REST clients must not have to inspect `success`.
+            let status = if outcome.success {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            (status, Json(serde_json::json!({
+                "success": outcome.success,
+                "aggregate_version": outcome.dynamic_version,
+                "execution_code": outcome.execution_code,
+                "tracking_error": outcome.tracking_error,
+            })))
+            .into_response()
+        }
         Err(e) => accounting_error(e),
     }
 }
@@ -343,13 +352,22 @@ async fn post_journal_entry(
         Err(r) => return r,
     };
     match accounting::post_journal_entry(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({
-            "success": outcome.success,
-            "aggregate_version": outcome.dynamic_version,
-            "execution_code": outcome.execution_code,
-            "tracking_error": outcome.tracking_error,
-        }))
-        .into_response(),
+        Ok(outcome) => {
+            // A committed event is 200; a rejected commit (version conflict)
+            // is 409 — REST clients must not have to inspect `success`.
+            let status = if outcome.success {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            (status, Json(serde_json::json!({
+                "success": outcome.success,
+                "aggregate_version": outcome.dynamic_version,
+                "execution_code": outcome.execution_code,
+                "tracking_error": outcome.tracking_error,
+            })))
+            .into_response()
+        }
         Err(e) => accounting_error(e),
     }
 }
@@ -630,13 +648,22 @@ async fn post_taxed_entry(
         Err(r) => return r,
     };
     match tax::post_taxed_entry(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({
-            "success": outcome.success,
-            "aggregate_version": outcome.dynamic_version,
-            "execution_code": outcome.execution_code,
-            "tracking_error": outcome.tracking_error,
-        }))
-        .into_response(),
+        Ok(outcome) => {
+            // A committed event is 200; a rejected commit (version conflict)
+            // is 409 — REST clients must not have to inspect `success`.
+            let status = if outcome.success {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            (status, Json(serde_json::json!({
+                "success": outcome.success,
+                "aggregate_version": outcome.dynamic_version,
+                "execution_code": outcome.execution_code,
+                "tracking_error": outcome.tracking_error,
+            })))
+            .into_response()
+        }
         Err(e) => tax_error(e),
     }
 }
@@ -1175,17 +1202,22 @@ async fn get_media(
     }
     match media::get_object(registry, &ctx, &id).await {
         Ok(object) => {
-            let (read_url, read_url_expires_at) = backend
+            // Fail closed: a read-SAS that cannot be minted is an internal
+            // error, not a 200 with null grants.
+            let grant = match backend
                 .read_grant(&object.object_key, chrono::Utc::now())
                 .await
-                .map(|g| (g.url, Some(crate::render::format_utc_isoformat(g.expires_at))))
-                .unwrap_or((None, None));
+            {
+                Ok(g) => g,
+                Err(e) => return media_error(e.into()),
+            };
             Json(serde_json::json!({
                 "object": object,
                 "content": {
                     "download_path": format!("/api/v1/media/{id}/download"),
-                    "read_url": read_url,
-                    "read_url_expires_at": read_url_expires_at,
+                    "read_url": grant.url,
+                    "read_url_expires_at":
+                        crate::render::format_utc_isoformat(grant.expires_at),
                 }
             }))
             .into_response()
