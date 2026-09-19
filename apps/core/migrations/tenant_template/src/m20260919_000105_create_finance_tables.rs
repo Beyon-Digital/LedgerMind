@@ -42,6 +42,10 @@ CREATE TABLE tax_postings (
     tax_code VARCHAR(31) NOT NULL,
     component_name VARCHAR(63) NOT NULL,
     direction VARCHAR(7) NOT NULL,
+    -- Expanded-line index of the taxed base line; (journal_entry_id,
+    -- taxed_line_seq) identifies one taxed input line so a multi-component
+    -- tax counts its base once in reports.
+    taxed_line_seq INTEGER NOT NULL DEFAULT 0,
     base_amount NUMERIC(28, 4) NOT NULL,
     tax_amount NUMERIC(28, 4) NOT NULL,
     posted_at TIMESTAMPTZ NOT NULL
