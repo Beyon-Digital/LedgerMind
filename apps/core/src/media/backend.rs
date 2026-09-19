@@ -10,9 +10,9 @@
 //!   back to streaming the bytes through the REST upload endpoint.
 //!
 //! Backend selection is env-only and fail-fast: `MEDIA_STORAGE_BACKEND` picks
-//! the implementation (`local`|`azure`); absent → `azure` when the vault
-//! account envs are present, else `local`. `MEDIA_MAX_UPLOAD_BYTES` caps
-//! object size (default 25 MiB).
+//! the implementation (`local`|`azure`); absent → `azure` when ALL THREE vault
+//! account envs (`AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}`) are present, else
+//! `local`. `MEDIA_MAX_UPLOAD_BYTES` caps object size (default 25 MiB).
 
 use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
@@ -172,9 +172,20 @@ impl MediaBackend {
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        let vault_available = std::env::var(vault::AZURE_STORAGE_ACCOUNT_NAME_ENV)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
+        // Azure becomes the implicit backend only when the COMPLETE vault
+        // credential triple is present — a lone account name must not
+        // silently disable local storage.
+        let vault_available = [
+            vault::AZURE_STORAGE_ACCOUNT_NAME_ENV,
+            vault::AZURE_STORAGE_ACCOUNT_URL_ENV,
+            vault::AZURE_STORAGE_ACCOUNT_KEY_ENV,
+        ]
+        .iter()
+        .all(|v| {
+            std::env::var(v)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false)
+        });
         match choice.as_str() {
             "local" => Self::local_from_env(),
             "azure" => Self::azure_from_env(),

@@ -102,7 +102,7 @@ All computed in SQL over the tenant scope and rendered through `format_money`:
 
 `media::MediaBackend::from_env()`:
 
-- `MEDIA_STORAGE_BACKEND=local` (default) → `Local { root: MEDIA_STORAGE_ROOT (default `./var/media`) }`; bytes at `{root}/{object_key}`; download returns bytes directly.
+- `MEDIA_STORAGE_BACKEND=local` → `Local { root: MEDIA_STORAGE_ROOT (default `./media_store`) }`; bytes at `{root}/{object_key}`; download returns bytes directly. When `MEDIA_STORAGE_BACKEND` is unset the backend is `azure` if ALL three vault envs (`AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}`) are present, else `local`.
 - `MEDIA_STORAGE_BACKEND=azure` → `Azure { settings: vault::load_vault_settings(), container: MEDIA_CONTAINER (default `media`) }`; upload via `put_block_blob`, download returns a 302-capable read-SAS URL (vault signer reused), `upload-url` mints a 15-minute create/write SAS.
 
 Object key: `{tenant_id}/{yyyy}/{mm}/{uuid}/{sanitized}` where `sanitized` is basename-only `[A-Za-z0-9._-]` (others → `_`, empty → `file`). Uploads over `MEDIA_MAX_UPLOAD_BYTES` (default 26214400) are rejected pre-write. Registry row is inserted on the tenant-scoped transaction AFTER bytes land; a DB failure best-effort deletes the stored object (compensation).

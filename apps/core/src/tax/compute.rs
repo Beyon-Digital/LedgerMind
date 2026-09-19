@@ -25,14 +25,27 @@ pub(crate) fn in_domain(v: Decimal) -> bool {
     v.abs() < Decimal::from(1_000_000_000_000_000_000_000_000u128)
 }
 
+/// Every checked operation additionally enforces the NUMERIC(28,4) domain
+/// on the RESULT — Rust `Decimal` is wider, so domain-valid operands can
+/// produce a product PostgreSQL could never store.
 fn checked_mul(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
-    a.checked_mul(b)
-        .ok_or(TaxComputeError::Overflow("multiplication".to_string()))
+    let value = a
+        .checked_mul(b)
+        .ok_or(TaxComputeError::Overflow("multiplication".to_string()))?;
+    if !in_domain(value) {
+        return Err(TaxComputeError::Overflow("multiplication".to_string()));
+    }
+    Ok(value)
 }
 
 fn checked_add(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
-    a.checked_add(b)
-        .ok_or(TaxComputeError::Overflow("addition".to_string()))
+    let value = a
+        .checked_add(b)
+        .ok_or(TaxComputeError::Overflow("addition".to_string()))?;
+    if !in_domain(value) {
+        return Err(TaxComputeError::Overflow("addition".to_string()));
+    }
+    Ok(value)
 }
 
 /// Error when computing tax against a code's definition.

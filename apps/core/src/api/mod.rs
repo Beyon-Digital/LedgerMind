@@ -59,7 +59,14 @@ async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantC
             "auth data plane is not configured",
         )),
         (None, _) => {
-            let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+            // Fail closed: a missing/empty HS256 secret must never verify
+            // tokens — that would let anyone forge a tenant context.
+            let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(AuthError::ServerMisconfiguration(
+                    "JWT_SIGNING_SECRET is not configured",
+                ))?;
             let token = bearer_token(headers)
                 .ok_or(AuthError::Unauthorized("missing bearer token"))?;
             auth::resolve_tenant_context(&token, &secret)
@@ -157,6 +164,33 @@ where
     }
 }
 
+/// `Query<T>` whose malformed-query rejections map into the contract error
+/// envelope — `?include_inactive=maybe` returns `BAD_USER_INPUT` JSON rather
+/// than Axum's plain-text rejection.
+struct ContractQuery<T>(T);
+
+impl<S, T> axum::extract::FromRequestParts<S> for ContractQuery<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match <Query<T> as axum::extract::FromRequestParts<S>>::from_request_parts(
+            parts, state,
+        )
+        .await
+        {
+            Ok(Query(value)) => Ok(ContractQuery(value)),
+            Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
 fn auth_error(e: AuthError) -> Response {
     match e {
         AuthError::Unauthorized(m) => error(StatusCode::UNAUTHORIZED, m),
@@ -215,6 +249,9 @@ fn media_error(e: MediaError) -> Response {
             format!("object of {size} bytes exceeds the {limit}-byte cap"),
         ),
         MediaError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
+        // Registry misses are FORBIDDEN per Req 6.2 — tenant scoping makes
+        // "not yours" indistinguishable from "doesn't exist" by design.
+        MediaError::Forbidden(m) => error(StatusCode::FORBIDDEN, m),
         MediaError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
         MediaError::Backend(b) => error(StatusCode::INTERNAL_SERVER_ERROR, b.to_string()),
     }
@@ -381,7 +418,7 @@ struct RangeQuery {
 async fn trial_balance(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<RangeQuery>,
+    ContractQuery(q): ContractQuery<RangeQuery>,
 ) -> Response {
     report(state, headers, "ledger:read", |registry, ctx| {
         let range = ReportRange {
@@ -400,7 +437,7 @@ async fn trial_balance(
 async fn income_statement(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<RangeQuery>,
+    ContractQuery(q): ContractQuery<RangeQuery>,
 ) -> Response {
     report(state, headers, "ledger:read", |registry, ctx| {
         let range = ReportRange {
@@ -424,7 +461,7 @@ struct AsOfQuery {
 async fn balance_sheet(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<AsOfQuery>,
+    ContractQuery(q): ContractQuery<AsOfQuery>,
 ) -> Response {
     report(state, headers, "ledger:read", |registry, ctx| async move {
         accounting::balance_sheet(&registry, &ctx, q.as_of)
@@ -438,7 +475,7 @@ async fn general_ledger(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(number): Path<String>,
-    Query(q): Query<RangeQuery>,
+    ContractQuery(q): ContractQuery<RangeQuery>,
 ) -> Response {
     report(state, headers, "ledger:read", |registry, ctx| {
         let range = ReportRange {
@@ -501,7 +538,7 @@ struct TaxCodeListQuery {
 async fn list_tax_codes(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<TaxCodeListQuery>,
+    ContractQuery(q): ContractQuery<TaxCodeListQuery>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -671,7 +708,7 @@ async fn post_taxed_entry(
 async fn tax_report(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<RangeQuery>,
+    ContractQuery(q): ContractQuery<RangeQuery>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -1047,7 +1084,7 @@ struct MediaListQuery {
 async fn list_media(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<MediaListQuery>,
+    ContractQuery(q): ContractQuery<MediaListQuery>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,

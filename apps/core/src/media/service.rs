@@ -28,6 +28,9 @@ pub enum MediaError {
     /// Object exceeds the configured size cap.
     TooLarge { size: u64, limit: u64 },
     NotFound(String),
+    /// Registry miss — the row is absent from the acting tenant's scope
+    /// (Req 6.2 maps this to FORBIDDEN, distinct from missing bytes).
+    Forbidden(String),
     Persistence(PersistenceError),
     Backend(MediaBackendError),
 }
@@ -47,6 +50,7 @@ impl MediaError {
                 format!("object of {size} bytes exceeds the {limit}-byte cap")
             }
             MediaError::NotFound(m) => m.clone(),
+            MediaError::Forbidden(m) => m.clone(),
             MediaError::Persistence(e) => e.to_string(),
             MediaError::Backend(e) => e.to_string(),
         }
@@ -278,7 +282,7 @@ pub async fn get_object(
     id: &str,
 ) -> Result<MediaObject, MediaError> {
     let uuid = Uuid::parse_str(id)
-        .map_err(|_| MediaError::NotFound(format!("media object '{id}' not found")))?
+        .map_err(|_| MediaError::Forbidden(format!("media object '{id}' not found")))?
         .to_string();
     let id_label = id.to_string();
     scoped(registry, ctx, move |tx| {
@@ -292,7 +296,7 @@ pub async fn get_object(
                 .await
                 .map_err(db_err)?
                 .ok_or_else(|| {
-                    MediaError::NotFound(format!("media object '{id_label}' not found"))
+                    MediaError::Forbidden(format!("media object '{id_label}' not found"))
                 })?;
             row_to_media(&row)
         })

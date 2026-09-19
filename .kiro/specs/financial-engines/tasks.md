@@ -19,6 +19,16 @@
   closed when read-SAS minting errors; tool parameter schemas and the REST
   input structs now reject unknown keys (`additionalProperties: false` /
   `deny_unknown_fields`).
+
+- 2026-09-19: Review round 6 — checked arithmetic now re-checks the
+  NUMERIC(28,4) domain on every RESULT (divisor, subtotal, tax, gross), so
+  compute never returns unstorable amounts; `ContractQuery` maps malformed
+  query strings into the error envelope; media registry misses return 403
+  FORBIDDEN per Req 6.2 (`MediaError::Forbidden`, distinct from missing
+  bytes → 404); `from_env` selects Azure only when the complete
+  `AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}` triple is present; an empty/missing
+  `JWT_SIGNING_SECRET` fails closed (misconfiguration, no verification);
+  design.md media defaults aligned with the runtime contract.
 # Implementation Plan — Financial Engines
 
 ## Tasks
