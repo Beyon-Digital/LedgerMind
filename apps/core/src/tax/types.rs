@@ -54,6 +54,33 @@ pub struct TaxComponentSpec {
     pub compound: bool,
 }
 
+/// Create input for a tax code (Req 3.1 body shape). `id` and `is_active`
+/// are server-managed and not part of the request contract.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaxCodeSpec {
+    pub code: String,
+    pub name: String,
+    pub jurisdiction: String,
+    /// `true` ⇒ amounts are tax-inclusive by default.
+    pub inclusive: bool,
+    pub components: Vec<TaxComponentSpec>,
+}
+
+impl TaxCodeSpec {
+    /// Materialize the persisted row — new codes start active.
+    pub fn into_code(self) -> TaxCode {
+        TaxCode {
+            id: None,
+            code: self.code,
+            name: self.name,
+            jurisdiction: self.jurisdiction,
+            inclusive: self.inclusive,
+            components: self.components,
+            is_active: true,
+        }
+    }
+}
+
 /// A persisted tax code (row of `tax_codes`; `components` rides as JSONB).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaxCode {

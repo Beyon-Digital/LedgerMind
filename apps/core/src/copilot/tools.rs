@@ -202,8 +202,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             ),
         },
         ToolSpec {
-            name: "upsert_tax_code",
-            description: "Create or update a tax code definition.",
+            name: "create_tax_code",
+            description: "Create a tax code definition (duplicate codes conflict).",
             required_scope: "tax:write",
             parameters: params(
                 serde_json::json!({
@@ -344,27 +344,56 @@ impl std::fmt::Display for ToolError {
 }
 impl std::error::Error for ToolError {}
 
+/// Required string argument — a present non-string or empty string is a
+/// `BAD_USER_INPUT` naming the key (Req 5.5), not a silent default.
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    args.get(key)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| ToolError::Arguments(format!("missing string argument {key:?}")))
-}
-
-fn arg_str_opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
-}
-
-fn arg_i64(args: &Value, key: &str, default: i64) -> i64 {
-    args.get(key)
-        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(default)
-}
-
-fn range_from(args: &Value) -> accounting::ReportRange {
-    accounting::ReportRange {
-        start: arg_str_opt(args, "start").map(|s| s.to_string()),
-        end: arg_str_opt(args, "end").map(|s| s.to_string()),
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.as_str()),
+        Some(Value::String(_)) | None | Some(Value::Null) => Err(ToolError::Arguments(
+            format!("missing string argument {key:?}"),
+        )),
+        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
     }
+}
+
+/// Optional string: absent/empty → `None`; a present non-string errors.
+fn arg_str_opt<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(Value::String(_)) | None | Some(Value::Null) => Ok(None),
+        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
+    }
+}
+
+/// Optional integer with a default; a present malformed value errors
+/// naming the key (Req 5.5).
+fn arg_i64(args: &Value, key: &str, default: i64) -> Result<i64, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .ok_or_else(|| {
+                ToolError::Arguments(format!("argument {key:?} must be an integer"))
+            }),
+    }
+}
+
+/// Optional boolean with a default; a present non-boolean errors.
+fn arg_bool(args: &Value, key: &str, default: bool) -> Result<bool, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| ToolError::Arguments(format!("argument {key:?} must be a boolean"))),
+    }
+}
+
+fn range_from(args: &Value) -> Result<accounting::ReportRange, ToolError> {
+    Ok(accounting::ReportRange {
+        start: arg_str_opt(args, "start")?.map(|s| s.to_string()),
+        end: arg_str_opt(args, "end")?.map(|s| s.to_string()),
+    })
 }
 
 /// Scope-check → audit → dispatch one tool invocation.
@@ -484,7 +513,7 @@ async fn dispatch(
         }
 
         "trial_balance" => {
-            let range = range_from(args);
+            let range = range_from(args)?;
             accounting::trial_balance(registry, ctx, &range)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -492,7 +521,7 @@ async fn dispatch(
         }
 
         "income_statement" => {
-            let range = range_from(args);
+            let range = range_from(args)?;
             accounting::income_statement(registry, ctx, &range)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -500,7 +529,7 @@ async fn dispatch(
         }
 
         "balance_sheet" => {
-            let as_of = arg_str_opt(args, "as_of").map(|s| s.to_string());
+            let as_of = arg_str_opt(args, "as_of")?.map(|s| s.to_string());
             accounting::balance_sheet(registry, ctx, as_of)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -509,7 +538,7 @@ async fn dispatch(
 
         "general_ledger" => {
             let number = arg_str(args, "account_number")?;
-            let range = range_from(args);
+            let range = range_from(args)?;
             accounting::general_ledger(registry, ctx, number, &range)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -517,10 +546,7 @@ async fn dispatch(
         }
 
         "list_tax_codes" => {
-            let include_inactive = args
-                .get("include_inactive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let include_inactive = arg_bool(args, "include_inactive", false)?;
             tax::list_tax_codes(registry, ctx, include_inactive)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -538,7 +564,7 @@ async fn dispatch(
         "compute_tax" => {
             let code = arg_str(args, "code")?;
             let amount = arg_str(args, "amount")?;
-            let mode = match arg_str_opt(args, "mode") {
+            let mode = match arg_str_opt(args, "mode")? {
                 None => None,
                 Some(m) => match m.to_uppercase().as_str() {
                     "EXCLUSIVE" => Some(tax::TaxMode::Exclusive),
@@ -556,9 +582,9 @@ async fn dispatch(
                 .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
         }
 
-        "upsert_tax_code" => {
+        "create_tax_code" => {
             let code = parse_tax_code(args)?;
-            tax::upsert_tax_code(registry, ctx, &code)
+            tax::create_tax_code(registry, ctx, &code)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
                 .map(|c| serde_json::json!({"tax_code": c}))
@@ -573,7 +599,7 @@ async fn dispatch(
         }
 
         "tax_report" => {
-            let range = range_from(args);
+            let range = range_from(args)?;
             tax::tax_report(registry, ctx, &range)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
@@ -584,7 +610,7 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let _ = backend; // listing is registry-only
-            media::list(registry, ctx, arg_i64(args, "limit", 50), arg_i64(args, "offset", 0))
+            media::list(registry, ctx, arg_i64(args, "limit", 50)?, arg_i64(args, "offset", 0)?)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
                 .map(|v| serde_json::json!({"objects": v}))
@@ -617,10 +643,10 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let filename = arg_str(args, "filename")?;
-            let content_type = arg_str_opt(args, "content_type")
+            let content_type = arg_str_opt(args, "content_type")?
                 .unwrap_or("application/octet-stream")
                 .to_string();
-            let size = arg_i64(args, "size_bytes", 0);
+            let size = arg_i64(args, "size_bytes", 0)?;
             if size <= 0 {
                 return Err(ToolError::Arguments(
                     "size_bytes must be a positive integer".into(),
@@ -702,12 +728,14 @@ fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, Tool
         .map_err(|e| ToolError::Arguments(format!("{e}")))
 }
 
-/// Deserialize an `upsert_tax_code` argument object into a validated code.
-fn parse_tax_code(args: &Value) -> Result<tax::TaxCode, ToolError> {
-    let code: tax::TaxCode = serde_json::from_value(args.clone())
+/// Deserialize a `create_tax_code` argument object into the contract input
+/// (`id`/`is_active` are server-managed, never caller-supplied).
+fn parse_tax_code(args: &Value) -> Result<tax::TaxCodeSpec, ToolError> {
+    let spec: tax::TaxCodeSpec = serde_json::from_value(args.clone())
         .map_err(|e| ToolError::Arguments(format!("tax code: {e}")))?;
-    tax::validate_tax_code(&code).map_err(|e| ToolError::Arguments(e.to_string()))?;
-    Ok(code)
+    tax::validate_tax_code(&spec.clone().into_code())
+        .map_err(|e| ToolError::Arguments(e.to_string()))?;
+    Ok(spec)
 }
 
 #[cfg(test)]

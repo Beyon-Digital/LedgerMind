@@ -118,6 +118,11 @@ pub fn compute_tax(
     if given < Decimal::ZERO {
         return Err(TaxComputeError::NegativeAmount);
     }
+    // Canonical Monetary_String scale: sub-scale input (e.g. "0.00015")
+    // quantizes ONCE up front so the inclusive residual and the returned
+    // gross share the same 4dp value — `base + Σ components == gross` then
+    // survives independent `format_money` rendering.
+    let given = round4(given);
     let mode = mode_override.unwrap_or(if code.inclusive {
         TaxMode::Inclusive
     } else {
@@ -143,7 +148,7 @@ pub fn compute_tax(
         let sum: Decimal = rows.iter().map(|r| r.3).sum();
         let residual = given - (base + sum);
         if let Some(last) = rows.last_mut() {
-            last.3 += residual;
+            last.3 = round4(last.3 + residual);
         }
     }
 

@@ -139,11 +139,12 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Resolve the configured size cap (fail-fast on a non-numeric value).
 pub fn max_bytes() -> Result<u64, MediaBackendError> {
     match std::env::var(MEDIA_MAX_UPLOAD_BYTES_ENV) {
-        Ok(s) if !s.trim().is_empty() => s.trim().parse::<u64>().map_err(|_| {
-            MediaBackendError::Config(format!(
+        Ok(s) if !s.trim().is_empty() => match s.trim().parse::<u64>() {
+            Ok(v) if v > 0 => Ok(v),
+            _ => Err(MediaBackendError::Config(format!(
                 "{MEDIA_MAX_UPLOAD_BYTES_ENV} must be a positive integer, got {s:?}"
-            ))
-        }),
+            ))),
+        },
         _ => Ok(MEDIA_MAX_UPLOAD_BYTES_DEFAULT),
     }
 }

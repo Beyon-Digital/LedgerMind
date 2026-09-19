@@ -13,7 +13,7 @@ use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
 use crate::tax::compute::{compute_tax_str, TaxComputeError};
-use crate::tax::types::{TaxCode, TaxComputation, TaxDirection, TaxMode};
+use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComputation, TaxDirection, TaxMode};
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ use std::collections::HashMap;
 pub enum TaxError {
     Validation { field: String, message: String },
     Compute(TaxComputeError),
+    /// Duplicate `code` on create (Req 3.1 — duplicates SHALL conflict).
+    Conflict(String),
     NotFound(String),
     Persistence(PersistenceError),
     Accounting(crate::accounting::AccountingError),
@@ -40,7 +42,7 @@ impl TaxError {
         match self {
             TaxError::Validation { message, .. } => message.clone(),
             TaxError::Compute(e) => e.message(),
-            TaxError::NotFound(m) => m.clone(),
+            TaxError::Conflict(m) | TaxError::NotFound(m) => m.clone(),
             TaxError::Persistence(e) => e.to_string(),
             TaxError::Accounting(e) => e.to_string(),
         }
@@ -253,15 +255,16 @@ pub async fn get_tax_code(
     .await
 }
 
-/// Create or update a tax code (upsert on `code`). Tax codes are tenant
-/// configuration, not ledger events — they are mutable by design.
-pub async fn upsert_tax_code(
+/// Create a tax code — duplicates on `code` conflict (Req 3.1); update via
+/// deactivate + recreate. Tax codes are tenant configuration, not ledger
+/// events.
+pub async fn create_tax_code(
     registry: &DbRegistry,
     ctx: &TenantContext,
-    code: &TaxCode,
+    spec: &TaxCodeSpec,
 ) -> Result<TaxCode, TaxError> {
-    validate_tax_code(code)?;
-    let code = code.clone();
+    let code = spec.clone().into_code();
+    validate_tax_code(&code)?;
     let code_key = code.code.clone();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
@@ -271,12 +274,7 @@ pub async fn upsert_tax_code(
         tx.execute(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active) \
-             VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6) \
-             ON CONFLICT (code) DO UPDATE \
-             SET name = EXCLUDED.name, jurisdiction = EXCLUDED.jurisdiction, \
-                 inclusive = EXCLUDED.inclusive, components = EXCLUDED.components, \
-                 is_active = EXCLUDED.is_active, \
-                 updated_at = NOW()",
+             VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6)",
             [
                 code.code.clone().into(),
                 code.name.clone().into(),
@@ -287,7 +285,12 @@ pub async fn upsert_tax_code(
             ],
         ))
         .await
-        .map_err(db_err)?;
+        .map_err(|e| match e.sql_err() {
+            Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => {
+                TaxError::Conflict(format!("tax code '{}' already exists", code.code))
+            }
+            _ => db_err(e),
+        })?;
         Ok(())
         })
     })

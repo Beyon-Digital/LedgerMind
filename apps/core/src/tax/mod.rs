@@ -16,8 +16,11 @@ pub mod types;
 
 pub use compute::{compute_tax, compute_tax_str, TaxComputeError};
 pub use service::{
-    compute, deactivate_tax_code, expand_taxed_entry, get_tax_code, list_tax_codes,
-    post_taxed_entry, tax_report, upsert_tax_code, validate_tax_code, TaxError, TaxReport,
+    compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,
+    list_tax_codes, post_taxed_entry, tax_report, validate_tax_code, TaxError, TaxReport,
     TaxReportRow, TaxedEntrySpec, TaxedLineSpec,
 };
-pub use types::{TaxCode, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection, TaxMode};
+pub use types::{
+    TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection,
+    TaxMode,
+};

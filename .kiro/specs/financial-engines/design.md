@@ -93,7 +93,7 @@ All computed in SQL over the tenant scope and rendered through `format_money`:
 | list_media / get_media | media:read | media metadata / read URL |
 | submit_journal_entry | ledger:write | `command_gate::submit` → `bookManualJournalEntry` |
 | post_taxed_entry | tax:write | `command_gate::submit` → `postTaxedEntry` |
-| upsert_tax_code / deactivate_tax_code | tax:write | tax-code config |
+| create_tax_code / deactivate_tax_code | tax:write | tax-code config |
 | media_upload_url / delete_media | media:write | media registry + bytes |
 
 `invoke(registry, ctx, name, args)`: unknown tool → `NotFound`; missing scope → denied `ToolResult{status:"denied"}` (no audit, no effects — deny-by-default, mirroring the gate); argument validation → `Validation`; otherwise audit (`capability="TOOL"`, `action_kind=PRODUCED`, `operation_ref=tool name`) BEFORE execution, then dispatch.

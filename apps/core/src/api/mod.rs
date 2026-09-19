@@ -11,7 +11,8 @@
 //!   `x-tenant-id` selects the tenant exactly like the GraphQL perimeter.
 //! * Money fields are Monetary_Strings in/out; the copilot `tools/invoke`
 //!   path additionally refuses binary floats at the gate.
-//! * Uniform error envelope: `{"error": "<message>", "field": "<name>"?}`.
+//! * Uniform error envelope: `{"error": {"code": "<CODE>", "message": "...",
+//!   "field": "<name>"?}}` — extractor rejections map into it too.
 
 use axum::{
     body::Bytes,
@@ -29,7 +30,7 @@ use crate::copilot::{self, tools::{self, ToolError}};
 use uuid::Uuid;
 use crate::errors::AuthError;
 use crate::media::{self, MediaError};
-use crate::tax::{self, TaxCode, TaxError, TaxMode, TaxedEntrySpec};
+use crate::tax::{self, TaxCodeSpec, TaxError, TaxMode, TaxedEntrySpec};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -112,6 +113,50 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     error_with_field(status, status_code_label(status), message, None)
 }
 
+/// `Json<T>` whose extractor rejections (malformed JSON, wrong content-type,
+/// missing fields, over the body cap) map into the contract error envelope
+/// instead of Axum's default bodies.
+struct ContractJson<T>(T);
+
+impl<S, T> axum::extract::FromRequest<S> for ContractJson<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request(
+        req: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match <Json<T> as axum::extract::FromRequest<S>>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(ContractJson(value)),
+            Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
+/// `Bytes` extractor with the same envelope mapping — oversized uploads
+/// surface as `PAYLOAD_TOO_LARGE` JSON rather than Axum's default 413 body.
+struct ContractBytes(Bytes);
+
+impl<S> axum::extract::FromRequest<S> for ContractBytes
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(
+        req: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        match Bytes::from_request(req, state).await {
+            Ok(bytes) => Ok(ContractBytes(bytes)),
+            Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
 fn auth_error(e: AuthError) -> Response {
     match e {
         AuthError::Unauthorized(m) => error(StatusCode::UNAUTHORIZED, m),
@@ -153,6 +198,7 @@ fn tax_error(e: TaxError) -> Response {
             error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", message, Some(field))
         }
         TaxError::Compute(c) => error(StatusCode::BAD_REQUEST, c.to_string()),
+        TaxError::Conflict(m) => error(StatusCode::CONFLICT, m),
         TaxError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
         TaxError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
         TaxError::Accounting(a) => accounting_error(a),
@@ -232,7 +278,7 @@ async fn list_accounts(
 async fn upsert_account(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(spec): Json<AccountSpec>,
+    ContractJson(spec): ContractJson<AccountSpec>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -283,7 +329,7 @@ async fn get_account(
 async fn post_journal_entry(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(spec): Json<JournalEntrySpec>,
+    ContractJson(spec): ContractJson<JournalEntrySpec>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -456,10 +502,10 @@ async fn list_tax_codes(
     }
 }
 
-async fn upsert_tax_code(
+async fn create_tax_code(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(code): Json<TaxCode>,
+    ContractJson(spec): ContractJson<TaxCodeSpec>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -472,7 +518,7 @@ async fn upsert_tax_code(
         Ok(r) => r,
         Err(r) => return r,
     };
-    match tax::upsert_tax_code(registry, &ctx, &code).await {
+    match tax::create_tax_code(registry, &ctx, &spec).await {
         Ok(code) => Json(serde_json::json!({"tax_code": code})).into_response(),
         Err(e) => tax_error(e),
     }
@@ -533,7 +579,7 @@ struct ComputeBody {
 async fn compute_tax(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ComputeBody>,
+    ContractJson(body): ContractJson<ComputeBody>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -552,14 +598,12 @@ async fn compute_tax(
             "EXCLUSIVE" => Some(TaxMode::Exclusive),
             "INCLUSIVE" => Some(TaxMode::Inclusive),
             _ => {
-                return (
+                return error_with_field(
                     StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": format!("invalid mode {m:?}; expected EXCLUSIVE or INCLUSIVE"),
-                        "field": "mode",
-                    })),
-                )
-                    .into_response();
+                    "BAD_USER_INPUT",
+                    format!("invalid mode {m:?}; expected EXCLUSIVE or INCLUSIVE"),
+                    Some("mode".to_string()),
+                );
             }
         },
     };
@@ -572,7 +616,7 @@ async fn compute_tax(
 async fn post_taxed_entry(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(spec): Json<TaxedEntrySpec>,
+    ContractJson(spec): ContractJson<TaxedEntrySpec>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -692,7 +736,7 @@ struct ChatBody {
 async fn copilot_chat(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ChatBody>,
+    ContractJson(body): ContractJson<ChatBody>,
 ) -> Response {
     let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
@@ -740,7 +784,7 @@ struct SuggestBody {
 async fn copilot_suggest(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<SuggestBody>,
+    ContractJson(body): ContractJson<SuggestBody>,
 ) -> Response {
     let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
@@ -810,7 +854,7 @@ struct ProposeReconciliationBody {
 async fn copilot_propose_reconciliation(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<ProposeReconciliationBody>,
+    ContractJson(body): ContractJson<ProposeReconciliationBody>,
 ) -> Response {
     let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
@@ -841,7 +885,7 @@ async fn copilot_accept_reconciliation(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(body): Json<AcceptReconciliationBody>,
+    ContractJson(body): ContractJson<AcceptReconciliationBody>,
 ) -> Response {
     let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
@@ -900,7 +944,7 @@ struct AutomationBody {
 async fn copilot_create_automation(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<AutomationBody>,
+    ContractJson(body): ContractJson<AutomationBody>,
 ) -> Response {
     let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
@@ -938,7 +982,7 @@ struct InvokeBody {
 async fn invoke_tool(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<InvokeBody>,
+    ContractJson(body): ContractJson<InvokeBody>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -1002,7 +1046,7 @@ const X_FILENAME: &str = "x-filename";
 async fn upload_media(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Bytes,
+    ContractBytes(body): ContractBytes,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -1045,7 +1089,7 @@ struct UploadUrlBody {
 async fn media_upload_url(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<UploadUrlBody>,
+    ContractJson(body): ContractJson<UploadUrlBody>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -1243,7 +1287,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
             "/api/v1/ledger/{number}",
             get(general_ledger),
         )
-        .route("/api/v1/tax/codes", get(list_tax_codes).post(upsert_tax_code))
+        .route("/api/v1/tax/codes", get(list_tax_codes).post(create_tax_code))
         .route(
             "/api/v1/tax/codes/{code}",
             get(get_tax_code).delete(deactivate_tax_code),

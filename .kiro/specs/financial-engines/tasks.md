@@ -1,3 +1,11 @@
+
+- 2026-09-19: Review round 4 — documented tax-code create body now
+  deserializes (`TaxCodeSpec` input; `id`/`is_active` server-managed) and
+  duplicate `code` returns 409 CONFLICT per Req 3.1; inclusive compute
+  quantizes the given amount up front so base + components == gross after
+  rendering; tool args validate strictly (BAD_USER_INPUT naming the key);
+  extractor rejections (Json/Bytes) map into the error envelope;
+  `MEDIA_MAX_UPLOAD_BYTES=0` fails fast; tool renamed `create_tax_code`.
 # Implementation Plan — Financial Engines
 
 ## Tasks
