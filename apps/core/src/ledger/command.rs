@@ -165,6 +165,8 @@ pub async fn commit(
     // types are recorded-but-unprojected (event store is the source of truth).
     if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
         super::projections::apply_journal_entry(tx, &event_id, &cmd.aggregate_id.to_string(), &cmd.raw_json_payload).await?;
+    } else if cmd.command_type == super::projections::ACCOUNT_UPSERT {
+        super::projections::apply_account_upsert(tx, &cmd.raw_json_payload).await?;
     }
 
     Ok(OutcomeBuilder::committed_i64(new_version))

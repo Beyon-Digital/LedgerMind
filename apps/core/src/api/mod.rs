@@ -1,0 +1,1246 @@
+//! REST perimeter — `/api/v1/*` for the accounting engine, taxation engine,
+//! copilot tool registry, and the media bucket.
+//!
+//! The GraphQL contract is frozen by the golden fixtures, so new surface area
+//! lands here as additive REST (Req 7.1 posture):
+//!
+//! * Auth mirrors the GraphQL handler's canonical-then-legacy resolution but
+//!   RETURNS REAL HTTP STATUS — `401` unauthenticated, `403` scope-denied —
+//!   unlike `/graphql` which degrades auth failures into GraphQL errors.
+//! * Every handler runs inside `db::routing`'s tenant scope via the services;
+//!   `x-tenant-id` selects the tenant exactly like the GraphQL perimeter.
+//! * Money fields are Monetary_Strings in/out; the copilot `tools/invoke`
+//!   path additionally refuses binary floats at the gate.
+//! * Uniform error envelope: `{"error": "<message>", "field": "<name>"?}`.
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+
+use crate::accounting::{self, AccountingError, AccountSpec, JournalEntrySpec, ReportRange};
+use crate::auth::{self, TenantContext};
+use crate::copilot::{self, tools::{self, ToolError}};
+use uuid::Uuid;
+use crate::errors::AuthError;
+use crate::media::{self, MediaError};
+use crate::tax::{self, TaxCode, TaxError, TaxMode, TaxedEntrySpec};
+use crate::AppState;
+
+// ---------------------------------------------------------------------------
+// Auth + scope plumbing
+// ---------------------------------------------------------------------------
+
+/// Resolve the acting tenant context, mirroring `graphql_handler`'s
+/// canonical-then-legacy chain — but yielding real HTTP auth statuses.
+async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantContext, AuthError> {
+    match (state.auth_verifier.as_ref(), state.registry.as_ref()) {
+        (Some(verifier), Some(registry)) => {
+            let requested_tenant = headers
+                .get(auth::TENANT_CONTEXT_HEADER)
+                .and_then(|v| v.to_str().ok());
+            let token = bearer_token(headers)
+                .ok_or(AuthError::Unauthorized("missing bearer token"))?;
+            auth::resolve_external_tenant_context(
+                verifier,
+                registry,
+                &token,
+                requested_tenant,
+            )
+            .await
+        }
+        (Some(_), None) => Err(AuthError::ServerMisconfiguration(
+            "auth data plane is not configured",
+        )),
+        (None, _) => {
+            let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+            let token = bearer_token(headers)
+                .ok_or(AuthError::Unauthorized("missing bearer token"))?;
+            auth::resolve_tenant_context(&token, &secret)
+        }
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Uniform JSON error body.
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({"error": message.into()}))).into_response()
+}
+
+fn auth_error(e: AuthError) -> Response {
+    match e {
+        AuthError::Unauthorized(m) => error(StatusCode::UNAUTHORIZED, m),
+        AuthError::Forbidden(m) => error(StatusCode::FORBIDDEN, m),
+        AuthError::ServerMisconfiguration(m) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, m)
+        }
+    }
+}
+
+/// Guard: the acting context must carry `scope` else 403.
+#[allow(clippy::result_large_err)]
+fn require_scope(ctx: &TenantContext, scope: &str) -> Result<(), Response> {
+    if ctx.scopes.iter().any(|s| s == scope) {
+        Ok(())
+    } else {
+        Err(error(
+            StatusCode::FORBIDDEN,
+            format!("missing required scope {scope:?}"),
+        ))
+    }
+}
+
+fn accounting_error(e: AccountingError) -> Response {
+    match e {
+        AccountingError::Validation(v) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": v.message, "field": v.field})),
+        )
+            .into_response(),
+        AccountingError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
+        AccountingError::Persistence(p) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string())
+        }
+    }
+}
+
+fn tax_error(e: TaxError) -> Response {
+    match e {
+        TaxError::Validation { field, message } => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": message, "field": field})),
+        )
+            .into_response(),
+        TaxError::Compute(c) => error(StatusCode::BAD_REQUEST, c.to_string()),
+        TaxError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
+        TaxError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
+        TaxError::Accounting(a) => accounting_error(a),
+    }
+}
+
+fn media_error(e: MediaError) -> Response {
+    match e {
+        MediaError::Validation { field, message } => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": message, "field": field})),
+        )
+            .into_response(),
+        MediaError::TooLarge { size, limit } => error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("object of {size} bytes exceeds the {limit}-byte cap"),
+        ),
+        MediaError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
+        MediaError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
+        MediaError::Backend(b) => error(StatusCode::INTERNAL_SERVER_ERROR, b.to_string()),
+    }
+}
+
+fn tool_error(e: ToolError) -> Response {
+    match e {
+        ToolError::Unknown(n) => error(StatusCode::NOT_FOUND, format!("unknown tool {n:?}")),
+        ToolError::Denied { scope } => {
+            error(StatusCode::FORBIDDEN, format!("missing required scope {scope:?}"))
+        }
+        ToolError::Arguments(m) => error(StatusCode::BAD_REQUEST, m),
+        ToolError::AuditUnavailable(m) => error(StatusCode::SERVICE_UNAVAILABLE, m),
+        ToolError::Service(m) => error(StatusCode::BAD_REQUEST, m),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn registry(state: &AppState) -> Result<&crate::db::DbRegistry, Response> {
+    state
+        .registry
+        .as_deref()
+        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "data plane is not configured"))
+}
+
+#[allow(clippy::result_large_err)]
+fn media_backend(state: &AppState) -> Result<&media::MediaBackend, Response> {
+    state
+        .media_backend
+        .as_deref()
+        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "media backend is not configured"))
+}
+
+// ---------------------------------------------------------------------------
+// Accounting engine
+// ---------------------------------------------------------------------------
+
+async fn list_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match accounting::list_accounts(registry, &ctx).await {
+        Ok(accounts) => Json(serde_json::json!({"accounts": accounts})).into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+async fn upsert_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(spec): Json<AccountSpec>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match accounting::upsert_account(registry, &ctx, &spec).await {
+        Ok(outcome) => Json(serde_json::json!({"outcome": {
+            "success": outcome.success,
+            "execution_code": outcome.execution_code,
+            "dynamic_version": outcome.dynamic_version,
+            "tracking_error": outcome.tracking_error,
+        }}))
+        .into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+async fn get_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match accounting::get_account(registry, &ctx, &number).await {
+        Ok(Some(account)) => Json(serde_json::json!({"account": account})).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, format!("account {number:?} not found")),
+        Err(e) => accounting_error(e),
+    }
+}
+
+async fn post_journal_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(spec): Json<JournalEntrySpec>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match accounting::post_journal_entry(registry, &ctx, &spec).await {
+        Ok(outcome) => Json(serde_json::json!({"outcome": {
+            "success": outcome.success,
+            "execution_code": outcome.execution_code,
+            "dynamic_version": outcome.dynamic_version,
+            "tracking_error": outcome.tracking_error,
+        }}))
+        .into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RangeQuery {
+    start: Option<String>,
+    end: Option<String>,
+}
+
+async fn trial_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RangeQuery>,
+) -> Response {
+    report(state, headers, "ledger:read", |registry, ctx| {
+        let range = ReportRange {
+            start: q.start,
+            end: q.end,
+        };
+        async move {
+            accounting::trial_balance(&registry, &ctx, &range)
+                .await
+                .map(|r| serde_json::to_value(r).unwrap_or_default())
+        }
+    })
+    .await
+}
+
+async fn income_statement(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RangeQuery>,
+) -> Response {
+    report(state, headers, "ledger:read", |registry, ctx| {
+        let range = ReportRange {
+            start: q.start,
+            end: q.end,
+        };
+        async move {
+            accounting::income_statement(&registry, &ctx, &range)
+                .await
+                .map(|r| serde_json::to_value(r).unwrap_or_default())
+        }
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+struct AsOfQuery {
+    as_of: Option<String>,
+}
+
+async fn balance_sheet(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AsOfQuery>,
+) -> Response {
+    report(state, headers, "ledger:read", |registry, ctx| async move {
+        accounting::balance_sheet(&registry, &ctx, q.as_of)
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
+    })
+    .await
+}
+
+async fn general_ledger(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+    Query(q): Query<RangeQuery>,
+) -> Response {
+    report(state, headers, "ledger:read", |registry, ctx| {
+        let range = ReportRange {
+            start: q.start,
+            end: q.end,
+        };
+        async move {
+            accounting::general_ledger(&registry, &ctx, &number, &range)
+                .await
+                .map(|r| serde_json::to_value(r).unwrap_or_default())
+        }
+    })
+    .await
+}
+
+/// Shared report handler shell: auth → scope → registry → produce → map.
+/// `produce` receives an owned registry clone so returned futures are free of
+/// request-local lifetimes.
+async fn report<F, Fut>(
+    state: AppState,
+    headers: HeaderMap,
+    scope: &'static str,
+    produce: F,
+) -> Response
+where
+    F: FnOnce(std::sync::Arc<crate::db::DbRegistry>, TenantContext) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, AccountingError>>,
+{
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, scope) {
+        return r;
+    }
+    let registry = match state.registry.clone() {
+        Some(r) => r,
+        None => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "data plane is not configured",
+            )
+        }
+    };
+    match produce(registry, ctx).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Taxation engine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct TaxCodeListQuery {
+    include_inactive: Option<bool>,
+}
+
+async fn list_tax_codes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TaxCodeListQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::list_tax_codes(registry, &ctx, q.include_inactive.unwrap_or(false)).await {
+        Ok(codes) => Json(serde_json::json!({"tax_codes": codes})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn upsert_tax_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(code): Json<TaxCode>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::upsert_tax_code(registry, &ctx, &code).await {
+        Ok(code) => Json(serde_json::json!({"tax_code": code})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn get_tax_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::get_tax_code(registry, &ctx, &code).await {
+        Ok(code) => Json(serde_json::json!({"tax_code": code})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn deactivate_tax_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::deactivate_tax_code(registry, &ctx, &code).await {
+        Ok(code) => Json(serde_json::json!({"tax_code": code})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ComputeBody {
+    code: String,
+    amount: String,
+    mode: Option<String>,
+}
+
+async fn compute_tax(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ComputeBody>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let mode = body.mode.as_deref().and_then(|m| match m.to_uppercase().as_str() {
+        "EXCLUSIVE" => Some(TaxMode::Exclusive),
+        "INCLUSIVE" => Some(TaxMode::Inclusive),
+        _ => None,
+    });
+    match tax::compute(registry, &ctx, &body.code, &body.amount, mode).await {
+        Ok(out) => Json(serde_json::json!({"computation": out})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn post_taxed_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(spec): Json<TaxedEntrySpec>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::post_taxed_entry(registry, &ctx, &spec).await {
+        Ok(outcome) => Json(serde_json::json!({"outcome": {
+            "success": outcome.success,
+            "execution_code": outcome.execution_code,
+            "dynamic_version": outcome.dynamic_version,
+            "tracking_error": outcome.tracking_error,
+        }}))
+        .into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn tax_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RangeQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let range = ReportRange {
+        start: q.start,
+        end: q.end,
+    };
+    match tax::tax_report(registry, &ctx, &range).await {
+        Ok(report) => Json(serde_json::to_value(report).unwrap_or_default()).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Copilot engine delegates (advisory surface — tenant membership only,
+// mirroring the GraphQL guards' empty scope set; all writes stay gated).
+// ---------------------------------------------------------------------------
+
+fn copilot_failure(e: copilot::CopilotFailure) -> Response {
+    use copilot::CopilotFailure;
+    match e {
+        CopilotFailure::Validation(m) => error(StatusCode::BAD_REQUEST, m),
+        CopilotFailure::AuditUnavailable(m) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, m.to_string())
+        }
+        CopilotFailure::Store(s) => copilot_store_error(s),
+        other => error(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+    }
+}
+
+fn copilot_store_error(e: copilot::CopilotStoreError) -> Response {
+    use copilot::CopilotStoreError;
+    match e {
+        CopilotStoreError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
+        CopilotStoreError::Persistence(p) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string())
+        }
+    }
+}
+
+/// Authenticated ctx + Arc registry — the engine delegate preamble shared by
+/// every copilot REST handler.
+async fn copilot_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(TenantContext, copilot::CopilotEngine), Response> {
+    let ctx = tenant_context(state, headers).await.map_err(auth_error)?;
+    let registry = state.registry.clone().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "data plane is not configured",
+        )
+    })?;
+    Ok((ctx, copilot::engine_for(registry)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatBody {
+    message: String,
+    #[serde(default)]
+    session_id: Option<Uuid>,
+}
+
+async fn copilot_chat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ChatBody>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match engine.chat(&ctx, body.session_id, &body.message, None).await {
+        Ok(turn) => Json(serde_json::to_value(turn).unwrap_or_default()).into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+async fn copilot_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return error(StatusCode::BAD_REQUEST, "invalid session id");
+    };
+    match engine.get_session(&ctx, id).await {
+        Ok(session) => Json(serde_json::to_value(session).unwrap_or_default()).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SuggestBody {
+    transaction_text: String,
+    #[serde(default)]
+    suggestion_type: Option<String>,
+    #[serde(default)]
+    proposed_amount: Option<String>,
+    #[serde(default)]
+    payload: serde_json::Value,
+    #[serde(default)]
+    aggregate_id: Option<String>,
+    #[serde(default)]
+    expected_version: i32,
+}
+
+async fn copilot_suggest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SuggestBody>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let request = copilot::SuggestionRequest {
+        transaction_text: body.transaction_text,
+        suggestion_type: body
+            .suggestion_type
+            .unwrap_or_else(|| copilot::engine::SuggestionRequest::default().suggestion_type),
+        proposed_amount: body.proposed_amount,
+        payload: body.payload,
+        aggregate_id: body.aggregate_id,
+        expected_version: body.expected_version,
+    };
+    match engine.suggest(&ctx, &request, None).await {
+        Ok(s) => Json(serde_json::to_value(s).unwrap_or_default()).into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+async fn copilot_suggestions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match engine.list_suggestions(&ctx).await {
+        Ok(list) => Json(serde_json::to_value(list).unwrap_or_default()).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+async fn copilot_accept_suggestion(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return error(StatusCode::BAD_REQUEST, "invalid suggestion id");
+    };
+    match engine.accept_suggestion(&ctx, id).await {
+        Ok(result) => Json(serde_json::to_value(result).unwrap_or_default()).into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReconCandidateBody {
+    id: Uuid,
+    description: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposeReconciliationBody {
+    bank_transaction_id: Uuid,
+    bank_transaction: String,
+    #[serde(default)]
+    candidates: Vec<ReconCandidateBody>,
+    #[serde(default)]
+    proposed_amount: Option<String>,
+}
+
+async fn copilot_propose_reconciliation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ProposeReconciliationBody>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let request = copilot::ProposeReconciliationRequest {
+        bank_transaction_id: body.bank_transaction_id,
+        bank_transaction: body.bank_transaction,
+        candidates: body
+            .candidates
+            .into_iter()
+            .map(|c| (c.id, c.description))
+            .collect(),
+        proposed_amount: body.proposed_amount,
+    };
+    match engine.propose_reconciliation(&ctx, &request, None).await {
+        Ok(p) => Json(serde_json::to_value(p).unwrap_or_default()).into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AcceptReconciliationBody {
+    override_reason: String,
+}
+
+async fn copilot_accept_reconciliation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<AcceptReconciliationBody>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return error(StatusCode::BAD_REQUEST, "invalid proposal id");
+    };
+    match engine.accept_reconciliation(&ctx, id, &body.override_reason).await {
+        Ok((result, proposal)) => Json(serde_json::json!({
+            "gate": serde_json::to_value(result).unwrap_or_default(),
+            "proposal": serde_json::to_value(proposal).unwrap_or_default(),
+        }))
+        .into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+async fn copilot_reject_reconciliation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return error(StatusCode::BAD_REQUEST, "invalid proposal id");
+    };
+    match engine.reject_reconciliation(&ctx, id).await {
+        Ok(p) => Json(serde_json::to_value(p).unwrap_or_default()).into_response(),
+        Err(e) => copilot_failure(e),
+    }
+}
+
+async fn copilot_automations(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match engine.list_automations(&ctx).await {
+        Ok(list) => Json(serde_json::to_value(list).unwrap_or_default()).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AutomationBody {
+    name: String,
+    trigger: serde_json::Value,
+    steps: serde_json::Value,
+    action: serde_json::Value,
+}
+
+async fn copilot_create_automation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AutomationBody>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match engine
+        .create_automation(&ctx, &body.name, body.trigger, body.steps, body.action)
+        .await
+    {
+        Ok(def) => Json(serde_json::to_value(def).unwrap_or_default()).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Copilot tools
+// ---------------------------------------------------------------------------
+
+async fn list_tools(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    // Authentication still required — the descriptor list is tenant surface.
+    if let Err(r) = tenant_context(&state, &headers).await.map_err(auth_error) {
+        return r;
+    }
+    Json(serde_json::json!({"tools": tools::tool_specs()})).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct InvokeBody {
+    name: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
+}
+
+async fn invoke_tool(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<InvokeBody>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tools::invoke(registry, &ctx, &body.name, body.arguments, state.media_backend.as_deref())
+        .await
+    {
+        Ok(invocation) => {
+            let status = if invocation.invoked {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            (status, Json(serde_json::to_value(invocation).unwrap_or_default())).into_response()
+        }
+        Err(e) => tool_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Media bucket
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct MediaListQuery {
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn list_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<MediaListQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match media::list(registry, &ctx, q.limit.unwrap_or(50), q.offset.unwrap_or(0)).await {
+        Ok(objects) => Json(serde_json::json!({"objects": objects})).into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+const X_FILENAME: &str = "x-filename";
+
+/// `POST /api/v1/media` — raw bytes body; `x-filename` + `content-type`
+/// carry the descriptors.
+async fn upload_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let filename = headers
+        .get(X_FILENAME)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("file");
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    match media::upload(registry, &ctx, backend, filename, content_type, &body).await {
+        Ok(object) => Json(serde_json::json!({"object": object})).into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UploadUrlBody {
+    filename: String,
+    content_type: Option<String>,
+    size_bytes: Option<u64>,
+}
+
+/// `POST /api/v1/media/upload-url` — reserve an object key + mint a
+/// direct-upload URL (Azure SAS; `null` on local) AND register the row.
+async fn media_upload_url(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UploadUrlBody>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let grant = match media::upload_url(&ctx, backend, &body.filename).await {
+        Ok(g) => g,
+        Err(e) => return media_error(e),
+    };
+    match media::register(
+        registry,
+        &ctx,
+        backend,
+        &grant,
+        &body.filename,
+        body.content_type
+            .as_deref()
+            .unwrap_or("application/octet-stream"),
+        body.size_bytes.unwrap_or(0),
+    )
+    .await
+    {
+        Ok(object) => Json(serde_json::json!({
+            "object": object,
+            "object_key": grant.object_key,
+            "upload_url": grant.url,
+            "expires_at": crate::render::format_utc_isoformat(grant.expires_at),
+        }))
+        .into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+async fn get_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match media::get_object(registry, &ctx, &id).await {
+        Ok(object) => Json(serde_json::json!({"object": object})).into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+/// `GET /api/v1/media/{id}/download` — byte stream with the stored
+/// content-type.
+async fn download_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match media::download(registry, &ctx, backend, &id).await {
+        Ok((object, bytes)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, object.content_type.clone()),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!(
+                        "attachment; filename=\"{}\"",
+                        object
+                            .original_filename
+                            .as_deref()
+                            .unwrap_or("file")
+                            .replace('"', "_")
+                    ),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+async fn delete_media(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    match media::delete(registry, &ctx, backend, &id).await {
+        Ok(object) => Json(serde_json::json!({"deleted": object})).into_response(),
+        Err(e) => media_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+/// The `/api/v1` sub-router — merged into `app_router_with` (additive; the
+/// GraphQL contract is untouched).
+pub fn api_router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/accounts", get(list_accounts).post(upsert_account))
+        .route("/api/v1/accounts/{number}", get(get_account))
+        .route("/api/v1/journal-entries", post(post_journal_entry))
+        .route("/api/v1/reports/trial-balance", get(trial_balance))
+        .route("/api/v1/reports/income-statement", get(income_statement))
+        .route("/api/v1/reports/balance-sheet", get(balance_sheet))
+        .route(
+            "/api/v1/reports/general-ledger/{number}",
+            get(general_ledger),
+        )
+        .route("/api/v1/tax/codes", get(list_tax_codes).post(upsert_tax_code))
+        .route(
+            "/api/v1/tax/codes/{code}",
+            get(get_tax_code).delete(deactivate_tax_code),
+        )
+        .route("/api/v1/tax/compute", post(compute_tax))
+        .route("/api/v1/tax/entries", post(post_taxed_entry))
+        .route("/api/v1/tax/report", get(tax_report))
+        .route("/api/v1/copilot/chat", post(copilot_chat))
+        .route("/api/v1/copilot/sessions/{id}", get(copilot_session))
+        .route("/api/v1/copilot/suggest", post(copilot_suggest))
+        .route("/api/v1/copilot/suggestions", get(copilot_suggestions))
+        .route(
+            "/api/v1/copilot/suggestions/{id}/accept",
+            post(copilot_accept_suggestion),
+        )
+        .route(
+            "/api/v1/copilot/reconciliations",
+            post(copilot_propose_reconciliation),
+        )
+        .route(
+            "/api/v1/copilot/reconciliations/{id}/accept",
+            post(copilot_accept_reconciliation),
+        )
+        .route(
+            "/api/v1/copilot/reconciliations/{id}/reject",
+            post(copilot_reject_reconciliation),
+        )
+        .route(
+            "/api/v1/copilot/automations",
+            get(copilot_automations).post(copilot_create_automation),
+        )
+        .route("/api/v1/copilot/tools", get(list_tools))
+        .route("/api/v1/copilot/tools/invoke", post(invoke_tool))
+        .route(
+            "/api/v1/media",
+            get(list_media).post(upload_media).layer(
+                axum::extract::DefaultBodyLimit::max(
+                    media::max_bytes().unwrap_or(media::MEDIA_MAX_BYTES_DEFAULT) as usize,
+                ),
+            ),
+        )
+        .route("/api/v1/media/upload-url", post(media_upload_url))
+        .route(
+            "/api/v1/media/{id}",
+            get(get_media).delete(delete_media),
+        )
+        .route("/api/v1/media/{id}/download", get(download_media))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn bearer_token_parses_only_bearer_scheme() {
+        let mut h = HeaderMap::new();
+        assert_eq!(bearer_token(&h), None);
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer abc.def".parse().unwrap(),
+        );
+        assert_eq!(bearer_token(&h).as_deref(), Some("abc.def"));
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            "Basic abc".parse().unwrap(),
+        );
+        assert_eq!(bearer_token(&h), None);
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer   ".parse().unwrap(),
+        );
+        assert_eq!(bearer_token(&h), None);
+    }
+
+    // Property: scope guard grants iff the context carries the scope —
+    // arbitrary scope sets, no partial matches.
+    // Validates: Requirements 5.2, 7.1
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn scope_guard_grants_iff_scope_present(
+            scopes in proptest::collection::vec(
+                proptest::string::string_regex("[a-z:]{1,16}").unwrap(), 0..6),
+            needle in proptest::string::string_regex("[a-z:]{1,16}").unwrap(),
+        ) {
+            let ctx = TenantContext {
+                user_id: "u".into(),
+                tenant_id: "t".into(),
+                schema_name: "s".into(),
+                scopes: scopes.clone(),
+            };
+            let granted = require_scope(&ctx, &needle).is_ok();
+            prop_assert_eq!(granted, scopes.iter().any(|s| s == &needle));
+        }
+    }
+}

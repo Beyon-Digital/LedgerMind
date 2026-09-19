@@ -44,7 +44,7 @@ pub const ACTION_KIND_COMMAND_SUBMITTED: &str = "COMMAND_SUBMITTED";
 
 /// An advisory copilot output recorded for human review; acceptance reaches
 /// the ledger only through the command gate.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Suggestion {
     pub id: Option<Uuid>,
     pub suggestion_type: String,
@@ -79,7 +79,7 @@ impl Suggestion {
 /// An advisory bank↔system match recorded for human review. The row never
 /// marks a bank transaction reconciled; ACCEPTED is recorded only after a
 /// successful gate submission.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ReconciliationProposal {
     pub id: Option<Uuid>,
     pub bank_transaction_id: Uuid,
@@ -93,7 +93,7 @@ pub struct ReconciliationProposal {
 }
 
 /// A copilot-initiated action routed through the command gate.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ScopeGatedAction {
     /// `bookManualJournalEntry` | `overrideAiReconciliation`.
     pub name: String,
@@ -104,7 +104,7 @@ pub struct ScopeGatedAction {
 }
 
 /// One ordered user-message-and-copilot-answer exchange.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ChatTurn {
     pub id: Option<Uuid>,
     pub turn_index: i32,
@@ -117,7 +117,7 @@ pub struct ChatTurn {
 }
 
 /// A persisted, tenant-scoped conversational thread with ordered turns.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ChatSession {
     pub id: Uuid,
     pub owner_user_id: Option<Uuid>,
@@ -128,7 +128,7 @@ pub struct ChatSession {
 
 /// A persisted reusable workflow definition; `trigger`/`steps`/`action` ride
 /// as canonical JSON so persist-then-read round-trips an equal definition.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AutomationDefinition {
     pub id: Option<Uuid>,
     pub owner_user_id: Option<Uuid>,
@@ -143,7 +143,7 @@ pub struct AutomationDefinition {
 
 /// One execution of an automation definition; finalized with exactly one
 /// terminal status (`SUCCEEDED` | `FAILED` | `BLOCKED`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AutomationRun {
     pub id: Uuid,
     pub definition_id: Uuid,
@@ -156,7 +156,7 @@ pub struct AutomationRun {
 /// An append-only attribution of a copilot-initiated action. Carries no
 /// credentials and no prompt/completion text: `lm_invocation_ref` holds a
 /// correlation id only.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AIActionAuditRecord {
     pub id: Option<Uuid>,
     pub tenant_id: Option<Uuid>,

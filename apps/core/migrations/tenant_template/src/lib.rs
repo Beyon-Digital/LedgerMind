@@ -12,11 +12,13 @@ mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
 mod m20260824_000103_create_tenant_documents;
 mod m20260824_000104_create_ai_tables;
+mod m20260919_000105_create_finance_tables;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
 use m20260824_000103_create_tenant_documents::Migration as M20260824_000103;
 use m20260824_000104_create_ai_tables::Migration as M20260824_000104;
+use m20260919_000105_create_finance_tables::Migration as M20260919_000105;
 
 pub struct Migrator;
 
@@ -28,6 +30,7 @@ impl MigratorTrait for Migrator {
             Box::new(M20260824_000102),
             Box::new(M20260824_000103),
             Box::new(M20260824_000104),
+            Box::new(M20260919_000105),
         ]
     }
 }

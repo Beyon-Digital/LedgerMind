@@ -61,6 +61,13 @@ impl std::fmt::Debug for VaultSettings {
     }
 }
 
+impl VaultSettings {
+    /// The account key for SDK credential construction (never rendered).
+    pub fn account_key(&self) -> &str {
+        &self.account_key
+    }
+}
+
 /// Failure to load vault configuration — a server misconfiguration class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultConfigurationError(pub String);

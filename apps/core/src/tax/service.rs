@@ -1,0 +1,554 @@
+//! Taxation engine — tax-code management, tax computation, taxed journal
+//! posting, and the tax report over `tax_postings`.
+//!
+//! Write path: a taxed journal entry is expanded into ordinary
+//! [`JournalLineSpec`]s — the base line plus one line per tax component —
+//! then committed through [`crate::accounting::post_journal_entry`], so the
+//! same `ledger::commit` transaction stores the event, projects ledger
+//! lines, and writes `tax_postings` audit rows (Req 4.2). The engine itself
+//! only ever touches `tax_codes` directly (configuration, not ledger state).
+
+use crate::accounting::{post_journal_entry, JournalEntrySpec, JournalLineSpec};
+use crate::auth::TenantContext;
+use crate::db::{self, DbRegistry};
+use crate::errors::PersistenceError;
+use crate::tax::compute::{compute_tax_str, TaxComputeError};
+use crate::tax::types::{TaxCode, TaxComputation, TaxDirection, TaxMode};
+use rust_decimal::Decimal;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug)]
+pub enum TaxError {
+    Validation { field: String, message: String },
+    Compute(TaxComputeError),
+    NotFound(String),
+    Persistence(PersistenceError),
+    Accounting(crate::accounting::AccountingError),
+}
+
+impl TaxError {
+    fn validation(field: &str, message: impl Into<String>) -> TaxError {
+        TaxError::Validation {
+            field: field.to_string(),
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            TaxError::Validation { message, .. } => message.clone(),
+            TaxError::Compute(e) => e.message(),
+            TaxError::NotFound(m) => m.clone(),
+            TaxError::Persistence(e) => e.to_string(),
+            TaxError::Accounting(e) => e.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for TaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+impl std::error::Error for TaxError {}
+
+impl From<PersistenceError> for TaxError {
+    fn from(e: PersistenceError) -> Self {
+        TaxError::Persistence(e)
+    }
+}
+
+/// One line of a taxed journal entry request (REST `/tax/entries` and the
+/// copilot `post_taxed_entry` tool share this shape).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaxedLineSpec {
+    /// Ledger account receiving the base amount.
+    pub account_number: String,
+    /// Decimal string; the base in exclusive mode, the gross in inclusive.
+    pub amount: String,
+    /// `debit` | `credit`.
+    pub side: String,
+    /// Optional tax code applied to this line.
+    pub tax_code: Option<String>,
+    /// `OUTPUT` (sales) or `INPUT` (purchases); default `OUTPUT`.
+    pub tax_direction: Option<String>,
+    /// Optional account hints forwarded to the chart upsert.
+    pub account_name: Option<String>,
+    pub account_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TaxedEntrySpec {
+    pub description: String,
+    #[serde(default)]
+    pub value_date: Option<String>,
+    pub lines: Vec<TaxedLineSpec>,
+}
+
+/// Aggregate tax totals for one code over a period.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaxReportRow {
+    pub tax_code: String,
+    /// Sum of `base_amount` across postings in range.
+    pub taxable_base: String,
+    /// Tax collected (`OUTPUT`).
+    pub tax_collected: String,
+    /// Recoverable tax paid (`INPUT`).
+    pub tax_paid: String,
+    /// `collected − paid` — net liability for the period.
+    pub net_liability: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TaxReport {
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub rows: Vec<TaxReportRow>,
+    pub total_collected: String,
+    pub total_paid: String,
+    pub total_net_liability: String,
+}
+
+/// Validate a code definition without touching the database.
+pub fn validate_tax_code(code: &TaxCode) -> Result<(), TaxError> {
+    if code.code.trim().is_empty() {
+        return Err(TaxError::validation("code", "code must not be empty"));
+    }
+    if code.code.chars().count() > 31 {
+        return Err(TaxError::validation(
+            "code",
+            "code must be at most 31 characters",
+        ));
+    }
+    if code.name.trim().is_empty() {
+        return Err(TaxError::validation("name", "name must not be empty"));
+    }
+    if code.components.is_empty() {
+        return Err(TaxError::validation(
+            "components",
+            "a tax code needs at least one component",
+        ));
+    }
+    for (i, c) in code.components.iter().enumerate() {
+        if c.name.trim().is_empty() {
+            return Err(TaxError::validation(
+                &format!("components[{i}].name"),
+                "component name must not be empty",
+            ));
+        }
+        let pct: Decimal = c.rate.trim().parse().map_err(|_| {
+            TaxError::validation(
+                &format!("components[{i}].rate"),
+                format!("rate '{}' is not a decimal", c.rate),
+            )
+        })?;
+        if pct < Decimal::ZERO {
+            return Err(TaxError::validation(
+                &format!("components[{i}].rate"),
+                "rate must not be negative",
+            ));
+        }
+        if c.account_number.trim().is_empty() {
+            return Err(TaxError::validation(
+                &format!("components[{i}].account_number"),
+                "component account_number must not be empty",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn row_to_tax_code(row: &sea_orm::QueryResult) -> Result<TaxCode, TaxError> {
+    let components_json: String = row
+        .try_get("", "components")
+        .map_err(db::routing::db_err)?;
+    Ok(TaxCode {
+        id: Some(row.try_get("", "id").map_err(db::routing::db_err)?),
+        code: row.try_get("", "code").map_err(db::routing::db_err)?,
+        name: row.try_get("", "name").map_err(db::routing::db_err)?,
+        jurisdiction: row
+            .try_get("", "jurisdiction")
+            .map_err(db::routing::db_err)?,
+        inclusive: row
+            .try_get("", "inclusive")
+            .map_err(db::routing::db_err)?,
+        components: serde_json::from_str(&components_json).map_err(|e| {
+            TaxError::Persistence(PersistenceError::Storage(format!(
+                "tax code components json: {e}"
+            )))
+        })?,
+        is_active: row
+            .try_get("", "is_active")
+            .map_err(db::routing::db_err)?,
+    })
+}
+
+const TAX_CODE_SELECT: &str = "SELECT id::text AS id, code, name, jurisdiction, \
+                               inclusive, components::text AS components, is_active \
+                               FROM tax_codes";
+
+async fn scoped<T, F>(registry: &DbRegistry, ctx: &TenantContext, f: F) -> Result<T, TaxError>
+where
+    T: 'static,
+    F: for<'c> FnOnce(
+        &'c sea_orm::DatabaseTransaction,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, TaxError>> + Send + 'c>,
+    >,
+{
+    let target = db::routing::resolve_target(registry, ctx).await?;
+    db::with_tenant_connection::<T, TaxError, _>(registry, target, f).await
+}
+
+fn db_err(e: sea_orm::DbErr) -> TaxError {
+    TaxError::Persistence(db::routing::db_err(e))
+}
+
+/// List tax codes (code order; active only unless `include_inactive`).
+pub async fn list_tax_codes(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    include_inactive: bool,
+) -> Result<Vec<TaxCode>, TaxError> {
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let sql = if include_inactive {
+                format!("{TAX_CODE_SELECT} ORDER BY code")
+            } else {
+                format!("{TAX_CODE_SELECT} WHERE is_active ORDER BY code")
+            };
+            let rows = tx
+                .query_all(Statement::from_string(DbBackend::Postgres, sql))
+                .await
+                .map_err(db_err)?;
+            rows.iter().map(row_to_tax_code).collect()
+        })
+    })
+    .await
+}
+
+/// Fetch one tax code by code; `Err(NotFound)` when absent.
+pub async fn get_tax_code(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    code: &str,
+) -> Result<TaxCode, TaxError> {
+    let code = code.to_string();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = tx
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!("{TAX_CODE_SELECT} WHERE code = $1::varchar"),
+                    [code.clone().into()],
+                ))
+                .await
+                .map_err(db_err)?
+                .ok_or_else(|| TaxError::NotFound(format!("tax code '{code}' not found")))?;
+            row_to_tax_code(&row)
+        })
+    })
+    .await
+}
+
+/// Create or update a tax code (upsert on `code`). Tax codes are tenant
+/// configuration, not ledger events — they are mutable by design.
+pub async fn upsert_tax_code(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    code: &TaxCode,
+) -> Result<TaxCode, TaxError> {
+    validate_tax_code(code)?;
+    let code = code.clone();
+    let code_key = code.code.clone();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+        let components_json = serde_json::to_string(&code.components).map_err(|e| {
+            TaxError::Persistence(PersistenceError::Storage(format!("components: {e}")))
+        })?;
+        tx.execute(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active) \
+             VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6) \
+             ON CONFLICT (code) DO UPDATE \
+             SET name = EXCLUDED.name, jurisdiction = EXCLUDED.jurisdiction, \
+                 inclusive = EXCLUDED.inclusive, components = EXCLUDED.components, \
+                 is_active = EXCLUDED.is_active, \
+                 updated_at = NOW()",
+            [
+                code.code.clone().into(),
+                code.name.clone().into(),
+                code.jurisdiction.clone().into(),
+                code.inclusive.into(),
+                components_json.into(),
+                code.is_active.into(),
+            ],
+        ))
+        .await
+        .map_err(db_err)?;
+        Ok(())
+        })
+    })
+    .await?;
+    get_tax_code(registry, ctx, &code_key).await
+}
+
+/// Deactivate a code (soft delete — postings keep referencing it).
+pub async fn deactivate_tax_code(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    code: &str,
+) -> Result<TaxCode, TaxError> {
+    let code_name = code.to_string();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            tx.execute(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE tax_codes SET is_active = FALSE, updated_at = NOW() \
+                 WHERE code = $1::varchar",
+                [code_name.clone().into()],
+            ))
+            .await
+            .map_err(db_err)?;
+            Ok(())
+        })
+    })
+    .await?;
+    get_tax_code(registry, ctx, code).await
+}
+
+/// Compute a tax amount against a stored code — read-only, no posting.
+pub async fn compute(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    code_name: &str,
+    amount: &str,
+    mode_override: Option<TaxMode>,
+) -> Result<TaxComputation, TaxError> {
+    let code = get_tax_code(registry, ctx, code_name).await?;
+    compute_tax_str(amount, &code, mode_override).map_err(TaxError::Compute)
+}
+
+/// Expand a taxed entry request into a balanced [`JournalEntrySpec`].
+///
+/// For each input line:
+/// - no `tax_code` → posted verbatim on `side`;
+/// - `tax_code` + exclusive → base amount on the line account, plus one
+///   same-side line per component carrying `tax` metadata;
+/// - `tax_code` + inclusive → extracted base on the line account, plus the
+///   component lines; `Σ(expanded side) == original amount`.
+///
+/// Balance of the final journal is verified by the journal validator —
+/// expansion preserves the caller's debit/credit orientation verbatim.
+pub fn expand_taxed_entry(
+    spec: &TaxedEntrySpec,
+    resolve: &dyn Fn(&str) -> Result<TaxCode, TaxError>,
+) -> Result<JournalEntrySpec, TaxError> {
+    let mut lines: Vec<JournalLineSpec> = Vec::new();
+    for (i, line) in spec.lines.iter().enumerate() {
+        let side = line.side.to_lowercase();
+        if side != "debit" && side != "credit" {
+            return Err(TaxError::validation(
+                &format!("lines[{i}].side"),
+                "side must be 'debit' or 'credit'",
+            ));
+        }
+        let amount: Decimal = line.amount.trim().parse().map_err(|_| {
+            TaxError::validation(
+                &format!("lines[{i}].amount"),
+                format!("'{}' is not a decimal", line.amount),
+            )
+        })?;
+        if amount < Decimal::ZERO {
+            return Err(TaxError::validation(
+                &format!("lines[{i}].amount"),
+                "amount must not be negative",
+            ));
+        }
+        let mk_line = |account_number: &str,
+                       amount: String,
+                       name: Option<String>,
+                       ty: Option<String>,
+                       tax: Option<serde_json::Value>| {
+            let (debit_amount, credit_amount) = if side == "debit" {
+                (amount, "0".to_string())
+            } else {
+                ("0".to_string(), amount)
+            };
+            JournalLineSpec {
+                account_number: account_number.to_string(),
+                debit_amount,
+                credit_amount,
+                account_name: name,
+                account_type: ty,
+                tax,
+            }
+        };
+        match &line.tax_code {
+            None => lines.push(mk_line(
+                &line.account_number,
+                crate::render::format_money(&amount),
+                line.account_name.clone(),
+                line.account_type.clone(),
+                None,
+            )),
+            Some(code_name) => {
+                let code = resolve(code_name)?;
+                if !code.is_active {
+                    return Err(TaxError::validation(
+                        &format!("lines[{i}].tax_code"),
+                        format!("tax code '{code_name}' is inactive"),
+                    ));
+                }
+                let direction = line
+                    .tax_direction
+                    .as_deref()
+                    .and_then(TaxDirection::parse)
+                    .unwrap_or(TaxDirection::Output);
+                let mode = if code.inclusive {
+                    TaxMode::Inclusive
+                } else {
+                    TaxMode::Exclusive
+                };
+                let comp =
+                    compute_tax_str(&line.amount, &code, Some(mode)).map_err(TaxError::Compute)?;
+                // Base amount on the named account.
+                lines.push(mk_line(
+                    &line.account_number,
+                    comp.base_amount.clone(),
+                    line.account_name.clone(),
+                    line.account_type.clone(),
+                    None,
+                ));
+                // One component line each on its own account.
+                for c in &comp.components {
+                    let meta = serde_json::json!({
+                        "code": comp.code,
+                        "component": c.name,
+                        "direction": direction.as_str(),
+                        "base_amount": comp.base_amount,
+                    });
+                    lines.push(mk_line(
+                        &c.account_number,
+                        c.tax_amount.clone(),
+                        None,
+                        None,
+                        Some(meta),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(JournalEntrySpec {
+        description: spec.description.clone(),
+        value_date: spec.value_date.clone().unwrap_or_default(),
+        lines,
+    })
+}
+
+/// Validate, expand, and commit a taxed journal entry through the ledger.
+/// Referenced tax codes are resolved once (deduplicated) before expansion.
+pub async fn post_taxed_entry(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    spec: &TaxedEntrySpec,
+) -> Result<crate::ledger::CommitOutcome, TaxError> {
+    let mut codes: HashMap<String, TaxCode> = HashMap::new();
+    for l in &spec.lines {
+        if let Some(name) = &l.tax_code {
+            if !codes.contains_key(name) {
+                codes.insert(name.clone(), get_tax_code(registry, ctx, name).await?);
+            }
+        }
+    }
+    let journal = expand_taxed_entry(spec, &|name| {
+        codes
+            .get(name)
+            .cloned()
+            .ok_or_else(|| TaxError::NotFound(format!("tax code '{name}' not found")))
+    })?;
+    post_journal_entry(registry, ctx, &journal)
+        .await
+        .map_err(TaxError::Accounting)
+}
+
+/// Tax report over `tax_postings` — per code: taxable base, collected,
+/// paid, and net liability within `[start, end]` (YYYY-MM-DD or RFC3339).
+pub async fn tax_report(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    range: &crate::accounting::ReportRange,
+) -> Result<TaxReport, TaxError> {
+    let mut values: Vec<sea_orm::Value> = Vec::new();
+    let mut clause = String::new();
+    if let Some(start) = &range.start {
+        let t = crate::accounting::reports::parse_date_bound(start, false)
+            .map_err(|e| TaxError::validation("start", e))?;
+        values.push(t.into());
+        clause.push_str(&format!(" AND posted_at >= ${}", values.len()));
+    }
+    if let Some(end) = &range.end {
+        let t = crate::accounting::reports::parse_date_bound(end, true)
+            .map_err(|e| TaxError::validation("end", e))?;
+        values.push(t.into());
+        clause.push_str(&format!(" AND posted_at <= ${}", values.len()));
+    }
+
+    let rows = scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            tx.query_all(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT tax_code, \
+                            SUM(base_amount)::text AS taxable_base, \
+                            COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0)::text AS collected, \
+                            COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0)::text AS paid \
+                     FROM tax_postings \
+                     WHERE TRUE {clause} \
+                     GROUP BY tax_code ORDER BY tax_code"
+                ),
+                values,
+            ))
+            .await
+            .map_err(db_err)
+        })
+    })
+    .await?;
+
+    let parse_money = |o: Option<String>| {
+        o.and_then(|s| s.parse::<Decimal>().ok())
+            .unwrap_or(Decimal::ZERO)
+    };
+
+    let mut out_rows = Vec::with_capacity(rows.len());
+    let mut total_collected = Decimal::ZERO;
+    let mut total_paid = Decimal::ZERO;
+    for r in &rows {
+        let tax_code: String = r
+            .try_get("", "tax_code")
+            .map_err(db::routing::db_err)?;
+        let base = parse_money(r.try_get("", "taxable_base").map_err(db::routing::db_err)?);
+        let collected = parse_money(r.try_get("", "collected").map_err(db::routing::db_err)?);
+        let paid = parse_money(r.try_get("", "paid").map_err(db::routing::db_err)?);
+        total_collected += collected;
+        total_paid += paid;
+        out_rows.push(TaxReportRow {
+            tax_code,
+            taxable_base: crate::render::format_money(&base),
+            tax_collected: crate::render::format_money(&collected),
+            tax_paid: crate::render::format_money(&paid),
+            net_liability: crate::render::format_money(&(collected - paid)),
+        });
+    }
+
+    Ok(TaxReport {
+        start: range.start.clone(),
+        end: range.end.clone(),
+        rows: out_rows,
+        total_collected: crate::render::format_money(&total_collected),
+        total_paid: crate::render::format_money(&total_paid),
+        total_net_liability: crate::render::format_money(&(total_collected - total_paid)),
+    })
+}

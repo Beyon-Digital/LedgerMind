@@ -31,9 +31,12 @@ use crate::ledger;
 
 /// The required operation scope per copilot-initiated command action; deny by
 /// default for any action absent from this table.
-pub const ACTION_SCOPES: [(&str, &str); 2] = [
+pub const ACTION_SCOPES: [(&str, &str); 3] = [
     ("bookManualJournalEntry", "ledger:write"),
     ("overrideAiReconciliation", "invoice:approve"),
+    // Tool-dispatched ledger writes: the `post_taxed_entry` copilot tool
+    // expands to a journal entry but is gated on the tax scope.
+    ("postTaxedEntry", "tax:write"),
 ];
 
 /// The required scope for a known gate action, else None.
@@ -49,14 +52,16 @@ pub fn required_scope(action: &str) -> Option<&'static str> {
 /// the stub that never wrote events).
 fn command_type_for(action: &str) -> Option<&'static str> {
     match action {
-        "bookManualJournalEntry" => Some(crate::graphql::BOOK_JOURNAL_ENTRY_COMMAND),
+        "bookManualJournalEntry" | "postTaxedEntry" => {
+            Some(crate::graphql::BOOK_JOURNAL_ENTRY_COMMAND)
+        }
         "overrideAiReconciliation" => Some(crate::graphql::RECONCILIATION_OVERRIDE_COMMAND),
         _ => None,
     }
 }
 
 /// What the gate forwarded on a submitted result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct GateOutcome {
     pub success: bool,
     pub aggregate_version: i32,
@@ -78,7 +83,7 @@ impl GateOutcome {
 }
 
 /// The outcome of asking the gate to submit an action.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct GateResult {
     /// True iff the action was forwarded to the native commit path.
     pub submitted: bool,

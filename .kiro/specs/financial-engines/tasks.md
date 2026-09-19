@@ -1,0 +1,25 @@
+# Implementation Plan — Financial Engines
+
+## Tasks
+
+- [x] 1. Spec scaffold: requirements.md + design.md (EARS)
+- [x] 2. Tenant template migration `m20260919_000105_create_finance_tables` (`tax_codes`, `tax_postings`, `media_objects`) + schema_diff fold-in list update
+- [x] 3. `src/accounting/` — types, journal validation, reports, service (`upsert_account`, `post_journal_entry`, trial balance, income statement, balance sheet, general ledger)
+- [x] 4. Ledger projection extension — `ACCOUNT_UPSERT` command + per-line `account_name`/`account_type`/`tax` handling in `apply_journal_entry` writing `tax_postings`
+- [x] 5. `src/tax/` — tax code CRUD, exact-decimal compute (exclusive/inclusive/compound, residual reconciliation), `post_taxed_entry`, `tax_report`
+- [x] 6. `src/media/` — MediaBackend (local/azure), upload/download/list/delete service, upload-SAS minting
+- [x] 7. `src/copilot/tools.rs` — TOOL_SPECS registry + scope-gated audited dispatch
+- [x] 8. `src/api/` — REST perimeter `/api/v1/*` (auth reuse, ApiError envelope, all domain routes), router mount + CORS DELETE
+- [x] 9. Env/docs wiring — docker-compose MEDIA_*, AGENTS.md, dev-token scopes
+- [x] 10. Tests — proptests for compute/validation/sanitization/scope-gating, `cargo test` + `clippy -D warnings` both crates
+
+## Progress Log
+
+- 2026-09-19: Spec authored; implementation in progress.
+- 2026-09-19: Implemented tasks 2–10. `cargo test` green (76 lib + 2 golden
+  parity); `cargo clippy --all-targets -- -D warnings` clean for `core`.
+  tax_postings write inside the journal projection's commit transaction;
+  copilot ledger writes still route through `command_gate` (new action
+  `postTaxedEntry` → `BOOK_JOURNAL_ENTRY`, scope `tax:write`); media backend
+  defaults to local in compose (`MEDIA_BACKEND=local` + `ledgermind-media`
+  volume), azure via the vault envs elsewhere.
