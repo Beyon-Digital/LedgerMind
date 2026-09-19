@@ -40,6 +40,14 @@ pub enum MediaBackendError {
     Config(String),
     /// Storage driver failure (I/O or Azure SDK).
     Storage(String),
+    /// Stored object crossed the configured size cap while being fetched —
+    /// direct uploads can exceed their declared size, so reads stay bounded.
+    TooLarge {
+        /// Bytes observed before the fetch aborted (lower bound).
+        size: u64,
+        /// Configured cap.
+        limit: u64,
+    },
 }
 
 impl std::fmt::Display for MediaBackendError {
@@ -47,6 +55,10 @@ impl std::fmt::Display for MediaBackendError {
         match self {
             MediaBackendError::Config(m) => write!(f, "media backend misconfiguration: {m}"),
             MediaBackendError::Storage(m) => write!(f, "media storage error: {m}"),
+            MediaBackendError::TooLarge { size, limit } => write!(
+                f,
+                "stored object exceeds the media size cap ({size} bytes read, limit {limit})"
+            ),
         }
     }
 }
@@ -194,11 +206,20 @@ impl MediaBackend {
     pub async fn put(&self, key: &str, content_type: &str, bytes: &[u8]) -> Result<(), MediaBackendError> {
         match self {
             MediaBackend::Local { root } => {
-                let path = safe_join(root, key)?;
+                let root = canonical_root(root)?;
+                let path = safe_join(&root, key)?;
                 if let Some(parent) = path.parent() {
                     tokio::fs::create_dir_all(parent).await.map_err(|e| {
                         MediaBackendError::Storage(format!("mkdir {parent:?}: {e}"))
                     })?;
+                    let resolved = std::fs::canonicalize(parent).map_err(|e| {
+                        MediaBackendError::Storage(format!("resolve {parent:?}: {e}"))
+                    })?;
+                    if !resolved.starts_with(&root) {
+                        return Err(MediaBackendError::Storage(format!(
+                            "object key {key:?} escapes the media root"
+                        )));
+                    }
                 }
                 tokio::fs::write(&path, bytes).await.map_err(|e| {
                     MediaBackendError::Storage(format!("write {path:?}: {e}"))
@@ -216,15 +237,42 @@ impl MediaBackend {
     }
 
     /// Fetch the bytes for `key`; `None` when the object doesn't exist.
-    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, MediaBackendError> {
+    ///
+    /// `cap` bounds the fetch: a stored object can be larger than the size a
+    /// client declared at registration (direct-upload SAS carries no length
+    /// constraint), so accumulation aborts with `TooLarge` the moment the cap
+    /// is crossed instead of buffering the whole blob.
+    pub async fn get(&self, key: &str, cap: u64) -> Result<Option<Vec<u8>>, MediaBackendError> {
         match self {
             MediaBackend::Local { root } => {
-                let path = safe_join(root, key)?;
-                match tokio::fs::read(&path).await {
-                    Ok(bytes) => Ok(Some(bytes)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(MediaBackendError::Storage(format!("read {path:?}: {e}"))),
+                let root = canonical_root(root)?;
+                let path = safe_join(&root, key)?;
+                // Resolve through any symlinks — a link under the root must
+                // not redirect reads outside it.
+                let resolved = match std::fs::canonicalize(&path) {
+                    Ok(r) => r,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => {
+                        return Err(MediaBackendError::Storage(format!(
+                            "resolve {path:?}: {e}"
+                        )))
+                    }
+                };
+                if !resolved.starts_with(&root) {
+                    return Err(MediaBackendError::Storage(format!(
+                        "object key {key:?} escapes the media root"
+                    )));
                 }
+                let len = std::fs::metadata(&resolved)
+                    .map_err(|e| MediaBackendError::Storage(format!("stat {resolved:?}: {e}")))?
+                    .len();
+                if len > cap {
+                    return Err(MediaBackendError::TooLarge { size: len, limit: cap });
+                }
+                tokio::fs::read(&resolved)
+                    .await
+                    .map(Some)
+                    .map_err(|e| MediaBackendError::Storage(format!("read {resolved:?}: {e}")))
             }
             MediaBackend::Azure { settings, container } => {
                 use futures::StreamExt;
@@ -238,6 +286,12 @@ impl MediaBackend {
                                 MediaBackendError::Storage(format!("get body: {e}"))
                             })?;
                             out.extend_from_slice(&chunk);
+                            if out.len() as u64 > cap {
+                                return Err(MediaBackendError::TooLarge {
+                                    size: out.len() as u64,
+                                    limit: cap,
+                                });
+                            }
                         }
                         Err(e) => {
                             // Azure surfaces 404 as an error response.
@@ -258,7 +312,17 @@ impl MediaBackend {
     pub async fn delete(&self, key: &str) -> Result<(), MediaBackendError> {
         match self {
             MediaBackend::Local { root } => {
-                let path = safe_join(root, key)?;
+                let root = canonical_root(root)?;
+                let path = safe_join(&root, key)?;
+                // Removing a symlink deletes the link itself, not its target —
+                // verify the resolved path stays under the root before unlink.
+                if let Ok(resolved) = std::fs::canonicalize(&path) {
+                    if !resolved.starts_with(&root) {
+                        return Err(MediaBackendError::Storage(format!(
+                            "object key {key:?} escapes the media root"
+                        )));
+                    }
+                }
                 match tokio::fs::remove_file(&path).await {
                     Ok(()) => Ok(()),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -370,6 +434,17 @@ fn safe_join(root: &Path, key: &str) -> Result<PathBuf, MediaBackendError> {
         path.push(segment);
     }
     Ok(path)
+}
+
+/// Canonical, absolute form of the storage root — created if absent — used as
+/// the boundary every resolved object path must stay under.
+fn canonical_root(root: &Path) -> Result<PathBuf, MediaBackendError> {
+    std::fs::create_dir_all(root).map_err(|e| {
+        MediaBackendError::Config(format!("media root {root:?}: {e}"))
+    })?;
+    std::fs::canonicalize(root).map_err(|e| {
+        MediaBackendError::Config(format!("media root {root:?}: {e}"))
+    })
 }
 
 fn to_offset_datetime(t: DateTime<Utc>) -> time::OffsetDateTime {

@@ -11,7 +11,9 @@
 //! text→numeric cast in SQL; Postgres rejects malformed decimals, which rolls
 //! back the whole command exactly like any other projection failure.
 
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+use uuid::Uuid;
 
 /// Command type carrying balanced journal lines (reference contract name).
 pub const BOOK_JOURNAL_ENTRY: &str = "BOOK_JOURNAL_ENTRY";
@@ -141,7 +143,14 @@ pub async fn apply_journal_entry(
                     .get("line_seq")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0) as i32;
-                let tax_amount = if debit != "0" { debit } else { credit };
+                // `debit`/`credit` are canonicalized Monetary_Strings — a
+                // credit-side component arrives as "0.0000", so compare
+                // numerically and take the side that actually carries value.
+                let debit_nonzero = debit
+                    .parse::<Decimal>()
+                    .map(|d| !d.is_zero())
+                    .unwrap_or(false);
+                let tax_amount = if debit_nonzero { debit } else { credit };
                 tx.execute(Statement::from_sql_and_values(
                     sea_orm::DatabaseBackend::Postgres,
                     "INSERT INTO tax_postings \
@@ -174,6 +183,7 @@ pub async fn apply_journal_entry(
 /// only seeds defaults on first sight).
 pub async fn apply_account_upsert(
     tx: &DatabaseTransaction,
+    aggregate_id: &Uuid,
     payload_json: &str,
 ) -> Result<(), sea_orm::DbErr> {
     let payload: serde_json::Value = serde_json::from_str(payload_json)
@@ -185,11 +195,14 @@ pub async fn apply_account_upsert(
     if account_number.is_empty() {
         return Ok(());
     }
-    let account_name = payload
+    // Each field is optional in the payload: on INSERT absent values default
+    // (name = number, type = ASSET, is_active = true); on conflict they are
+    // left untouched — a partial update must not silently reset the row.
+    let account_name: Option<String> = payload
         .get("account_name")
         .and_then(|v| v.as_str())
-        .unwrap_or(account_number);
-    let account_type = payload
+        .map(|s| s.to_string());
+    let account_type: Option<String> = payload
         .get("account_type")
         .and_then(|v| v.as_str())
         .map(|s| s.to_uppercase())
@@ -198,23 +211,21 @@ pub async fn apply_account_upsert(
                 s.as_str(),
                 "ASSET" | "LIABILITY" | "EQUITY" | "REVENUE" | "EXPENSE"
             )
-        })
-        .unwrap_or_else(|| "ASSET".to_string());
-    let is_active = payload
-        .get("is_active")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        });
+    let is_active: Option<bool> = payload.get("is_active").and_then(|v| v.as_bool());
 
     tx.execute(Statement::from_sql_and_values(
         sea_orm::DatabaseBackend::Postgres,
         "INSERT INTO chart_of_accounts \
-         (account_number, account_name, account_type, current_balance, is_active) \
-         VALUES ($1::varchar, $2::varchar, $3::varchar, 0.0000, $4) \
+         (id, account_number, account_name, account_type, current_balance, is_active) \
+         VALUES ($1::uuid, $2::varchar, COALESCE($3::varchar, $2::varchar), \
+                 COALESCE($4::varchar, 'ASSET'), 0.0000, COALESCE($5::boolean, TRUE)) \
          ON CONFLICT (account_number) DO UPDATE \
-         SET account_name = EXCLUDED.account_name, \
-             account_type = EXCLUDED.account_type, \
-             is_active = EXCLUDED.is_active",
+         SET account_name = COALESCE($3::varchar, chart_of_accounts.account_name), \
+             account_type = COALESCE($4::varchar, chart_of_accounts.account_type), \
+             is_active = COALESCE($5::boolean, chart_of_accounts.is_active)",
         [
+            aggregate_id.to_string().into(),
             account_number.into(),
             account_name.into(),
             account_type.into(),

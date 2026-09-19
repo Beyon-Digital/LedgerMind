@@ -371,6 +371,11 @@ async fn dispatch(
                     .ok_or_else(|| tax::TaxError::NotFound(format!("tax code '{name}'")))
             })
             .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Same contract as the REST path: the expanded journal must
+            // balance BEFORE it reaches the gate — the gate scope-checks but
+            // does not validate totals.
+            let journal = accounting::validate_journal_entry(&journal)
+                .map_err(|e| ToolError::Arguments(e.to_string()))?;
             let payload = accounting::journal_payload(&journal);
             gate_forward(registry, ctx, "postTaxedEntry", payload).await
         }

@@ -308,24 +308,31 @@ pub async fn download(
     id: &str,
 ) -> Result<(MediaObject, Vec<u8>), MediaError> {
     let mut object = get_object(registry, ctx, id).await?;
-    let bytes = backend
-        .get(&object.object_key)
-        .await?
-        .ok_or_else(|| MediaError::NotFound(format!("object bytes for '{id}' absent")))?;
-    // Direct-upload rows register with `checksum_sha256 = "pending"` — the
-    // first download verifies what actually landed: enforce the size cap
-    // against real bytes, then record the true checksum so later reads are
-    // pinned to verified content.
-    if object.checksum_sha256 == "pending" {
-        let cap = max_bytes()?;
-        if bytes.len() as u64 > cap {
+    // The size cap is enforced INSIDE the fetch (`get` aborts mid-stream), so
+    // a direct-uploaded blob that exceeded its declared size can't exhaust
+    // memory before the check runs.
+    let cap = max_bytes()?;
+    let bytes = match backend.get(&object.object_key, cap).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            return Err(MediaError::NotFound(format!(
+                "object bytes for '{id}' absent"
+            )))
+        }
+        Err(MediaBackendError::TooLarge { size, limit }) => {
+            // An oversized blob is by definition an unverified direct upload —
+            // drop the bytes and the row so the listing stays truthful.
             let _ = backend.delete(&object.object_key).await;
             let _ = delete_row(registry, ctx, &object.id).await;
-            return Err(MediaError::TooLarge {
-                size: bytes.len() as u64,
-                limit: cap,
-            });
+            return Err(MediaError::TooLarge { size, limit });
         }
+        Err(e) => return Err(e.into()),
+    };
+    // Direct-upload rows register with `checksum_sha256 = "pending"` — the
+    // first download verifies what actually landed (the cap was enforced
+    // during the fetch above) and records the true checksum so later reads
+    // are pinned to verified content.
+    if object.checksum_sha256 == "pending" {
         let checksum = sha256_hex(&bytes);
         let size = bytes.len() as i64;
         let id_owned = object.id.clone();

@@ -1153,8 +1153,10 @@ async fn delete_media(
 // ---------------------------------------------------------------------------
 
 /// The `/api/v1` sub-router — merged into `app_router_with` (additive; the
-/// GraphQL contract is untouched).
-pub fn api_router() -> Router<AppState> {
+/// GraphQL contract is untouched). `media_max_bytes` is the cap validated at
+/// startup — it bounds the raw-upload body limit so the router and the media
+/// service enforce the same configured value.
+pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
     Router::new()
         .route("/api/v1/accounts", get(list_accounts).post(upsert_account))
         .route("/api/v1/accounts/{number}", get(get_account))
@@ -1203,9 +1205,7 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/api/v1/media",
             get(list_media).post(upload_media).layer(
-                axum::extract::DefaultBodyLimit::max(
-                    media::max_bytes().unwrap_or(media::MEDIA_MAX_BYTES_DEFAULT) as usize,
-                ),
+                axum::extract::DefaultBodyLimit::max(media_max_bytes as usize),
             ),
         )
         .route("/api/v1/media/upload-url", post(media_upload_url))
