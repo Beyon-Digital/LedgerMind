@@ -29,6 +29,12 @@
   `AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}` triple is present; an empty/missing
   `JWT_SIGNING_SECRET` fails closed (misconfiguration, no verification);
   design.md media defaults aligned with the runtime contract.
+
+- 2026-09-19: Review round 7 — split monetary bounds from plain checked
+  arithmetic: the inclusive divisor is a dimensionless ratio and no longer
+  carries the NUMERIC(28,4) bound (`checked_*`), while component tax,
+  subtotal, base reconcile, tax total, and gross stay bounded
+  (`bounded_*`/`bounded_sum`).
 # Implementation Plan — Financial Engines
 
 ## Tasks

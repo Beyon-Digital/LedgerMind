@@ -25,27 +25,42 @@ pub(crate) fn in_domain(v: Decimal) -> bool {
     v.abs() < Decimal::from(1_000_000_000_000_000_000_000_000u128)
 }
 
-/// Every checked operation additionally enforces the NUMERIC(28,4) domain
-/// on the RESULT — Rust `Decimal` is wider, so domain-valid operands can
-/// produce a product PostgreSQL could never store.
+/// Panic-free decimal ops — used for intermediates (the inclusive divisor
+/// is a dimensionless ratio that may legitimately exceed NUMERIC's range).
 fn checked_mul(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
-    let value = a
-        .checked_mul(b)
-        .ok_or(TaxComputeError::Overflow("multiplication".to_string()))?;
+    a.checked_mul(b)
+        .ok_or(TaxComputeError::Overflow("multiplication".to_string()))
+}
+
+fn checked_add(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
+    a.checked_add(b)
+        .ok_or(TaxComputeError::Overflow("addition".to_string()))
+}
+
+/// Monetary ops — checked arithmetic AND the NUMERIC(28,4) domain on the
+/// result, since Rust `Decimal` is wider than PostgreSQL could ever store.
+fn bounded_mul(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
+    let value = checked_mul(a, b)?;
     if !in_domain(value) {
         return Err(TaxComputeError::Overflow("multiplication".to_string()));
     }
     Ok(value)
 }
 
-fn checked_add(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
-    let value = a
-        .checked_add(b)
-        .ok_or(TaxComputeError::Overflow("addition".to_string()))?;
+fn bounded_add(a: Decimal, b: Decimal) -> Result<Decimal, TaxComputeError> {
+    let value = checked_add(a, b)?;
     if !in_domain(value) {
         return Err(TaxComputeError::Overflow("addition".to_string()));
     }
     Ok(value)
+}
+
+/// Checked, domain-bounded sum of monetary rows.
+fn bounded_sum<I>(mut items: I) -> Result<Decimal, TaxComputeError>
+where
+    I: Iterator<Item = Decimal>,
+{
+    items.try_fold(Decimal::ZERO, bounded_add)
 }
 
 /// Error when computing tax against a code's definition.
@@ -112,6 +127,7 @@ fn effective_divisor(code: &TaxCode) -> Result<Decimal, TaxComputeError> {
         } else {
             divisor = checked_add(divisor, r)?;
         }
+        // Divisor is an unbounded ratio — no in_domain check here.
     }
     Ok(divisor)
 }
@@ -127,8 +143,8 @@ fn apply_components(
     for c in &code.components {
         let r = parse_rate(&c.rate, &c.name)?;
         let taxable = if c.compound { subtotal } else { base };
-        let tax = round4(checked_mul(taxable, r)?);
-        subtotal = checked_add(subtotal, tax)?;
+        let tax = round4(bounded_mul(taxable, r)?);
+        subtotal = bounded_add(subtotal, tax)?;
         out.push((c.name.clone(), c.rate.clone(), c.account_number.clone(), tax));
     }
     Ok(out)
@@ -186,7 +202,7 @@ pub fn compute_tax(
         // components, subtracting as much as each can hold — a component's
         // own rounding can overshoot the gross on sub-scale inputs, and no
         // component may go negative (posting validation rejects negatives).
-        let sum: Decimal = rows.iter().map(|r| r.3).sum();
+        let sum = bounded_sum(rows.iter().map(|r| r.3))?;
         let mut residual = given - (base + sum);
         for row in rows.iter_mut().rev() {
             if residual == Decimal::ZERO {
@@ -205,13 +221,13 @@ pub fn compute_tax(
             // Rounded components outgrew the gross even at zero tax —
             // reconcile the base itself (base' = gross - Σ' ≥ 0 always:
             // Σ' = gross - old_base when fully absorbed).
-            base = round4(checked_add(base, residual)?);
+            base = round4(bounded_add(base, residual)?);
         }
     }
 
-    let tax_total: Decimal = rows.iter().map(|r| r.3).sum();
+    let tax_total = bounded_sum(rows.iter().map(|r| r.3))?;
     let gross = match mode {
-        TaxMode::Exclusive => checked_add(base, tax_total)?,
+        TaxMode::Exclusive => bounded_add(base, tax_total)?,
         TaxMode::Inclusive => given,
     };
 
