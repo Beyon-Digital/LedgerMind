@@ -108,6 +108,7 @@ async fn dev_token(
                 "tax:write".to_string(),
                 "media:read".to_string(),
                 "media:write".to_string(),
+                "copilot:write".to_string(),
             ]
         });
 

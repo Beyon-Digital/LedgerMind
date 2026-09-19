@@ -488,11 +488,26 @@ async fn dispatch(
         }
 
         "get_media" => {
+            let backend = media_backend
+                .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let id = arg_str(args, "id")?;
-            media::get_object(registry, ctx, id)
+            let object = media::get_object(registry, ctx, id)
                 .await
-                .map_err(|e| ToolError::Service(e.to_string()))
-                .map(|o| serde_json::json!({"object": o}))
+                .map_err(|e| ToolError::Service(e.to_string()))?;
+            let grant = backend
+                .read_grant(&object.object_key, chrono::Utc::now())
+                .await
+                .ok();
+            Ok(serde_json::json!({
+                "object": object,
+                "content": {
+                    "download_path": format!("/api/v1/media/{id}/download"),
+                    "read_url": grant.as_ref().and_then(|g| g.url.clone()),
+                    "read_url_expires_at": grant.map(|g| {
+                        crate::render::format_utc_isoformat(g.expires_at)
+                    }),
+                }
+            }))
         }
 
         "media_upload_url" => {

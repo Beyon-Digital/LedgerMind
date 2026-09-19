@@ -597,8 +597,11 @@ async fn tax_report(
 }
 
 // ---------------------------------------------------------------------------
-// Copilot engine delegates (advisory surface — tenant membership only,
-// mirroring the GraphQL guards' empty scope set; all writes stay gated).
+// Copilot engine delegates (advisory surface). Reads mirror the GraphQL
+// guards' empty scope set (tenant membership only); mutating delegates are
+// stricter than GraphQL by design — they require the `copilot:write` scope
+// (see `copilot_write_scope`). Ledger effects additionally pass the
+// command gate's own scope checks before any commit.
 // ---------------------------------------------------------------------------
 
 fn copilot_failure(e: copilot::CopilotFailure) -> Response {
@@ -639,6 +642,19 @@ async fn copilot_scope(
     Ok((ctx, copilot::engine_for(registry)))
 }
 
+/// `copilot_scope` + an explicit `copilot:write` scope check — used by every
+/// mutating delegate (chat turns, suggestion create/accept, reconciliation
+/// propose/accept/reject, automation create).
+#[allow(clippy::result_large_err)]
+async fn copilot_write_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(TenantContext, copilot::CopilotEngine), Response> {
+    let pair = copilot_scope(state, headers).await?;
+    require_scope(&pair.0, "copilot:write")?;
+    Ok(pair)
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatBody {
     message: String,
@@ -651,7 +667,7 @@ async fn copilot_chat(
     headers: HeaderMap,
     Json(body): Json<ChatBody>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -699,7 +715,7 @@ async fn copilot_suggest(
     headers: HeaderMap,
     Json(body): Json<SuggestBody>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -735,7 +751,7 @@ async fn copilot_accept_suggestion(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -769,7 +785,7 @@ async fn copilot_propose_reconciliation(
     headers: HeaderMap,
     Json(body): Json<ProposeReconciliationBody>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -800,7 +816,7 @@ async fn copilot_accept_reconciliation(
     Path(id): Path<String>,
     Json(body): Json<AcceptReconciliationBody>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -822,7 +838,7 @@ async fn copilot_reject_reconciliation(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -859,7 +875,7 @@ async fn copilot_create_automation(
     headers: HeaderMap,
     Json(body): Json<AutomationBody>,
 ) -> Response {
-    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+    let (ctx, engine) = match copilot_write_scope(&state, &headers).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -1073,8 +1089,30 @@ async fn get_media(
         Ok(r) => r,
         Err(r) => return r,
     };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
     match media::get_object(registry, &ctx, &id).await {
-        Ok(object) => Json(serde_json::json!({"object": object})).into_response(),
+        Ok(object) => {
+            // Content reference beside the metadata: Azure hands back a
+            // 15-minute read-only SAS; the local backend and any signing
+            // failure degrade to the authenticated download path.
+            let (read_url, read_url_expires_at) = backend
+                .read_grant(&object.object_key, chrono::Utc::now())
+                .await
+                .map(|g| (g.url, Some(crate::render::format_utc_isoformat(g.expires_at))))
+                .unwrap_or((None, None));
+            Json(serde_json::json!({
+                "object": object,
+                "content": {
+                    "download_path": format!("/api/v1/media/{id}/download"),
+                    "read_url": read_url,
+                    "read_url_expires_at": read_url_expires_at,
+                }
+            }))
+            .into_response()
+        }
         Err(e) => media_error(e),
     }
 }

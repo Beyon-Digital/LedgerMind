@@ -42,7 +42,10 @@ toolchain:
   reconciliations/automations, plus tools + tools/invoke), `/api/v1/media*`.
   Unlike `/graphql`
   these return real 401/403s; scope gates: `ledger:read|write`,
-  `tax:read|write`, `media:read|write`. Copilot tool invocations audit
+  `tax:read|write`, `media:read|write`, plus `copilot:write` on the mutating
+  copilot delegates (chat/suggest/accept/reconciliations/automations — the
+  read delegates stay tenant-membership-gated like the GraphQL guards).
+  Copilot tool invocations audit
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
   `command_gate` (action `postTaxedEntry` → `BOOK_JOURNAL_ENTRY`, scope
   `tax:write`).

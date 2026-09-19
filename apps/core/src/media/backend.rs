@@ -79,6 +79,16 @@ pub struct UploadGrant {
     pub expires_at: DateTime<Utc>,
 }
 
+/// A read grant for an existing object — a directly-GETtable URL where the
+/// backend supports one (Azure read-only SAS, same 15-minute TTL contract as
+/// the document vault). `url` is `None` on the local backend; callers fall
+/// back to the authenticated REST download route.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadGrant {
+    pub url: Option<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
 /// Sanitize an original filename for embedding in an object key: keep
 /// alphanumerics, `.`, `-`, `_`; collapse everything else to `-`; clamp to
 /// 96 chars; never empty.
@@ -342,6 +352,49 @@ impl MediaBackend {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Mint a read grant for `key` — a read-only single-blob SAS on Azure
+    /// (least-privilege: `read` only, 15-minute TTL, matching the vault),
+    /// `None` URL on the local backend.
+    pub async fn read_grant(
+        &self,
+        key: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ReadGrant, MediaBackendError> {
+        match self {
+            MediaBackend::Local { .. } => Ok(ReadGrant {
+                url: None,
+                expires_at: now + Duration::minutes(UPLOAD_SAS_TTL_MINUTES),
+            }),
+            MediaBackend::Azure { settings, container } => {
+                use azure_storage::prelude::*;
+                let blob = azure_blob_client(settings, container, key);
+                let expires = now + Duration::minutes(UPLOAD_SAS_TTL_MINUTES);
+                let sig = blob
+                    .shared_access_signature(
+                        BlobSasPermissions {
+                            read: true,
+                            ..Default::default()
+                        },
+                        to_offset_datetime(expires),
+                    )
+                    .await
+                    .map_err(|e| {
+                        MediaBackendError::Storage(format!("read sas signing failed: {e}"))
+                    })?;
+                let token = sig.token().map_err(|e| {
+                    MediaBackendError::Storage(format!("read sas token render failed: {e}"))
+                })?;
+                Ok(ReadGrant {
+                    url: Some(format!(
+                        "{}/{container}/{key}?{token}",
+                        settings.account_url.trim_end_matches('/')
+                    )),
+                    expires_at: expires,
+                })
             }
         }
     }
