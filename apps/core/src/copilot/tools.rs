@@ -33,19 +33,32 @@ pub const CAPABILITY_TOOL: &str = "TOOL";
 /// Audit action_kind written before each invocation.
 pub const ACTION_KIND_TOOL_INVOKED: &str = "TOOL_INVOKED";
 
-/// A discoverable tool: name, description, required scope, JSON-schema-ish
-/// parameter doc.
+/// A discoverable tool: name, description, required scope, and a JSON Schema
+/// for its arguments (Req 5.1 — agents can machine-validate inputs).
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
     pub required_scope: &'static str,
-    /// Parameter shape — documented, not machine-validated.
+    /// JSON Schema object shape for the tool's `arguments`.
     pub parameters: Value,
 }
 
-fn params(v: Value) -> Value {
-    v
+/// Wrap a properties map + required list in a JSON Schema object type.
+fn params(properties: Value, required: &[&'static str]) -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
+}
+
+/// Schema fragment shared by the report tools: optional `start`/`end` dates.
+fn range_params() -> Value {
+    serde_json::json!({
+        "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+        "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+    })
 }
 
 /// The tool table — order is the listing order (Req 5.1).
@@ -55,134 +68,224 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "list_accounts",
             description: "List the chart of accounts for the acting tenant.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({})),
+            parameters: params(serde_json::json!({}), &[]),
         },
         ToolSpec {
             name: "get_account",
             description: "Fetch one account by account_number.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({"account_number": "string"})),
+            parameters: params(
+                serde_json::json!({"account_number": {"type": "string"}}),
+                &["account_number"],
+            ),
         },
         ToolSpec {
-            name: "post_journal_entry",
+            name: "submit_journal_entry",
             description: "Post a balanced journal entry through the command gate.",
             required_scope: "ledger:write",
-            parameters: params(serde_json::json!({
-                "description": "string",
-                "value_date": "YYYY-MM-DD (optional)",
-                "lines": [{"account_number": "string",
-                           "debit_amount": "decimal string",
-                           "credit_amount": "decimal string",
-                           "account_name": "string (optional)",
-                           "account_type": "ASSET|LIABILITY|EQUITY|REVENUE|EXPENSE (optional)"}],
-            })),
+            parameters: params(
+                serde_json::json!({
+                    "description": {"type": "string"},
+                    "value_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "account_number": {"type": "string"},
+                                "debit_amount": {"type": "string", "description": "decimal string"},
+                                "credit_amount": {"type": "string", "description": "decimal string"},
+                                "account_name": {"type": "string"},
+                                "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
+                            },
+                            "required": ["account_number"],
+                        },
+                    },
+                }),
+                &["description", "lines"],
+            ),
         },
         ToolSpec {
             name: "post_taxed_entry",
             description: "Post a journal entry whose lines carry tax codes — \
                           expanded to base + component postings through the gate.",
             required_scope: "tax:write",
-            parameters: params(serde_json::json!({
-                "description": "string",
-                "value_date": "YYYY-MM-DD (optional)",
-                "lines": [{"account_number": "string", "amount": "decimal string",
-                           "side": "debit|credit", "tax_code": "string (optional)",
-                           "tax_direction": "OUTPUT|INPUT (optional)"}],
-            })),
+            parameters: params(
+                serde_json::json!({
+                    "description": {"type": "string"},
+                    "value_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "account_number": {"type": "string"},
+                                "amount": {"type": "string", "description": "decimal string"},
+                                "side": {"type": "string", "enum": ["debit", "credit"]},
+                                "tax_code": {"type": "string"},
+                                "tax_direction": {"type": "string", "enum": ["OUTPUT", "INPUT"]},
+                                "account_name": {"type": "string"},
+                                "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
+                            },
+                            "required": ["account_number", "amount", "side"],
+                        },
+                    },
+                }),
+                &["description", "lines"],
+            ),
         },
         ToolSpec {
             name: "trial_balance",
             description: "Trial balance over an optional YYYY-MM-DD range.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({"start": "YYYY-MM-DD?", "end": "YYYY-MM-DD?"})),
+            parameters: params(range_params(), &[]),
         },
         ToolSpec {
             name: "income_statement",
             description: "Revenue/expense sections and net income over a range.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({"start": "YYYY-MM-DD?", "end": "YYYY-MM-DD?"})),
+            parameters: params(range_params(), &[]),
         },
         ToolSpec {
             name: "balance_sheet",
             description: "Assets/liabilities/equity position at an optional date.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({"as_of": "YYYY-MM-DD?"})),
+            parameters: params(
+                serde_json::json!({
+                    "as_of": {"type": "string", "description": "YYYY-MM-DD"},
+                }),
+                &[],
+            ),
         },
         ToolSpec {
             name: "general_ledger",
             description: "Chronological ledger lines with running balance for one account.",
             required_scope: "ledger:read",
-            parameters: params(serde_json::json!({
-                "account_number": "string", "start": "YYYY-MM-DD?", "end": "YYYY-MM-DD?"})),
+            parameters: params(
+                serde_json::json!({
+                    "account_number": {"type": "string"},
+                    "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                    "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                }),
+                &["account_number"],
+            ),
         },
         ToolSpec {
             name: "list_tax_codes",
             description: "List configured tax codes (active only by default).",
             required_scope: "tax:read",
-            parameters: params(serde_json::json!({"include_inactive": "bool?"})),
+            parameters: params(
+                serde_json::json!({"include_inactive": {"type": "boolean"}}),
+                &[],
+            ),
         },
         ToolSpec {
             name: "get_tax_code",
             description: "Fetch one tax code by code.",
             required_scope: "tax:read",
-            parameters: params(serde_json::json!({"code": "string"})),
+            parameters: params(
+                serde_json::json!({"code": {"type": "string"}}),
+                &["code"],
+            ),
         },
         ToolSpec {
             name: "compute_tax",
             description: "Dry-run a tax computation against a stored code.",
             required_scope: "tax:read",
-            parameters: params(serde_json::json!({
-                "code": "string", "amount": "decimal string",
-                "mode": "EXCLUSIVE|INCLUSIVE?"})),
+            parameters: params(
+                serde_json::json!({
+                    "code": {"type": "string"},
+                    "amount": {"type": "string", "description": "decimal string"},
+                    "mode": {"type": "string", "enum": ["EXCLUSIVE", "INCLUSIVE"]},
+                }),
+                &["code", "amount"],
+            ),
         },
         ToolSpec {
             name: "upsert_tax_code",
             description: "Create or update a tax code definition.",
             required_scope: "tax:write",
-            parameters: params(serde_json::json!({
-                "code": "string", "name": "string", "jurisdiction": "string",
-                "inclusive": "bool",
-                "components": [{"name": "string", "rate": "percent string",
-                                "account_number": "string", "compound": "bool?"}]})),
+            parameters: params(
+                serde_json::json!({
+                    "code": {"type": "string"},
+                    "name": {"type": "string"},
+                    "jurisdiction": {"type": "string"},
+                    "inclusive": {"type": "boolean"},
+                    "components": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "rate": {"type": "string", "description": "percent, e.g. \"18\" = 18%"},
+                                "account_number": {"type": "string"},
+                                "compound": {"type": "boolean"},
+                            },
+                            "required": ["name", "rate", "account_number"],
+                        },
+                    },
+                }),
+                &["code", "name", "jurisdiction", "inclusive", "components"],
+            ),
         },
         ToolSpec {
             name: "deactivate_tax_code",
             description: "Deactivate a tax code (soft delete).",
             required_scope: "tax:write",
-            parameters: params(serde_json::json!({"code": "string"})),
+            parameters: params(
+                serde_json::json!({"code": {"type": "string"}}),
+                &["code"],
+            ),
         },
         ToolSpec {
             name: "tax_report",
-            description: "Per-code taxable base, collected/paid tax, and net liability.",
+            description: "Per-code taxable base, collected/paid tax, and net payable.",
             required_scope: "tax:read",
-            parameters: params(serde_json::json!({"start": "YYYY-MM-DD?", "end": "YYYY-MM-DD?"})),
+            parameters: params(range_params(), &[]),
         },
         ToolSpec {
             name: "list_media",
             description: "List media objects, newest first.",
             required_scope: "media:read",
-            parameters: params(serde_json::json!({"limit": "int?", "offset": "int?"})),
+            parameters: params(
+                serde_json::json!({
+                    "limit": {"type": "integer"},
+                    "offset": {"type": "integer"},
+                }),
+                &[],
+            ),
         },
         ToolSpec {
             name: "get_media",
             description: "Fetch one media object's registry metadata by id.",
             required_scope: "media:read",
-            parameters: params(serde_json::json!({"id": "uuid"})),
+            parameters: params(
+                serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
+                &["id"],
+            ),
         },
         ToolSpec {
             name: "media_upload_url",
             description: "Reserve an object key and mint a direct-upload URL \
                           (Azure SAS; local backend returns url=null).",
             required_scope: "media:write",
-            parameters: params(serde_json::json!({
-                "filename": "string", "content_type": "string",
-                "size_bytes": "int"})),
+            parameters: params(
+                serde_json::json!({
+                    "filename": {"type": "string"},
+                    "content_type": {"type": "string"},
+                    "size_bytes": {"type": "integer"},
+                }),
+                &["filename", "content_type", "size_bytes"],
+            ),
         },
         ToolSpec {
             name: "delete_media",
             description: "Delete a media object (registry row + stored bytes).",
             required_scope: "media:write",
-            parameters: params(serde_json::json!({"id": "uuid"})),
+            parameters: params(
+                serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
+                &["id"],
+            ),
         },
     ]
 }
@@ -342,7 +445,7 @@ async fn dispatch(
             }
         }
 
-        "post_journal_entry" => {
+        "submit_journal_entry" => {
             let spec = parse_journal_spec(args)?;
             let payload = accounting::journal_payload(&spec);
             gate_forward(registry, ctx, "bookManualJournalEntry", payload).await
@@ -591,7 +694,7 @@ async fn gate_forward(
     }))
 }
 
-/// Deserialize a `post_journal_entry` argument object into a validated spec.
+/// Deserialize a `submit_journal_entry` argument object into a validated spec.
 fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, ToolError> {
     let spec: accounting::JournalEntrySpec = serde_json::from_value(args.clone())
         .map_err(|e| ToolError::Arguments(format!("journal entry: {e}")))?;
@@ -623,6 +726,7 @@ mod tests {
     ];
 
     #[test]
+    // Validates: Requirements 5.1
     fn tool_registry_is_unique_scoped_and_complete() {
         let specs = tool_specs();
         assert!(specs.len() >= 15);

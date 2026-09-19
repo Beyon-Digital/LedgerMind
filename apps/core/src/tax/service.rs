@@ -60,7 +60,7 @@ impl From<PersistenceError> for TaxError {
     }
 }
 
-/// One line of a taxed journal entry request (REST `/tax/entries` and the
+/// One line of a taxed journal entry request (REST `/tax/post` and the
 /// copilot `post_taxed_entry` tool share this shape).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TaxedLineSpec {
@@ -97,8 +97,8 @@ pub struct TaxReportRow {
     pub tax_collected: String,
     /// Recoverable tax paid (`INPUT`).
     pub tax_paid: String,
-    /// `collected − paid` — net liability for the period.
-    pub net_liability: String,
+    /// `collected − paid` — net payable for the period.
+    pub net_payable: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,7 +108,7 @@ pub struct TaxReport {
     pub rows: Vec<TaxReportRow>,
     pub total_collected: String,
     pub total_paid: String,
-    pub total_net_liability: String,
+    pub total_net_payable: String,
 }
 
 /// Validate a code definition without touching the database.
@@ -558,7 +558,7 @@ pub async fn tax_report(
             taxable_base: crate::render::format_money(&base),
             tax_collected: crate::render::format_money(&collected),
             tax_paid: crate::render::format_money(&paid),
-            net_liability: crate::render::format_money(&(collected - paid)),
+            net_payable: crate::render::format_money(&(collected - paid)),
         });
     }
 
@@ -568,6 +568,6 @@ pub async fn tax_report(
         rows: out_rows,
         total_collected: crate::render::format_money(&total_collected),
         total_paid: crate::render::format_money(&total_paid),
-        total_net_liability: crate::render::format_money(&(total_collected - total_paid)),
+        total_net_payable: crate::render::format_money(&(total_collected - total_paid)),
     })
 }

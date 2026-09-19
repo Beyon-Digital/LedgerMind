@@ -77,9 +77,39 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Uniform JSON error body.
+/// Contract error code per HTTP status (Req 7.1 names `UNAUTHENTICATED`/
+/// `FORBIDDEN`; Req 1.2/5.5 use `BAD_USER_INPUT` and `NOT_FOUND`).
+fn status_code_label(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST => "BAD_USER_INPUT",
+        StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
+        StatusCode::FORBIDDEN => "FORBIDDEN",
+        StatusCode::NOT_FOUND => "NOT_FOUND",
+        StatusCode::CONFLICT => "CONFLICT",
+        StatusCode::PAYLOAD_TOO_LARGE => "PAYLOAD_TOO_LARGE",
+        StatusCode::SERVICE_UNAVAILABLE => "SERVICE_UNAVAILABLE",
+        _ => "INTERNAL_ERROR",
+    }
+}
+
+/// Uniform JSON error body per the API contract:
+/// `{"error": {"code": "<CODE>", "message": "..."}}`; `field` names the
+/// offending argument for `BAD_USER_INPUT` (Req 5.5).
+fn error_with_field(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+    field: Option<String>,
+) -> Response {
+    let mut err = serde_json::json!({"code": code, "message": message.into()});
+    if let Some(f) = field {
+        err["field"] = serde_json::Value::String(f);
+    }
+    (status, Json(serde_json::json!({"error": err}))).into_response()
+}
+
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(serde_json::json!({"error": message.into()}))).into_response()
+    error_with_field(status, status_code_label(status), message, None)
 }
 
 fn auth_error(e: AuthError) -> Response {
@@ -107,11 +137,9 @@ fn require_scope(ctx: &TenantContext, scope: &str) -> Result<(), Response> {
 
 fn accounting_error(e: AccountingError) -> Response {
     match e {
-        AccountingError::Validation(v) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": v.message, "field": v.field})),
-        )
-            .into_response(),
+        AccountingError::Validation(v) => {
+            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", v.message, Some(v.field))
+        }
         AccountingError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
         AccountingError::Persistence(p) => {
             error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string())
@@ -121,11 +149,9 @@ fn accounting_error(e: AccountingError) -> Response {
 
 fn tax_error(e: TaxError) -> Response {
     match e {
-        TaxError::Validation { field, message } => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": message, "field": field})),
-        )
-            .into_response(),
+        TaxError::Validation { field, message } => {
+            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", message, Some(field))
+        }
         TaxError::Compute(c) => error(StatusCode::BAD_REQUEST, c.to_string()),
         TaxError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
         TaxError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
@@ -135,11 +161,9 @@ fn tax_error(e: TaxError) -> Response {
 
 fn media_error(e: MediaError) -> Response {
     match e {
-        MediaError::Validation { field, message } => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": message, "field": field})),
-        )
-            .into_response(),
+        MediaError::Validation { field, message } => {
+            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", message, Some(field))
+        }
         MediaError::TooLarge { size, limit } => error(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("object of {size} bytes exceeds the {limit}-byte cap"),
@@ -157,7 +181,9 @@ fn tool_error(e: ToolError) -> Response {
             error(StatusCode::FORBIDDEN, format!("missing required scope {scope:?}"))
         }
         ToolError::Arguments(m) => error(StatusCode::BAD_REQUEST, m),
-        ToolError::AuditUnavailable(m) => error(StatusCode::SERVICE_UNAVAILABLE, m),
+        ToolError::AuditUnavailable(m) => {
+            error_with_field(StatusCode::SERVICE_UNAVAILABLE, "AUDIT_UNAVAILABLE", m, None)
+        }
         ToolError::Service(m) => error(StatusCode::BAD_REQUEST, m),
     }
 }
@@ -220,12 +246,12 @@ async fn upsert_account(
         Err(r) => return r,
     };
     match accounting::upsert_account(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({"outcome": {
+        Ok(outcome) => Json(serde_json::json!({
             "success": outcome.success,
+            "aggregate_version": outcome.dynamic_version,
             "execution_code": outcome.execution_code,
-            "dynamic_version": outcome.dynamic_version,
             "tracking_error": outcome.tracking_error,
-        }}))
+        }))
         .into_response(),
         Err(e) => accounting_error(e),
     }
@@ -271,12 +297,12 @@ async fn post_journal_entry(
         Err(r) => return r,
     };
     match accounting::post_journal_entry(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({"outcome": {
+        Ok(outcome) => Json(serde_json::json!({
             "success": outcome.success,
+            "aggregate_version": outcome.dynamic_version,
             "execution_code": outcome.execution_code,
-            "dynamic_version": outcome.dynamic_version,
             "tracking_error": outcome.tracking_error,
-        }}))
+        }))
         .into_response(),
         Err(e) => accounting_error(e),
     }
@@ -498,7 +524,8 @@ async fn deactivate_tax_code(
 
 #[derive(Debug, Deserialize)]
 struct ComputeBody {
-    code: String,
+    /// Contract field is `tax_code` (Req 3.2).
+    tax_code: String,
     amount: String,
     mode: Option<String>,
 }
@@ -536,7 +563,7 @@ async fn compute_tax(
             }
         },
     };
-    match tax::compute(registry, &ctx, &body.code, &body.amount, mode).await {
+    match tax::compute(registry, &ctx, &body.tax_code, &body.amount, mode).await {
         Ok(out) => Json(serde_json::json!({"computation": out})).into_response(),
         Err(e) => tax_error(e),
     }
@@ -559,12 +586,12 @@ async fn post_taxed_entry(
         Err(r) => return r,
     };
     match tax::post_taxed_entry(registry, &ctx, &spec).await {
-        Ok(outcome) => Json(serde_json::json!({"outcome": {
+        Ok(outcome) => Json(serde_json::json!({
             "success": outcome.success,
+            "aggregate_version": outcome.dynamic_version,
             "execution_code": outcome.execution_code,
-            "dynamic_version": outcome.dynamic_version,
             "tracking_error": outcome.tracking_error,
-        }}))
+        }))
         .into_response(),
         Err(e) => tax_error(e),
     }
@@ -902,7 +929,8 @@ async fn list_tools(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
 #[derive(Debug, Deserialize)]
 struct InvokeBody {
-    name: String,
+    /// Tool name — the contract field is `tool` (Req 5.1).
+    tool: String,
     #[serde(default)]
     arguments: serde_json::Value,
 }
@@ -920,7 +948,7 @@ async fn invoke_tool(
         Ok(r) => r,
         Err(r) => return r,
     };
-    match tools::invoke(registry, &ctx, &body.name, body.arguments, state.media_backend.as_deref())
+    match tools::invoke(registry, &ctx, &body.tool, body.arguments, state.media_backend.as_deref())
         .await
     {
         Ok(invocation) => {
@@ -1093,11 +1121,16 @@ async fn get_media(
         Ok(b) => b,
         Err(r) => return r,
     };
+    // Req 6.2: the local backend answers with the stored bytes; Azure
+    // answers with a short-lived read-SAS URL response.
+    if matches!(backend, media::MediaBackend::Local { .. }) {
+        return match media::download(registry, &ctx, backend, &id).await {
+            Ok((object, bytes)) => media_bytes_response(&object, bytes),
+            Err(e) => media_error(e),
+        };
+    }
     match media::get_object(registry, &ctx, &id).await {
         Ok(object) => {
-            // Content reference beside the metadata: Azure hands back a
-            // 15-minute read-only SAS; the local backend and any signing
-            // failure degrade to the authenticated download path.
             let (read_url, read_url_expires_at) = backend
                 .read_grant(&object.object_key, chrono::Utc::now())
                 .await
@@ -1117,8 +1150,27 @@ async fn get_media(
     }
 }
 
-/// `GET /api/v1/media/{id}/download` — byte stream with the stored
-/// content-type.
+/// Byte stream with the recorded content-type and a sanitized
+/// Content-Disposition filename.
+fn media_bytes_response(object: &media::MediaObject, bytes: Vec<u8>) -> Response {
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, object.content_type.clone()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}\"",
+                    media::sanitize_filename(object.original_filename.as_deref().unwrap_or("file"))
+                ),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// `GET /api/v1/media/{id}/download` — authenticated byte stream for either
+/// backend (kept for Azure callers that cannot follow the SAS redirect).
 async fn download_media(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1140,22 +1192,7 @@ async fn download_media(
         Err(r) => return r,
     };
     match media::download(registry, &ctx, backend, &id).await {
-        Ok((object, bytes)) => (
-            [
-                (axum::http::header::CONTENT_TYPE, object.content_type.clone()),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    format!(
-                        "attachment; filename=\"{}\"",
-                        media::sanitize_filename(
-                            object.original_filename.as_deref().unwrap_or("file")
-                        )
-                    ),
-                ),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok((object, bytes)) => media_bytes_response(&object, bytes),
         Err(e) => media_error(e),
     }
 }
@@ -1203,7 +1240,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/reports/income-statement", get(income_statement))
         .route("/api/v1/reports/balance-sheet", get(balance_sheet))
         .route(
-            "/api/v1/reports/general-ledger/{number}",
+            "/api/v1/ledger/{number}",
             get(general_ledger),
         )
         .route("/api/v1/tax/codes", get(list_tax_codes).post(upsert_tax_code))
@@ -1212,7 +1249,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
             get(get_tax_code).delete(deactivate_tax_code),
         )
         .route("/api/v1/tax/compute", post(compute_tax))
-        .route("/api/v1/tax/entries", post(post_taxed_entry))
+        .route("/api/v1/tax/post", post(post_taxed_entry))
         .route("/api/v1/tax/report", get(tax_report))
         .route("/api/v1/copilot/chat", post(copilot_chat))
         .route("/api/v1/copilot/sessions/{id}", get(copilot_session))
@@ -1260,6 +1297,7 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    // Validates: Requirements 7.1
     fn bearer_token_parses_only_bearer_scheme() {
         let mut h = HeaderMap::new();
         assert_eq!(bearer_token(&h), None);

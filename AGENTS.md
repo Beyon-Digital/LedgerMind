@@ -29,15 +29,16 @@ toolchain:
   `TENANT_POOL_*` (same suffixes), `JWT_SIGNING_SECRET`,
   `COPILOT_LM_PROVIDER` (`mock`|`azure_openai`; azure needs four
   `AZURE_OPENAI_*` vars), `AZURE_STORAGE_ACCOUNT_{NAME,URL,KEY}` (vault),
-  `REDIS_URL`. Media bucket: `MEDIA_BACKEND` (`local`|`azure`; default `azure`
-  when the vault envs are set, else `local`), `MEDIA_STORAGE_ROOT`,
-  `MEDIA_CONTAINER` (default `media`), `MEDIA_MAX_BYTES` (default 25MiB).
+  `REDIS_URL`. Media bucket: `MEDIA_STORAGE_BACKEND` (`local`|`azure`;
+  default `azure` when the vault envs are set, else `local`),
+  `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
+  `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Importing `core_lib` needs none of these; starting the binary does.
 
 - REST perimeter `/api/v1/*` (additive — the GraphQL contract stays frozen):
   `/api/v1/accounts`, `/api/v1/journal-entries`,
-  `/api/v1/reports/{trial-balance,income-statement,balance-sheet,general-ledger/{n}}`,
-  `/api/v1/tax/{codes,codes/{code},compute,entries,report}`,
+  `/api/v1/reports/{trial-balance,income-statement,balance-sheet}`,
+  `/api/v1/ledger/{number}`, `/api/v1/tax/{codes,codes/{code},compute,post,report}`,
   `/api/v1/copilot/*` (engine delegates: chat/sessions/suggest/suggestions/
   reconciliations/automations, plus tools + tools/invoke), `/api/v1/media*`.
   Unlike `/graphql`

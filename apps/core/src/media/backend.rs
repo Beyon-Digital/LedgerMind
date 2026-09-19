@@ -9,10 +9,10 @@
 //!   for dev and tests; direct-upload minting returns `None` so callers fall
 //!   back to streaming the bytes through the REST upload endpoint.
 //!
-//! Backend selection is env-only and fail-fast: `MEDIA_BACKEND` picks the
-//! implementation (`local`|`azure`); absent → `azure` when the vault account
-//! envs are present, else `local`. `MEDIA_MAX_BYTES` caps object size
-//! (default 25 MiB).
+//! Backend selection is env-only and fail-fast: `MEDIA_STORAGE_BACKEND` picks
+//! the implementation (`local`|`azure`); absent → `azure` when the vault
+//! account envs are present, else `local`. `MEDIA_MAX_UPLOAD_BYTES` caps
+//! object size (default 25 MiB).
 
 use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
@@ -24,14 +24,14 @@ use crate::vault::{self, VaultConfigurationError, VaultSettings};
 /// Default Azure container for media objects.
 pub const MEDIA_CONTAINER_DEFAULT: &str = "media";
 /// Default object size cap (25 MiB).
-pub const MEDIA_MAX_BYTES_DEFAULT: u64 = 25 * 1024 * 1024;
+pub const MEDIA_MAX_UPLOAD_BYTES_DEFAULT: u64 = 25 * 1024 * 1024;
 /// Upload SAS TTL — same 15-minute contract as the document vault.
 pub const UPLOAD_SAS_TTL_MINUTES: i64 = vault::SAS_TTL_MINUTES;
 
-pub const MEDIA_BACKEND_ENV: &str = "MEDIA_BACKEND";
+pub const MEDIA_STORAGE_BACKEND_ENV: &str = "MEDIA_STORAGE_BACKEND";
 pub const MEDIA_STORAGE_ROOT_ENV: &str = "MEDIA_STORAGE_ROOT";
 pub const MEDIA_CONTAINER_ENV: &str = "MEDIA_CONTAINER";
-pub const MEDIA_MAX_BYTES_ENV: &str = "MEDIA_MAX_BYTES";
+pub const MEDIA_MAX_UPLOAD_BYTES_ENV: &str = "MEDIA_MAX_UPLOAD_BYTES";
 
 /// Bucket-storage failures.
 #[derive(Debug)]
@@ -138,13 +138,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Resolve the configured size cap (fail-fast on a non-numeric value).
 pub fn max_bytes() -> Result<u64, MediaBackendError> {
-    match std::env::var(MEDIA_MAX_BYTES_ENV) {
+    match std::env::var(MEDIA_MAX_UPLOAD_BYTES_ENV) {
         Ok(s) if !s.trim().is_empty() => s.trim().parse::<u64>().map_err(|_| {
             MediaBackendError::Config(format!(
-                "{MEDIA_MAX_BYTES_ENV} must be a positive integer, got {s:?}"
+                "{MEDIA_MAX_UPLOAD_BYTES_ENV} must be a positive integer, got {s:?}"
             ))
         }),
-        _ => Ok(MEDIA_MAX_BYTES_DEFAULT),
+        _ => Ok(MEDIA_MAX_UPLOAD_BYTES_DEFAULT),
     }
 }
 
@@ -167,7 +167,7 @@ impl MediaBackend {
 
     /// Resolve the backend from the environment (fail-fast).
     pub fn from_env() -> Result<MediaBackend, MediaBackendError> {
-        let choice = std::env::var(MEDIA_BACKEND_ENV)
+        let choice = std::env::var(MEDIA_STORAGE_BACKEND_ENV)
             .unwrap_or_default()
             .trim()
             .to_lowercase();
@@ -185,7 +185,7 @@ impl MediaBackend {
                 }
             }
             other => Err(MediaBackendError::Config(format!(
-                "{MEDIA_BACKEND_ENV} must be 'local' or 'azure', got {other:?}"
+                "{MEDIA_STORAGE_BACKEND_ENV} must be 'local' or 'azure', got {other:?}"
             ))),
         }
     }
@@ -515,6 +515,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 6.5
     fn sanitized_filename_never_escapes() {
         assert_eq!(sanitize_filename("../../etc/passwd"), "etc-passwd");
         assert_eq!(sanitize_filename("a/b\\c.txt"), "a-b-c.txt");
@@ -523,6 +524,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 6.1
     fn object_key_shape_is_tenant_scoped_dated_uuid_name() {
         let now = DateTime::parse_from_rfc3339("2026-09-19T12:00:00Z")
             .unwrap()
@@ -538,6 +540,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 6.1
     fn sha256_known_vector() {
         // SHA-256("abc") = ba7816bf… (NIST vector).
         assert_eq!(

@@ -12,8 +12,9 @@ pub mod service;
 
 pub use backend::{
     max_bytes, object_key, sanitize_filename, sha256_hex, MediaBackend, MediaBackendError,
-    UploadGrant, MEDIA_BACKEND_ENV, MEDIA_CONTAINER_DEFAULT, MEDIA_CONTAINER_ENV,
-    MEDIA_MAX_BYTES_DEFAULT, MEDIA_MAX_BYTES_ENV, MEDIA_STORAGE_ROOT_ENV,
+    ReadGrant, UploadGrant, MEDIA_CONTAINER_DEFAULT, MEDIA_CONTAINER_ENV,
+    MEDIA_MAX_UPLOAD_BYTES_DEFAULT, MEDIA_MAX_UPLOAD_BYTES_ENV, MEDIA_STORAGE_BACKEND_ENV,
+    MEDIA_STORAGE_ROOT_ENV,
     UPLOAD_SAS_TTL_MINUTES,
 };
 pub use model::MediaObject;

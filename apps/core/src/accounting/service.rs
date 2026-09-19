@@ -266,7 +266,7 @@ pub async fn upsert_account(
 
 /// The canonical event payload for a validated journal spec — the exact
 /// shape `projections::apply_journal_entry` consumes (shared with the copilot
-/// `post_journal_entry`/`post_taxed_entry` tools so REST and copilot submit
+/// `submit_journal_entry`/`post_taxed_entry` tools so REST and copilot submit
 /// identical payloads).
 pub fn journal_payload(spec: &JournalEntrySpec) -> serde_json::Value {
     serde_json::json!({

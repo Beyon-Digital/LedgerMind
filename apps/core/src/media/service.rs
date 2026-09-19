@@ -124,7 +124,7 @@ const MEDIA_SELECT: &str = "SELECT id::text AS id, bucket, object_key, content_t
 
 /// Store `bytes` under a fresh tenant-scoped key and register the row.
 /// `filename`/`content_type` are the caller-supplied descriptors; size is
-/// capped by `MEDIA_MAX_BYTES`.
+/// capped by `MEDIA_MAX_UPLOAD_BYTES`.
 pub async fn upload(
     registry: &DbRegistry,
     ctx: &TenantContext,

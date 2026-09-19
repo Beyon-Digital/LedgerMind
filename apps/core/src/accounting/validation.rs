@@ -164,18 +164,21 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 1.2
     fn rejects_empty_entry() {
         let err = validate_journal_entry(&spec(vec![])).unwrap_err();
         assert_eq!(err.field, "lines");
     }
 
     #[test]
+    // Validates: Requirements 1.2
     fn rejects_two_sided_line() {
         let err = validate_journal_entry(&spec(vec![line("1000", "5", "5")])).unwrap_err();
         assert!(err.message.contains("both a debit and a credit"));
     }
 
     #[test]
+    // Validates: Requirements 1.2
     fn sub_scale_rounding_cannot_launder_imbalance() {
         // Regression (PR review): two 0.00005 debits vs one 0.00010 credit
         // balanced pre-storage but NUMERIC(28,4) rounds each line to 0.0001 —
@@ -190,6 +193,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 1.2
     fn accepts_sub_scale_input_that_stays_balanced_after_quantization() {
         let entry = spec(vec![
             line("1000", "0.00006", "0"),
@@ -201,6 +205,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 1.2
     fn rejects_negative_and_nondecimal_amounts() {
         for bad in ["-1", "abc", "1.2.3"] {
             let err =

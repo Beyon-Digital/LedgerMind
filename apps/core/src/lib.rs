@@ -38,7 +38,7 @@ pub struct AppState {
     /// Canonical auth-service verifier. `None` is retained only for tests and
     /// explicit local/dev compatibility, where the legacy HS256 path applies.
     pub auth_verifier: Option<Arc<beyondigital_auth_sdk::Verifier>>,
-    /// Media bucket byte backend (env-resolved; `MEDIA_BACKEND` selects
+    /// Media bucket byte backend (env-resolved; `MEDIA_STORAGE_BACKEND` selects
     /// `local`|`azure`, defaulting to azure when vault envs are present).
     pub media_backend: Option<Arc<media::MediaBackend>>,
 }
@@ -231,7 +231,7 @@ pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
         .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
     // Media backend resolves at startup and fails fast on misconfiguration —
     // same posture as the auth verifier. The size cap is validated here too:
-    // an unparseable MEDIA_MAX_BYTES must fail startup, not every upload.
+    // an unparseable MEDIA_MAX_UPLOAD_BYTES must fail startup, not every upload.
     let media_backend = media::MediaBackend::from_env()
         .unwrap_or_else(|error| panic!("media backend configuration error: {error}"));
     let media_max_bytes = media::max_bytes()

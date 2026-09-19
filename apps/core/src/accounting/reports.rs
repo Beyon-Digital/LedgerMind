@@ -247,6 +247,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 2.1
     fn trial_balance_balances_and_totals() {
         let rows = vec![totals("ASSET", "100", "0"), totals("REVENUE", "0", "100")];
         let tb = trial_balance(&rows, None, None);
@@ -256,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 2.2
     fn income_statement_signs_and_net() {
         let rows = vec![
             totals("REVENUE", "0", "500"),
@@ -270,6 +272,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 2.2
     fn balance_sheet_groups_and_balances() {
         let asset = totals("ASSET", "400", "0");
         let liab = AccountTotals {
@@ -288,6 +291,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 2.3
     fn running_balance_walks_entries() {
         let lines = vec![
             LedgerLine {
@@ -315,6 +319,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 2.4
     fn date_bounds_parse() {
         let s = parse_date_bound("2026-01-01", false).unwrap();
         assert_eq!(s.format("%H:%M:%S").to_string(), "00:00:00");

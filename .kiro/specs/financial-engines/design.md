@@ -86,13 +86,15 @@ All computed in SQL over the tenant scope and rendered through `format_money`:
 
 | Tool | Scope | Effect |
 |---|---|---|
-| list_accounts | ledger:read | chart read |
-| get_account_balance | ledger:read | chart read |
-| get_transaction_ledger | ledger:read | projected entries |
-| get_trial_balance / get_income_statement / get_balance_sheet / get_general_ledger | ledger:read | accounting reports |
-| list_tax_codes / compute_tax / get_tax_report | tax:read | tax reads / pure compute |
-| list_media_objects / get_media_object | media:read | media metadata/read URL |
+| list_accounts / get_account | ledger:read | chart read |
+| general_ledger | ledger:read | projected entries |
+| trial_balance / income_statement / balance_sheet | ledger:read | accounting reports |
+| list_tax_codes / get_tax_code / compute_tax / tax_report | tax:read | tax reads / pure compute |
+| list_media / get_media | media:read | media metadata / read URL |
 | submit_journal_entry | ledger:write | `command_gate::submit` → `bookManualJournalEntry` |
+| post_taxed_entry | tax:write | `command_gate::submit` → `postTaxedEntry` |
+| upsert_tax_code / deactivate_tax_code | tax:write | tax-code config |
+| media_upload_url / delete_media | media:write | media registry + bytes |
 
 `invoke(registry, ctx, name, args)`: unknown tool → `NotFound`; missing scope → denied `ToolResult{status:"denied"}` (no audit, no effects — deny-by-default, mirroring the gate); argument validation → `Validation`; otherwise audit (`capability="TOOL"`, `action_kind=PRODUCED`, `operation_ref=tool name`) BEFORE execution, then dispatch.
 

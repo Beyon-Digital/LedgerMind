@@ -218,6 +218,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2
     fn exclusive_flat_single_component() {
         let c = code(false, &[("GST", "18", false)]);
         let out = compute_tax_str("1000", &c, None).unwrap();
@@ -229,6 +230,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2, 3.3
     fn exclusive_split_components_sum_exactly() {
         // CGST 9% + SGST 9% on 999.99
         let c = code(false, &[("CGST", "9", false), ("SGST", "9", false)]);
@@ -242,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2, 3.3
     fn compound_component_applies_on_running_subtotal() {
         // Base 100, GST 5% flat then QST 9.975% compound on 105
         let c = code(
@@ -256,6 +259,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2
     fn inclusive_extracts_base_and_holds_identity() {
         let c = code(true, &[("VAT", "20", false)]);
         let out = compute_tax_str("120.00", &c, None).unwrap();
@@ -265,6 +269,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2
     fn inclusive_residual_folds_into_last_component() {
         // 119.9999 gross at 20% — base = 99.999916… → 99.9999, tax 19.9999…
         let c = code(true, &[("VAT", "20", false)]);
@@ -279,6 +284,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.2
     fn negative_and_garbage_amounts_rejected() {
         let c = code(false, &[("GST", "18", false)]);
         assert!(matches!(
@@ -292,6 +298,7 @@ mod tests {
     }
 
     #[test]
+    // Validates: Requirements 3.1
     fn invalid_rate_and_empty_components_rejected() {
         let mut c = code(false, &[("GST", "nope", false)]);
         assert!(matches!(

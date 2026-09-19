@@ -21,5 +21,13 @@
   tax_postings write inside the journal projection's commit transaction;
   copilot ledger writes still route through `command_gate` (new action
   `postTaxedEntry` → `BOOK_JOURNAL_ENTRY`, scope `tax:write`); media backend
-  defaults to local in compose (`MEDIA_BACKEND=local` + `ledgermind-media`
+  defaults to local in compose (`MEDIA_STORAGE_BACKEND=local` + `ledgermind-media`
   volume), azure via the vault envs elsewhere.
+- 2026-09-19: Review round 3 — aligned REST surface to contract wording:
+  `/tax/post` + `/api/v1/ledger/{number}` routes, invoke body `{tool,
+  arguments}`, compute body `tax_code`, `net_payable` report fields,
+  `{success, aggregate_version}` write responses, `{"error":{"code","
+  message","field"}}` envelope, tool `parameters` as real JSON Schema,
+  env rename to `MEDIA_STORAGE_BACKEND`/`MEDIA_MAX_UPLOAD_BYTES`, and
+  `GET /media/{id}` returning bytes on the local backend / read-SAS JSON
+  on Azure. `Validates:` citations added across the unit suites.
