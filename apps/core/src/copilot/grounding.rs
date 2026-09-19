@@ -267,7 +267,8 @@ pub async fn build_grounding(
                 .query_all(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT event_id::text AS event_id, aggregate_type, \
-                     aggregate_id::text AS aggregate_id, version, event_type, created_at \
+                     aggregate_id::text AS aggregate_id, version::bigint AS version, \
+                     event_type, created_at \
                      FROM events ORDER BY id DESC LIMIT $1",
                     [(options.max_recent_events as i64).into()],
                 ))
