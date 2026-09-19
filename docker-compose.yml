@@ -45,6 +45,14 @@ services:
       AZURE_STORAGE_ACCOUNT_NAME: devvault
       AZURE_STORAGE_ACCOUNT_URL: https://devvault.blob.core.windows.net
       AZURE_STORAGE_ACCOUNT_KEY: dGVzdC1rZXk=
+      # Media bucket: local filesystem backend in compose (the devvault Azure
+      # endpoint is not reachable from here); a named volume keeps objects.
+      MEDIA_STORAGE_BACKEND: local
+      MEDIA_STORAGE_ROOT: /var/lib/ledgermind/media
+      MEDIA_CONTAINER: media
+      MEDIA_MAX_UPLOAD_BYTES: "26214400"
+    volumes:
+      - ledgermind-media:/var/lib/ledgermind/media
     restart: unless-stopped
     # Slim runtime ships bash but no curl/wget — probe the listener directly.
     healthcheck:
@@ -100,3 +108,4 @@ services:
 
 volumes:
   ledgermind-auth-sdk-node-modules:
+  ledgermind-media:

@@ -1,0 +1,24 @@
+//! Accounting engine — chart-of-accounts management, validated journal
+//! posting, and financial reporting over the projected ledger.
+//!
+//! Everything downstream of [`service`] writes only through
+//! `ledger::commit`; reports are read-only aggregates computed inside the
+//! acting tenant's scoped transaction. Money is `Decimal` end-to-end and
+//! renders only through `render::format_money` (Monetary_Strings).
+
+pub mod reports;
+pub mod service;
+pub mod types;
+pub mod validation;
+
+pub use service::{
+    balance_sheet, general_ledger, get_account, income_statement, journal_payload,
+    list_accounts, post_journal_entry, trial_balance, upsert_account, AccountSpec,
+    AccountingError, ReportRange, ACCOUNT_UPSERT_COMMAND,
+};
+pub use types::{
+    Account, AccountType, BalanceSheet, GeneralLedger, GeneralLedgerRow,
+    IncomeStatement, JournalEntrySpec, JournalLineSpec, ReportRow, ReportSection,
+    TrialBalance,
+};
+pub use validation::{validate_journal_entry, JournalValidationError};

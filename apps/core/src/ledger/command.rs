@@ -138,7 +138,7 @@ pub async fn commit(
         "user_id": cmd.user_id,
         "command_type": cmd.command_type,
     });
-    let inserted = tx
+    let inserted = match tx
         .query_one(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "INSERT INTO events \
@@ -155,8 +155,30 @@ pub async fn commit(
                 metadata.into(),
             ],
         ))
-        .await?
-        .ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?;
+        .await
+    {
+        Ok(row) => row
+            .ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?,
+        // A concurrent commit on this stream won the same version between
+        // the head read and this insert — translate the uniqueness failure
+        // into the standard version-conflict outcome instead of a 500.
+        Err(e)
+            if matches!(
+                e.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
+        {
+            return Ok(CommitOutcome::failure(
+                EXECUTION_CODE_VALIDATION_ERROR,
+                format!(
+                    "version conflict for aggregate {}: concurrent commit \
+                     claimed version {new_version}",
+                    cmd.aggregate_id
+                ),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     // `events.event_id` (UUID) is the domain identity referenced by
     // projections; the BIGSERIAL `id` is storage-internal.
     let event_id: String = inserted.try_get("", "event_id")?;
@@ -165,6 +187,8 @@ pub async fn commit(
     // types are recorded-but-unprojected (event store is the source of truth).
     if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
         super::projections::apply_journal_entry(tx, &event_id, &cmd.aggregate_id.to_string(), &cmd.raw_json_payload).await?;
+    } else if cmd.command_type == super::projections::ACCOUNT_UPSERT {
+        super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload).await?;
     }
 
     Ok(OutcomeBuilder::committed_i64(new_version))

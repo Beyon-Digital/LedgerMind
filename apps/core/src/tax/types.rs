@@ -1,0 +1,123 @@
+//! Taxation domain objects — exact-decimal, Monetary_String boundary.
+//!
+//! A [`TaxCode`] carries one or more rate components (e.g. CGST+SGST splits).
+//! `rate` is a non-negative decimal PERCENT string (`"18"` ⇒ 18% ⇒ factor
+//! 0.18). Components marked `compound` apply on the running subtotal (base +
+//! prior component taxes); non-compound components apply on the base only.
+
+use serde::{Deserialize, Serialize};
+
+/// Whether a taxed amount is stated pre-tax (exclusive) or tax-included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaxMode {
+    /// The given amount is the net base; tax is added on top.
+    Exclusive,
+    /// The given amount is the gross; tax is extracted out of it.
+    Inclusive,
+}
+
+/// Reporting direction for a tax posting: `OUTPUT` (tax collected on sales /
+/// owed to the authority) or `INPUT` (recoverable tax paid on purchases).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaxDirection {
+    Output,
+    Input,
+}
+
+impl TaxDirection {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxDirection::Output => "OUTPUT",
+            TaxDirection::Input => "INPUT",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<TaxDirection> {
+        match value.trim().to_uppercase().as_str() {
+            "OUTPUT" => Some(TaxDirection::Output),
+            "INPUT" => Some(TaxDirection::Input),
+            _ => None,
+        }
+    }
+}
+
+/// One named percentage component inside a tax code.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaxComponentSpec {
+    pub name: String,
+    /// Decimal percent string, e.g. `"9"` for 9% — parsed to `rate/100`.
+    pub rate: String,
+    /// Ledger account receiving this component's postings.
+    pub account_number: String,
+    /// When true the component applies on (base + prior component taxes).
+    #[serde(default)]
+    pub compound: bool,
+}
+
+/// Create input for a tax code (Req 3.1 body shape). `id` and `is_active`
+/// are server-managed and not part of the request contract.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaxCodeSpec {
+    pub code: String,
+    pub name: String,
+    pub jurisdiction: String,
+    /// `true` ⇒ amounts are tax-inclusive by default.
+    pub inclusive: bool,
+    pub components: Vec<TaxComponentSpec>,
+}
+
+impl TaxCodeSpec {
+    /// Materialize the persisted row — new codes start active.
+    pub fn into_code(self) -> TaxCode {
+        TaxCode {
+            id: None,
+            code: self.code,
+            name: self.name,
+            jurisdiction: self.jurisdiction,
+            inclusive: self.inclusive,
+            components: self.components,
+            is_active: true,
+        }
+    }
+}
+
+/// A persisted tax code (row of `tax_codes`; `components` rides as JSONB).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaxCode {
+    pub id: Option<String>,
+    pub code: String,
+    pub name: String,
+    pub jurisdiction: String,
+    /// Default mode for computations: `true` ⇒ amounts are tax-inclusive.
+    pub inclusive: bool,
+    pub components: Vec<TaxComponentSpec>,
+    pub is_active: bool,
+}
+
+/// One computed component amount.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaxComponentAmount {
+    pub name: String,
+    /// The percent rate string, verbatim.
+    pub rate: String,
+    pub account_number: String,
+    /// Exact component tax — Monetary_String (`round4` half-even).
+    pub tax_amount: String,
+}
+
+/// The full computation result; every field a Monetary_String.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaxComputation {
+    pub code: String,
+    /// `EXCLUSIVE` | `INCLUSIVE` — the mode actually applied.
+    pub mode: String,
+    /// Net base before tax.
+    pub base_amount: String,
+    /// Sum of component taxes.
+    pub tax_amount: String,
+    /// `base + Σ components` — equals the given amount in inclusive mode.
+    pub gross_amount: String,
+    pub components: Vec<TaxComponentAmount>,
+}

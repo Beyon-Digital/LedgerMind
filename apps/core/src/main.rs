@@ -104,6 +104,11 @@ async fn dev_token(
                 "ledger:read".to_string(),
                 "ledger:write".to_string(),
                 "invoice:approve".to_string(),
+                "tax:read".to_string(),
+                "tax:write".to_string(),
+                "media:read".to_string(),
+                "media:write".to_string(),
+                "copilot:write".to_string(),
             ]
         });
 

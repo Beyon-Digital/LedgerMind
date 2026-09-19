@@ -3,15 +3,19 @@
 //! The binary (`main.rs`) assembles state from this library; integration
 //! tests exercise it through [`app_router`].
 
+pub mod accounting;
+pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod errors;
 pub mod graphql;
 pub mod ledger;
+pub mod media;
 pub mod realtime;
 pub mod identifiers;
 pub mod render;
+pub mod tax;
 pub mod vault;
 pub mod copilot;
 
@@ -34,6 +38,9 @@ pub struct AppState {
     /// Canonical auth-service verifier. `None` is retained only for tests and
     /// explicit local/dev compatibility, where the legacy HS256 path applies.
     pub auth_verifier: Option<Arc<beyondigital_auth_sdk::Verifier>>,
+    /// Media bucket byte backend (env-resolved; `MEDIA_STORAGE_BACKEND` selects
+    /// `local`|`azure`, defaulting to azure when vault envs are present).
+    pub media_backend: Option<Arc<media::MediaBackend>>,
 }
 
 /// Unauthenticated liveness probe (Requirement 4.4) — body parity with the
@@ -53,6 +60,9 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         axum::http::header::AUTHORIZATION,
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderName::from_static(auth::TENANT_CONTEXT_HEADER),
+        // Raw-body media uploads carry the filename in this custom header —
+        // it must be CORS-allowed or browsers block the POST at preflight.
+        axum::http::HeaderName::from_static("x-filename"),
     ];
     let list = origins
         .split(',')
@@ -65,6 +75,7 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
+            axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,
         ])
         .allow_headers(allowed)
@@ -218,15 +229,24 @@ pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
     let schema = graphql::build_schema();
     let auth_verifier = auth::external_verifier_from_env()
         .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
+    // Media backend resolves at startup and fails fast on misconfiguration —
+    // same posture as the auth verifier. The size cap is validated here too:
+    // an unparseable MEDIA_MAX_UPLOAD_BYTES must fail startup, not every upload.
+    let media_backend = media::MediaBackend::from_env()
+        .unwrap_or_else(|error| panic!("media backend configuration error: {error}"));
+    let media_max_bytes = media::max_bytes()
+        .unwrap_or_else(|error| panic!("media configuration error: {error}"));
     realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
         .route("/auth/tenants", get(canonical_tenants_handler))
         .route("/graphql", get(graphql_handler).post(graphql_handler))
+        .merge(api::api_router(media_max_bytes))
         .layer(cors_layer())
         .with_state(AppState {
             schema: Arc::new(schema),
             registry,
             auth_verifier,
+            media_backend: Some(Arc::new(media_backend)),
         })
 }
 

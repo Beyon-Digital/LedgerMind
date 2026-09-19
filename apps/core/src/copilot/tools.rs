@@ -1,0 +1,800 @@
+//! Copilot tool registry — the REST `POST /api/v1/copilot/tools/invoke`
+//! dispatcher and `GET /api/v1/copilot/tools` descriptors.
+//!
+//! Mirrors the Command_Gate posture for tool invocations:
+//! 1. Every tool has a required scope in [`TOOL_SPECS`]; an absent scope
+//!    denies the invocation BEFORE any audit or dispatch (deny by default).
+//! 2. A `TOOL_INVOKED` audit record is appended before dispatch; any audit
+//!    failure blocks the invocation (fail closed, Requirement 11.2).
+//! 3. Payloads are screened by [`command_gate::assert_no_float`] — monetary
+//!    fields stay Monetary_Strings.
+//! 4. Ledger effects are routed onward through
+//!    [`command_gate::submit`], so a copilot-initiated ledger write still
+//!    passes the single gate (double audit: TOOL_INVOKED + COMMAND_SUBMITTED).
+//!    Non-ledger mutations (tax-code config, media registry) dispatch straight
+//!    to their services — they never were ledger tables.
+
+use serde::Serialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::accounting;
+use crate::auth::TenantContext;
+use crate::copilot::command_gate;
+use crate::copilot::errors::CopilotStoreError;
+use crate::copilot::models::*;
+use crate::copilot::store;
+use crate::db::DbRegistry;
+use crate::media::{self, MediaBackend};
+use crate::tax;
+
+/// Audit capability label for tool invocations.
+pub const CAPABILITY_TOOL: &str = "TOOL";
+/// Audit action_kind written before each invocation.
+pub const ACTION_KIND_TOOL_INVOKED: &str = "TOOL_INVOKED";
+
+/// A discoverable tool: name, description, required scope, and a JSON Schema
+/// for its arguments (Req 5.1 — agents can machine-validate inputs).
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub required_scope: &'static str,
+    /// JSON Schema object shape for the tool's `arguments`.
+    pub parameters: Value,
+}
+
+/// Wrap a properties map + required list in a JSON Schema object type.
+fn params(properties: Value, required: &[&'static str]) -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        // Mirrors the `deny_unknown_fields` deserializers: extra keys are
+        // rejected rather than silently ignored.
+        "additionalProperties": false,
+    })
+}
+
+/// Schema fragment shared by the report tools: optional `start`/`end` dates.
+fn range_params() -> Value {
+    serde_json::json!({
+        "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+        "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+    })
+}
+
+/// The tool table — order is the listing order (Req 5.1).
+pub fn tool_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "list_accounts",
+            description: "List the chart of accounts for the acting tenant.",
+            required_scope: "ledger:read",
+            parameters: params(serde_json::json!({}), &[]),
+        },
+        ToolSpec {
+            name: "get_account",
+            description: "Fetch one account by account_number.",
+            required_scope: "ledger:read",
+            parameters: params(
+                serde_json::json!({"account_number": {"type": "string"}}),
+                &["account_number"],
+            ),
+        },
+        ToolSpec {
+            name: "submit_journal_entry",
+            description: "Post a balanced journal entry through the command gate.",
+            required_scope: "ledger:write",
+            parameters: params(
+                serde_json::json!({
+                    "description": {"type": "string"},
+                    "value_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "account_number": {"type": "string"},
+                                "debit_amount": {"type": "string", "description": "decimal string"},
+                                "credit_amount": {"type": "string", "description": "decimal string"},
+                                "account_name": {"type": "string"},
+                                "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
+                            },
+                            "required": ["account_number"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+                &["description", "lines"],
+            ),
+        },
+        ToolSpec {
+            name: "post_taxed_entry",
+            description: "Post a journal entry whose lines carry tax codes — \
+                          expanded to base + component postings through the gate.",
+            required_scope: "tax:write",
+            parameters: params(
+                serde_json::json!({
+                    "description": {"type": "string"},
+                    "value_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "account_number": {"type": "string"},
+                                "amount": {"type": "string", "description": "decimal string"},
+                                "side": {"type": "string", "enum": ["debit", "credit"]},
+                                "tax_code": {"type": "string"},
+                                "tax_direction": {"type": "string", "enum": ["OUTPUT", "INPUT"]},
+                                "account_name": {"type": "string"},
+                                "account_type": {"type": "string", "enum": ["ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE"]},
+                            },
+                            "required": ["account_number", "amount", "side"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+                &["description", "lines"],
+            ),
+        },
+        ToolSpec {
+            name: "trial_balance",
+            description: "Trial balance over an optional YYYY-MM-DD range.",
+            required_scope: "ledger:read",
+            parameters: params(range_params(), &[]),
+        },
+        ToolSpec {
+            name: "income_statement",
+            description: "Revenue/expense sections and net income over a range.",
+            required_scope: "ledger:read",
+            parameters: params(range_params(), &[]),
+        },
+        ToolSpec {
+            name: "balance_sheet",
+            description: "Assets/liabilities/equity position at an optional date.",
+            required_scope: "ledger:read",
+            parameters: params(
+                serde_json::json!({
+                    "as_of": {"type": "string", "description": "YYYY-MM-DD"},
+                }),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "general_ledger",
+            description: "Chronological ledger lines with running balance for one account.",
+            required_scope: "ledger:read",
+            parameters: params(
+                serde_json::json!({
+                    "account_number": {"type": "string"},
+                    "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                    "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                }),
+                &["account_number"],
+            ),
+        },
+        ToolSpec {
+            name: "list_tax_codes",
+            description: "List configured tax codes (active only by default).",
+            required_scope: "tax:read",
+            parameters: params(
+                serde_json::json!({"include_inactive": {"type": "boolean"}}),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "get_tax_code",
+            description: "Fetch one tax code by code.",
+            required_scope: "tax:read",
+            parameters: params(
+                serde_json::json!({"code": {"type": "string"}}),
+                &["code"],
+            ),
+        },
+        ToolSpec {
+            name: "compute_tax",
+            description: "Dry-run a tax computation against a stored code.",
+            required_scope: "tax:read",
+            parameters: params(
+                serde_json::json!({
+                    "code": {"type": "string"},
+                    "amount": {"type": "string", "description": "decimal string"},
+                    "mode": {"type": "string", "enum": ["EXCLUSIVE", "INCLUSIVE"]},
+                }),
+                &["code", "amount"],
+            ),
+        },
+        ToolSpec {
+            name: "create_tax_code",
+            description: "Create a tax code definition (duplicate codes conflict).",
+            required_scope: "tax:write",
+            parameters: params(
+                serde_json::json!({
+                    "code": {"type": "string"},
+                    "name": {"type": "string"},
+                    "jurisdiction": {"type": "string"},
+                    "inclusive": {"type": "boolean"},
+                    "components": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "rate": {"type": "string", "description": "percent, e.g. \"18\" = 18%"},
+                                "account_number": {"type": "string"},
+                                "compound": {"type": "boolean"},
+                            },
+                            "required": ["name", "rate", "account_number"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+                &["code", "name", "jurisdiction", "inclusive", "components"],
+            ),
+        },
+        ToolSpec {
+            name: "deactivate_tax_code",
+            description: "Deactivate a tax code (soft delete).",
+            required_scope: "tax:write",
+            parameters: params(
+                serde_json::json!({"code": {"type": "string"}}),
+                &["code"],
+            ),
+        },
+        ToolSpec {
+            name: "tax_report",
+            description: "Per-code taxable base, collected/paid tax, and net payable.",
+            required_scope: "tax:read",
+            parameters: params(range_params(), &[]),
+        },
+        ToolSpec {
+            name: "list_media",
+            description: "List media objects, newest first.",
+            required_scope: "media:read",
+            parameters: params(
+                serde_json::json!({
+                    "limit": {"type": "integer"},
+                    "offset": {"type": "integer"},
+                }),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "get_media",
+            description: "Fetch one media object's registry metadata by id.",
+            required_scope: "media:read",
+            parameters: params(
+                serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
+                &["id"],
+            ),
+        },
+        ToolSpec {
+            name: "media_upload_url",
+            description: "Reserve an object key and mint a direct-upload URL \
+                          (Azure SAS; local backend returns url=null).",
+            required_scope: "media:write",
+            parameters: params(
+                serde_json::json!({
+                    "filename": {"type": "string"},
+                    "content_type": {"type": "string"},
+                    "size_bytes": {"type": "integer"},
+                }),
+                &["filename", "content_type", "size_bytes"],
+            ),
+        },
+        ToolSpec {
+            name: "delete_media",
+            description: "Delete a media object (registry row + stored bytes).",
+            required_scope: "media:write",
+            parameters: params(
+                serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
+                &["id"],
+            ),
+        },
+    ]
+}
+
+/// The required scope for a known tool, else `None`.
+pub fn required_scope(name: &str) -> Option<&'static str> {
+    tool_specs()
+        .into_iter()
+        .find(|t| t.name == name)
+        .map(|t| t.required_scope)
+}
+
+/// The outcome of one tool invocation.
+#[derive(Debug, Serialize)]
+pub struct ToolInvocation {
+    pub tool: String,
+    /// True iff dispatched (scope granted); false on deny-by-default.
+    pub invoked: bool,
+    /// Scope required when denied (None on success).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denied_scope: Option<String>,
+    /// Audit id of the TOOL_INVOKED record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_id: Option<Uuid>,
+    /// Dispatch result JSON when invoked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+#[derive(Debug)]
+pub enum ToolError {
+    /// Tool name absent from the registry.
+    Unknown(String),
+    /// Missing required scope (denied before audit/dispatch).
+    Denied { scope: &'static str },
+    /// Malformed tool arguments.
+    Arguments(String),
+    /// Audit append failed — the invocation blocks (fail closed).
+    AuditUnavailable(String),
+    /// Underlying engine failure.
+    Service(String),
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ToolError::Unknown(n) => write!(f, "unknown tool {n:?}"),
+            ToolError::Denied { scope } => {
+                write!(f, "missing required scope {scope:?}")
+            }
+            ToolError::Arguments(m) => write!(f, "invalid arguments: {m}"),
+            ToolError::AuditUnavailable(m) => write!(f, "audit unavailable: {m}"),
+            ToolError::Service(m) => write!(f, "{m}"),
+        }
+    }
+}
+impl std::error::Error for ToolError {}
+
+/// Required string argument — a present non-string or empty string is a
+/// `BAD_USER_INPUT` naming the key (Req 5.5), not a silent default.
+fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.as_str()),
+        Some(Value::String(_)) | None | Some(Value::Null) => Err(ToolError::Arguments(
+            format!("missing string argument {key:?}"),
+        )),
+        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
+    }
+}
+
+/// Optional string: absent/empty → `None`; a present non-string errors.
+fn arg_str_opt<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolError> {
+    match args.get(key) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(Value::String(_)) | None | Some(Value::Null) => Ok(None),
+        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
+    }
+}
+
+/// Optional integer with a default; a present malformed value errors
+/// naming the key (Req 5.5).
+fn arg_i64(args: &Value, key: &str, default: i64) -> Result<i64, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+            .ok_or_else(|| {
+                ToolError::Arguments(format!("argument {key:?} must be an integer"))
+            }),
+    }
+}
+
+/// Optional boolean with a default; a present non-boolean errors.
+fn arg_bool(args: &Value, key: &str, default: bool) -> Result<bool, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| ToolError::Arguments(format!("argument {key:?} must be a boolean"))),
+    }
+}
+
+fn range_from(args: &Value) -> Result<accounting::ReportRange, ToolError> {
+    Ok(accounting::ReportRange {
+        start: arg_str_opt(args, "start")?.map(|s| s.to_string()),
+        end: arg_str_opt(args, "end")?.map(|s| s.to_string()),
+    })
+}
+
+/// Scope-check → audit → dispatch one tool invocation.
+///
+/// `media_backend` supplies the byte backend for media tools; callers resolve
+/// it from env (`MediaBackend::from_env`) — media tools fail with a Service
+/// error when it is `None`.
+pub async fn invoke(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    name: &str,
+    arguments: Value,
+    media_backend: Option<&MediaBackend>,
+) -> Result<ToolInvocation, ToolError> {
+    let Some(scope) = required_scope(name) else {
+        return Err(ToolError::Unknown(name.to_string()));
+    };
+
+    // Deny by default BEFORE audit/dispatch (Requirement 11.3 posture).
+    if !ctx.scopes.iter().any(|s| s == scope) {
+        return Ok(ToolInvocation {
+            tool: name.to_string(),
+            invoked: false,
+            denied_scope: Some(scope.to_string()),
+            audit_id: None,
+            result: None,
+        });
+    }
+
+    command_gate::assert_no_float(&arguments).map_err(ToolError::Arguments)?;
+
+    let audit = store::append_audit(
+        registry,
+        ctx,
+        AIActionAuditRecord {
+            id: None,
+            tenant_id: None,
+            user_id: None,
+            capability: CAPABILITY_TOOL.to_string(),
+            action_kind: ACTION_KIND_TOOL_INVOKED.to_string(),
+            operation_ref: Some(name.to_string()),
+            lm_invocation_ref: None,
+            created_at: None,
+        },
+    )
+    .await
+    .map_err(|e| ToolError::AuditUnavailable(e.to_string()))?;
+
+    let result = dispatch(registry, ctx, name, &arguments, media_backend).await?;
+    Ok(ToolInvocation {
+        tool: name.to_string(),
+        invoked: true,
+        denied_scope: None,
+        audit_id: audit.id,
+        result: Some(result),
+    })
+}
+
+async fn dispatch(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    name: &str,
+    args: &Value,
+    media_backend: Option<&MediaBackend>,
+) -> Result<Value, ToolError> {
+    match name {
+        "list_accounts" => accounting::list_accounts(registry, ctx)
+            .await
+            .map_err(|e| ToolError::Service(e.to_string()))
+            .map(|v| serde_json::json!({"accounts": v})),
+
+        "get_account" => {
+            let number = arg_str(args, "account_number")?;
+            match accounting::get_account(registry, ctx, number).await {
+                Ok(Some(account)) => Ok(serde_json::json!({"account": account})),
+                Ok(None) => Err(ToolError::Service(format!("account {number:?} not found"))),
+                Err(e) => Err(ToolError::Service(e.to_string())),
+            }
+        }
+
+        "submit_journal_entry" => {
+            let spec = parse_journal_spec(args)?;
+            let payload = accounting::journal_payload(&spec);
+            gate_forward(registry, ctx, "bookManualJournalEntry", payload).await
+        }
+
+        "post_taxed_entry" => {
+            let spec: tax::TaxedEntrySpec = serde_json::from_value(args.clone())
+                .map_err(|e| ToolError::Arguments(format!("taxed entry: {e}")))?;
+            // Resolve the referenced codes, expand to a plain journal payload,
+            // then forward through the gate as `postTaxedEntry`.
+            let mut codes = std::collections::HashMap::new();
+            for l in &spec.lines {
+                if let Some(n) = &l.tax_code {
+                    if !codes.contains_key(n) {
+                        let code = tax::get_tax_code(registry, ctx, n)
+                            .await
+                            .map_err(|e| ToolError::Service(e.to_string()))?;
+                        codes.insert(n.clone(), code);
+                    }
+                }
+            }
+            let journal = tax::expand_taxed_entry(&spec, &|name| {
+                codes
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| tax::TaxError::NotFound(format!("tax code '{name}'")))
+            })
+            .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Same contract as the REST path: the expanded journal must
+            // balance BEFORE it reaches the gate — the gate scope-checks but
+            // does not validate totals.
+            let journal = accounting::validate_journal_entry(&journal)
+                .map_err(|e| ToolError::Arguments(e.to_string()))?;
+            let payload = accounting::journal_payload(&journal);
+            gate_forward(registry, ctx, "postTaxedEntry", payload).await
+        }
+
+        "trial_balance" => {
+            let range = range_from(args)?;
+            accounting::trial_balance(registry, ctx, &range)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "income_statement" => {
+            let range = range_from(args)?;
+            accounting::income_statement(registry, ctx, &range)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "balance_sheet" => {
+            let as_of = arg_str_opt(args, "as_of")?.map(|s| s.to_string());
+            accounting::balance_sheet(registry, ctx, as_of)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "general_ledger" => {
+            let number = arg_str(args, "account_number")?;
+            let range = range_from(args)?;
+            accounting::general_ledger(registry, ctx, number, &range)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "list_tax_codes" => {
+            let include_inactive = arg_bool(args, "include_inactive", false)?;
+            tax::list_tax_codes(registry, ctx, include_inactive)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|v| serde_json::json!({"tax_codes": v}))
+        }
+
+        "get_tax_code" => {
+            let code = arg_str(args, "code")?;
+            tax::get_tax_code(registry, ctx, code)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|c| serde_json::json!({"tax_code": c}))
+        }
+
+        "compute_tax" => {
+            let code = arg_str(args, "code")?;
+            let amount = arg_str(args, "amount")?;
+            let mode = match arg_str_opt(args, "mode")? {
+                None => None,
+                Some(m) => match m.to_uppercase().as_str() {
+                    "EXCLUSIVE" => Some(tax::TaxMode::Exclusive),
+                    "INCLUSIVE" => Some(tax::TaxMode::Inclusive),
+                    _ => {
+                        return Err(ToolError::Arguments(format!(
+                            "invalid mode {m:?}; expected EXCLUSIVE or INCLUSIVE"
+                        )))
+                    }
+                },
+            };
+            tax::compute(registry, ctx, code, amount, mode)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+        }
+
+        "create_tax_code" => {
+            let code = parse_tax_code(args)?;
+            tax::create_tax_code(registry, ctx, &code)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|c| serde_json::json!({"tax_code": c}))
+        }
+
+        "deactivate_tax_code" => {
+            let code = arg_str(args, "code")?;
+            tax::deactivate_tax_code(registry, ctx, code)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|c| serde_json::json!({"tax_code": c}))
+        }
+
+        "tax_report" => {
+            let range = range_from(args)?;
+            tax::tax_report(registry, ctx, &range)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "list_media" => {
+            let backend = media_backend
+                .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
+            let _ = backend; // listing is registry-only
+            media::list(registry, ctx, arg_i64(args, "limit", 50)?, arg_i64(args, "offset", 0)?)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|v| serde_json::json!({"objects": v}))
+        }
+
+        "get_media" => {
+            let backend = media_backend
+                .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
+            let id = arg_str(args, "id")?;
+            let object = media::get_object(registry, ctx, id)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Fail closed — a signing failure surfaces as a tool service
+            // error rather than a grant that silently nulls out.
+            let grant = backend
+                .read_grant(&object.object_key, chrono::Utc::now())
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))?;
+            Ok(serde_json::json!({
+                "object": object,
+                "content": {
+                    "download_path": format!("/api/v1/media/{id}/download"),
+                    "read_url": grant.url,
+                    "read_url_expires_at":
+                        crate::render::format_utc_isoformat(grant.expires_at),
+                }
+            }))
+        }
+
+        "media_upload_url" => {
+            let backend = media_backend
+                .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
+            let filename = arg_str(args, "filename")?;
+            let content_type = arg_str_opt(args, "content_type")?
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            let size = arg_i64(args, "size_bytes", 0)?;
+            if size <= 0 {
+                return Err(ToolError::Arguments(
+                    "size_bytes must be a positive integer".into(),
+                ));
+            }
+            let grant = media::upload_url(ctx, backend, filename)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))?;
+            // Local backend grants carry no URL — bytes arrive through
+            // POST /api/v1/media, so no placeholder row is registered.
+            if grant.url.is_none() {
+                return Ok(serde_json::json!({
+                    "object_key": grant.object_key,
+                    "upload_url": serde_json::Value::Null,
+                    "expires_at": crate::render::format_utc_isoformat(grant.expires_at),
+                }));
+            }
+            let object = media::register(
+                registry,
+                ctx,
+                backend,
+                &grant,
+                filename,
+                &content_type,
+                size as u64,
+            )
+            .await
+            .map_err(|e| ToolError::Service(e.to_string()))?;
+            Ok(serde_json::json!({
+                "object": object,
+                "upload_url": grant.url,
+                "expires_at": crate::render::format_utc_isoformat(grant.expires_at),
+            }))
+        }
+
+        "delete_media" => {
+            let backend = media_backend
+                .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
+            let id = arg_str(args, "id")?;
+            media::delete(registry, ctx, backend, id)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|o| serde_json::json!({"deleted": o}))
+        }
+
+        other => Err(ToolError::Unknown(other.to_string())),
+    }
+}
+
+/// Forward a prepared command payload through the single Command_Gate.
+async fn gate_forward(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    action_name: &str,
+    payload: Value,
+) -> Result<Value, ToolError> {
+    let action = ScopeGatedAction {
+        name: action_name.to_string(),
+        payload,
+        aggregate_id: Uuid::new_v4().to_string(),
+        expected_version: 0,
+    };
+    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None)
+        .await
+        .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
+    Ok(serde_json::json!({
+        "submitted": result.submitted,
+        "authorization_denied": result.authorization_denied,
+        "audit_id": result.audit_id,
+        "status": result.status,
+    }))
+}
+
+/// Deserialize a `submit_journal_entry` argument object into a validated spec.
+fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, ToolError> {
+    let spec: accounting::JournalEntrySpec = serde_json::from_value(args.clone())
+        .map_err(|e| ToolError::Arguments(format!("journal entry: {e}")))?;
+    accounting::validate_journal_entry(&spec)
+        .map_err(|e| ToolError::Arguments(format!("{e}")))
+}
+
+/// Deserialize a `create_tax_code` argument object into the contract input
+/// (`id`/`is_active` are server-managed, never caller-supplied).
+fn parse_tax_code(args: &Value) -> Result<tax::TaxCodeSpec, ToolError> {
+    let spec: tax::TaxCodeSpec = serde_json::from_value(args.clone())
+        .map_err(|e| ToolError::Arguments(format!("tax code: {e}")))?;
+    tax::validate_tax_code(&spec.clone().into_code())
+        .map_err(|e| ToolError::Arguments(e.to_string()))?;
+    Ok(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const KNOWN_SCOPES: &[&str] = &[
+        "ledger:read",
+        "ledger:write",
+        "invoice:approve",
+        "tax:read",
+        "tax:write",
+        "media:read",
+        "media:write",
+    ];
+
+    #[test]
+    // Validates: Requirements 5.1
+    fn tool_registry_is_unique_scoped_and_complete() {
+        let specs = tool_specs();
+        assert!(specs.len() >= 15);
+        let mut names: Vec<&str> = specs.iter().map(|t| t.name).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len(), "duplicate tool names");
+        for t in &specs {
+            assert!(!t.description.trim().is_empty());
+            assert!(KNOWN_SCOPES.contains(&t.required_scope));
+            assert_eq!(required_scope(t.name), Some(t.required_scope));
+        }
+        assert_eq!(required_scope("does_not_exist"), None);
+    }
+
+    // Property: every declared tool name round-trips through required_scope;
+    // unknown names always return None (deny-by-default lookup).
+    // Validates: Requirements 5.1, 5.2
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn arbitrary_names_only_resolve_when_registered(
+            name in proptest::string::string_regex("[a-z_]{0,24}").unwrap()
+        ) {
+            match required_scope(&name) {
+                Some(scope) => {
+                    prop_assert!(tool_specs().iter().any(|t| t.name == name));
+                    prop_assert!(KNOWN_SCOPES.contains(&scope));
+                }
+                None => prop_assert!(!tool_specs().iter().any(|t| t.name == name)),
+            }
+        }
+    }
+}
