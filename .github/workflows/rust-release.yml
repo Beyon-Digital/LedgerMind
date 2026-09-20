@@ -64,7 +64,7 @@ jobs:
       - name: Check out canonical auth SDK
         uses: actions/checkout@v4
         with:
-          repository: Beyon-Digital/Py-mono
+          repository: Psyborgs-git/Py-mono
           ref: main
           token: ${{ secrets.PY_MONO_READ_TOKEN || github.token }}
           path: .ci/py-mono
