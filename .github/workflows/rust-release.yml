@@ -1,0 +1,212 @@
+name: Rust core CI and Linux release
+
+on:
+  push:
+    paths:
+      - 'apps/core/src/**'
+      - 'apps/core/tests/**'
+      - 'apps/core/tests-container/**'
+      - 'apps/core/proptest-regressions/**'
+      - 'apps/core/migrations/**'
+      - 'apps/core/Cargo.toml'
+      - 'apps/core/Cargo.lock'
+      - 'apps/core/.cargo/**'
+      - 'apps/core/rust-toolchain.toml'
+      - 'apps/core/Dockerfile'
+      - '.github/workflows/rust-release.yml'
+  pull_request:
+    paths:
+      - 'apps/core/src/**'
+      - 'apps/core/tests/**'
+      - 'apps/core/tests-container/**'
+      - 'apps/core/proptest-regressions/**'
+      - 'apps/core/migrations/**'
+      - 'apps/core/Cargo.toml'
+      - 'apps/core/Cargo.lock'
+      - 'apps/core/.cargo/**'
+      - 'apps/core/rust-toolchain.toml'
+      - 'apps/core/Dockerfile'
+      - '.github/workflows/rust-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-core-${{ github.ref }}
+  # Main runs must finish in order so a release cannot race another main push.
+  # Older PR runs can be discarded when a newer commit supersedes them.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.97.1
+  LINUX_TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  build:
+    name: Check and build core (${{ github.event_name }})
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out LedgerMind
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The core intentionally consumes the canonical auth SDK through the
+      # sibling path ../../../Py-mono/... from apps/core/Cargo.toml. A PAT is
+      # required when that repository is private; github.token is sufficient
+      # when it is public or the organization grants cross-repository access.
+      - name: Check out canonical auth SDK
+        uses: actions/checkout@v4
+        with:
+          repository: Beyon-Digital/Py-mono
+          ref: main
+          token: ${{ secrets.PY_MONO_READ_TOKEN || github.token }}
+          path: .ci/py-mono
+          sparse-checkout: |
+            sdk/auth/rust
+          persist-credentials: false
+
+      - name: Expose auth SDK at the Cargo path expected by the core
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_link="${GITHUB_WORKSPACE}/../Py-mono"
+          if [[ -e "${sdk_link}" || -L "${sdk_link}" ]]; then
+            echo "Refusing to overwrite existing path: ${sdk_link}" >&2
+            exit 1
+          fi
+          ln -s "${GITHUB_WORKSPACE}/.ci/py-mono" "${sdk_link}"
+          test -f "${sdk_link}/sdk/auth/rust/crates/auth-sdk/Cargo.toml"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt, clippy
+
+      # Keep the key independent of Rust source files. Cargo will invalidate
+      # stale objects itself, while unchanged dependency/build artifacts remain
+      # reusable after every source-only change. The stable prefix lets PRs
+      # restore main's cache; only trusted main runs save a new cache there.
+      # github.repository namespaces this cache separately from every other
+      # repository, even if another project uses the same Rust toolchain.
+      - name: Restore Rust dependency and target cache
+        id: rust-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}/target
+          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml', '.ci/py-mono/sdk/auth/rust/Cargo.toml', '.ci/py-mono/sdk/auth/rust/Cargo.lock', '.ci/py-mono/sdk/auth/rust/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Run clippy
+        working-directory: apps/core
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run core tests
+        working-directory: apps/core
+        run: cargo test --locked
+
+      - name: Build Linux release binary
+        working-directory: apps/core
+        run: cargo build --release --locked --bin core --target "${LINUX_TARGET}"
+
+      - name: Stage Linux release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          install -m 0755 \
+            "target/${LINUX_TARGET}/release/core" \
+            dist/core
+          strip --strip-unneeded dist/core
+          file dist/core
+          sha256sum dist/core
+
+      - name: Save main Rust dependency and target cache
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-linux-amd64-${{ github.sha }}
+          path: dist/core
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish Linux binary to main
+    needs: build
+    if: >-
+      needs.build.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out the source commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Linux release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: core-linux-amd64-${{ github.sha }}
+          path: apps/core/bin/linux-amd64
+
+      - name: Confirm main has not advanced during the build
+        id: freshness
+        shell: bash
+        env:
+          BUILT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=1
+          latest_sha="$(git rev-parse origin/main)"
+          if [[ "${latest_sha}" == "${BUILT_SHA}" ]]; then
+            echo "current=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "current=false" >> "${GITHUB_OUTPUT}"
+            echo "main advanced to ${latest_sha}; this run will not publish a stale binary"
+          fi
+
+      - name: Publish binary commit
+        if: steps.freshness.outputs.current == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x apps/core/bin/linux-amd64/core
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- apps/core/bin/linux-amd64/core
+          if git diff --cached --quiet; then
+            echo 'Linux release binary is already current'
+            exit 0
+          fi
+          git commit -m 'chore(core): update Linux release binary [skip ci]'
+          git push origin 'HEAD:main'

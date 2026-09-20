@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Unified FinOps Core — release build (static toolchain, slim runtime).
-FROM rust:1.94-slim AS build
+FROM rust:1.97.1-slim AS build
 WORKDIR /build
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY . .
