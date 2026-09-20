@@ -176,10 +176,13 @@ jobs:
           test -x apps/core/bin/linux-amd64/core
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- apps/core/bin/linux-amd64/core
-          if git diff --cached --quiet; then
+          git config commit.gpgsign false
+          git add --force -- apps/core/bin/linux-amd64/core
+          git status --short
+          git diff --cached --stat -- apps/core/bin/linux-amd64/core
+          if git diff --cached --quiet -- apps/core/bin/linux-amd64/core; then
             echo 'Linux release binary is already current'
             exit 0
           fi
-          git commit -m 'chore(core): update Linux release binary [skip ci]'
+          git commit --no-verify -m 'chore(core): update Linux release binary [skip ci]'
           git push origin 'HEAD:main'
