@@ -4,7 +4,7 @@ import {
   BrowserAuthClient,
   browserGenerateCodeChallengeAsync,
   browserGenerateCodeVerifier,
-} from "@beyondigital/auth-sdk/browser";
+} from "./oidc";
 
 export const AUTH_TOKEN_STORAGE_KEY = "finops.authToken";
 export const AUTH_REFRESH_TOKEN_STORAGE_KEY = "finops.authRefreshToken";

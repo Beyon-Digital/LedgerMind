@@ -13,7 +13,7 @@ name = "core"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 axum = { version = "0.8.4", features = ["ws"] }
 async-graphql = { version = "7.0.17", features = ["uuid"] }
 async-graphql-axum = "7.0.17"
@@ -23,7 +23,7 @@ global-catalog-migration = { path = "migrations/global_catalog" }
 tenant-template-migration = { path = "migrations/tenant_template" }
 rust_decimal = { version = "1.37.2", features = ["db-tokio-postgres"] }
 jsonwebtoken = "9.3.1"
-beyondigital-auth-sdk = { path = "../../../Py-mono/sdk/auth/rust/crates/auth-sdk" }
+reqwest = { version = "=0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 redis = { version = "0.32.5", features = ["tokio-comp"] }
 # CORS for the browser perimeter (web dev origin); already in the dep tree.
 tower-http = { version = "0.6.11", features = ["cors"] }

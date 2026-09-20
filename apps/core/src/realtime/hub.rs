@@ -59,7 +59,7 @@ pub fn authenticate_envelope(token: &str) -> Result<TenantContext, HubError> {
 /// the catalog assignment boundary. The envelope's bridge tenant is treated as
 /// a requested context, never as proof of membership.
 pub async fn authenticate_external_envelope(
-    verifier: &beyondigital_auth_sdk::Verifier,
+    verifier: &crate::auth::ExternalVerifier,
     registry: &crate::db::DbRegistry,
     token: &str,
     requested_tenant: Option<&str>,
@@ -76,7 +76,7 @@ pub async fn authenticate_external_envelope(
 
 /// Keep the verifier type available to callers without requiring each realtime
 /// module to repeat its path-qualified Arc declaration.
-pub type SharedVerifier = Arc<beyondigital_auth_sdk::Verifier>;
+pub type SharedVerifier = Arc<crate::auth::ExternalVerifier>;
 
 /// Validate scope/routing on a typed envelope; returns `(scope, routing_key_value)`.
 pub fn validate_scope_routing(env: &ChatEnvelope) -> Result<(String, String), HubError> {

@@ -57,33 +57,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The core intentionally consumes the canonical auth SDK through the
-      # sibling path ../../../Py-mono/... from apps/core/Cargo.toml. A PAT is
-      # required when that repository is private; github.token is sufficient
-      # when it is public or the organization grants cross-repository access.
-      - name: Check out canonical auth SDK
-        uses: actions/checkout@v4
-        with:
-          repository: Psyborgs-git/Py-mono
-          ref: main
-          token: ${{ secrets.PY_MONO_READ_TOKEN || github.token }}
-          path: .ci/py-mono
-          sparse-checkout: |
-            sdk/auth/rust
-          persist-credentials: false
-
-      - name: Expose auth SDK at the Cargo path expected by the core
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk_link="${GITHUB_WORKSPACE}/../Py-mono"
-          if [[ -e "${sdk_link}" || -L "${sdk_link}" ]]; then
-            echo "Refusing to overwrite existing path: ${sdk_link}" >&2
-            exit 1
-          fi
-          ln -s "${GITHUB_WORKSPACE}/.ci/py-mono" "${sdk_link}"
-          test -f "${sdk_link}/sdk/auth/rust/crates/auth-sdk/Cargo.toml"
-
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -109,7 +82,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ${{ github.workspace }}/target
-          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml', '.ci/py-mono/sdk/auth/rust/Cargo.toml', '.ci/py-mono/sdk/auth/rust/Cargo.lock', '.ci/py-mono/sdk/auth/rust/**/Cargo.toml') }}
+          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml') }}
           restore-keys: |
             ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
 

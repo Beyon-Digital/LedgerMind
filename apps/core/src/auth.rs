@@ -16,12 +16,14 @@
 //!   client-authentication problem — Requirement 1.4)
 
 use crate::errors::AuthError;
-use beyondigital_auth_sdk::Verifier;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 use uuid::Uuid;
 
 /// Environment variable holding the HS256 signing secret.
@@ -61,11 +63,253 @@ pub struct TenantContext {
     pub scopes: Vec<String>,
 }
 
+/// A validated user projection derived from a canonical RS256 access token.
+///
+/// Authentication remains owned by the configured issuer, while LedgerMind
+/// owns the catalog membership and scope intersection that follows it.
+#[derive(Debug, Clone)]
+pub struct ExternalUser {
+    subject: String,
+    canonical_identity: Option<String>,
+    scopes: Vec<String>,
+    is_system_admin: bool,
+}
+
+impl ExternalUser {
+    pub fn central_identity_id(&self) -> &str {
+        self.canonical_identity.as_deref().unwrap_or(&self.subject)
+    }
+
+    pub fn has_scope(&self, scope: &str) -> bool {
+        let requires_admin = scope == "admin:*" || scope.starts_with("admin:");
+        if requires_admin && !self.is_system_admin {
+            return false;
+        }
+        if self.scopes.iter().any(|granted| granted == scope)
+            || (self.is_system_admin
+                && self.scopes.iter().any(|granted| granted == "admin:*"))
+        {
+            return true;
+        }
+        scope
+            .split_once(':')
+            .map(|(namespace, _)| {
+                self.scopes
+                    .iter()
+                    .any(|granted| granted == &format!("{namespace}:*"))
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ExternalClaims {
+    sub: String,
+    #[allow(dead_code)]
+    iss: Option<String>,
+    aud: Option<Value>,
+    #[allow(dead_code)]
+    exp: i64,
+    #[allow(dead_code)]
+    iat: i64,
+    #[serde(rename = "type")]
+    typ: String,
+    central_user_id: Option<String>,
+    auth_user_id: Option<String>,
+    scopes: Option<Vec<String>>,
+    scope: Option<String>,
+    is_system_admin: Option<bool>,
+    identity_class: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Jwks {
+    keys: Vec<Jwk>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Jwk {
+    kty: String,
+    kid: String,
+    n: String,
+    e: String,
+}
+
+struct CachedJwks {
+    fetched_at: Instant,
+    keys: HashMap<String, Arc<DecodingKey>>,
+}
+
+/// In-repository canonical-auth verifier.
+///
+/// This keeps the Rust release self-contained while preserving the previous
+/// issuer contract: RS256 access tokens, issuer and audience validation, a
+/// five-minute JWKS cache, and one refresh after an unknown `kid`.
+pub struct ExternalVerifier {
+    issuer: String,
+    audience: String,
+    jwks_uri: Option<String>,
+    ttl: Duration,
+    http: reqwest::Client,
+    cache: Arc<RwLock<Option<CachedJwks>>>,
+}
+
+impl ExternalVerifier {
+    pub fn new(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
+        Self {
+            issuer: issuer.into().trim_end_matches('/').to_string(),
+            audience: audience.into(),
+            jwks_uri: None,
+            ttl: Duration::from_secs(300),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+            cache: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn with_jwks_uri(mut self, uri: impl Into<String>) -> Self {
+        self.jwks_uri = Some(uri.into());
+        self
+    }
+
+    fn jwks_uri(&self) -> String {
+        self.jwks_uri
+            .clone()
+            .unwrap_or_else(|| format!("{}/.well-known/jwks.json", self.issuer))
+    }
+
+    async fn refresh_jwks(&self) -> Result<(), String> {
+        let response = self
+            .http
+            .get(self.jwks_uri())
+            .send()
+            .await
+            .map_err(|error| format!("JWKS request failed: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("JWKS request failed: {}", response.status()));
+        }
+        let jwks = response
+            .json::<Jwks>()
+            .await
+            .map_err(|error| format!("invalid JWKS response: {error}"))?;
+        let mut keys = HashMap::new();
+        for jwk in jwks.keys {
+            if jwk.kty != "RSA" {
+                continue;
+            }
+            if let Ok(key) = DecodingKey::from_rsa_components(&jwk.n, &jwk.e) {
+                keys.insert(jwk.kid, Arc::new(key));
+            }
+        }
+        if keys.is_empty() {
+            return Err("JWKS response contains no usable RSA keys".to_string());
+        }
+        let mut cache = self.cache.write().await;
+        *cache = Some(CachedJwks {
+            fetched_at: Instant::now(),
+            keys,
+        });
+        Ok(())
+    }
+
+    async fn ensure_cached(&self) -> Result<(), String> {
+        let fresh = self
+            .cache
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|cached| cached.fetched_at.elapsed() <= self.ttl);
+        if !fresh {
+            self.refresh_jwks().await?;
+        }
+        Ok(())
+    }
+
+    async fn cached_key(&self, kid: Option<&str>) -> Option<Arc<DecodingKey>> {
+        let cache = self.cache.read().await;
+        let cached = cache.as_ref()?;
+        match kid.filter(|value| !value.is_empty()) {
+            Some(kid) => cached.keys.get(kid).cloned(),
+            None => cached.keys.values().next().cloned(),
+        }
+    }
+
+    /// Verify an access token and return only the identity/scope projection
+    /// needed by LedgerMind's authorization boundary.
+    pub async fn verify(&self, token: &str) -> Result<ExternalUser, String> {
+        let header = jsonwebtoken::decode_header(token)
+            .map_err(|error| format!("invalid token header: {error}"))?;
+        if header.alg != Algorithm::RS256 {
+            return Err("unsupported token algorithm".to_string());
+        }
+
+        self.ensure_cached().await?;
+        let key = match self.cached_key(header.kid.as_deref()).await {
+            Some(key) => key,
+            None => {
+                let mut cache = self.cache.write().await;
+                *cache = None;
+                drop(cache);
+                self.ensure_cached().await?;
+                self.cached_key(header.kid.as_deref())
+                    .await
+                    .ok_or_else(|| "token signing key was not found".to_string())?
+            }
+        };
+
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.validate_aud = false;
+        validation.set_issuer(std::slice::from_ref(&self.issuer));
+        validation.leeway = 0;
+        let claims = decode::<ExternalClaims>(token, key.as_ref(), &validation)
+            .map_err(|error| format!("invalid or expired token: {error}"))?
+            .claims;
+
+        if claims.typ != "access" {
+            return Err("token is not an access token".to_string());
+        }
+        if !audience_matches(claims.aud.as_ref(), &self.audience) {
+            return Err("token audience does not match LedgerMind".to_string());
+        }
+        if claims.sub.is_empty() {
+            return Err("token subject is missing".to_string());
+        }
+
+        let scopes = claims.scopes.unwrap_or_else(|| {
+            claims
+                .scope
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        });
+        let is_system_admin = claims.is_system_admin.unwrap_or(false)
+            || claims.identity_class.as_deref() == Some("system_admin");
+        Ok(ExternalUser {
+            subject: claims.sub,
+            canonical_identity: claims.central_user_id.or(claims.auth_user_id),
+            scopes,
+            is_system_admin,
+        })
+    }
+}
+
+fn audience_matches(audience: Option<&Value>, expected: &str) -> bool {
+    match audience {
+        Some(Value::String(value)) => value == expected,
+        Some(Value::Array(values)) => values.iter().any(|value| value.as_str() == Some(expected)),
+        _ => false,
+    }
+}
+
 /// Build the canonical auth-service verifier from environment configuration.
-/// No network request is made here; JWKS is fetched lazily and cached by the
-/// external SDK. Returning `None` preserves perimeter-only/unit-test startup
-/// when the canonical issuer is not configured.
-pub fn external_verifier_from_env() -> Result<Option<Arc<Verifier>>, String> {
+/// No network request is made here; JWKS is fetched lazily and cached locally.
+/// Returning `None` preserves perimeter-only/unit-test startup when the
+/// canonical issuer is not configured.
+pub fn external_verifier_from_env() -> Result<Option<Arc<ExternalVerifier>>, String> {
     let Some(issuer) = std::env::var(AUTH_SERVICE_ISSUER_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -80,7 +324,7 @@ pub fn external_verifier_from_env() -> Result<Option<Arc<Verifier>>, String> {
             "{AUTH_SERVICE_AUDIENCE_ENV} is required when canonical auth is enabled"
         ));
     }
-    let mut verifier = beyondigital_auth_sdk::create_verifier(issuer).with_audience(audience);
+    let mut verifier = ExternalVerifier::new(issuer, audience);
     if let Ok(jwks) = std::env::var(AUTH_SERVICE_JWKS_ENV) {
         if !jwks.trim().is_empty() {
             verifier = verifier.with_jwks_uri(jwks);
@@ -96,7 +340,7 @@ pub fn external_verifier_from_env() -> Result<Option<Arc<Verifier>>, String> {
 /// must have a catalog assignment, and effective scopes are the intersection of
 /// the assignment and the scopes granted by the canonical token.
 pub async fn resolve_external_tenant_context(
-    verifier: &Verifier,
+    verifier: &ExternalVerifier,
     registry: &crate::db::DbRegistry,
     token: &str,
     requested_tenant: Option<&str>,

@@ -16,7 +16,6 @@ cached under a key containing the full repository name, core release purpose,
 runner platform, pinned Rust version, and dependency manifests. Pull requests
 restore trusted `main` caches but do not save into the `main` cache namespace.
 
-The core has a path dependency on `Psyborgs-git/Py-mono`. If that repository
-is private, configure a repository secret named `PY_MONO_READ_TOKEN` with
-read-only access to it. The workflow checks out only `sdk/auth/rust` and never
-prints the token.
+The core and its canonical RS256/JWKS verifier are self-contained in this
+repository. No sibling repository checkout or cross-repository token is
+required by the workflow.

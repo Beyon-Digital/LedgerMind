@@ -10,11 +10,6 @@ services:
     build:
       context: ./apps/core
       dockerfile: Dockerfile
-      additional_contexts:
-        # The core's Cargo.toml intentionally points at the canonical external
-        # SDK. BuildKit makes that sibling repository available without copying
-        # the entire parent GitHub directory into the primary context.
-        py-mono: ../Py-mono
     environment:
       GLOBAL_CATALOG_HOST: host.docker.internal
       GLOBAL_CATALOG_PORT: "5432"
@@ -72,12 +67,6 @@ services:
     working_dir: /app
     volumes:
       - ./:/app:cached
-      # The web workspace links the canonical external SDK via
-      # file:../../../Py-mono/sdk/auth/ts, which resolves to /Py-mono here.
-      # Keep the source available so the package lifecycle hook can build its
-      # generated browser exports before Next.js starts.
-      - ../Py-mono/sdk/auth/ts:/Py-mono/sdk/auth/ts
-      - ledgermind-auth-sdk-node-modules:/Py-mono/sdk/auth/ts/node_modules
     depends_on:
       - core
     environment:
@@ -94,9 +83,6 @@ services:
       NEXT_PUBLIC_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
     command: >-
       sh -c "if [ ! -x /app/node_modules/.bin/next ]; then npm ci; fi
-      && if [ ! -x /Py-mono/sdk/auth/ts/node_modules/.bin/tsup ]; then
-      npm --prefix /Py-mono/sdk/auth/ts install --no-package-lock
-      --include=optional --os=linux --cpu=x64 --libc=musl; fi
       && npm run dev -w @finops/web -- -p 3000"
     ports:
       # Host 5198 -> container 3000. 5198 is the callback origin registered for
@@ -107,5 +93,4 @@ services:
       - "5198:3000"
 
 volumes:
-  ledgermind-auth-sdk-node-modules:
   ledgermind-media:

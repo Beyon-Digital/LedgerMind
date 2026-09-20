@@ -37,7 +37,7 @@ pub struct AppState {
     pub registry: Option<Arc<db::DbRegistry>>,
     /// Canonical auth-service verifier. `None` is retained only for tests and
     /// explicit local/dev compatibility, where the legacy HS256 path applies.
-    pub auth_verifier: Option<Arc<beyondigital_auth_sdk::Verifier>>,
+    pub auth_verifier: Option<Arc<auth::ExternalVerifier>>,
     /// Media bucket byte backend (env-resolved; `MEDIA_STORAGE_BACKEND` selects
     /// `local`|`azure`, defaulting to azure when vault envs are present).
     pub media_backend: Option<Arc<media::MediaBackend>>,

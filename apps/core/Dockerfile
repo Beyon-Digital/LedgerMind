@@ -4,9 +4,6 @@ FROM rust:1.97.1-slim AS build
 WORKDIR /build
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY . .
-# The Cargo path dependency resolves to /Py-mono from /build. This named
-# context is supplied by docker-compose.yml and contains the canonical SDK.
-COPY --from=py-mono /sdk/auth/rust /Py-mono/sdk/auth/rust
 ENV CARGO_INCREMENTAL=0
 # The dsir/Arrow dependency graph is large; limiting release compilation
 # parallelism keeps Docker Desktop's temporary filesystem from exhausting its

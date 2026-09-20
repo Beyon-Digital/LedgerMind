@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { parseCallbackParams } from "@beyondigital/auth-sdk/browser";
 
 import {
   AUTH_PKCE_VERIFIER_STORAGE_KEY,
@@ -10,6 +9,7 @@ import {
   canonicalAuthClient,
   storeCanonicalTokens,
 } from "@/lib/auth/canonical";
+import { parseCallbackParams } from "@/lib/auth/oidc";
 
 export default function AuthCallbackPage(): React.JSX.Element {
   const router = useRouter();
