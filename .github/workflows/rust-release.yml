@@ -173,12 +173,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -f apps/core/bin/linux-amd64/core
+          chmod 0755 apps/core/bin/linux-amd64/core
           test -x apps/core/bin/linux-amd64/core
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config commit.gpgsign false
-          ls -l apps/core/bin/linux-amd64/core
-          git add --force --verbose -- apps/core/bin/linux-amd64/core
+          git add --force -- apps/core/bin/linux-amd64/core
           git status --short --untracked-files=all
           git diff --cached --stat -- apps/core/bin/linux-amd64/core
           if git diff --cached --quiet -- apps/core/bin/linux-amd64/core; then
