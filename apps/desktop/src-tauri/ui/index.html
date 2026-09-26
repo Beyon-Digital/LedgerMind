@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>LedgerMind</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        height: 100vh;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+      }
+      .brand {
+        display: grid;
+        gap: 12px;
+        justify-items: center;
+        color: #4f46e5;
+      }
+      .mark {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        background: #4f46e5;
+        color: #fff;
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 22px;
+      }
+      .line {
+        width: 160px;
+        height: 3px;
+        border-radius: 3px;
+        background: linear-gradient(90deg, transparent, #4f46e5, transparent);
+        animation: pulse 1.4s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% { opacity: 0.3; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="brand">
+      <div class="mark">L</div>
+      <strong>Starting LedgerMind…</strong>
+      <div class="line"></div>
+      <small>Embedded database and services are coming up.</small>
+    </div>
+  </body>
+</html>

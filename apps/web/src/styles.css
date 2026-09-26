@@ -1846,6 +1846,24 @@ a {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.modal-form .form-grid.entry-line {
+  grid-template-columns: 2fr 1fr 1fr;
+  align-items: end;
+}
+.modal-form .form-grid.entry-line .form-field {
+  margin-bottom: 8px;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
 .choice-field {
   border: 0;
   margin: 17px 0 24px;

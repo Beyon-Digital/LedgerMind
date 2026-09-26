@@ -3,6 +3,7 @@ import { runtimeConfig } from "./runtime-config";
 const tokenKey = "ledgermind.access_token";
 const verifierKey = "ledgermind.pkce_verifier";
 const stateKey = "ledgermind.oauth_state";
+const intentKey = "ledgermind.auth_intent";
 
 export function readAccessToken(): string | null {
   try {
@@ -63,7 +64,20 @@ export function consumeCallback(): { code: string; state: string; verifier: stri
   return { code, state, verifier };
 }
 
-export async function exchangeCallback(code: string, verifier: string): Promise<void> {
+/** Mark the in-flight sign-in as a Cloud AI connect so the callback knows
+ * the resulting token authorizes `/local/cloud/connect`, not the API. */
+export async function beginCloudConnect(): Promise<void> {
+  sessionStorage.setItem(intentKey, "cloud");
+  await beginSignIn();
+}
+
+export function consumeAuthIntent(): string | null {
+  const intent = sessionStorage.getItem(intentKey);
+  sessionStorage.removeItem(intentKey);
+  return intent;
+}
+
+async function exchangeToken(code: string, verifier: string): Promise<string> {
   const config = runtimeConfig();
   const body = new URLSearchParams({
     grant_type: "authorization_code",
@@ -81,7 +95,84 @@ export async function exchangeCallback(code: string, verifier: string): Promise<
   if (!response.ok) throw new Error(`Sign in failed (${response.status})`);
   const result = (await response.json()) as { access_token?: string };
   if (!result.access_token) throw new Error("The identity provider returned no access token");
-  localStorage.setItem(tokenKey, result.access_token);
+  return result.access_token;
+}
+
+/** Exchange the callback code and register the token with the local core
+ * (`POST /api/v1/local/cloud/connect`). The API bearer token is untouched —
+ * it stays the local session token. */
+export async function completeCloudConnect(code: string, verifier: string): Promise<void> {
+  const token = await exchangeToken(code, verifier);
+  sessionStorage.removeItem(verifierKey);
+  sessionStorage.removeItem(stateKey);
+  const response = await fetch("/api/v1/local/cloud/connect", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${readAccessToken() ?? ""}`,
+    },
+    body: JSON.stringify({ token }),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new Error(body.error?.message ?? `Cloud connect failed (${response.status})`);
+  }
+}
+
+/** Mint/refresh the loopback session token for the local runtime. A failed
+ * mint clears any stale token so the retry gate sees the real state instead
+ * of a dead bearer that 401s on every request. */
+export async function bootstrapLocalSession(): Promise<void> {
+  try {
+    const response = await fetch("/api/v1/local/session", {
+      method: "POST",
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error(`Local session failed (${response.status})`);
+    const body = (await response.json()) as { token?: string };
+    if (!body.token) throw new Error("Local session returned no token");
+    localStorage.setItem(tokenKey, body.token);
+  } catch (error) {
+    localStorage.removeItem(tokenKey);
+    throw error;
+  }
+}
+
+export interface LocalStatus {
+  mode?: string;
+  version?: string;
+  port?: number;
+  data_dir?: string;
+  tenant?: { id?: string; label?: string };
+  cloud?: { connected?: boolean; model?: string };
+  auth_configured?: boolean;
+  ocr?: { models_bundled?: boolean };
+  media_root?: string;
+}
+
+export async function localStatus(): Promise<LocalStatus | null> {
+  try {
+    const response = await fetch("/api/v1/local/status", {
+      headers: { authorization: `Bearer ${readAccessToken() ?? ""}` },
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as LocalStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function disconnectCloud(): Promise<void> {
+  await fetch("/api/v1/local/cloud/disconnect", {
+    method: "POST",
+    headers: { authorization: `Bearer ${readAccessToken() ?? ""}` },
+  });
+}
+
+export async function exchangeCallback(code: string, verifier: string): Promise<void> {
+  const token = await exchangeToken(code, verifier);
+  localStorage.setItem(tokenKey, token);
   sessionStorage.removeItem(verifierKey);
   sessionStorage.removeItem(stateKey);
 }

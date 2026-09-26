@@ -1,18 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   beginSignIn,
   authConfigured,
+  bootstrapLocalSession,
+  beginCloudConnect,
+  completeCloudConnect,
+  consumeAuthIntent,
+  disconnectCloud,
   exchangeCallback,
+  localStatus,
   readAccessToken,
   signOut,
   consumeCallback,
+  type LocalStatus,
 } from "./lib/auth";
 import { Link, navigate, usePathname } from "./lib/router";
-import { runtimeConfig } from "./lib/runtime-config";
-import { Badge, Button, EntityPicker, ResponsiveModal, Stat } from "./components/primitives";
+import { isLocalRuntime, runtimeConfig } from "./lib/runtime-config";
+import { Badge, Button, ResponsiveModal, Stat } from "./components/primitives";
 import { Copilot } from "./components/copilot";
-import { accountingApi, type Account, type LedgerLine } from "./lib/accounting-api";
+import {
+  accountingApi,
+  formatScaled,
+  scaledMoney,
+  sumMoney,
+  type Account,
+  type Automation,
+  type LedgerRow,
+  type MediaObject,
+  type Suggestion,
+} from "./lib/accounting-api";
 
 const navGroups = [
   {
@@ -79,6 +96,77 @@ function isActive(path: string, href: string): boolean {
   return path === href || path.startsWith(`${href}/`);
 }
 
+const DAY_MS = 86_400_000;
+
+function todayLabel(): string {
+  return new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+function shortDate(iso: string | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function daypart(): string {
+  const hour = new Date().getHours();
+  return hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening";
+}
+
+function breadcrumbFor(path: string): [string, string] {
+  if (path === "/app/settings") return ["Workspace", "Settings"];
+  const match = navGroups
+    .flatMap((group) => group.items.map((item) => ({ group: group.label, ...item })))
+    .filter((item) => isActive(path, item.href))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+  if (match) return [match.group, match.label];
+  return ["Workspace", "Overview"];
+}
+
+interface LiveState<T> {
+  data: T | null;
+  error: string;
+  loading: boolean;
+  reload: () => void;
+}
+
+function useLiveData<T>(load: () => Promise<T>): LiveState<T> {
+  const [tick, setTick] = useState(0);
+  const [state, setState] = useState<Omit<LiveState<T>, "reload">>({
+    data: null,
+    error: "",
+    loading: true,
+  });
+  useEffect(() => {
+    const onChanged = () => setTick((value) => value + 1);
+    window.addEventListener("ledgermind:data-changed", onChanged);
+    return () => window.removeEventListener("ledgermind:data-changed", onChanged);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void load()
+      .then((data) => !cancelled && setState({ data, error: "", loading: false }))
+      .catch(
+        (reason: unknown) =>
+          !cancelled &&
+          setState({
+            data: null,
+            error: reason instanceof Error ? reason.message : "Could not load live data.",
+            loading: false,
+          }),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [tick]);
+  return { ...state, reload: () => setTick((value) => value + 1) };
+}
+
 function ThemeToggle(): React.JSX.Element {
   const [theme, setTheme] = useState(() => localStorage.getItem("ledgermind.theme") ?? "system");
   const cycle = () => {
@@ -102,6 +190,31 @@ function SignInGate(): React.JSX.Element {
     sessionStorage.setItem("ledgermind.after_sign_in", window.location.pathname);
     void beginSignIn();
   };
+  if (isLocalRuntime()) {
+    // Local mode: the loopback session token is minted at bootstrap; landing
+    // here means that mint failed. Retry re-asks the embedded runtime.
+    return (
+      <main className="auth-page">
+        <div className="auth-card">
+          <div className="brand-mark">L</div>
+          <span className="eyebrow">LedgerMind Local</span>
+          <h1>Local session unavailable.</h1>
+          <p>
+            The embedded runtime did not issue a session. This usually means it is still starting.
+          </p>
+          <Button
+            onClick={() => {
+              void bootstrapLocalSession()
+                .then(() => window.location.reload())
+                .catch(() => undefined);
+            }}
+          >
+            Retry connection
+          </Button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="auth-page">
       <div className="auth-card">
@@ -128,17 +241,32 @@ function SignInGate(): React.JSX.Element {
   );
 }
 
+// Module-level claim: React StrictMode mounts the callback effect twice, and
+// the second pass must not re-run the exchange — it would consume the
+// (already-removed) cloud intent and store the issuer token as the local
+// bearer. The claim survives effect re-runs for the page's lifetime, which is
+// fine because the callback URL is single-use.
+let authCallbackClaimed = false;
+
 function AuthCallback(): React.JSX.Element {
   const [message, setMessage] = useState("Finishing your secure sign-in…");
   useEffect(() => {
     let cancelled = false;
     const finish = async () => {
+      if (authCallbackClaimed) return;
+      authCallbackClaimed = true;
       const callback = consumeCallback();
       if (!callback) {
         setMessage("This sign-in link is incomplete or expired.");
         return;
       }
+      const intent = consumeAuthIntent();
       try {
+        if (intent === "cloud") {
+          await completeCloudConnect(callback.code, callback.verifier);
+          if (!cancelled) navigate("/app/settings");
+          return;
+        }
         await exchangeCallback(callback.code, callback.verifier);
         if (!cancelled)
           navigate(sessionStorage.getItem("ledgermind.after_sign_in") ?? "/app/onboarding");
@@ -182,6 +310,13 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error(body.error?.message ?? `Request failed (${response.status})`);
   }
   return response.json() as Promise<T>;
+}
+
+function Redirect({ to }: { to: string }): null {
+  useEffect(() => {
+    navigate(to);
+  }, [to]);
+  return null;
 }
 
 function Onboarding(): React.JSX.Element {
@@ -300,6 +435,22 @@ function Onboarding(): React.JSX.Element {
 }
 
 function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): React.JSX.Element {
+  const [tenantLabel, setTenantLabel] = useState(
+    isLocalRuntime() ? "Local workspace" : "Workspace",
+  );
+  useEffect(() => {
+    let cancelled = false;
+    void accountingApi
+      .tenants()
+      .then(({ tenant_mappings }) => {
+        const label = tenant_mappings[0]?.label ?? tenant_mappings[0]?.name;
+        if (!cancelled && label) setTenantLabel(label);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -307,10 +458,10 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
         <span className="brand-word">LedgerMind</span>
       </div>
       <button className="workspace-switcher">
-        <span className="workspace-avatar">A</span>
+        <span className="workspace-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
         <span>
-          <strong>Acme Studio</strong>
-          <small>Base · USD</small>
+          <strong>{tenantLabel}</strong>
+          <small>{isLocalRuntime() ? "Local · works offline" : "Active workspace"}</small>
         </span>
         <span className="chevron">⌄</span>
       </button>
@@ -347,14 +498,17 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
         <button
           className="user-row"
           onClick={() => {
+            // Local mode has no external identity — the session token is
+            // re-minted on every launch, so signing out is a no-op.
+            if (isLocalRuntime()) return;
             signOut();
             navigate("/");
           }}
         >
-          <span className="user-avatar">JS</span>
+          <span className="user-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
           <span>
-            <strong>Jainam Shah</strong>
-            <small>Owner</small>
+            <strong>{isLocalRuntime() ? "Local user" : tenantLabel}</strong>
+            <small>{isLocalRuntime() ? "This device" : "Signed in"}</small>
           </span>
           <span className="chevron">⋯</span>
         </button>
@@ -364,12 +518,15 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
 }
 
 function TopBar({
+  path,
   onCopilot,
   onSearch,
 }: {
+  path: string;
   onCopilot: () => void;
   onSearch: () => void;
 }): React.JSX.Element {
+  const [section, label] = breadcrumbFor(path);
   return (
     <header className="topbar">
       <div className="mobile-brand">
@@ -377,9 +534,9 @@ function TopBar({
         <strong>LedgerMind</strong>
       </div>
       <div className="breadcrumbs">
-        <span>Workspace</span>
+        <span>{section}</span>
         <span>/</span>
-        <strong>Overview</strong>
+        <strong>{label}</strong>
       </div>
       <div className="top-actions">
         <button className="command-trigger" onClick={onSearch}>
@@ -427,27 +584,141 @@ function MobileNav({
   );
 }
 
+interface ActivityItem {
+  id: string;
+  title: string;
+  detail: string;
+  account: string;
+  amount: string;
+}
+
+interface OverviewData {
+  tenantLabel: string;
+  totalAssets: string;
+  receivables: string;
+  receivableCount: number;
+  payables: string;
+  payableCount: number;
+  netIncome: string;
+  chart: bigint[];
+  moneyIn: string;
+  moneyOut: string;
+  activity: ActivityItem[];
+  suggestions: Suggestion[];
+}
+
+const nameMatches = (account: Account, ...keywords: string[]): boolean =>
+  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
+
+async function loadOverview(): Promise<OverviewData> {
+  const [accountsRes, income, balance, tenants, suggestions] = await Promise.all([
+    accountingApi.accounts(),
+    accountingApi.incomeStatement(),
+    accountingApi.balanceSheet(),
+    accountingApi.tenants().catch(() => ({ tenant_mappings: [] })),
+    accountingApi.suggestions().catch(() => [] as Suggestion[]),
+  ]);
+  const accounts = accountsRes.accounts;
+  const receivable = accounts.filter(
+    (account) => account.account_type === "ASSET" && nameMatches(account, "receivable"),
+  );
+  const payable = accounts.filter(
+    (account) => account.account_type === "LIABILITY" && nameMatches(account, "payable"),
+  );
+  const ledgers = await Promise.all(
+    accounts.map((account) =>
+      accountingApi
+        .ledger(account.account_number)
+        .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
+        .catch(() => [] as { line: LedgerRow; account: string }[]),
+    ),
+  );
+  const allLines = ledgers.flat();
+  const start = Date.now() - 29 * DAY_MS;
+  const buckets = new Array<bigint>(10).fill(0n);
+  let inTotal = 0n;
+  let outTotal = 0n;
+  for (const { line } of allLines) {
+    const day = new Date(line.posted_at).getTime();
+    if (Number.isNaN(day) || day < start) continue;
+    const debit = scaledMoney(line.debit_amount);
+    const credit = scaledMoney(line.credit_amount);
+    inTotal += debit;
+    outTotal += credit;
+    const bucket = Math.min(9, Math.floor((day - start) / (3 * DAY_MS)));
+    if (bucket >= 0) buckets[bucket] = (buckets[bucket] ?? 0n) + debit + credit;
+  }
+  const activity = [...allLines]
+    .sort((a, b) => b.line.posted_at.localeCompare(a.line.posted_at))
+    .slice(0, 5)
+    .map(({ line, account }) => ({
+      id: line.journal_entry_id,
+      title: line.description || "Journal entry",
+      detail: shortDate(line.posted_at),
+      account,
+      amount: line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount,
+    }));
+  const tenant = tenants.tenant_mappings[0];
+  return {
+    tenantLabel:
+      tenant?.label ?? tenant?.name ?? (isLocalRuntime() ? "Local workspace" : "Workspace"),
+    totalAssets: balance.assets.total,
+    receivables: sumMoney(receivable.map((a) => a.balance)),
+    receivableCount: receivable.length,
+    payables: sumMoney(payable.map((a) => a.balance)),
+    payableCount: payable.length,
+    netIncome: income.net_income,
+    chart: buckets,
+    moneyIn: formatScaled(inTotal),
+    moneyOut: formatScaled(outTotal),
+    activity,
+    suggestions: suggestions.filter((s) => s.status === "PENDING"),
+  };
+}
+
 function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
+  const { data, error, loading } = useLiveData(loadOverview);
+  const chartMax = data?.chart.reduce((max, value) => (value > max ? value : max), 0n) ?? 0n;
+  const axisStart = new Date(Date.now() - 29 * DAY_MS);
+  const axisMid = new Date(Date.now() - 14 * DAY_MS);
   return (
     <div className="page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">Monday, September 21</span>
-          <h1>Good morning, Jainam</h1>
-          <p>Here’s the financial pulse for Acme Studio.</p>
+          <span className="eyebrow">{todayLabel()}</span>
+          <h1>Good {daypart()}</h1>
+          <p>Here’s the financial pulse for {data?.tenantLabel ?? "your workspace"}.</p>
         </div>
         <div className="heading-actions">
           <Button variant="outline" onClick={onCopilot}>
             ✦ Ask Copilot
           </Button>
-          <Button onClick={() => navigate("/app/sales/invoices/new")}>＋ New invoice</Button>
         </div>
       </div>
       <section className="stats-grid">
-        <Stat label="Cash position" value="$84,260.0000" detail="+8.4%" tone="positive" />
-        <Stat label="Receivables" value="$18,420.0000" detail="6 open" />
-        <Stat label="Payables" value="$9,860.0000" detail="3 due soon" tone="warning" />
-        <Stat label="Net income" value="$27,184.0000" detail="This quarter" tone="positive" />
+        <Stat
+          label="Total assets"
+          value={data?.totalAssets ?? "—"}
+          detail="Balance sheet"
+          tone="positive"
+        />
+        <Stat
+          label="Receivables"
+          value={data?.receivables ?? "—"}
+          detail={`${data?.receivableCount ?? 0} accounts`}
+        />
+        <Stat
+          label="Payables"
+          value={data?.payables ?? "—"}
+          detail={`${data?.payableCount ?? 0} accounts`}
+          tone="warning"
+        />
+        <Stat
+          label="Net income"
+          value={data?.netIncome ?? "—"}
+          detail="Income statement"
+          tone="positive"
+        />
       </section>
       <div className="overview-grid">
         <section className="panel attention-panel">
@@ -461,29 +732,34 @@ function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
             </Link>
           </div>
           <div className="attention-list">
-            <Attention
-              icon="↗"
-              title="4 invoices are overdue"
-              detail="$6,420.0000 · Oldest is 18 days"
-              action="Review invoices"
-              href="/app/sales/invoices"
-              tone="warning"
-            />
-            <Attention
-              icon="▣"
-              title="12 bank transactions to match"
-              detail="Last import · Sep 20"
-              action="Open banking"
-              href="/app/banking"
-            />
-            <Attention
-              icon="□"
-              title="2 items are below reorder point"
-              detail="Packaging supplies"
-              action="View inventory"
-              href="/app/inventory"
-              tone="danger"
-            />
+            {loading ? (
+              <div className="empty-state compact">
+                <span>Loading live data…</span>
+              </div>
+            ) : error ? (
+              <div className="empty-state compact">
+                <strong>Live data unavailable</strong>
+                <span>{error}</span>
+              </div>
+            ) : data && data.suggestions.length === 0 ? (
+              <div className="empty-state compact">
+                <strong>All caught up</strong>
+                <span>Copilot proposals and review items land here when they exist.</span>
+              </div>
+            ) : (
+              data?.suggestions
+                .slice(0, 5)
+                .map((suggestion, index) => (
+                  <Attention
+                    key={suggestion.id ?? index}
+                    icon="✦"
+                    title={`${suggestion.suggestion_type.replaceAll("_", " ")} suggestion`}
+                    detail={suggestion.proposed_amount ?? suggestion.status}
+                    action="Open inbox"
+                    href="/app/inbox"
+                  />
+                ))
+            )}
           </div>
         </section>
         <section className="panel cash-panel">
@@ -492,35 +768,38 @@ function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
               <span className="eyebrow">Cash movement</span>
               <h2>Last 30 days</h2>
             </div>
-            <button className="quiet-link">USD · Sep 1–30⌄</button>
           </div>
-          <div className="chart">
-            <div className="chart-line">
-              <span style={{ height: "34%" }} />
-              <span style={{ height: "45%" }} />
-              <span style={{ height: "38%" }} />
-              <span style={{ height: "66%" }} />
-              <span style={{ height: "53%" }} />
-              <span style={{ height: "72%" }} />
-              <span style={{ height: "62%" }} />
-              <span style={{ height: "84%" }} />
-              <span style={{ height: "78%" }} />
-              <span style={{ height: "92%" }} />
+          {chartMax === 0n ? (
+            <div className="empty-state compact">
+              <span>No postings in the last 30 days.</span>
             </div>
-            <div className="chart-axis">
-              <span>Sep 1</span>
-              <span>Sep 15</span>
-              <span>Sep 30</span>
+          ) : (
+            <div className="chart">
+              <div className="chart-line">
+                {data?.chart.map((value, index) => (
+                  <span
+                    key={index}
+                    style={{
+                      height: `${Math.max(4, Number((value * 100n) / chartMax))}%`,
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="chart-axis">
+                <span>{shortDate(axisStart.toISOString())}</span>
+                <span>{shortDate(axisMid.toISOString())}</span>
+                <span>{shortDate(new Date().toISOString())}</span>
+              </div>
             </div>
-          </div>
+          )}
           <div className="chart-legend">
             <span>
               <i className="dot incoming" />
-              Money in <strong>$32,840.0000</strong>
+              Posted debits <strong>{data?.moneyIn ?? "—"}</strong>
             </span>
             <span>
               <i className="dot outgoing" />
-              Money out <strong>$18,240.0000</strong>
+              Posted credits <strong>{data?.moneyOut ?? "—"}</strong>
             </span>
           </div>
         </section>
@@ -531,7 +810,7 @@ function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
             <span className="eyebrow">Recent activity</span>
             <h2>What changed</h2>
           </div>
-          <Link href="/app/accounting/ledger" className="text-link">
+          <Link href="/app/accounting/accounts" className="text-link">
             Open ledger
           </Link>
         </div>
@@ -542,28 +821,22 @@ function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
             <span>Amount</span>
             <span>Status</span>
           </div>
-          <Activity
-            title="Invoice INV-1048 paid"
-            detail="Northstar Labs · Today, 10:42"
-            account="Accounts receivable"
-            amount="+$4,280.0000"
-            status="Paid"
-          />
-          <Activity
-            title="Bank statement imported"
-            detail="Chase Operating · Yesterday"
-            account="Banking"
-            amount="12 transactions"
-            status="Review"
-            warning
-          />
-          <Activity
-            title="Bill approved"
-            detail="Paper & Co. · Yesterday"
-            account="Office supplies"
-            amount="$840.0000"
-            status="Posted"
-          />
+          {data?.activity.length === 0 ? (
+            <div className="empty-state compact">
+              <span>No journal postings yet — post your first entry to see it here.</span>
+            </div>
+          ) : (
+            data?.activity.map((item) => (
+              <Activity
+                key={item.id}
+                title={item.title}
+                detail={item.detail}
+                account={item.account}
+                amount={item.amount}
+                status="Posted"
+              />
+            ))
+          )}
         </div>
       </section>
     </div>
@@ -627,24 +900,10 @@ function Activity({
 }
 
 function LiveAccountsPage(): React.JSX.Element {
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    let cancelled = false;
-    void accountingApi
-      .accounts()
-      .then(({ accounts: result }) => !cancelled && setAccounts(result))
-      .catch(
-        (reason: unknown) =>
-          !cancelled &&
-          setError(reason instanceof Error ? reason.message : "Could not load accounts."),
-      )
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { data, error, loading, reload } = useLiveData(() => accountingApi.accounts());
+  const [newAccountOpen, setNewAccountOpen] = useState(false);
+  const [entryOpen, setEntryOpen] = useState(false);
+  const accounts = data?.accounts ?? [];
   return (
     <div className="page">
       <div className="page-heading">
@@ -653,7 +912,12 @@ function LiveAccountsPage(): React.JSX.Element {
           <h1>Chart of accounts</h1>
           <p>Live balances from your ledger.</p>
         </div>
-        <Button onClick={() => navigate("/app/accounting/journal/new")}>＋ Journal entry</Button>
+        <div className="heading-actions">
+          <Button variant="outline" onClick={() => setNewAccountOpen(true)}>
+            ＋ New account
+          </Button>
+          <Button onClick={() => setEntryOpen(true)}>＋ Journal entry</Button>
+        </div>
       </div>
       <section className="panel data-panel">
         {loading ? (
@@ -685,7 +949,249 @@ function LiveAccountsPage(): React.JSX.Element {
           </div>
         )}
       </section>
+      <NewAccountModal
+        open={newAccountOpen}
+        onClose={() => setNewAccountOpen(false)}
+        onSaved={reload}
+      />
+      <JournalEntryModal open={entryOpen} onClose={() => setEntryOpen(false)} onSaved={reload} />
     </div>
+  );
+}
+
+function NewAccountModal({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}): React.JSX.Element | null {
+  const [number, setNumber] = useState("");
+  const [name, setName] = useState("");
+  const [type, setType] = useState("ASSET");
+  const [state, setState] = useState<"idle" | "saving" | "error">("idle");
+  const [error, setError] = useState("");
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setState("saving");
+    setError("");
+    try {
+      await accountingApi.upsertAccount({
+        account_number: number.trim(),
+        account_name: name.trim(),
+        account_type: type,
+      });
+      onSaved();
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
+      onClose();
+      setNumber("");
+      setName("");
+      setState("idle");
+    } catch (reason) {
+      setState("error");
+      setError(reason instanceof Error ? reason.message : "Account could not be saved.");
+    }
+  };
+  return (
+    <ResponsiveModal
+      open={open}
+      title="New account"
+      description="Adds a live account to the chart of accounts."
+      onClose={onClose}
+    >
+      <form className="modal-form" onSubmit={submit}>
+        <div className="form-grid">
+          <label className="form-field">
+            <span>Account number</span>
+            <input
+              required
+              value={number}
+              onChange={(event) => setNumber(event.target.value)}
+              placeholder="1000"
+              autoFocus
+            />
+          </label>
+          <label className="form-field">
+            <span>Type</span>
+            <select value={type} onChange={(event) => setType(event.target.value)}>
+              <option value="ASSET">Asset</option>
+              <option value="LIABILITY">Liability</option>
+              <option value="EQUITY">Equity</option>
+              <option value="REVENUE">Revenue</option>
+              <option value="EXPENSE">Expense</option>
+            </select>
+          </label>
+        </div>
+        <label className="form-field">
+          <span>Account name</span>
+          <input
+            required
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Operating cash"
+          />
+        </label>
+        {state === "error" && (
+          <div className="notice" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="modal-actions">
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={state === "saving"}>
+            {state === "saving" ? "Saving…" : "Create account"}
+          </Button>
+        </div>
+      </form>
+    </ResponsiveModal>
+  );
+}
+
+interface EntryLine {
+  account: string;
+  debit: string;
+  credit: string;
+}
+
+function JournalEntryModal({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}): React.JSX.Element | null {
+  const [description, setDescription] = useState("");
+  const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [lines, setLines] = useState<EntryLine[]>([
+    { account: "", debit: "", credit: "" },
+    { account: "", debit: "", credit: "" },
+  ]);
+  const [state, setState] = useState<"idle" | "saving" | "error">("idle");
+  const [error, setError] = useState("");
+  const updateLine = (index: number, patch: Partial<EntryLine>) =>
+    setLines((current) =>
+      current.map((line, lineIndex) => (lineIndex === index ? { ...line, ...patch } : line)),
+    );
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setState("saving");
+    setError("");
+    try {
+      await accountingApi.postJournalEntry({
+        description: description.trim(),
+        value_date: valueDate,
+        lines: lines
+          .filter((line) => line.account.trim())
+          .map((line) => ({
+            account_number: line.account.trim(),
+            debit_amount: line.debit.trim() || "0.0000",
+            credit_amount: line.credit.trim() || "0.0000",
+          })),
+      });
+      onSaved();
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
+      onClose();
+      setDescription("");
+      setLines([
+        { account: "", debit: "", credit: "" },
+        { account: "", debit: "", credit: "" },
+      ]);
+      setState("idle");
+    } catch (reason) {
+      setState("error");
+      setError(reason instanceof Error ? reason.message : "Entry could not be posted.");
+    }
+  };
+  return (
+    <ResponsiveModal
+      open={open}
+      title="Journal entry"
+      description="Posts to the ledger immediately once debits equal credits."
+      onClose={onClose}
+    >
+      <form className="modal-form" onSubmit={submit}>
+        <div className="form-grid">
+          <label className="form-field">
+            <span>Description</span>
+            <input
+              required
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="Client deposit"
+              autoFocus
+            />
+          </label>
+          <label className="form-field">
+            <span>Value date</span>
+            <input
+              required
+              type="date"
+              value={valueDate}
+              onChange={(event) => setValueDate(event.target.value)}
+            />
+          </label>
+        </div>
+        {lines.map((line, index) => (
+          <div className="form-grid entry-line" key={index}>
+            <label className="form-field">
+              <span>Account #{index + 1}</span>
+              <input
+                required
+                value={line.account}
+                onChange={(event) => updateLine(index, { account: event.target.value })}
+                placeholder="1000"
+              />
+            </label>
+            <label className="form-field">
+              <span>Debit</span>
+              <input
+                value={line.debit}
+                onChange={(event) => updateLine(index, { debit: event.target.value })}
+                placeholder="0.0000"
+                inputMode="decimal"
+              />
+            </label>
+            <label className="form-field">
+              <span>Credit</span>
+              <input
+                value={line.credit}
+                onChange={(event) => updateLine(index, { credit: event.target.value })}
+                placeholder="0.0000"
+                inputMode="decimal"
+              />
+            </label>
+          </div>
+        ))}
+        <button
+          type="button"
+          className="text-link"
+          onClick={() =>
+            setLines((current) => [...current, { account: "", debit: "", credit: "" }])
+          }
+        >
+          ＋ Add line
+        </button>
+        {state === "error" && (
+          <div className="notice" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="modal-actions">
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={state === "saving"}>
+            {state === "saving" ? "Posting…" : "Post entry"}
+          </Button>
+        </div>
+      </form>
+    </ResponsiveModal>
   );
 }
 
@@ -735,7 +1241,7 @@ function AccountRow({ account }: { account: Account }): React.JSX.Element {
 
 function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
   const [account, setAccount] = useState<Account | null>(null);
-  const [lines, setLines] = useState<LedgerLine[]>([]);
+  const [lines, setLines] = useState<LedgerRow[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
@@ -743,7 +1249,7 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
       .then(([detail, ledger]) => {
         if (!cancelled) {
           setAccount(detail.account);
-          setLines(ledger.lines ?? []);
+          setLines(ledger.rows ?? []);
         }
       })
       .catch(
@@ -809,9 +1315,9 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
         ) : (
           <div className="data-table">
             {lines.map((line) => (
-              <div className="data-row" key={line.entry_id}>
+              <div className="data-row" key={line.id}>
                 <strong>{line.description}</strong>
-                <span>{line.value_date}</span>
+                <span>{shortDate(line.posted_at)}</span>
                 <strong className="money">
                   {line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount}
                 </strong>
@@ -830,16 +1336,12 @@ function ListPage({
   title,
   eyebrow,
   description,
-  primary,
   rows,
-  onPicker,
 }: {
   title: string;
   eyebrow: string;
   description: string;
-  primary: string;
   rows: Array<{ title: string; detail: string; amount: string; status: string }>;
-  onPicker: () => void;
 }): React.JSX.Element {
   return (
     <div className="page">
@@ -849,26 +1351,12 @@ function ListPage({
           <h1>{title}</h1>
           <p>{description}</p>
         </div>
-        <div className="heading-actions">
-          <Button variant="outline" onClick={onPicker}>
-            ⌕ Find customer
-          </Button>
-          <Button>{primary}</Button>
-        </div>
       </div>
       <div className="filter-row">
         <button className="filter active">
           All <span>{rows.length}</span>
         </button>
-        <button className="filter">
-          Needs attention <span>2</span>
-        </button>
-        <button className="filter">
-          Drafts <span>1</span>
-        </button>
         <div className="filter-spacer" />
-        <button className="filter">Filter⌄</button>
-        <button className="filter">Export</button>
       </div>
       <section className="panel data-panel">
         <div className="data-table">
@@ -924,6 +1412,24 @@ function ListPage({
 }
 
 function BankingPage({ onImport }: { onImport: () => void }): React.JSX.Element {
+  const { data, error, loading } = useLiveData(async () => {
+    const [accountsRes, media] = await Promise.all([
+      accountingApi.accounts(),
+      accountingApi.media().catch(() => ({ objects: [] as MediaObject[] })),
+    ]);
+    const cash = accountsRes.accounts.filter((account) =>
+      nameMatches(account, "cash", "bank", "checking", "operating"),
+    );
+    const latestImport = media.objects
+      .map((object) => object.created_at)
+      .sort()
+      .at(-1);
+    return {
+      cash,
+      documents: media.objects.length,
+      latestImport: latestImport ? shortDate(latestImport) : "—",
+    };
+  });
   return (
     <div className="page">
       <div className="page-heading">
@@ -933,53 +1439,73 @@ function BankingPage({ onImport }: { onImport: () => void }): React.JSX.Element 
           <p>Import statements, match activity, and reconcile without spreadsheet drift.</p>
         </div>
         <div className="heading-actions">
-          <Button variant="outline">＋ Connect bank</Button>
           <Button onClick={onImport}>Import statement</Button>
         </div>
       </div>
       <div className="stats-grid banking-stats">
-        <Stat label="To review" value="12" detail="Needs action" tone="warning" />
-        <Stat label="Matched this month" value="184" detail="96.4%" tone="positive" />
-        <Stat label="Cash accounts" value="3" detail="Connected" />
-        <Stat label="Last imported" value="Sep 20" detail="Chase Operating" />
+        <Stat
+          label="Cash accounts"
+          value={data ? String(data.cash.length) : "—"}
+          detail="In the ledger"
+        />
+        <Stat
+          label="Documents in vault"
+          value={data ? String(data.documents) : "—"}
+          detail="Uploaded files"
+        />
+        <Stat label="Last imported" value={data?.latestImport ?? "—"} detail="Media vault" />
       </div>
       <div className="overview-grid">
         <section className="panel">
           <div className="panel-heading">
             <div>
               <span className="eyebrow">Accounts</span>
-              <h2>Connected cash</h2>
+              <h2>Cash & bank accounts</h2>
             </div>
-            <button className="quiet-link">Manage</button>
+            <Link href="/app/accounting/accounts" className="quiet-link">
+              Manage
+            </Link>
           </div>
           <div className="account-list">
-            <div className="account-row">
-              <span className="bank-logo">C</span>
-              <div>
-                <strong>Chase Operating</strong>
-                <small>•••• 4208 · Synced 8 min ago</small>
+            {loading ? (
+              <div className="empty-state compact">
+                <span>Loading live data…</span>
               </div>
-              <strong className="money">$62,840.0000</strong>
-              <Badge tone="positive">Healthy</Badge>
-            </div>
-            <div className="account-row">
-              <span className="bank-logo green">A</span>
-              <div>
-                <strong>Axis Business</strong>
-                <small>•••• 1180 · Synced yesterday</small>
+            ) : error ? (
+              <div className="empty-state compact">
+                <strong>Accounts could not be loaded</strong>
+                <span>{error}</span>
               </div>
-              <strong className="money">₹21,420.0000</strong>
-              <Badge tone="warning">Review</Badge>
-            </div>
+            ) : data && data.cash.length === 0 ? (
+              <div className="empty-state compact">
+                <strong>No cash accounts yet</strong>
+                <span>
+                  Create a cash or bank account on the ledger and its balance shows up here.
+                </span>
+              </div>
+            ) : (
+              data?.cash.map((account) => (
+                <div className="account-row" key={account.id}>
+                  <span className="bank-logo">
+                    {account.account_name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <div>
+                    <strong>{account.account_name}</strong>
+                    <small>{account.account_number}</small>
+                  </div>
+                  <strong className="money">{account.balance}</strong>
+                  <Badge tone={account.is_active ? "positive" : "neutral"}>
+                    {account.is_active ? "Active" : "Inactive"}
+                  </Badge>
+                </div>
+              ))
+            )}
           </div>
         </section>
         <section className="panel import-panel">
           <span className="import-icon">↑</span>
           <h2>Bring in a statement</h2>
-          <p>
-            CSV, OFX, and QFX files are supported. We’ll preview duplicates before anything is
-            added.
-          </p>
+          <p>Statements are stored in the document vault, ready for matching and OCR extraction.</p>
           <Button variant="outline" onClick={onImport}>
             Choose a file
           </Button>
@@ -989,39 +1515,11 @@ function BankingPage({ onImport }: { onImport: () => void }): React.JSX.Element 
         <div className="panel-heading">
           <div>
             <span className="eyebrow">Transaction inbox</span>
-            <h2>12 transactions need a decision</h2>
+            <h2>Nothing to match yet</h2>
           </div>
-          <button className="text-link">Review all</button>
         </div>
-        <div className="activity-table">
-          <div className="activity-row header">
-            <span>Transaction</span>
-            <span>Account</span>
-            <span>Amount</span>
-            <span>Match</span>
-          </div>
-          <Activity
-            title="STRIPE · Payout"
-            detail="Sep 20 · Imported from Chase"
-            account="Sales receipts"
-            amount="+$4,280.0000"
-            status="Suggested"
-          />
-          <Activity
-            title="Notion Labs"
-            detail="Sep 20 · Software"
-            account="Operating expenses"
-            amount="-$120.0000"
-            status="Needs match"
-            warning
-          />
-          <Activity
-            title="AWS · Monthly usage"
-            detail="Sep 19 · Cloud services"
-            account="Operating expenses"
-            amount="-$840.0000"
-            status="Suggested"
-          />
+        <div className="empty-state compact">
+          <span>Imported bank lines appear here for matching once a statement is parsed.</span>
         </div>
       </section>
     </div>
@@ -1035,59 +1533,75 @@ function ImportModal({
   open: boolean;
   onClose: () => void;
 }): React.JSX.Element | null {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<"idle" | "uploading" | "done" | "error">("idle");
+  const [message, setMessage] = useState("");
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setState("uploading");
+    setMessage("");
+    try {
+      const object = await accountingApi.uploadMedia(file);
+      setState("done");
+      setMessage(object.original_filename ?? file.name);
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
+    } catch (reason) {
+      setState("error");
+      setMessage(reason instanceof Error ? reason.message : "Upload failed.");
+    }
+  };
   return (
     <ResponsiveModal
       open={open}
       title="Import a statement"
-      description="Preview first. Nothing posts until you confirm."
+      description="Files land in the document vault — nothing posts to the ledger."
       onClose={onClose}
       footer={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={onClose}>Review preview</Button>
-        </>
+        <Button variant="quiet" onClick={onClose}>
+          Close
+        </Button>
       }
     >
       <div className="upload-zone">
         <span className="upload-icon">↑</span>
-        <strong>Drop CSV, OFX, or QFX here</strong>
-        <small>Up to 25 MB · exact amounts preserved</small>
-        <Button variant="outline">Browse files</Button>
+        <strong>{state === "uploading" ? "Uploading…" : "Choose a file to store"}</strong>
+        <small>Up to 25 MB · stored byte-exact in the vault</small>
+        <input
+          ref={inputRef}
+          type="file"
+          hidden
+          onChange={(event) => void pick(event.target.files?.[0])}
+        />
+        <Button
+          variant="outline"
+          onClick={() => inputRef.current?.click()}
+          disabled={state === "uploading"}
+        >
+          Browse files
+        </Button>
       </div>
-      <div className="import-note">
-        <span>◎</span>
-        <p>
-          We’ll identify duplicates using the account, date, exact amount, and normalized reference
-          before importing.
-        </p>
-      </div>
+      {state === "done" && (
+        <div className="import-note">
+          <span>✓</span>
+          <p>
+            {message} is in the vault.{" "}
+            <Link href="/app/documents" className="text-link" onClick={onClose}>
+              Open documents
+            </Link>
+          </p>
+        </div>
+      )}
+      {state === "error" && (
+        <div className="import-note" role="alert">
+          <span>⚠</span>
+          <p>{message}</p>
+        </div>
+      )}
     </ResponsiveModal>
   );
 }
 
 function InventoryPage(): React.JSX.Element {
-  const rows = [
-    {
-      title: "Packaging box · Large",
-      detail: "SKU PKG-L · 42 on hand",
-      amount: "$1,260.0000",
-      status: "Healthy",
-    },
-    {
-      title: "Canvas tote",
-      detail: "SKU TOTE-01 · 8 on hand",
-      amount: "$312.0000",
-      status: "Reorder",
-    },
-    {
-      title: "Branded notebook",
-      detail: "SKU NOTE-04 · 0 on hand",
-      amount: "$0.0000",
-      status: "Out of stock",
-    },
-  ];
   return (
     <div className="page">
       <div className="page-heading">
@@ -1096,57 +1610,14 @@ function InventoryPage(): React.JSX.Element {
           <h1>Stock without the guesswork.</h1>
           <p>One warehouse, exact cost, and a clear next move for every item.</p>
         </div>
-        <div className="heading-actions">
-          <Button variant="outline">＋ New item</Button>
-          <Button>＋ Receive stock</Button>
-        </div>
-      </div>
-      <div className="stats-grid">
-        <Stat label="Inventory value" value="$18,420.0000" detail="At weighted cost" />
-        <Stat label="Units on hand" value="286" detail="Across 34 items" />
-        <Stat label="Low stock" value="4" detail="Reorder soon" tone="warning" />
-        <Stat label="Stock health" value="98.2%" detail="This month" tone="positive" />
       </div>
       <section className="panel data-panel">
-        <div className="panel-heading">
-          <div>
-            <span className="eyebrow">Catalog</span>
-            <h2>Items to keep moving</h2>
-          </div>
-          <button className="text-link">Export inventory</button>
-        </div>
-        <div className="data-table">
-          <div className="data-row data-header">
-            <span>Item</span>
-            <span>Quantity</span>
-            <span>Value</span>
-            <span>Status</span>
-            <span />
-          </div>
-          {rows.map((row) => (
-            <div className="data-row" key={row.title}>
-              <div className="entity-cell">
-                <span className="entity-avatar">{row.title.slice(0, 1)}</span>
-                <strong>{row.title}</strong>
-              </div>
-              <span>{row.detail}</span>
-              <strong className="money">{row.amount}</strong>
-              <Badge
-                tone={
-                  row.status === "Out of stock"
-                    ? "danger"
-                    : row.status === "Reorder"
-                      ? "warning"
-                      : "positive"
-                }
-              >
-                {row.status}
-              </Badge>
-              <button className="row-menu" aria-label={`Actions for ${row.title}`}>
-                ···
-              </button>
-            </div>
-          ))}
+        <div className="empty-state">
+          <strong>No items yet</strong>
+          <span>
+            Inventory tracking is not connected to this workspace yet — stocked items and their live
+            values will appear here once it is.
+          </span>
         </div>
       </section>
     </div>
@@ -1154,6 +1625,27 @@ function InventoryPage(): React.JSX.Element {
 }
 
 function ReportsPage(): React.JSX.Element {
+  const { data, error, loading } = useLiveData(async () => {
+    const [income, balance, trial, taxes] = await Promise.all([
+      accountingApi.incomeStatement(),
+      accountingApi.balanceSheet(),
+      accountingApi.trialBalance(),
+      accountingApi.taxCodes().catch(() => ({ tax_codes: [] })),
+    ]);
+    return { income, balance, trial, taxCount: taxes.tax_codes.length };
+  });
+  const previewMax = data
+    ? [data.income.revenue.total, data.income.expenses.total, data.income.net_income]
+        .map(scaledMoney)
+        .reduce((max, value) => (value > max ? value : max), 0n)
+    : 0n;
+  const previewRows = data
+    ? [
+        { label: "Revenue", value: data.income.revenue.total },
+        { label: "Expenses", value: data.income.expenses.total },
+        { label: "Net income", value: data.income.net_income, total: true },
+      ]
+    : [];
   return (
     <div className="page">
       <div className="page-heading">
@@ -1162,71 +1654,72 @@ function ReportsPage(): React.JSX.Element {
           <h1>Answers, ready when you are.</h1>
           <p>Use a clean view of the books to make the next decision.</p>
         </div>
-        <div className="heading-actions">
-          <button className="filter active">Sep 1–30, 2026⌄</button>
-          <Button variant="outline">Export PDF</Button>
-        </div>
       </div>
       <div className="report-grid">
         <ReportCard
           title="Profit & loss"
           detail="Revenue, costs, and net income"
-          value="$27,184.0000"
-          change="+12.8%"
+          value={data?.income.net_income ?? "—"}
+          change="Net income"
           tone="positive"
         />
         <ReportCard
           title="Balance sheet"
           detail="What the business owns and owes"
-          value="$84,260.0000"
-          change="Balanced"
-          tone="positive"
+          value={data?.balance.assets.total ?? "—"}
+          change={data ? (data.balance.balanced ? "Balanced" : "Unbalanced") : "—"}
+          tone={data && !data.balance.balanced ? "warning" : "positive"}
         />
         <ReportCard
           title="Trial balance"
           detail="Every account in one view"
-          value="0.0000"
-          change="Difference"
-          tone="positive"
+          value={data?.trial.total_debits ?? "—"}
+          change={data ? (data.trial.balanced ? "Balanced" : "Difference") : "—"}
+          tone={data && !data.trial.balanced ? "warning" : "positive"}
         />
         <ReportCard
-          title="Tax summary"
-          detail="Collected and recoverable"
-          value="$4,820.0000"
-          change="6 codes active"
-          tone="warning"
+          title="Tax codes"
+          detail="Configured on this workspace"
+          value={data ? String(data.taxCount) : "—"}
+          change="Codes"
+          tone="positive"
         />
       </div>
       <section className="panel report-preview">
         <div className="panel-heading">
           <div>
             <span className="eyebrow">Profit & loss</span>
-            <h2>September 2026</h2>
-          </div>
-          <button className="text-link">Open full report →</button>
-        </div>
-        <div className="report-bars">
-          <div>
-            <span>Revenue</span>
-            <i style={{ width: "88%" }} />
-            <strong>$46,820.0000</strong>
-          </div>
-          <div>
-            <span>Cost of sales</span>
-            <i style={{ width: "42%" }} />
-            <strong>$11,240.0000</strong>
-          </div>
-          <div>
-            <span>Operating expenses</span>
-            <i style={{ width: "31%" }} />
-            <strong>$8,396.0000</strong>
-          </div>
-          <div className="report-total">
-            <span>Net income</span>
-            <i style={{ width: "58%" }} />
-            <strong>$27,184.0000</strong>
+            <h2>{new Date().toLocaleDateString("en-US", { month: "long", year: "numeric" })}</h2>
           </div>
         </div>
+        {loading ? (
+          <div className="empty-state compact">
+            <span>Loading live data…</span>
+          </div>
+        ) : error ? (
+          <div className="empty-state compact">
+            <strong>Reports unavailable</strong>
+            <span>{error}</span>
+          </div>
+        ) : previewMax === 0n ? (
+          <div className="empty-state compact">
+            <span>No revenue or expense activity yet.</span>
+          </div>
+        ) : (
+          <div className="report-bars">
+            {previewRows.map((row) => (
+              <div key={row.label} className={row.total ? "report-total" : ""}>
+                <span>{row.label}</span>
+                <i
+                  style={{
+                    width: `${Math.max(2, Number((scaledMoney(row.value) * 100n) / previewMax))}%`,
+                  }}
+                />
+                <strong>{row.value}</strong>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );
@@ -1257,6 +1750,25 @@ function ReportCard({
 }
 
 export function AccountingPage(): React.JSX.Element {
+  const { data, error, loading } = useLiveData(async () => {
+    const { accounts } = await accountingApi.accounts();
+    const ledgers = await Promise.all(
+      accounts.map((account) =>
+        accountingApi
+          .ledger(account.account_number)
+          .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
+          .catch(() => [] as { line: LedgerRow; account: string }[]),
+      ),
+    );
+    return { accounts, lines: ledgers.flat() };
+  });
+  const typeLabel = (type: string) =>
+    type === "ASSET" || type === "LIABILITY" || type === "EQUITY"
+      ? "Balance sheet"
+      : "Profit & loss";
+  const recent = [...(data?.lines ?? [])]
+    .sort((a, b) => b.line.posted_at.localeCompare(a.line.posted_at))
+    .slice(0, 5);
   return (
     <div className="page">
       <div className="page-heading">
@@ -1266,8 +1778,9 @@ export function AccountingPage(): React.JSX.Element {
           <p>Keep the chart of accounts tidy and see every posting in context.</p>
         </div>
         <div className="heading-actions">
-          <Button variant="outline">＋ New account</Button>
-          <Button>＋ Journal entry</Button>
+          <Button variant="outline" onClick={() => navigate("/app/accounting/accounts")}>
+            All accounts
+          </Button>
         </div>
       </div>
       <div className="accounting-layout">
@@ -1275,28 +1788,38 @@ export function AccountingPage(): React.JSX.Element {
           <div className="panel-heading">
             <div>
               <span className="eyebrow">Chart of accounts</span>
-              <h2>Default accounts</h2>
+              <h2>Live balances</h2>
             </div>
-            <button className="text-link">Manage</button>
+            <Link href="/app/accounting/accounts" className="text-link">
+              Manage
+            </Link>
           </div>
-          {[
-            "1000 · Cash",
-            "1100 · Accounts receivable",
-            "2000 · Accounts payable",
-            "4000 · Sales revenue",
-            "6000 · Operating expenses",
-          ].map((account, index) => (
-            <div className="ledger-account" key={account}>
-              <span className="account-number">{account.slice(0, 4)}</span>
-              <div>
-                <strong>{account.slice(7)}</strong>
-                <small>{index < 3 ? "Balance sheet" : "Profit & loss"}</small>
-              </div>
-              <strong className="money">
-                {["62,840.0000", "18,420.0000", "9,860.0000", "46,820.0000", "8,396.0000"][index]}
-              </strong>
+          {loading ? (
+            <div className="empty-state compact">
+              <span>Loading live data…</span>
             </div>
-          ))}
+          ) : error ? (
+            <div className="empty-state compact">
+              <strong>Accounts could not be loaded</strong>
+              <span>{error}</span>
+            </div>
+          ) : data && data.accounts.length === 0 ? (
+            <div className="empty-state compact">
+              <strong>Your chart is empty</strong>
+              <span>Create an account to start posting.</span>
+            </div>
+          ) : (
+            data?.accounts.slice(0, 8).map((account) => (
+              <div className="ledger-account" key={account.id}>
+                <span className="account-number">{account.account_number}</span>
+                <div>
+                  <strong>{account.account_name}</strong>
+                  <small>{typeLabel(account.account_type)}</small>
+                </div>
+                <strong className="money">{account.balance}</strong>
+              </div>
+            ))
+          )}
         </section>
         <section className="panel journal-preview">
           <div className="panel-heading">
@@ -1304,31 +1827,26 @@ export function AccountingPage(): React.JSX.Element {
               <span className="eyebrow">Journal</span>
               <h2>Recent entries</h2>
             </div>
-            <Link href="/app/accounting/ledger" className="text-link">
+            <Link href="/app/accounting/accounts" className="text-link">
               Open ledger
             </Link>
           </div>
-          <Activity
-            title="Invoice INV-1048"
-            detail="Today, 10:42 · Posted"
-            account="Accounts receivable"
-            amount="$4,280.0000"
-            status="Balanced"
-          />
-          <Activity
-            title="Bill BILL-220"
-            detail="Yesterday · Posted"
-            account="Operating expenses"
-            amount="$840.0000"
-            status="Balanced"
-          />
-          <Activity
-            title="Opening balance"
-            detail="Sep 01 · System"
-            account="Owner equity"
-            amount="$72,000.0000"
-            status="Balanced"
-          />
+          {recent.length === 0 ? (
+            <div className="empty-state compact">
+              <span>No journal postings yet.</span>
+            </div>
+          ) : (
+            recent.map(({ line, account }) => (
+              <Activity
+                key={line.id}
+                title={line.description || "Journal entry"}
+                detail={shortDate(line.posted_at)}
+                account={account}
+                amount={line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount}
+                status="Posted"
+              />
+            ))
+          )}
         </section>
       </div>
     </div>
@@ -1336,6 +1854,36 @@ export function AccountingPage(): React.JSX.Element {
 }
 
 function DocumentsPage(): React.JSX.Element {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { data, error, loading, reload } = useLiveData(() => accountingApi.media());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      await accountingApi.uploadMedia(file);
+      reload();
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "Upload failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const download = async (object: MediaObject) => {
+    try {
+      const { blob, name } = await accountingApi.downloadMedia(object.id);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = object.original_filename ?? name;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "Download failed.");
+    }
+  };
   return (
     <div className="page">
       <div className="page-heading">
@@ -1344,7 +1892,17 @@ function DocumentsPage(): React.JSX.Element {
           <h1>Everything sent, stored, and safe.</h1>
           <p>Invoices, receipts, and statements stay attached to the work they explain.</p>
         </div>
-        <Button>Upload document</Button>
+        <div className="heading-actions">
+          <input
+            ref={inputRef}
+            type="file"
+            hidden
+            onChange={(event) => void upload(event.target.files?.[0])}
+          />
+          <Button onClick={() => inputRef.current?.click()} disabled={busy}>
+            {busy ? "Uploading…" : "Upload document"}
+          </Button>
+        </div>
       </div>
       <section className="panel data-panel">
         <div className="panel-heading">
@@ -1352,56 +1910,149 @@ function DocumentsPage(): React.JSX.Element {
             <span className="eyebrow">Document vault</span>
             <h2>Recent files</h2>
           </div>
-          <button className="text-link">Manage storage</button>
         </div>
-        <div className="data-table">
-          <div className="data-row data-header">
-            <span>Document</span>
-            <span>Context</span>
-            <span>Uploaded</span>
-            <span>Type</span>
-            <span />
+        {notice && (
+          <div className="empty-state compact" role="alert">
+            <span>{notice}</span>
           </div>
-          {[
-            {
-              title: "INV-1048 · Northstar Labs.pdf",
-              detail: "Invoice · Sales",
-              amount: "Today, 10:42",
-              status: "PDF",
-            },
-            {
-              title: "September statement.qfx",
-              detail: "Chase Operating · Banking",
-              amount: "Yesterday",
-              status: "QFX",
-            },
-            {
-              title: "BILL-220 · Paper & Co.pdf",
-              detail: "Bill · Purchases",
-              amount: "Sep 19",
-              status: "PDF",
-            },
-          ].map((row) => (
-            <div className="data-row" key={row.title}>
-              <div className="entity-cell">
-                <span className="entity-avatar">▤</span>
-                <strong>{row.title}</strong>
-              </div>
-              <span>{row.detail}</span>
-              <strong>{row.amount}</strong>
-              <Badge>{row.status}</Badge>
-              <button className="row-menu" aria-label={`Actions for ${row.title}`}>
-                ···
-              </button>
+        )}
+        {loading ? (
+          <div className="empty-state compact">
+            <span>Loading live data…</span>
+          </div>
+        ) : error ? (
+          <div className="empty-state compact">
+            <strong>Documents could not be loaded</strong>
+            <span>{error}</span>
+          </div>
+        ) : data && data.objects.length === 0 ? (
+          <div className="empty-state">
+            <strong>The vault is empty</strong>
+            <span>Upload a document to keep it attached to this workspace.</span>
+          </div>
+        ) : (
+          <div className="data-table">
+            <div className="data-row data-header">
+              <span>Document</span>
+              <span>Size</span>
+              <span>Uploaded</span>
+              <span>Type</span>
+              <span />
             </div>
-          ))}
-        </div>
+            {data?.objects.map((object) => {
+              const name =
+                object.original_filename ?? object.object_key.split("/").at(-1) ?? object.id;
+              return (
+                <div className="data-row" key={object.id}>
+                  <div className="entity-cell">
+                    <span className="entity-avatar">▤</span>
+                    <strong>{name}</strong>
+                  </div>
+                  <span>{`${Math.max(1, Math.round(object.size_bytes / 1024))} KB`}</span>
+                  <strong>{shortDate(object.created_at)}</strong>
+                  <Badge>{(object.content_type.split("/").at(-1) ?? "file").toUpperCase()}</Badge>
+                  <button
+                    className="row-menu"
+                    aria-label={`Download ${name}`}
+                    onClick={() => void download(object)}
+                  >
+                    ↓
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );
 }
 
+function CloudAiCard(): React.JSX.Element {
+  const [status, setStatus] = useState<LocalStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void localStatus().then(setStatus);
+  }, []);
+  const connected = Boolean(status?.cloud?.connected);
+  const refresh = () => void localStatus().then(setStatus);
+  return (
+    <section className="panel settings-section">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">Cloud AI</span>
+          <h2>Hosted inference</h2>
+        </div>
+        <Badge tone={connected ? "positive" : "neutral"}>
+          {connected ? "Connected" : "Not connected"}
+        </Badge>
+      </div>
+      <p className="muted">
+        Everything else — ledger, vault, OCR, reconciliation — runs fully offline on this machine.
+        Only Copilot chat calls out to the hosted model, and only after you connect your account.
+      </p>
+      <div className="team-row">
+        <span className="user-avatar">✦</span>
+        <div>
+          <strong>
+            {connected ? (status?.cloud?.model ?? "Hosted model") : "No cloud session"}
+          </strong>
+          <small>
+            {connected
+              ? "Requests are signed with your account token"
+              : "Copilot stays disabled until connected"}
+          </small>
+        </div>
+        {connected || authConfigured() ? (
+          <Button
+            variant={connected ? "outline" : "primary"}
+            onClick={() => {
+              if (connected) {
+                setBusy(true);
+                void disconnectCloud()
+                  .then(refresh)
+                  .finally(() => setBusy(false));
+              } else {
+                void beginCloudConnect();
+              }
+            }}
+            disabled={busy}
+          >
+            {connected ? "Disconnect" : "Connect account"}
+          </Button>
+        ) : (
+          <Badge>Sign-in not configured</Badge>
+        )}
+      </div>
+      {status?.ocr && (
+        <div className="team-row">
+          <span className="user-avatar team-muted">▤</span>
+          <div>
+            <strong>On-device OCR</strong>
+            <small>
+              {status.ocr.models_bundled
+                ? "Bundled models — ready"
+                : "Models not bundled — set LEDGERMIND_OCR_MODELS_DIR"}
+            </small>
+          </div>
+          <Badge tone={status.ocr.models_bundled ? "positive" : "neutral"}>
+            {status.ocr.models_bundled ? "Ready" : "Unavailable"}
+          </Badge>
+        </div>
+      )}
+      {status?.data_dir && (
+        <p className="muted">
+          Data directory: <code>{status.data_dir}</code>
+        </p>
+      )}
+    </section>
+  );
+}
+
 function SettingsPage(): React.JSX.Element {
+  const { data, loading } = useLiveData(() => accountingApi.tenants());
+  const tenant = data?.tenant_mappings[0];
+  const label = tenant?.label ?? tenant?.name;
   return (
     <div className="page">
       <div className="page-heading">
@@ -1410,71 +2061,45 @@ function SettingsPage(): React.JSX.Element {
           <h1>Settings that stay out of the way.</h1>
           <p>Set sensible defaults once. Keep the decisions close to the work.</p>
         </div>
-        <Button>Save changes</Button>
       </div>
       <div className="settings-grid">
         <section className="panel settings-section">
           <div className="panel-heading">
             <div>
-              <span className="eyebrow">Workspace defaults</span>
-              <h2>Acme Studio</h2>
+              <span className="eyebrow">Workspace</span>
+              <h2>{label ?? "Current workspace"}</h2>
             </div>
             <Badge tone="positive">Active</Badge>
           </div>
-          <label className="form-field">
-            <span>Workspace name</span>
-            <input defaultValue="Acme Studio" />
-          </label>
-          <div className="form-grid">
-            <label className="form-field">
-              <span>Base currency</span>
-              <select defaultValue="USD">
-                <option>USD · US dollar</option>
-                <option>INR · Indian rupee</option>
-                <option>EUR · Euro</option>
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Fiscal year starts</span>
-              <select defaultValue="January">
-                <option>January</option>
-                <option>April</option>
-                <option>July</option>
-              </select>
-            </label>
-          </div>
+          {loading ? (
+            <div className="empty-state compact">
+              <span>Loading live data…</span>
+            </div>
+          ) : (
+            <div className="team-row">
+              <span className="user-avatar">{(label ?? "W").slice(0, 1).toUpperCase()}</span>
+              <div>
+                <strong>{label ?? "Workspace"}</strong>
+                <small>
+                  {tenant?.tenant_id}
+                  {tenant?.scopes ? ` · ${tenant.scopes.length} scopes` : ""}
+                </small>
+              </div>
+              <Badge tone="positive">{isLocalRuntime() ? "Local session" : "Signed in"}</Badge>
+            </div>
+          )}
         </section>
-        <section className="panel settings-section">
-          <div className="panel-heading">
-            <div>
-              <span className="eyebrow">Team access</span>
-              <h2>Invite the people who help</h2>
-            </div>
-            <button className="text-link">Invite →</button>
-          </div>
-          <div className="team-row">
-            <span className="user-avatar">JS</span>
-            <div>
-              <strong>Jainam Shah</strong>
-              <small>Owner · All workspace access</small>
-            </div>
-            <Badge tone="positive">You</Badge>
-          </div>
-          <div className="team-row">
-            <span className="user-avatar team-muted">AP</span>
-            <div>
-              <strong>ap@acmestudio.com</strong>
-              <small>Accountant · Invited Sep 20</small>
-            </div>
-            <Badge>Pending</Badge>
-          </div>
-        </section>
+        {isLocalRuntime() && <CloudAiCard />}
       </div>
     </div>
   );
 }
 
 function InboxPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
+  const { data, error, loading } = useLiveData(() =>
+    accountingApi.suggestions().catch(() => [] as Suggestion[]),
+  );
+  const pending = (data ?? []).filter((suggestion) => suggestion.status === "PENDING");
   return (
     <div className="page">
       <div className="page-heading">
@@ -1485,29 +2110,95 @@ function InboxPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element 
         </div>
         <Button onClick={onCopilot}>Ask Copilot</Button>
       </div>
-      <section className="inbox-grid">
-        <InboxCard
-          tone="warning"
-          icon="↗"
-          title="4 overdue invoices"
-          detail="$6,420.0000 · Oldest is 18 days late"
-          action="Review sales"
-        />
-        <InboxCard
-          tone="neutral"
-          icon="▣"
-          title="12 bank transactions"
-          detail="Suggested matches are ready"
-          action="Open banking"
-        />
-        <InboxCard
-          tone="positive"
-          icon="✦"
-          title="1 Copilot suggestion"
-          detail="Categorize your recurring software spend"
-          action="Review proposal"
-        />
-      </section>
+      {loading ? (
+        <section className="panel">
+          <div className="empty-state compact">
+            <span>Loading live data…</span>
+          </div>
+        </section>
+      ) : error ? (
+        <section className="panel">
+          <div className="empty-state compact">
+            <strong>Inbox unavailable</strong>
+            <span>{error}</span>
+          </div>
+        </section>
+      ) : pending.length === 0 ? (
+        <section className="panel">
+          <div className="empty-state">
+            <strong>Nothing needs review</strong>
+            <span>Copilot proposals and approvals land here as they are created.</span>
+          </div>
+        </section>
+      ) : (
+        <section className="inbox-grid">
+          {pending.map((suggestion, index) => (
+            <InboxCard
+              key={suggestion.id ?? index}
+              tone="neutral"
+              icon="✦"
+              title={`${suggestion.suggestion_type.replaceAll("_", " ")} suggestion`}
+              detail={suggestion.proposed_amount ?? `Status · ${suggestion.status}`}
+              action="Ask Copilot"
+              onAction={onCopilot}
+            />
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function AutomationsPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
+  const { data, error, loading } = useLiveData(() =>
+    accountingApi.automations().catch(() => [] as Automation[]),
+  );
+  return (
+    <div className="page">
+      <div className="page-heading">
+        <div>
+          <span className="eyebrow">Control · Automations</span>
+          <h1>Let the routine run itself.</h1>
+          <p>Set safe, reviewable rules for reminders, categorization, and matching.</p>
+        </div>
+        <Button onClick={onCopilot}>Ask Copilot</Button>
+      </div>
+      {loading ? (
+        <section className="panel">
+          <div className="empty-state compact">
+            <span>Loading live data…</span>
+          </div>
+        </section>
+      ) : error ? (
+        <section className="panel">
+          <div className="empty-state compact">
+            <strong>Automations unavailable</strong>
+            <span>{error}</span>
+          </div>
+        </section>
+      ) : (data ?? []).length === 0 ? (
+        <section className="panel">
+          <div className="empty-state">
+            <strong>No automations yet</strong>
+            <span>Ask Copilot to draft a rule — every automation it proposes lands here.</span>
+          </div>
+        </section>
+      ) : (
+        <section className="automation-grid">
+          {data?.map((automation, index) => (
+            <article className="panel automation-card" key={automation.id ?? index}>
+              <Badge tone="positive">Configured</Badge>
+              <h2>{automation.name}</h2>
+              <p>
+                {automation.required_scope
+                  ? `Terminal scope · ${automation.required_scope}`
+                  : "Read-only automation"}
+                {automation.created_at ? ` · Created ${shortDate(automation.created_at)}` : ""}
+              </p>
+            </article>
+          ))}
+        </section>
+      )}
     </div>
   );
 }
@@ -1541,12 +2232,14 @@ function InboxCard({
   title,
   detail,
   action,
+  onAction,
 }: {
   tone: "warning" | "neutral" | "positive";
   icon: string;
   title: string;
   detail: string;
   action: string;
+  onAction?: () => void;
 }): React.JSX.Element {
   return (
     <article className="inbox-card">
@@ -1554,19 +2247,19 @@ function InboxCard({
       <span className="eyebrow">Needs attention</span>
       <h2>{title}</h2>
       <p>{detail}</p>
-      <button className="text-link">{action} →</button>
+      <button className="text-link" onClick={onAction}>
+        {action} →
+      </button>
     </article>
   );
 }
 
 function RoutePage({
   path,
-  onPicker,
   onImport,
   onCopilot,
 }: {
   path: string;
-  onPicker: () => void;
   onImport: () => void;
   onCopilot: () => void;
 }): React.JSX.Element {
@@ -1582,28 +2275,7 @@ function RoutePage({
         eyebrow="Sales"
         title="Invoices"
         description="Keep revenue moving from draft to paid."
-        primary="＋ New invoice"
-        onPicker={onPicker}
-        rows={[
-          {
-            title: "Northstar Labs",
-            detail: "INV-1048 · Due Sep 30",
-            amount: "$4,280.0000",
-            status: "Paid",
-          },
-          {
-            title: "Mosaic Works",
-            detail: "INV-1047 · Due Sep 18",
-            amount: "$2,140.0000",
-            status: "Overdue",
-          },
-          {
-            title: "Tandem Studio",
-            detail: "INV-1046 · Due Oct 04",
-            amount: "$1,820.0000",
-            status: "Sent",
-          },
-        ]}
+        rows={[]}
       />
     );
   if (path.includes("sales/customers"))
@@ -1612,28 +2284,7 @@ function RoutePage({
         eyebrow="Sales"
         title="Customers"
         description="Know who is buying, paying, and ready for the next conversation."
-        primary="＋ New customer"
-        onPicker={onPicker}
-        rows={[
-          {
-            title: "Northstar Labs",
-            detail: "northstar.example · 6 invoices",
-            amount: "$12,400.0000",
-            status: "Active",
-          },
-          {
-            title: "Mosaic Works",
-            detail: "mosaic.example · 3 invoices",
-            amount: "$2,180.0000",
-            status: "Active",
-          },
-          {
-            title: "Tandem Studio",
-            detail: "tandem.example · Last paid Sep 18",
-            amount: "$0.0000",
-            status: "Active",
-          },
-        ]}
+        rows={[]}
       />
     );
   if (path.includes("purchases/bills"))
@@ -1642,28 +2293,7 @@ function RoutePage({
         eyebrow="Purchases"
         title="Bills"
         description="Know what is due and why."
-        primary="＋ New bill"
-        onPicker={onPicker}
-        rows={[
-          {
-            title: "Paper & Co.",
-            detail: "BILL-220 · Due Sep 25",
-            amount: "$840.0000",
-            status: "Approved",
-          },
-          {
-            title: "Cloud Harbor",
-            detail: "BILL-219 · Due Sep 28",
-            amount: "$420.0000",
-            status: "Draft",
-          },
-          {
-            title: "Studio Rent",
-            detail: "BILL-218 · Due Oct 01",
-            amount: "$1,200.0000",
-            status: "Scheduled",
-          },
-        ]}
+        rows={[]}
       />
     );
   if (path.includes("purchases/vendors"))
@@ -1672,28 +2302,7 @@ function RoutePage({
         eyebrow="Purchases"
         title="Vendors"
         description="Keep suppliers, terms, and outgoing cash easy to understand."
-        primary="＋ New vendor"
-        onPicker={onPicker}
-        rows={[
-          {
-            title: "Paper & Co.",
-            detail: "Office supplies · Net 30",
-            amount: "$840.0000",
-            status: "Active",
-          },
-          {
-            title: "Cloud Harbor",
-            detail: "Infrastructure · Net 15",
-            amount: "$420.0000",
-            status: "Active",
-          },
-          {
-            title: "Studio Rent",
-            detail: "Property · Monthly",
-            amount: "$1,200.0000",
-            status: "Active",
-          },
-        ]}
+        rows={[]}
       />
     );
   if (path.includes("banking")) return <BankingPage onImport={onImport} />;
@@ -1704,33 +2313,7 @@ function RoutePage({
   if (path.includes("accounting")) return <LiveAccountsPage />;
   if (path.includes("inbox")) return <InboxPage onCopilot={onCopilot} />;
   if (path.includes("messages")) return <MessagesPage />;
-  if (path.includes("automations"))
-    return (
-      <div className="page">
-        <div className="page-heading">
-          <div>
-            <span className="eyebrow">Control · Automations</span>
-            <h1>Let the routine run itself.</h1>
-            <p>Set safe, reviewable rules for reminders, categorization, and matching.</p>
-          </div>
-          <Button onClick={onCopilot}>＋ New automation</Button>
-        </div>
-        <section className="automation-grid">
-          <article className="panel automation-card">
-            <Badge tone="positive">Active</Badge>
-            <h2>Weekly overdue reminder</h2>
-            <p>Every Monday · Draft reminders for invoices more than 7 days overdue.</p>
-            <span className="text-link">View rule →</span>
-          </article>
-          <article className="panel automation-card">
-            <Badge>Paused</Badge>
-            <h2>Suggest software category</h2>
-            <p>When a bank line contains a known vendor, ask before categorizing.</p>
-            <span className="text-link">Review rule →</span>
-          </article>
-        </section>
-      </div>
-    );
+  if (path.includes("automations")) return <AutomationsPage onCopilot={onCopilot} />;
   return <Overview onCopilot={onCopilot} />;
 }
 
@@ -1746,7 +2329,9 @@ function Marketing(): React.JSX.Element {
           <Link href="/features">Product</Link>
           <Link href="/security">Security</Link>
           <Link href="/app/overview">Sign in</Link>
-          <Button onClick={() => navigate("/app/onboarding")}>Create workspace</Button>
+          <Button onClick={() => navigate("/app/onboarding")}>
+            {isLocalRuntime() ? "Open your books" : "Create workspace"}
+          </Button>
         </nav>
       </header>
       <section className="marketing-hero">
@@ -1763,7 +2348,7 @@ function Marketing(): React.JSX.Element {
           </p>
           <div className="hero-actions">
             <Button onClick={() => navigate("/app/onboarding")}>
-              Create your workspace <span>→</span>
+              {isLocalRuntime() ? "Open your books" : "Create your workspace"} <span>→</span>
             </Button>
             <Link href="/features" className="text-link">
               See how it works <span>↗</span>
@@ -1778,18 +2363,8 @@ function Marketing(): React.JSX.Element {
               <span className="product-dots">•••</span>
             </div>
             <div className="product-content">
-              <span className="eyebrow">Monday, September 21</span>
-              <h3>Good morning, Jainam</h3>
-              <div className="product-stats">
-                <span>
-                  <small>Cash position</small>
-                  <strong>$84,260</strong>
-                </span>
-                <span>
-                  <small>Receivables</small>
-                  <strong>$18,420</strong>
-                </span>
-              </div>
+              <span className="eyebrow">Today</span>
+              <h3>Welcome back</h3>
               <div className="product-line">
                 <span />
                 <span />
@@ -1803,7 +2378,7 @@ function Marketing(): React.JSX.Element {
                 <span className="brand-mark tiny">L</span>
                 <span>
                   <small>Copilot</small>
-                  <strong>4 invoices need attention</strong>
+                  <strong>Ask anything about the books</strong>
                 </span>
                 <span>→</span>
               </div>
@@ -1841,9 +2416,7 @@ export function App(): React.JSX.Element {
   const path = usePathname();
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [selectedCustomer, setSelectedCustomer] = useState<string | undefined>();
   const token = readAccessToken();
   useEffect(() => {
     const open = () => setCopilotOpen(true);
@@ -1867,30 +2440,28 @@ export function App(): React.JSX.Element {
   if (path === "/features" || path === "/security") return <Marketing />;
   if (appRoute && !token) return <SignInGate />;
   if (!appRoute) return <Marketing />;
-  if (path === "/app/onboarding") return <Onboarding />;
+  if (path === "/app/onboarding") {
+    // Local mode is single-tenant: the workspace is provisioned at boot, so
+    // onboarding would create books the session can never reach.
+    return isLocalRuntime() ? <Redirect to="/app/overview" /> : <Onboarding />;
+  }
   return (
     <div className={`app-shell ${copilotOpen ? "copilot-docked" : ""}`}>
       <Sidebar path={path} onCopilot={() => setCopilotOpen(true)} />
-      <TopBar onCopilot={() => setCopilotOpen(true)} onSearch={() => setSearchOpen(true)} />
+      <TopBar
+        path={path}
+        onCopilot={() => setCopilotOpen(true)}
+        onSearch={() => setSearchOpen(true)}
+      />
       <main className="main-content">
         <RoutePage
           path={path}
-          onPicker={() => setPickerOpen(true)}
           onImport={() => setImportOpen(true)}
           onCopilot={() => setCopilotOpen(true)}
         />
       </main>
       <MobileNav path={path} onCopilot={() => setCopilotOpen(true)} />
       <Copilot open={copilotOpen} onClose={() => setCopilotOpen(false)} />
-      <EntityPicker
-        open={pickerOpen}
-        title="Customer"
-        options={[]}
-        value={selectedCustomer}
-        onSelect={(option) => setSelectedCustomer(option.id)}
-        onClose={() => setPickerOpen(false)}
-        onCreate={() => setPickerOpen(false)}
-      />
       <ImportModal open={importOpen} onClose={() => setImportOpen(false)} />
       <ResponsiveModal
         open={searchOpen}

@@ -49,3 +49,11 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# ---------- Desktop / local runtime ----------
+# OCR models are fetched by scripts/fetch-ocr-models.sh, not committed.
+apps/core/models/*.rten
+# Staged bundle inputs (scripts/prepare-desktop.sh) and tauri-generated files.
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/web/
+apps/desktop/src-tauri/gen/

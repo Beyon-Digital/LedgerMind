@@ -1400,6 +1400,51 @@ async fn delete_media(
     }
 }
 
+/// `POST /api/v1/media/{id}/extract` — on-device OCR over the stored bytes.
+/// Served from the content-checksum-keyed sidecar cache when present; the
+/// `ocr` feature gates this route entirely (503 `OCR_MODELS_UNAVAILABLE`
+/// with a remediation hint when the models aren't on disk).
+#[cfg(feature = "ocr")]
+async fn extract_media_text(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let data_dir = state
+        .local
+        .as_ref()
+        .map(|local| local.data_dir.clone());
+    match crate::ocr::extract_media_text(registry, &ctx, backend, &id, data_dir.as_deref()).await {
+        Ok(extraction) => Json(serde_json::json!({"extraction": extraction})).into_response(),
+        Err(crate::ocr::OcrError::ModelsUnavailable(m)) => error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OCR_MODELS_UNAVAILABLE",
+            format!("{m}; rebuild with bundled models or set LEDGERMIND_OCR_MODELS_DIR"),
+            None,
+        ),
+        Err(crate::ocr::OcrError::Unsupported(m)) => {
+            error_with_field(StatusCode::UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE", m, None)
+        }
+        Err(crate::ocr::OcrError::Media(e)) => media_error(e),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -1409,7 +1454,7 @@ async fn delete_media(
 /// startup — it bounds the raw-upload body limit so the router and the media
 /// service enforce the same configured value.
 pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
-    Router::new()
+    let router = Router::new()
         .route("/api/v1/accounts", get(list_accounts).post(upsert_account))
         .route("/api/v1/accounts/{number}", get(get_account))
         .route("/api/v1/journal-entries", post(post_journal_entry))
@@ -1464,7 +1509,18 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         )
         .route("/api/v1/media/upload-url", post(media_upload_url))
         .route("/api/v1/media/{id}", get(get_media).delete(delete_media))
-        .route("/api/v1/media/{id}/download", get(download_media))
+        .route("/api/v1/media/{id}/download", get(download_media));
+    #[cfg(feature = "ocr")]
+    let router = router.merge(ocr_routes());
+    router
+}
+
+/// Extension point for the `ocr` feature — the extract route exists only in
+/// builds compiled with `--features ocr`; other builds keep the surface
+/// byte-identical to the pre-feature contract.
+#[cfg(feature = "ocr")]
+fn ocr_routes() -> Router<AppState> {
+    Router::new().route("/api/v1/media/{id}/extract", post(extract_media_text))
 }
 
 #[cfg(test)]

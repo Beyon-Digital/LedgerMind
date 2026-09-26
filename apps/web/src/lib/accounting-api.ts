@@ -10,20 +10,116 @@ export interface Account {
   is_active: boolean;
 }
 
-export interface LedgerLine {
-  entry_id: string;
+export interface LedgerRow {
+  id: string;
+  journal_entry_id: string;
+  posted_at: string;
   description: string;
-  value_date: string;
   debit_amount: string;
   credit_amount: string;
   running_balance: string;
 }
 
-async function request<T>(path: string): Promise<T> {
+export interface GeneralLedger {
+  account_number: string;
+  account_name: string;
+  account_type: string;
+  opening_balance: string;
+  rows: LedgerRow[];
+  closing_balance: string;
+}
+
+export interface ReportRow {
+  account_number: string;
+  account_name: string;
+  account_type: string;
+  debit_total?: string;
+  credit_total?: string;
+  net_balance: string;
+}
+
+export interface ReportSection {
+  name: string;
+  rows: ReportRow[];
+  total: string;
+}
+
+export interface TrialBalance {
+  start?: string | null;
+  end?: string | null;
+  rows: ReportRow[];
+  total_debits: string;
+  total_credits: string;
+  balanced: boolean;
+}
+
+export interface IncomeStatement {
+  start?: string | null;
+  end?: string | null;
+  revenue: ReportSection;
+  expenses: ReportSection;
+  net_income: string;
+}
+
+export interface BalanceSheet {
+  as_of?: string | null;
+  assets: ReportSection;
+  liabilities: ReportSection;
+  equity: ReportSection;
+  liabilities_plus_equity: string;
+  balanced: boolean;
+}
+
+export interface TenantMapping {
+  tenant_id: string;
+  label?: string;
+  name?: string;
+  scopes?: string[];
+}
+
+export interface MediaObject {
+  id: string;
+  bucket: string;
+  object_key: string;
+  content_type: string;
+  size_bytes: number;
+  checksum_sha256: string;
+  original_filename?: string | null;
+  created_at: string;
+}
+
+export interface Suggestion {
+  id?: string;
+  suggestion_type: string;
+  payload?: Record<string, unknown>;
+  proposed_amount?: string | null;
+  status: string;
+  created_at?: string | null;
+}
+
+export interface TaxCode {
+  code: string;
+  name?: string;
+  rate?: string;
+  is_active?: boolean;
+}
+
+export interface Automation {
+  id?: string;
+  name: string;
+  trigger?: unknown;
+  steps?: unknown;
+  action?: unknown;
+  required_scope?: string | null;
+  created_at?: string | null;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = readAccessToken();
-  const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, {
-    headers: token ? { authorization: `Bearer ${token}` } : {},
-  });
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set("content-type", "application/json");
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, { ...init, headers });
   if (!response.ok) throw new Error(`Could not load live data (${response.status}).`);
   return response.json() as Promise<T>;
 }
@@ -33,5 +129,91 @@ export const accountingApi = {
   account: (number: string) =>
     request<{ account: Account }>(`/api/v1/accounts/${encodeURIComponent(number)}`),
   ledger: (number: string) =>
-    request<{ lines: LedgerLine[] }>(`/api/v1/ledger/${encodeURIComponent(number)}`),
+    request<GeneralLedger>(`/api/v1/ledger/${encodeURIComponent(number)}`),
+  trialBalance: () => request<TrialBalance>("/api/v1/reports/trial-balance"),
+  incomeStatement: () => request<IncomeStatement>("/api/v1/reports/income-statement"),
+  balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),
+  tenants: () =>
+    request<{ tenant_mappings: TenantMapping[]; active_tenant_context?: string }>("/auth/tenants"),
+  media: async () => {
+    // The service caps a page at 200 objects — walk pages until a short one.
+    const limit = 200;
+    const objects: MediaObject[] = [];
+    for (let offset = 0; offset < limit * 50; offset += limit) {
+      const page = await request<{ objects: MediaObject[] }>(
+        `/api/v1/media?limit=${limit}&offset=${offset}`,
+      );
+      objects.push(...page.objects);
+      if (page.objects.length < limit) break;
+    }
+    return { objects };
+  },
+  taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
+  upsertAccount: (spec: { account_number: string; account_name: string; account_type: string }) =>
+    request<unknown>("/api/v1/accounts", { method: "POST", body: JSON.stringify(spec) }),
+  postJournalEntry: (spec: {
+    description: string;
+    value_date: string;
+    lines: Array<{ account_number: string; debit_amount?: string; credit_amount?: string }>;
+  }) =>
+    request<unknown>("/api/v1/journal-entries", {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
+  uploadMedia: async (file: File): Promise<MediaObject> => {
+    const token = readAccessToken();
+    const response = await fetch(`${runtimeConfig().apiBaseUrl}/api/v1/media`, {
+      method: "POST",
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        "content-type": file.type || "application/octet-stream",
+        "x-filename": file.name,
+      },
+      body: file,
+    });
+    if (!response.ok) throw new Error(`Upload failed (${response.status}).`);
+    const body = (await response.json()) as { object?: MediaObject };
+    if (!body.object) throw new Error("Upload returned no object.");
+    return body.object;
+  },
+  downloadMedia: async (id: string): Promise<{ blob: Blob; name: string }> => {
+    const token = readAccessToken();
+    const response = await fetch(
+      `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(id)}/download`,
+      { headers: token ? { authorization: `Bearer ${token}` } : {} },
+    );
+    if (!response.ok) throw new Error(`Download failed (${response.status}).`);
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const match = /filename="?([^";]+)"?/.exec(disposition);
+    return { blob: await response.blob(), name: match?.[1] ?? "download" };
+  },
+  suggestions: () => request<Suggestion[]>("/api/v1/copilot/suggestions"),
+  automations: () => request<Automation[]>("/api/v1/copilot/automations"),
 };
+
+/** Parse a Monetary_String into a fixed-point bigint (scale 4) without float drift. */
+export function scaledMoney(value: string | undefined | null): bigint {
+  const trimmed = (value ?? "").trim();
+  if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return 0n;
+  const negative = trimmed.startsWith("-");
+  const [whole = "0", frac = ""] = trimmed.replace("-", "").split(".");
+  const scaled = BigInt(whole) * 10000n + BigInt((frac + "0000").slice(0, 4));
+  return negative ? -scaled : scaled;
+}
+
+/** Render a scale-4 bigint as a grouped Monetary_String. */
+export function formatScaled(total: bigint): string {
+  const negative = total < 0n;
+  const abs = negative ? -total : total;
+  const whole = abs / 10000n;
+  const frac = String(abs % 10000n).padStart(4, "0");
+  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${negative ? "-" : ""}${grouped}.${frac}`;
+}
+
+/** Sum string-encoded Monetary_Strings without binary float drift. */
+export function sumMoney(values: Array<string | undefined | null>): string {
+  let total = 0n;
+  for (const value of values) total += scaledMoney(value);
+  return formatScaled(total);
+}

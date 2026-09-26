@@ -82,6 +82,23 @@ async fn external_identity(
     // honest (401 for an anonymous request, 500 only for a configured server
     // that cannot verify a supplied token).
     let token = bearer(headers).map_err(auth_error)?;
+    // Local mode: the HS256 session token resolves to the fixed owner
+    // identity — the workspace rows carry the `local` issuer.
+    if let Some(local) = state.local.as_deref() {
+        let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+        let _ctx = crate::local::resolve_local_context(&token, &secret).map_err(|e| {
+            auth_error(match e {
+                crate::errors::AuthError::ServerMisconfiguration(m) => {
+                    crate::errors::AuthError::ServerMisconfiguration(m)
+                }
+                _ => crate::errors::AuthError::Unauthorized("invalid or expired token"),
+            })
+        })?;
+        let id = Uuid::parse_str(&local.user_id).map_err(|_| {
+            auth_error(AuthError::ServerMisconfiguration("local user id is malformed"))
+        })?;
+        return Ok((id, local.issuer.clone()));
+    }
     let verifier = state.auth_verifier.as_ref().ok_or_else(|| {
         auth_error(AuthError::ServerMisconfiguration(
             "canonical auth is required for workspace creation",
@@ -112,6 +129,13 @@ async fn tenant_context(
             "auth data plane is not configured",
         ))
     })?;
+    // Local mode: the session token IS the tenant context — no external
+    // verifier or catalog membership lookup applies.
+    if state.local.is_some() {
+        let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+        return crate::local::resolve_local_context(&token, &secret)
+            .map_err(|_| auth_error(AuthError::Unauthorized("invalid or expired token")));
+    }
     let verifier = state.auth_verifier.as_ref().ok_or_else(|| {
         auth_error(AuthError::ServerMisconfiguration(
             "canonical auth is required",
@@ -134,6 +158,13 @@ async fn create_workspace(
         Ok(value) => value,
         Err(response) => return response,
     };
+    // Local mode is single-tenant: sessions always resolve to the tenant
+    // provisioned at boot, so a second workspace would be unreachable.
+    if state.local.is_some() {
+        return error(WorkspaceError::Invalid(
+            "the local runtime is single-tenant — the workspace provisioned at boot is already active",
+        ));
+    }
     let Some(registry) = state.registry.as_ref() else {
         return auth_error(AuthError::ServerMisconfiguration(
             "auth data plane is not configured",

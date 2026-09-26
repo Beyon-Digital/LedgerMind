@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 
-import { Badge, Button } from "./primitives";
 import { readAccessToken } from "../lib/auth";
 import { runtimeConfig } from "../lib/runtime-config";
 
@@ -30,7 +29,6 @@ export function Copilot({
       text: "Good morning. I can explain your numbers, find what needs attention, or prepare a change for your review.",
     },
   ]);
-  const [approval, setApproval] = useState(false);
   const [working, setWorking] = useState(false);
   const nextId = useRef(10);
   const submit = async (text = prompt) => {
@@ -97,7 +95,6 @@ export function Copilot({
       );
       setWorking(false);
     }
-    if (mode === "Agent") setApproval(false);
   };
   return (
     <aside className={`copilot-panel ${open ? "is-open" : ""}`} aria-label="LedgerMind Copilot">
@@ -148,25 +145,7 @@ export function Copilot({
             </div>
           </article>
         ))}
-        {approval && (
-          <div className="proposal-card">
-            <div className="proposal-head">
-              <span>Action proposal</span>
-              <Badge tone="warning">Needs review</Badge>
-            </div>
-            <strong>Prepare a receivables follow-up</strong>
-            <p>
-              Draft a reminder for 4 overdue invoices. No message or ledger change will happen until
-              you approve.
-            </p>
-            <div className="proposal-actions">
-              <Button variant="outline" onClick={() => setApproval(false)}>
-                Reject
-              </Button>
-              <Button onClick={() => setApproval(false)}>Approve draft</Button>
-            </div>
-          </div>
-        )}
+
         <div className="prompt-grid">
           <button onClick={() => void submit("What needs attention today?")}>
             What needs attention?
@@ -195,7 +174,7 @@ export function Copilot({
           rows={2}
         />
         <div className="composer-bottom">
-          <span>↗ Attach context</span>
+          <span />
           <button type="submit" className="send-button" aria-label="Send" disabled={working}>
             ↑
           </button>
