@@ -18,15 +18,23 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
-use crate::media::backend::{max_bytes, object_key, sha256_hex, MediaBackend, MediaBackendError, UploadGrant};
+use crate::media::backend::{
+    max_bytes, object_key, sha256_hex, MediaBackend, MediaBackendError, UploadGrant,
+};
 use crate::media::model::MediaObject;
 use crate::render;
 
 #[derive(Debug)]
 pub enum MediaError {
-    Validation { field: String, message: String },
+    Validation {
+        field: String,
+        message: String,
+    },
     /// Object exceeds the configured size cap.
-    TooLarge { size: u64, limit: u64 },
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
     NotFound(String),
     /// Registry miss — the row is absent from the acting tenant's scope
     /// (Req 6.2 maps this to FORBIDDEN, distinct from missing bytes).
@@ -93,21 +101,15 @@ where
 }
 
 fn row_to_media(row: &sea_orm::QueryResult) -> Result<MediaObject, MediaError> {
-    let created_at: DateTime<Utc> = row
-        .try_get("", "created_at")
-        .map_err(db::routing::db_err)?;
+    let created_at: DateTime<Utc> = row.try_get("", "created_at").map_err(db::routing::db_err)?;
     Ok(MediaObject {
         id: row.try_get("", "id").map_err(db::routing::db_err)?,
         bucket: row.try_get("", "bucket").map_err(db::routing::db_err)?,
-        object_key: row
-            .try_get("", "object_key")
-            .map_err(db::routing::db_err)?,
+        object_key: row.try_get("", "object_key").map_err(db::routing::db_err)?,
         content_type: row
             .try_get("", "content_type")
             .map_err(db::routing::db_err)?,
-        size_bytes: row
-            .try_get("", "size_bytes")
-            .map_err(db::routing::db_err)?,
+        size_bytes: row.try_get("", "size_bytes").map_err(db::routing::db_err)?,
         checksum_sha256: row
             .try_get("", "checksum_sha256")
             .map_err(db::routing::db_err)?,
@@ -268,7 +270,10 @@ pub async fn upload_url(
     filename: &str,
 ) -> Result<UploadGrant, MediaError> {
     if filename.trim().is_empty() {
-        return Err(MediaError::validation("filename", "filename must not be empty"));
+        return Err(MediaError::validation(
+            "filename",
+            "filename must not be empty",
+        ));
     }
     Ok(backend
         .upload_grant(&ctx.tenant_id, filename, Utc::now())
@@ -360,7 +365,11 @@ pub async fn download(
     Ok((object, bytes))
 }
 
-async fn delete_row(registry: &DbRegistry, ctx: &TenantContext, id: &str) -> Result<(), MediaError> {
+async fn delete_row(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    id: &str,
+) -> Result<(), MediaError> {
     let uuid = id.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
@@ -407,8 +416,10 @@ pub async fn list(
             let rows = tx
                 .query_all(Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    format!("{MEDIA_SELECT} ORDER BY created_at DESC, id DESC \
-                             LIMIT $1 OFFSET $2"),
+                    format!(
+                        "{MEDIA_SELECT} ORDER BY created_at DESC, id DESC \
+                             LIMIT $1 OFFSET $2"
+                    ),
                     [limit.into(), offset.into()],
                 ))
                 .await

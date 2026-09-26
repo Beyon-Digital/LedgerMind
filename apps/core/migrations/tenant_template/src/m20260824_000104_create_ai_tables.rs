@@ -7,8 +7,8 @@
 //! runs (FK definitions) → action audit.
 
 use sea_orm_migration::async_trait;
-use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::sea_orm::ConnectionTrait;
+use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub struct Migration;
@@ -130,7 +130,6 @@ DROP TABLE IF EXISTS ai_suggestions;
         Ok(())
     }
 }
-
 
 impl sea_orm_migration::MigrationName for Migration {
     fn name(&self) -> &str {

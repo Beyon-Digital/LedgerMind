@@ -12,8 +12,8 @@ pub mod registry;
 pub mod routing;
 
 pub use bootstrap::{bootstrap, BootstrapResult};
-pub use provision::ProvisionResult;
 pub use provision::provision_startup_pool_tenant;
+pub use provision::ProvisionResult;
 pub use provisioner::apply_tenant_template;
 pub use registry::DbRegistry;
 pub use routing::{with_tenant_connection, Target};

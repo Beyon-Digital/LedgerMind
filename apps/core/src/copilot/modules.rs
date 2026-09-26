@@ -17,9 +17,7 @@
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
-use crate::copilot::prompts::{
-    AnswerWithGrounding, CategorizeTransaction, ScoreMatch,
-};
+use crate::copilot::prompts::{AnswerWithGrounding, CategorizeTransaction, ScoreMatch};
 
 /// A suggestion module's prediction (every declared output + CoT reasoning).
 #[derive(Debug, Clone, PartialEq)]
@@ -160,18 +158,20 @@ impl ReconciliationModule {
                 candidate_entity: candidate.to_string(),
             };
             let prediction = match &self.lm {
-                Some(lm) => dsir::Predict::<ScoreMatch>::builder()
-                    .lm(lm.clone())
-                    .build()
-                    .call(input)
-                    .await?,
+                Some(lm) => {
+                    dsir::Predict::<ScoreMatch>::builder()
+                        .lm(lm.clone())
+                        .build()
+                        .call(input)
+                        .await?
+                }
                 None => dsir::Predict::<ScoreMatch>::new().call(input).await?,
             };
             let confidence = confidence_or_floor(&prediction.match_confidence);
             let rationale = prediction.rationale.clone();
             let better = match &best {
                 None => true,
-                | Some((_, best_confidence, _)) => confidence > *best_confidence,
+                Some((_, best_confidence, _)) => confidence > *best_confidence,
             };
             if better {
                 best = Some((index, confidence, rationale));
@@ -192,7 +192,6 @@ impl ReconciliationModule {
         })
     }
 }
-
 
 /// Conversational capability (ReAct over AnswerWithGrounding, read-only).
 pub struct ChatModule {
@@ -407,7 +406,11 @@ mod tests {
     // Validates: Requirement 11.5 (determinism half)
     #[tokio::test]
     async fn identical_scripts_yield_identical_sequences() {
-        async fn run_once() -> (SuggestionPrediction, ReconciliationPrediction, ChatPrediction) {
+        async fn run_once() -> (
+            SuggestionPrediction,
+            ReconciliationPrediction,
+            ChatPrediction,
+        ) {
             let s_resp = format!(
                 "{}{}{}[[ ## completed ## ]]",
                 field_section("reasoning", "think"),
@@ -449,11 +452,7 @@ mod tests {
             let c_module = ChatModule::with_lm(c_lm);
             let c = c_module.forward("g", "m");
 
-            (
-                s.await.unwrap(),
-                r.await.unwrap(),
-                c.await.unwrap(),
-            )
+            (s.await.unwrap(), r.await.unwrap(), c.await.unwrap())
         }
 
         let first = run_once().await;

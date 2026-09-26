@@ -20,12 +20,12 @@ pub mod store;
 pub mod tools;
 
 pub use command_gate::{GateOutcome, GateResult, ACTION_SCOPES};
-pub use models::ScopeGatedAction;
 pub use engine::{CopilotEngine, CopilotFailure, ProposeReconciliationRequest, SuggestionRequest};
 pub use errors::{
-    AuditUnavailableError, AuthorizationDeniedError, CopilotConfigError,
-    GroundingUnavailableError, CopilotStoreError,
+    AuditUnavailableError, AuthorizationDeniedError, CopilotConfigError, CopilotStoreError,
+    GroundingUnavailableError,
 };
+pub use models::ScopeGatedAction;
 
 /// The single construction seam resolvers use (mirrors `get_engine`): builds a
 /// per-call engine over the shared registry — cheap, holding an Arc only.

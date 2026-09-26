@@ -22,8 +22,8 @@ use crate::copilot::errors::CopilotStoreError;
 use crate::db;
 use crate::errors::PersistenceError;
 use crate::ledger;
-use async_graphql::{Context, ErrorExtensions, ID, Object, Result};
 use crate::render;
+use async_graphql::{Context, ErrorExtensions, Object, Result, ID};
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use std::str::FromStr;
@@ -55,9 +55,12 @@ impl RootQuery {
     ) -> Result<Vec<types::AccountBalance>> {
         let registry = required_registry(ctx)?;
         let tenant = required_tenant(ctx)?;
-        let target = db::routing::resolve_target(registry.as_ref(), &tenant).await.map_err(persistence_error)?;
+        let target = db::routing::resolve_target(registry.as_ref(), &tenant)
+            .await
+            .map_err(persistence_error)?;
         let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
-            Box::pin(async move { let rows = tx
+            Box::pin(async move {
+                let rows = tx
                     .query_all(Statement::from_string(
                         DbBackend::Postgres,
                         "SELECT id::text AS id, account_number, account_name, \
@@ -78,10 +81,13 @@ impl RootQuery {
                             .try_get::<String>("", "account_name")
                             .map_err(pe_storage)?,
                         // Exact-decimal passthrough: text -> Decimal -> 4-dp string.
-                        balance: render::format_money(&Decimal::from_str(
-                            &row.try_get::<String>("", "current_balance")
-                                .map_err(pe_storage)?,
-                        ).map_err(pe_decimal)?),
+                        balance: render::format_money(
+                            &Decimal::from_str(
+                                &row.try_get::<String>("", "current_balance")
+                                    .map_err(pe_storage)?,
+                            )
+                            .map_err(pe_decimal)?,
+                        ),
                     });
                 }
                 Ok(out) // empty table => empty list, never an error (Req 7.1)
@@ -111,7 +117,9 @@ impl RootQuery {
         }
         let registry = required_registry(ctx)?;
         let tenant = required_tenant(ctx)?;
-        let target = db::routing::resolve_target(registry.as_ref(), &tenant).await.map_err(persistence_error)?;
+        let target = db::routing::resolve_target(registry.as_ref(), &tenant)
+            .await
+            .map_err(persistence_error)?;
         let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
             Box::pin(async move {
                 let count_row = tx
@@ -122,12 +130,11 @@ impl RootQuery {
                     .await
                     .map_err(pe_storage)?
                     .ok_or_else(|| PersistenceError::Storage("count row missing".into()))?;
-                let total_count: i64 =
-                    count_row
-                        .try_get::<String>("", "n")
-                        .map_err(pe_storage)?
-                        .parse()
-                        .unwrap_or(0);
+                let total_count: i64 = count_row
+                    .try_get::<String>("", "n")
+                    .map_err(pe_storage)?
+                    .parse()
+                    .unwrap_or(0);
 
                 let rows = tx
                     .query_all(Statement::from_sql_and_values(
@@ -155,14 +162,20 @@ impl RootQuery {
                                 .try_get::<Option<String>>("", "description")
                                 .map_err(pe_storage)?
                                 .unwrap_or_default(),
-                            debits: render::format_money(&Decimal::from_str(
-                                &row.try_get::<String>("", "debit_amount")
-                                    .map_err(pe_storage)?,
-                            ).map_err(pe_decimal)?),
-                            credits: render::format_money(&Decimal::from_str(
-                                &row.try_get::<String>("", "credit_amount")
-                                    .map_err(pe_storage)?,
-                            ).map_err(pe_decimal)?),
+                            debits: render::format_money(
+                                &Decimal::from_str(
+                                    &row.try_get::<String>("", "debit_amount")
+                                        .map_err(pe_storage)?,
+                                )
+                                .map_err(pe_decimal)?,
+                            ),
+                            credits: render::format_money(
+                                &Decimal::from_str(
+                                    &row.try_get::<String>("", "credit_amount")
+                                        .map_err(pe_storage)?,
+                                )
+                                .map_err(pe_decimal)?,
+                            ),
                         })
                     })
                     .collect::<Result<Vec<_>, PersistenceError>>()?;
@@ -192,10 +205,9 @@ impl RootQuery {
         // A non-UUID document id can match no row — treated exactly like an
         // absent document (Python `_coerce_document_id`) ⇒ FORBIDDEN.
         let document_uuid = uuid::Uuid::parse_str(&document_id).ok();
-        let target =
-            db::routing::resolve_target(registry.as_ref(), &tenant)
-                .await
-                .map_err(persistence_error)?;
+        let target = db::routing::resolve_target(registry.as_ref(), &tenant)
+            .await
+            .map_err(persistence_error)?;
         let record = db::with_tenant_connection(registry.as_ref(), target, |tx| {
             Box::pin(async move {
                 match document_uuid {
@@ -215,13 +227,9 @@ impl RootQuery {
         };
         let settings = crate::vault::load_vault_settings().map_err(vault_config_error)?;
         let (authorized_url, expires_at) =
-            crate::vault::mint_read_sas_with_default_signer(
-                &record,
-                &settings,
-                chrono::Utc::now(),
-            )
-            .await
-            .map_err(vault_config_error)?;
+            crate::vault::mint_read_sas_with_default_signer(&record, &settings, chrono::Utc::now())
+                .await
+                .map_err(vault_config_error)?;
         Ok(types::SecureUrlResult {
             document_id: ID(record.document_id.to_string()),
             authorized_url,
@@ -246,7 +254,10 @@ impl RootQuery {
             .list_suggestions(&tenant)
             .await
             .map_err(copilot_store_error)?;
-        Ok(suggestions.iter().map(types::SuggestionType::from_model).collect())
+        Ok(suggestions
+            .iter()
+            .map(types::SuggestionType::from_model)
+            .collect())
     }
 
     #[graphql(guard = "PerimeterGuard::new(&[], Some(tenant_id.clone()))")]
@@ -330,8 +341,8 @@ impl RootMutation {
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::TransactionStatus {
-                success: outcome.success,
-                aggregate_version: outcome.dynamic_version,
+            success: outcome.success,
+            aggregate_version: outcome.dynamic_version,
             error_details: if outcome.tracking_error.is_empty() {
                 None
             } else {
@@ -542,10 +553,7 @@ pub const RECONCILIATION_OVERRIDE_COMMAND: &str = "RECONCILIATION_OVERRIDE";
 /// Route one command through the native handler inside a tenant-scoped
 /// transaction. Mirrors the reference resilience contract: downstream failure
 /// NEVER raises out of the resolver — it degrades to a failure outcome.
-async fn commit_command(
-    ctx: &Context<'_>,
-    cmd: ledger::CommitCommand,
-) -> ledger::CommitOutcome {
+async fn commit_command(ctx: &Context<'_>, cmd: ledger::CommitCommand) -> ledger::CommitOutcome {
     let registry = match required_registry(ctx) {
         Ok(r) => r,
         Err(e) => return degraded(&format!("{e:?}")),
@@ -560,7 +568,9 @@ async fn commit_command(
     };
     match db::with_tenant_connection(registry.as_ref(), target, |tx| {
         Box::pin(async move {
-            ledger::commit(tx, cmd).await.map_err(PersistenceError::from)
+            ledger::commit(tx, cmd)
+                .await
+                .map_err(PersistenceError::from)
         })
     })
     .await
@@ -689,10 +699,11 @@ fn required_tenant(ctx: &Context<'_>) -> Result<TenantContext> {
 
 fn persistence_error(e: PersistenceError) -> async_graphql::Error {
     tracing::error!(error = %e, "persistence failure");
-    async_graphql::Error::new(e.to_string())
-        .extend_with(|_, extensions: &mut async_graphql::ErrorExtensionValues| {
+    async_graphql::Error::new(e.to_string()).extend_with(
+        |_, extensions: &mut async_graphql::ErrorExtensionValues| {
             extensions.set("code", "INTERNAL");
-        })
+        },
+    )
 }
 
 fn internal_error() -> async_graphql::Error {

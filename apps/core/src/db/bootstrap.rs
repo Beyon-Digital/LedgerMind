@@ -65,7 +65,10 @@ pub async fn bootstrap(registry: &DbRegistry) -> Result<BootstrapResult, Persist
     let (tenant_id, created) = match existing {
         Some(row) => {
             let raw: String = row.try_get("", "id").map_err(crate::db::routing::db_err)?;
-            (Uuid::parse_str(&raw).map_err(|e| PersistenceError::Storage(e.to_string()))?, false)
+            (
+                Uuid::parse_str(&raw).map_err(|e| PersistenceError::Storage(e.to_string()))?,
+                false,
+            )
         }
         None => {
             let new_id = Uuid::new_v4();
@@ -89,8 +92,7 @@ pub async fn bootstrap(registry: &DbRegistry) -> Result<BootstrapResult, Persist
     };
 
     // Step 3 — provision storage for the seed tenant (idempotent).
-    let provisioned =
-        provision_startup_pool_tenant(registry, tenant_id, SEED_SCHEMA).await?;
+    let provisioned = provision_startup_pool_tenant(registry, tenant_id, SEED_SCHEMA).await?;
 
     Ok(BootstrapResult {
         success: provisioned.success,

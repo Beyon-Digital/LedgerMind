@@ -15,8 +15,14 @@ pub const DM_SCOPE: &str = "dm";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ReplyFrame {
-    Routed { status: &'static str, scope: String },
-    Error { status: &'static str, detail: String },
+    Routed {
+        status: &'static str,
+        scope: String,
+    },
+    Error {
+        status: &'static str,
+        detail: String,
+    },
 }
 
 pub fn routed(scope: &str) -> ReplyFrame {
@@ -132,7 +138,10 @@ mod tests {
 
     #[test]
     fn invalid_inputs_keep_socket_open_semantics() {
-        assert_eq!(handle_text_frame("not-json"), error("invalid message envelope"));
+        assert_eq!(
+            handle_text_frame("not-json"),
+            error("invalid message envelope")
+        );
         assert_eq!(handle_text_frame("[1]"), error("invalid message envelope"));
         assert_eq!(handle_text_frame("{}"), error("invalid message envelope"));
     }

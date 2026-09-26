@@ -5,8 +5,8 @@
 //! (Req 12.3) with DDL transcribed from `document_vault.py`.
 
 use sea_orm_migration::async_trait;
-use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::sea_orm::ConnectionTrait;
+use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub struct Migration;
@@ -39,7 +39,6 @@ CREATE TABLE tenant_documents (
         Ok(())
     }
 }
-
 
 impl sea_orm_migration::MigrationName for Migration {
     fn name(&self) -> &str {

@@ -124,8 +124,8 @@ mod tests {
     fn adversarial_characters_are_always_rejected() {
         let mut adversarial: Vec<String> = Vec::new();
         for c in [
-            '"', '\'', ';', '-', ' ', '\t', '\n', '.', '$', '(', ')', '\\',
-            '/', '*', '%', '\0', 'é', '中',
+            '"', '\'', ';', '-', ' ', '\t', '\n', '.', '$', '(', ')', '\\', '/', '*', '%', '\0',
+            'é', '中',
         ] {
             adversarial.push(format!("a{c}b"));
             adversarial.push(c.to_string());

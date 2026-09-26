@@ -10,8 +10,8 @@
 //! entry pages) is preserved and must match exactly. Error messages, error
 //! extension codes, paths, and nullability are therefore all pinned.
 
-use core_lib::app_router;
 use axum::body::Body;
+use core_lib::app_router;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -87,10 +87,8 @@ fn sorted(value: &Value) -> Value {
 fn load_manifest() -> Manifest {
     // requests.json lives next to the golden artifacts.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/requests.json");
-    serde_json::from_str(
-        &std::fs::read_to_string(path).expect("requests.json manifest present"),
-    )
-    .expect("manifest parses")
+    serde_json::from_str(&std::fs::read_to_string(path).expect("requests.json manifest present"))
+        .expect("manifest parses")
 }
 
 fn golden_response(name: &str) -> Value {
@@ -102,7 +100,12 @@ fn golden_response(name: &str) -> Value {
         .expect("golden response parses")
 }
 
-async fn post_graphql(router: &axum::Router, query: &str, variables: &Value, bearer: Option<&str>) -> Value {
+async fn post_graphql(
+    router: &axum::Router,
+    query: &str,
+    variables: &Value,
+    bearer: Option<&str>,
+) -> Value {
     use axum::http::{header, Request};
 
     let mut builder = Request::builder()
@@ -206,8 +209,7 @@ async fn graphql_get_query_contract() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).expect("JSON body");
     assert_eq!(
-        body["errors"][0]["extensions"]["code"],
-        "UNAUTHENTICATED",
+        body["errors"][0]["extensions"]["code"], "UNAUTHENTICATED",
         "GET without bearer must surface GraphQL UNAUTHENTICATED, not HTTP 401"
     );
 }

@@ -98,18 +98,22 @@ impl GroundingContext {
 
         lines.push(format!("ACCOUNTS ({}):", self.accounts.len()));
         for account in &self.accounts {
-            let active = if account.is_active { "active" } else { "inactive" };
+            let active = if account.is_active {
+                "active"
+            } else {
+                "inactive"
+            };
             lines.push(format!(
                 "- [{}] {} ({}) balance={} {}",
-                account.account_number, account.account_name, account.account_type,
-                account.balance, active
+                account.account_number,
+                account.account_name,
+                account.account_type,
+                account.balance,
+                active
             ));
         }
 
-        lines.push(format!(
-            "LEDGER_ENTRIES ({}):",
-            self.ledger_entries.len()
-        ));
+        lines.push(format!("LEDGER_ENTRIES ({}):", self.ledger_entries.len()));
         for entry in &self.ledger_entries {
             // Trailing-space parity with Python's `.rstrip()` on empty descriptions.
             lines.push(
@@ -131,8 +135,11 @@ impl GroundingContext {
         for event in &self.recent_events {
             lines.push(format!(
                 "- {} {}#{} v{} {}",
-                event.created_at, event.aggregate_type, event.aggregate_id,
-                event.version, event.event_type
+                event.created_at,
+                event.aggregate_type,
+                event.aggregate_id,
+                event.version,
+                event.event_type
             ));
         }
 
@@ -168,143 +175,135 @@ pub async fn build_grounding(
         registry,
         target,
         |tx| {
-        Box::pin(async move {
-            use sea_orm::{ConnectionTrait, DbBackend, Statement};
+            Box::pin(async move {
+                use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
-            let account_rows = tx
-                .query_all(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, account_type, \
+                let account_rows = tx
+                    .query_all(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT id::text AS id, account_number, account_name, account_type, \
                      current_balance::text AS current_balance, is_active \
                      FROM chart_of_accounts \
                      ORDER BY account_number ASC, id ASC LIMIT $1",
-                    [(options.max_accounts as i64).into()],
-                ))
-                .await
-                .map_err(db::routing::db_err)?;
+                        [(options.max_accounts as i64).into()],
+                    ))
+                    .await
+                    .map_err(db::routing::db_err)?;
 
-            let mut accounts = Vec::with_capacity(account_rows.len());
-            for row in account_rows {
-                accounts.push(AccountSnapshot {
-                    id: row.try_get("", "id").map_err(db::routing::db_err)?,
-                    account_number: row
-                        .try_get("", "account_number")
-                        .map_err(db::routing::db_err)?,
-                    account_name: row
-                        .try_get("", "account_name")
-                        .map_err(db::routing::db_err)?,
-                    account_type: row
-                        .try_get("", "account_type")
-                        .map_err(db::routing::db_err)?,
-                    balance: money_from_text(
-                        row.try_get::<Option<String>>("", "current_balance")
+                let mut accounts = Vec::with_capacity(account_rows.len());
+                for row in account_rows {
+                    accounts.push(AccountSnapshot {
+                        id: row.try_get("", "id").map_err(db::routing::db_err)?,
+                        account_number: row
+                            .try_get("", "account_number")
                             .map_err(db::routing::db_err)?,
-                    )
-                    .map_err(|e| {
-                        db::routing::db_err(sea_orm::DbErr::Custom(format!(
-                            "decimal decode: {e}"
-                        )))
-                    })?,
-                    is_active: row
-                        .try_get::<bool>("", "is_active")
-                        .map_err(db::routing::db_err)?,
-                });
-            }
+                        account_name: row
+                            .try_get("", "account_name")
+                            .map_err(db::routing::db_err)?,
+                        account_type: row
+                            .try_get("", "account_type")
+                            .map_err(db::routing::db_err)?,
+                        balance: money_from_text(
+                            row.try_get::<Option<String>>("", "current_balance")
+                                .map_err(db::routing::db_err)?,
+                        )
+                        .map_err(|e| {
+                            db::routing::db_err(sea_orm::DbErr::Custom(format!(
+                                "decimal decode: {e}"
+                            )))
+                        })?,
+                        is_active: row
+                            .try_get::<bool>("", "is_active")
+                            .map_err(db::routing::db_err)?,
+                    });
+                }
 
-            let entry_rows = tx
-                .query_all(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT id::text AS id, account_id::text AS account_id, \
+                let entry_rows = tx
+                    .query_all(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT id::text AS id, account_id::text AS account_id, \
                      journal_entry_id::text AS journal_entry_id, \
                      debit_amount::text AS debit_amount, \
                      credit_amount::text AS credit_amount, description, posted_at \
                      FROM projected_ledger_entries \
                      ORDER BY posted_at DESC, id ASC LIMIT $1",
-                    [(options.max_ledger_entries as i64).into()],
-                ))
-                .await
-                .map_err(db::routing::db_err)?;
-
-            let mut ledger_entries = Vec::with_capacity(entry_rows.len());
-            for row in entry_rows {
-                let posted_at: DateTime<Utc> = row
-                    .try_get("", "posted_at")
+                        [(options.max_ledger_entries as i64).into()],
+                    ))
+                    .await
                     .map_err(db::routing::db_err)?;
-                ledger_entries.push(LedgerEntrySnapshot {
-                    id: row.try_get("", "id").map_err(db::routing::db_err)?,
-                    account_id: row
-                        .try_get("", "account_id")
-                        .map_err(db::routing::db_err)?,
-                    journal_entry_id: row
-                        .try_get("", "journal_entry_id")
-                        .map_err(db::routing::db_err)?,
-                    debit_amount: money_from_text(
-                        row.try_get::<Option<String>>("", "debit_amount")
-                            .map_err(db::routing::db_err)?,
-                    )
-                    .map_err(|e| {
-                        db::routing::db_err(sea_orm::DbErr::Custom(format!(
-                            "decimal decode: {e}"
-                        )))
-                    })?,
-                    credit_amount: money_from_text(
-                        row.try_get::<Option<String>>("", "credit_amount")
-                            .map_err(db::routing::db_err)?,
-                    )
-                    .map_err(|e| {
-                        db::routing::db_err(sea_orm::DbErr::Custom(format!(
-                            "decimal decode: {e}"
-                        )))
-                    })?,
-                    description: row
-                        .try_get::<Option<String>>("", "description")
-                        .map_err(db::routing::db_err)?,
-                    posted_at: render::format_utc_isoformat(posted_at),
-                });
-            }
 
-            let event_rows = tx
-                .query_all(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT event_id::text AS event_id, aggregate_type, \
+                let mut ledger_entries = Vec::with_capacity(entry_rows.len());
+                for row in entry_rows {
+                    let posted_at: DateTime<Utc> =
+                        row.try_get("", "posted_at").map_err(db::routing::db_err)?;
+                    ledger_entries.push(LedgerEntrySnapshot {
+                        id: row.try_get("", "id").map_err(db::routing::db_err)?,
+                        account_id: row.try_get("", "account_id").map_err(db::routing::db_err)?,
+                        journal_entry_id: row
+                            .try_get("", "journal_entry_id")
+                            .map_err(db::routing::db_err)?,
+                        debit_amount: money_from_text(
+                            row.try_get::<Option<String>>("", "debit_amount")
+                                .map_err(db::routing::db_err)?,
+                        )
+                        .map_err(|e| {
+                            db::routing::db_err(sea_orm::DbErr::Custom(format!(
+                                "decimal decode: {e}"
+                            )))
+                        })?,
+                        credit_amount: money_from_text(
+                            row.try_get::<Option<String>>("", "credit_amount")
+                                .map_err(db::routing::db_err)?,
+                        )
+                        .map_err(|e| {
+                            db::routing::db_err(sea_orm::DbErr::Custom(format!(
+                                "decimal decode: {e}"
+                            )))
+                        })?,
+                        description: row
+                            .try_get::<Option<String>>("", "description")
+                            .map_err(db::routing::db_err)?,
+                        posted_at: render::format_utc_isoformat(posted_at),
+                    });
+                }
+
+                let event_rows = tx
+                    .query_all(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT event_id::text AS event_id, aggregate_type, \
                      aggregate_id::text AS aggregate_id, version::bigint AS version, \
                      event_type, created_at \
                      FROM events ORDER BY id DESC LIMIT $1",
-                    [(options.max_recent_events as i64).into()],
-                ))
-                .await
-                .map_err(db::routing::db_err)?;
-
-            let mut recent_events = Vec::with_capacity(event_rows.len());
-            for row in event_rows {
-                let created_at: DateTime<Utc> = row
-                    .try_get("", "created_at")
+                        [(options.max_recent_events as i64).into()],
+                    ))
+                    .await
                     .map_err(db::routing::db_err)?;
-                recent_events.push(EventSnapshot {
-                    event_id: row
-                        .try_get("", "event_id")
-                        .map_err(db::routing::db_err)?,
-                    aggregate_type: row
-                        .try_get("", "aggregate_type")
-                        .map_err(db::routing::db_err)?,
-                    aggregate_id: row
-                        .try_get("", "aggregate_id")
-                        .map_err(db::routing::db_err)?,
-                    version: row.try_get("", "version").map_err(db::routing::db_err)?,
-                    event_type: row
-                        .try_get("", "event_type")
-                        .map_err(db::routing::db_err)?,
-                    created_at: render::format_utc_isoformat(created_at),
-                });
-            }
 
-            Ok(GroundingContext {
-                tenant_id,
-                accounts,
-                ledger_entries,
-                recent_events,
+                let mut recent_events = Vec::with_capacity(event_rows.len());
+                for row in event_rows {
+                    let created_at: DateTime<Utc> =
+                        row.try_get("", "created_at").map_err(db::routing::db_err)?;
+                    recent_events.push(EventSnapshot {
+                        event_id: row.try_get("", "event_id").map_err(db::routing::db_err)?,
+                        aggregate_type: row
+                            .try_get("", "aggregate_type")
+                            .map_err(db::routing::db_err)?,
+                        aggregate_id: row
+                            .try_get("", "aggregate_id")
+                            .map_err(db::routing::db_err)?,
+                        version: row.try_get("", "version").map_err(db::routing::db_err)?,
+                        event_type: row.try_get("", "event_type").map_err(db::routing::db_err)?,
+                        created_at: render::format_utc_isoformat(created_at),
+                    });
+                }
+
+                Ok(GroundingContext {
+                    tenant_id,
+                    accounts,
+                    ledger_entries,
+                    recent_events,
+                })
             })
-        })
         },
     )
     .await

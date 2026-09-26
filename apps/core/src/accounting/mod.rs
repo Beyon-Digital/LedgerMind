@@ -12,13 +12,12 @@ pub mod types;
 pub mod validation;
 
 pub use service::{
-    balance_sheet, general_ledger, get_account, income_statement, journal_payload,
-    list_accounts, post_journal_entry, trial_balance, upsert_account, AccountSpec,
-    AccountingError, ReportRange, ACCOUNT_UPSERT_COMMAND,
+    balance_sheet, general_ledger, get_account, income_statement, journal_payload, list_accounts,
+    post_journal_entry, trial_balance, upsert_account, AccountSpec, AccountingError, ReportRange,
+    ACCOUNT_UPSERT_COMMAND,
 };
 pub use types::{
-    Account, AccountType, BalanceSheet, GeneralLedger, GeneralLedgerRow,
-    IncomeStatement, JournalEntrySpec, JournalLineSpec, ReportRow, ReportSection,
-    TrialBalance,
+    Account, AccountType, BalanceSheet, GeneralLedger, GeneralLedgerRow, IncomeStatement,
+    JournalEntrySpec, JournalLineSpec, ReportRow, ReportSection, TrialBalance,
 };
 pub use validation::{validate_journal_entry, JournalValidationError};

@@ -61,9 +61,7 @@ pub async fn provision_startup_pool_tenant(
              WHERE id = '{tenant_id}'"
         ))
         .await
-        .map_err(|e| {
-            PersistenceError::Storage(format!("catalog provisioning mark failed: {e}"))
-        })?;
+        .map_err(|e| PersistenceError::Storage(format!("catalog provisioning mark failed: {e}")))?;
 
     Ok(ProvisionResult {
         success: true,

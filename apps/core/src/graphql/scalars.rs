@@ -32,9 +32,7 @@ fn value_to_serde(value: &Value) -> serde_json::Value {
         Value::Boolean(b) => serde_json::Value::from(*b),
         Value::Enum(name) => serde_json::Value::from(name.to_string()),
         Value::Binary(b) => serde_json::Value::from(String::from_utf8_lossy(b).to_string()),
-        Value::List(items) => {
-            serde_json::Value::Array(items.iter().map(value_to_serde).collect())
-        }
+        Value::List(items) => serde_json::Value::Array(items.iter().map(value_to_serde).collect()),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
@@ -52,9 +50,7 @@ fn serde_to_value(value: &serde_json::Value) -> Value {
         // async_graphql::Number IS serde_json::Number.
         serde_json::Value::Number(n) => Value::Number(n.clone()),
         serde_json::Value::String(s) => Value::String(s.clone()),
-        serde_json::Value::Array(items) => {
-            Value::List(items.iter().map(serde_to_value).collect())
-        }
+        serde_json::Value::Array(items) => Value::List(items.iter().map(serde_to_value).collect()),
         serde_json::Value::Object(map) => {
             let mut out = async_graphql::indexmap::IndexMap::new();
             for (k, v) in map {

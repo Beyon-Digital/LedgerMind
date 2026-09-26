@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import {
   AUTH_PKCE_VERIFIER_STORAGE_KEY,
   AUTH_STATE_STORAGE_KEY,
   canonicalAuthClient,
+  canonicalAuthAudience,
   storeCanonicalTokens,
 } from "@/lib/auth/canonical";
 import { parseCallbackParams } from "@/lib/auth/oidc";
@@ -14,8 +15,15 @@ import { parseCallbackParams } from "@/lib/auth/oidc";
 export default function AuthCallbackPage(): React.JSX.Element {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  const exchangeStarted = useRef(false);
 
   useEffect(() => {
+    // Next development mode mounts effects twice. Authorization codes are
+    // single-use, so only allow one exchange per callback page instance.
+    if (exchangeStarted.current) {
+      return;
+    }
+    exchangeStarted.current = true;
     let active = true;
 
     async function exchange(): Promise<void> {
@@ -35,6 +43,7 @@ export default function AuthCallbackPage(): React.JSX.Element {
       const tokens = await canonicalAuthClient().exchangeCode({
         code,
         codeVerifier: verifier,
+        resource: canonicalAuthAudience() ?? undefined,
       });
       storeCanonicalTokens(tokens);
       sessionStorage.removeItem(AUTH_STATE_STORAGE_KEY);

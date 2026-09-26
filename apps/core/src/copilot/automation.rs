@@ -17,9 +17,7 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::copilot::command_gate;
 use crate::copilot::engine::{CopilotEngine, CopilotFailure};
-use crate::copilot::grounding::{
-    build_grounding, GroundingContext, GroundingOptions,
-};
+use crate::copilot::grounding::{build_grounding, GroundingContext, GroundingOptions};
 use crate::copilot::models::*;
 use crate::copilot::store;
 
@@ -36,7 +34,7 @@ type StepRunnerInner =
 pub struct StepRunner(StepRunnerInner);
 
 impl StepRunner {
-        pub fn new(
+    pub fn new(
         f: impl Fn(&AutomationDefinition, &GroundingContext) -> StepOutcome + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(f))
@@ -89,10 +87,9 @@ impl AutomationRunner {
         await_completion: bool,
     ) -> Result<Uuid, CopilotFailure> {
         // Definition read through the tenant-scoped store only.
-        let definition =
-            store::read_automation(self.engine.registry(), ctx, definition_id)
-                .await
-                .map_err(CopilotFailure::Store)?;
+        let definition = store::read_automation(self.engine.registry(), ctx, definition_id)
+            .await
+            .map_err(CopilotFailure::Store)?;
         let run = store::create_run(self.engine.registry(), ctx, definition_id)
             .await
             .map_err(CopilotFailure::Store)?;
@@ -113,15 +110,8 @@ impl AutomationRunner {
             let step_runner = self.step_runner.clone();
             let ctx = ctx.clone();
             tokio::spawn(async move {
-                if let Err(err) = execute_run(
-                    &engine,
-                    &step_runner,
-                    None,
-                    &ctx,
-                    &definition,
-                    run_id,
-                )
-                .await
+                if let Err(err) =
+                    execute_run(&engine, &step_runner, None, &ctx, &definition, run_id).await
                 {
                     tracing::error!(error = ?err, "background automation run failed");
                 }
@@ -142,9 +132,7 @@ async fn execute_run(
 ) -> Result<AutomationRun, CopilotFailure> {
     // Phase 1 — grounding + steps; ANY error ⇒ FAILED, nothing submitted.
     let ran_steps = match build_grounding(engine.registry(), ctx, options).await {
-        Ok(grounding) => (step_runner.0)(definition, &grounding)
-            .await
-            .map(|_| ()),
+        Ok(grounding) => (step_runner.0)(definition, &grounding).await.map(|_| ()),
         Err(e) => Err(format!("grounding unavailable: {e}")),
     };
     if let Err(step_error) = ran_steps {
@@ -156,15 +144,9 @@ async fn execute_run(
     // Phase 2 — only a command-mapped action reaches the ledger, only via the
     // gate. No mapped action ⇒ SUCCEEDED with nothing submitted.
     let Some(action) = build_action(definition) else {
-        return store::finalize_run(
-            engine.registry(),
-            ctx,
-            run_id,
-            RUN_STATUS_SUCCEEDED,
-            None,
-        )
-        .await
-        .map_err(CopilotFailure::Store);
+        return store::finalize_run(engine.registry(), ctx, run_id, RUN_STATUS_SUCCEEDED, None)
+            .await
+            .map_err(CopilotFailure::Store);
     };
 
     match command_gate::submit(

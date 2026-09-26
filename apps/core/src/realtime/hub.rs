@@ -9,8 +9,8 @@
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, Statement};
 use serde_json::Value as JsonValue;
-use uuid::Uuid;
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::auth::TenantContext;
 use crate::db::routing::with_tenant_connection;
@@ -157,7 +157,9 @@ pub async fn persist_message(
     } else {
         // dm — catalog-side table; recipient comes from validated routing.
         let Some(recipient) = Uuid::parse_str(&routing_value).ok() else {
-            return Err(HubError::Validation("recipient_user_id must be a UUID".to_string()));
+            return Err(HubError::Validation(
+                "recipient_user_id must be a UUID".to_string(),
+            ));
         };
         let sender = Uuid::parse_str(&sender_id).unwrap_or_else(|_| Uuid::new_v4());
         let key = channel_key(&sender_id, &routing_value);

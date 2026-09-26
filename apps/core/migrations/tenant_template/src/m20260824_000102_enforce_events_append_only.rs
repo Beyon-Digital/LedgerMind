@@ -4,8 +4,8 @@
 //! unqualified objects resolve into the same schema as `events` (Req 8.6).
 
 use sea_orm_migration::async_trait;
-use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::sea_orm::ConnectionTrait;
+use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub struct Migration;
@@ -55,7 +55,6 @@ DROP FUNCTION IF EXISTS reject_event_mutation();
         Ok(())
     }
 }
-
 
 impl sea_orm_migration::MigrationName for Migration {
     fn name(&self) -> &str {

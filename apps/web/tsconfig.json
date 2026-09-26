@@ -5,14 +5,19 @@
     "paths": {
       "@/*": ["./*"]
     },
-    "plugins": [{ "name": "next" }],
+    "plugins": [],
     "allowJs": true
   },
   "include": [
     "next-env.d.ts",
-    "**/*.ts",
-    "**/*.tsx",
-    ".next/types/**/*.ts"
+    "src/vite-env.d.ts",
+    "src/main.tsx",
+    "src/app.tsx",
+    "src/components/copilot.tsx",
+    "src/components/primitives.tsx",
+    "src/lib/auth.ts",
+    "src/lib/router.tsx",
+    "src/lib/runtime-config.ts"
   ],
   "exclude": ["node_modules"]
 }

@@ -157,8 +157,9 @@ pub async fn commit(
         ))
         .await
     {
-        Ok(row) => row
-            .ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?,
+        Ok(row) => {
+            row.ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?
+        }
         // A concurrent commit on this stream won the same version between
         // the head read and this insert — translate the uniqueness failure
         // into the standard version-conflict outcome instead of a 500.
@@ -186,9 +187,16 @@ pub async fn commit(
     // Step 4 — projections in the SAME transaction (Req 8.5). Unknown command
     // types are recorded-but-unprojected (event store is the source of truth).
     if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
-        super::projections::apply_journal_entry(tx, &event_id, &cmd.aggregate_id.to_string(), &cmd.raw_json_payload).await?;
+        super::projections::apply_journal_entry(
+            tx,
+            &event_id,
+            &cmd.aggregate_id.to_string(),
+            &cmd.raw_json_payload,
+        )
+        .await?;
     } else if cmd.command_type == super::projections::ACCOUNT_UPSERT {
-        super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload).await?;
+        super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload)
+            .await?;
     }
 
     Ok(OutcomeBuilder::committed_i64(new_version))

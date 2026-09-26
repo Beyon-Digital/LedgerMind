@@ -24,14 +24,17 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::accounting::{self, AccountingError, AccountSpec, JournalEntrySpec, ReportRange};
+use crate::accounting::{self, AccountSpec, AccountingError, JournalEntrySpec, ReportRange};
 use crate::auth::{self, TenantContext};
-use crate::copilot::{self, tools::{self, ToolError}};
-use uuid::Uuid;
+use crate::copilot::{
+    self,
+    tools::{self, ToolError},
+};
 use crate::errors::AuthError;
 use crate::media::{self, MediaError};
 use crate::tax::{self, TaxCodeSpec, TaxError, TaxMode, TaxedEntrySpec};
 use crate::AppState;
+use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
 // Auth + scope plumbing
@@ -45,15 +48,10 @@ async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantC
             let requested_tenant = headers
                 .get(auth::TENANT_CONTEXT_HEADER)
                 .and_then(|v| v.to_str().ok());
-            let token = bearer_token(headers)
-                .ok_or(AuthError::Unauthorized("missing bearer token"))?;
-            auth::resolve_external_tenant_context(
-                verifier,
-                registry,
-                &token,
-                requested_tenant,
-            )
-            .await
+            let token =
+                bearer_token(headers).ok_or(AuthError::Unauthorized("missing bearer token"))?;
+            auth::resolve_external_tenant_context(verifier, registry, &token, requested_tenant)
+                .await
         }
         (Some(_), None) => Err(AuthError::ServerMisconfiguration(
             "auth data plane is not configured",
@@ -67,8 +65,8 @@ async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantC
                 .ok_or(AuthError::ServerMisconfiguration(
                     "JWT_SIGNING_SECRET is not configured",
                 ))?;
-            let token = bearer_token(headers)
-                .ok_or(AuthError::Unauthorized("missing bearer token"))?;
+            let token =
+                bearer_token(headers).ok_or(AuthError::Unauthorized("missing bearer token"))?;
             auth::resolve_tenant_context(&token, &secret)
         }
     }
@@ -132,10 +130,7 @@ where
 {
     type Rejection = Response;
 
-    async fn from_request(
-        req: axum::extract::Request,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         match <Json<T> as axum::extract::FromRequest<S>>::from_request(req, state).await {
             Ok(Json(value)) => Ok(ContractJson(value)),
             Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
@@ -153,10 +148,7 @@ where
 {
     type Rejection = Response;
 
-    async fn from_request(
-        req: axum::extract::Request,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         match Bytes::from_request(req, state).await {
             Ok(bytes) => Ok(ContractBytes(bytes)),
             Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
@@ -180,10 +172,8 @@ where
         parts: &mut axum::http::request::Parts,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
-        match <Query<T> as axum::extract::FromRequestParts<S>>::from_request_parts(
-            parts, state,
-        )
-        .await
+        match <Query<T> as axum::extract::FromRequestParts<S>>::from_request_parts(parts, state)
+            .await
         {
             Ok(Query(value)) => Ok(ContractQuery(value)),
             Err(rejection) => Err(error(rejection.status(), rejection.body_text())),
@@ -195,9 +185,7 @@ fn auth_error(e: AuthError) -> Response {
     match e {
         AuthError::Unauthorized(m) => error(StatusCode::UNAUTHORIZED, m),
         AuthError::Forbidden(m) => error(StatusCode::FORBIDDEN, m),
-        AuthError::ServerMisconfiguration(m) => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, m)
-        }
+        AuthError::ServerMisconfiguration(m) => error(StatusCode::INTERNAL_SERVER_ERROR, m),
     }
 }
 
@@ -216,21 +204,25 @@ fn require_scope(ctx: &TenantContext, scope: &str) -> Result<(), Response> {
 
 fn accounting_error(e: AccountingError) -> Response {
     match e {
-        AccountingError::Validation(v) => {
-            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", v.message, Some(v.field))
-        }
+        AccountingError::Validation(v) => error_with_field(
+            StatusCode::BAD_REQUEST,
+            "BAD_USER_INPUT",
+            v.message,
+            Some(v.field),
+        ),
         AccountingError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
-        AccountingError::Persistence(p) => {
-            error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string())
-        }
+        AccountingError::Persistence(p) => error(StatusCode::INTERNAL_SERVER_ERROR, p.to_string()),
     }
 }
 
 fn tax_error(e: TaxError) -> Response {
     match e {
-        TaxError::Validation { field, message } => {
-            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", message, Some(field))
-        }
+        TaxError::Validation { field, message } => error_with_field(
+            StatusCode::BAD_REQUEST,
+            "BAD_USER_INPUT",
+            message,
+            Some(field),
+        ),
         TaxError::Compute(c) => error(StatusCode::BAD_REQUEST, c.to_string()),
         TaxError::Conflict(m) => error(StatusCode::CONFLICT, m),
         TaxError::NotFound(m) => error(StatusCode::NOT_FOUND, m),
@@ -241,9 +233,12 @@ fn tax_error(e: TaxError) -> Response {
 
 fn media_error(e: MediaError) -> Response {
     match e {
-        MediaError::Validation { field, message } => {
-            error_with_field(StatusCode::BAD_REQUEST, "BAD_USER_INPUT", message, Some(field))
-        }
+        MediaError::Validation { field, message } => error_with_field(
+            StatusCode::BAD_REQUEST,
+            "BAD_USER_INPUT",
+            message,
+            Some(field),
+        ),
         MediaError::TooLarge { size, limit } => error(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("object of {size} bytes exceeds the {limit}-byte cap"),
@@ -260,41 +255,46 @@ fn media_error(e: MediaError) -> Response {
 fn tool_error(e: ToolError) -> Response {
     match e {
         ToolError::Unknown(n) => error(StatusCode::NOT_FOUND, format!("unknown tool {n:?}")),
-        ToolError::Denied { scope } => {
-            error(StatusCode::FORBIDDEN, format!("missing required scope {scope:?}"))
-        }
+        ToolError::Denied { scope } => error(
+            StatusCode::FORBIDDEN,
+            format!("missing required scope {scope:?}"),
+        ),
         ToolError::Arguments(m) => error(StatusCode::BAD_REQUEST, m),
-        ToolError::AuditUnavailable(m) => {
-            error_with_field(StatusCode::SERVICE_UNAVAILABLE, "AUDIT_UNAVAILABLE", m, None)
-        }
+        ToolError::AuditUnavailable(m) => error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AUDIT_UNAVAILABLE",
+            m,
+            None,
+        ),
         ToolError::Service(m) => error(StatusCode::BAD_REQUEST, m),
     }
 }
 
 #[allow(clippy::result_large_err)]
 fn registry(state: &AppState) -> Result<&crate::db::DbRegistry, Response> {
-    state
-        .registry
-        .as_deref()
-        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "data plane is not configured"))
+    state.registry.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "data plane is not configured",
+        )
+    })
 }
 
 #[allow(clippy::result_large_err)]
 fn media_backend(state: &AppState) -> Result<&media::MediaBackend, Response> {
-    state
-        .media_backend
-        .as_deref()
-        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "media backend is not configured"))
+    state.media_backend.as_deref().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "media backend is not configured",
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Accounting engine
 // ---------------------------------------------------------------------------
 
-async fn list_accounts(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_accounts(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
         Err(r) => return r,
@@ -337,13 +337,16 @@ async fn upsert_account(
             } else {
                 StatusCode::CONFLICT
             };
-            (status, Json(serde_json::json!({
-                "success": outcome.success,
-                "aggregate_version": outcome.dynamic_version,
-                "execution_code": outcome.execution_code,
-                "tracking_error": outcome.tracking_error,
-            })))
-            .into_response()
+            (
+                status,
+                Json(serde_json::json!({
+                    "success": outcome.success,
+                    "aggregate_version": outcome.dynamic_version,
+                    "execution_code": outcome.execution_code,
+                    "tracking_error": outcome.tracking_error,
+                })),
+            )
+                .into_response()
         }
         Err(e) => accounting_error(e),
     }
@@ -367,7 +370,10 @@ async fn get_account(
     };
     match accounting::get_account(registry, &ctx, &number).await {
         Ok(Some(account)) => Json(serde_json::json!({"account": account})).into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, format!("account {number:?} not found")),
+        Ok(None) => error(
+            StatusCode::NOT_FOUND,
+            format!("account {number:?} not found"),
+        ),
         Err(e) => accounting_error(e),
     }
 }
@@ -397,13 +403,16 @@ async fn post_journal_entry(
             } else {
                 StatusCode::CONFLICT
             };
-            (status, Json(serde_json::json!({
-                "success": outcome.success,
-                "aggregate_version": outcome.dynamic_version,
-                "execution_code": outcome.execution_code,
-                "tracking_error": outcome.tracking_error,
-            })))
-            .into_response()
+            (
+                status,
+                Json(serde_json::json!({
+                    "success": outcome.success,
+                    "aggregate_version": outcome.dynamic_version,
+                    "execution_code": outcome.execution_code,
+                    "tracking_error": outcome.tracking_error,
+                })),
+            )
+                .into_response()
         }
         Err(e) => accounting_error(e),
     }
@@ -693,13 +702,16 @@ async fn post_taxed_entry(
             } else {
                 StatusCode::CONFLICT
             };
-            (status, Json(serde_json::json!({
-                "success": outcome.success,
-                "aggregate_version": outcome.dynamic_version,
-                "execution_code": outcome.execution_code,
-                "tracking_error": outcome.tracking_error,
-            })))
-            .into_response()
+            (
+                status,
+                Json(serde_json::json!({
+                    "success": outcome.success,
+                    "aggregate_version": outcome.dynamic_version,
+                    "execution_code": outcome.execution_code,
+                    "tracking_error": outcome.tracking_error,
+                })),
+            )
+                .into_response()
         }
         Err(e) => tax_error(e),
     }
@@ -795,6 +807,12 @@ struct ChatBody {
     message: String,
     #[serde(default)]
     session_id: Option<Uuid>,
+    /// Ask is conversational; analyze and agent expose only read-capable
+    /// tools as planned context. Writes remain a separate, approved invoke.
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 async fn copilot_chat(
@@ -806,8 +824,38 @@ async fn copilot_chat(
         Ok(v) => v,
         Err(r) => return r,
     };
-    match engine.chat(&ctx, body.session_id, &body.message, None).await {
-        Ok(turn) => Json(serde_json::to_value(turn).unwrap_or_default()).into_response(),
+    let mode = body.mode.as_deref().unwrap_or("ask").to_ascii_lowercase();
+    if !matches!(mode.as_str(), "ask" | "analyze" | "agent") {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "mode must be ask, analyze, or agent",
+        );
+    }
+    let model = body.model.as_deref().unwrap_or("auto");
+    if model.len() > 120 {
+        return error(StatusCode::BAD_REQUEST, "model is too long");
+    }
+    let message = if mode == "agent" {
+        format!(
+            "Agent mode (advisory only; propose, never execute): {}",
+            body.message
+        )
+    } else {
+        body.message
+    };
+    match engine.chat(&ctx, body.session_id, &message, None).await {
+        Ok(turn) => {
+            let tools = if mode == "agent" {
+                copilot::tools::tool_specs()
+                    .into_iter()
+                    .filter(|tool| tool.required_scope.ends_with(":read"))
+                    .map(|tool| serde_json::json!({"name": tool.name, "description": tool.description}))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            Json(serde_json::json!({"turn": turn, "mode": mode, "model": model, "planned_tools": tools})).into_response()
+        }
         Err(e) => copilot_failure(e),
     }
 }
@@ -958,7 +1006,10 @@ async fn copilot_accept_reconciliation(
     let Ok(id) = Uuid::parse_str(&id) else {
         return error(StatusCode::BAD_REQUEST, "invalid proposal id");
     };
-    match engine.accept_reconciliation(&ctx, id, &body.override_reason).await {
+    match engine
+        .accept_reconciliation(&ctx, id, &body.override_reason)
+        .await
+    {
         Ok((result, proposal)) => Json(serde_json::json!({
             "gate": serde_json::to_value(result).unwrap_or_default(),
             "proposal": serde_json::to_value(proposal).unwrap_or_default(),
@@ -1056,8 +1107,14 @@ async fn invoke_tool(
         Ok(r) => r,
         Err(r) => return r,
     };
-    match tools::invoke(registry, &ctx, &body.tool, body.arguments, state.media_backend.as_deref())
-        .await
+    match tools::invoke(
+        registry,
+        &ctx,
+        &body.tool,
+        body.arguments,
+        state.media_backend.as_deref(),
+    )
+    .await
     {
         Ok(invocation) => {
             let status = if invocation.invoked {
@@ -1065,7 +1122,11 @@ async fn invoke_tool(
             } else {
                 StatusCode::FORBIDDEN
             };
-            (status, Json(serde_json::to_value(invocation).unwrap_or_default())).into_response()
+            (
+                status,
+                Json(serde_json::to_value(invocation).unwrap_or_default()),
+            )
+                .into_response()
         }
         Err(e) => tool_error(e),
     }
@@ -1268,7 +1329,10 @@ async fn get_media(
 fn media_bytes_response(object: &media::MediaObject, bytes: Vec<u8>) -> Response {
     (
         [
-            (axum::http::header::CONTENT_TYPE, object.content_type.clone()),
+            (
+                axum::http::header::CONTENT_TYPE,
+                object.content_type.clone(),
+            ),
             (
                 axum::http::header::CONTENT_DISPOSITION,
                 format!(
@@ -1352,11 +1416,11 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/reports/trial-balance", get(trial_balance))
         .route("/api/v1/reports/income-statement", get(income_statement))
         .route("/api/v1/reports/balance-sheet", get(balance_sheet))
+        .route("/api/v1/ledger/{number}", get(general_ledger))
         .route(
-            "/api/v1/ledger/{number}",
-            get(general_ledger),
+            "/api/v1/tax/codes",
+            get(list_tax_codes).post(create_tax_code),
         )
-        .route("/api/v1/tax/codes", get(list_tax_codes).post(create_tax_code))
         .route(
             "/api/v1/tax/codes/{code}",
             get(get_tax_code).delete(deactivate_tax_code),
@@ -1392,15 +1456,14 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/copilot/tools/invoke", post(invoke_tool))
         .route(
             "/api/v1/media",
-            get(list_media).post(upload_media).layer(
-                axum::extract::DefaultBodyLimit::max(media_max_bytes as usize),
-            ),
+            get(list_media)
+                .post(upload_media)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    media_max_bytes as usize,
+                )),
         )
         .route("/api/v1/media/upload-url", post(media_upload_url))
-        .route(
-            "/api/v1/media/{id}",
-            get(get_media).delete(delete_media),
-        )
+        .route("/api/v1/media/{id}", get(get_media).delete(delete_media))
         .route("/api/v1/media/{id}/download", get(download_media))
 }
 

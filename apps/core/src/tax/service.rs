@@ -21,7 +21,10 @@ use std::collections::HashMap;
 
 #[derive(Debug)]
 pub enum TaxError {
-    Validation { field: String, message: String },
+    Validation {
+        field: String,
+        message: String,
+    },
     Compute(TaxComputeError),
     /// Duplicate `code` on create (Req 3.1 — duplicates SHALL conflict).
     Conflict(String),
@@ -165,9 +168,7 @@ pub fn validate_tax_code(code: &TaxCode) -> Result<(), TaxError> {
 }
 
 fn row_to_tax_code(row: &sea_orm::QueryResult) -> Result<TaxCode, TaxError> {
-    let components_json: String = row
-        .try_get("", "components")
-        .map_err(db::routing::db_err)?;
+    let components_json: String = row.try_get("", "components").map_err(db::routing::db_err)?;
     Ok(TaxCode {
         id: Some(row.try_get("", "id").map_err(db::routing::db_err)?),
         code: row.try_get("", "code").map_err(db::routing::db_err)?,
@@ -175,17 +176,13 @@ fn row_to_tax_code(row: &sea_orm::QueryResult) -> Result<TaxCode, TaxError> {
         jurisdiction: row
             .try_get("", "jurisdiction")
             .map_err(db::routing::db_err)?,
-        inclusive: row
-            .try_get("", "inclusive")
-            .map_err(db::routing::db_err)?,
+        inclusive: row.try_get("", "inclusive").map_err(db::routing::db_err)?,
         components: serde_json::from_str(&components_json).map_err(|e| {
             TaxError::Persistence(PersistenceError::Storage(format!(
                 "tax code components json: {e}"
             )))
         })?,
-        is_active: row
-            .try_get("", "is_active")
-            .map_err(db::routing::db_err)?,
+        is_active: row.try_get("", "is_active").map_err(db::routing::db_err)?,
     })
 }
 
@@ -270,10 +267,10 @@ pub async fn create_tax_code(
     let code_key = code.code.clone();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-        let components_json = serde_json::to_string(&code.components).map_err(|e| {
-            TaxError::Persistence(PersistenceError::Storage(format!("components: {e}")))
-        })?;
-        tx.execute(Statement::from_sql_and_values(
+            let components_json = serde_json::to_string(&code.components).map_err(|e| {
+                TaxError::Persistence(PersistenceError::Storage(format!("components: {e}")))
+            })?;
+            tx.execute(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active) \
              VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6)",
@@ -293,7 +290,7 @@ pub async fn create_tax_code(
             }
             _ => db_err(e),
         })?;
-        Ok(())
+            Ok(())
         })
     })
     .await?;
@@ -556,9 +553,7 @@ pub async fn tax_report(
     let mut total_collected = Decimal::ZERO;
     let mut total_paid = Decimal::ZERO;
     for r in &rows {
-        let tax_code: String = r
-            .try_get("", "tax_code")
-            .map_err(db::routing::db_err)?;
+        let tax_code: String = r.try_get("", "tax_code").map_err(db::routing::db_err)?;
         let base = parse_money(r.try_get("", "taxable_base").map_err(db::routing::db_err)?);
         let collected = parse_money(r.try_get("", "collected").map_err(db::routing::db_err)?);
         let paid = parse_money(r.try_get("", "paid").map_err(db::routing::db_err)?);

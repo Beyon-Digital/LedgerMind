@@ -92,9 +92,9 @@ pub fn load_db_target(prefix: &str) -> Result<DbTarget, PersistenceConfigError> 
     let user = require_env(&format!("{prefix}_USER"))?;
     let password = require_env(&format!("{prefix}_PASSWORD"))?;
 
-    let port: u16 = port_raw.parse().map_err(|_| {
-        PersistenceConfigError::new(format!("{prefix}_PORT"))
-    })?;
+    let port: u16 = port_raw
+        .parse()
+        .map_err(|_| PersistenceConfigError::new(format!("{prefix}_PORT")))?;
 
     Ok(DbTarget {
         host,
@@ -149,7 +149,9 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     const ALL_VARS: [(usize, &str); 10] = [

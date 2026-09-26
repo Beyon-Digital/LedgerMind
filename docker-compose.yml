@@ -30,6 +30,9 @@ services:
       AUTH_SERVICE_ISSUER_URL: http://127.0.0.1:8001
       AUTH_SERVICE_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
       AUTH_SERVICE_JWKS_URL: http://host.docker.internal:8001/.well-known/jwks.json
+      # The browser uses host port 5198 because that origin is registered for
+      # the OAuth callback; allow both local spellings at the GraphQL edge.
+      CORE_CORS_ORIGINS: http://localhost:5198,http://127.0.0.1:5198
       COPILOT_LM_PROVIDER: mock
       REDIS_URL: redis://host.docker.internal:6379
       # Dev-issuer fallback, INERT while canonical auth is configured above
@@ -67,23 +70,27 @@ services:
     working_dir: /app
     volumes:
       - ./:/app:cached
+      # Do not use host node_modules: its native optional dependencies are built
+      # for macOS, while Vite runs on Alpine Linux in this container.
+      - /app/node_modules
     depends_on:
       - core
     environment:
       # Browser-facing URLs: the dashboard JS runs in the HOST browser, so it
       # must use the published host port, not the compose-internal name.
-      NEXT_PUBLIC_GRAPHQL_URL: http://localhost:8101/graphql
-      NEXT_PUBLIC_WS_URL: ws://localhost:8101/ws/chat
+      VITE_API_URL: http://localhost:8101
+      VITE_GRAPHQL_URL: http://localhost:8101/graphql
+      VITE_WS_URL: ws://localhost:8101/ws/chat
       # Canonical local (legacy) auth client, from the auth service's dev
       # bootstrap manifest: public PKCE client `py-mono-control-plane-local`
       # with audience http://127.0.0.1:8001/control-plane/v1. The sign-in gate
       # refuses to render the button until all three are set.
-      NEXT_PUBLIC_AUTH_ISSUER_URL: http://127.0.0.1:8001
-      NEXT_PUBLIC_AUTH_CLIENT_ID: ledgermind
-      NEXT_PUBLIC_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
+      VITE_AUTH_ISSUER_URL: http://127.0.0.1:8001
+      VITE_AUTH_CLIENT_ID: ledgermind
+      VITE_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
     command: >-
-      sh -c "if [ ! -x /app/node_modules/.bin/next ]; then npm ci; fi
-      && npm run dev -w @finops/web -- -p 3000"
+      sh -c "if [ ! -d /app/node_modules/@rollup/rollup-linux-x64-musl ]; then npm ci; fi
+      && npm run dev -w @finops/web -- --host 0.0.0.0 --port 3000"
     ports:
       # Host 5198 -> container 3000. 5198 is the callback origin registered for
       # the legacy local browser client (`http://localhost:5198/auth/callback`,

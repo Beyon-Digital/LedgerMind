@@ -7,17 +7,18 @@ pub mod accounting;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod copilot;
 pub mod db;
 pub mod errors;
 pub mod graphql;
+pub mod identifiers;
 pub mod ledger;
 pub mod media;
 pub mod realtime;
-pub mod identifiers;
 pub mod render;
 pub mod tax;
 pub mod vault;
-pub mod copilot;
+pub mod workspaces;
 
 use std::sync::Arc;
 
@@ -161,11 +162,19 @@ async fn canonical_tenants_handler(
     };
     let user = match verifier.verify(&token).await {
         Ok(user) => user,
-        Err(_) => return (axum::http::StatusCode::UNAUTHORIZED, "invalid bearer token").into_response(),
+        Err(_) => {
+            return (axum::http::StatusCode::UNAUTHORIZED, "invalid bearer token").into_response()
+        }
     };
     let identity_id = match uuid::Uuid::parse_str(user.central_identity_id()) {
         Ok(id) => id,
-        Err(_) => return (axum::http::StatusCode::UNAUTHORIZED, "malformed bearer subject").into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                "malformed bearer subject",
+            )
+                .into_response()
+        }
     };
     let rows = match registry
         .catalog
@@ -180,7 +189,13 @@ async fn canonical_tenants_handler(
         .await
     {
         Ok(rows) => rows,
-        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "catalog lookup failed").into_response(),
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "catalog lookup failed",
+            )
+                .into_response()
+        }
     };
 
     let mut mappings = Vec::with_capacity(rows.len());
@@ -234,11 +249,12 @@ pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
     // an unparseable MEDIA_MAX_UPLOAD_BYTES must fail startup, not every upload.
     let media_backend = media::MediaBackend::from_env()
         .unwrap_or_else(|error| panic!("media backend configuration error: {error}"));
-    let media_max_bytes = media::max_bytes()
-        .unwrap_or_else(|error| panic!("media configuration error: {error}"));
+    let media_max_bytes =
+        media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
     realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
         .route("/auth/tenants", get(canonical_tenants_handler))
+        .merge(workspaces::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
         .layer(cors_layer())

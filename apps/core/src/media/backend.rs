@@ -154,7 +154,10 @@ pub enum MediaBackend {
     /// Filesystem under `root` (dev/tests).
     Local { root: PathBuf },
     /// Azure blob storage; `bucket` naming uses the container.
-    Azure { settings: VaultSettings, container: String },
+    Azure {
+        settings: VaultSettings,
+        container: String,
+    },
 }
 
 impl MediaBackend {
@@ -203,8 +206,8 @@ impl MediaBackend {
     }
 
     fn local_from_env() -> Result<MediaBackend, MediaBackendError> {
-        let root = std::env::var(MEDIA_STORAGE_ROOT_ENV)
-            .unwrap_or_else(|_| "./media_store".to_string());
+        let root =
+            std::env::var(MEDIA_STORAGE_ROOT_ENV).unwrap_or_else(|_| "./media_store".to_string());
         Ok(MediaBackend::Local {
             root: PathBuf::from(root),
         })
@@ -220,12 +223,20 @@ impl MediaBackend {
                 "{MEDIA_CONTAINER_ENV} must not be empty"
             )));
         }
-        Ok(MediaBackend::Azure { settings, container })
+        Ok(MediaBackend::Azure {
+            settings,
+            container,
+        })
     }
 
     /// Store `bytes` under `key`; returns nothing (row persistence is the
     /// caller's job in the same-scoped write).
-    pub async fn put(&self, key: &str, content_type: &str, bytes: &[u8]) -> Result<(), MediaBackendError> {
+    pub async fn put(
+        &self,
+        key: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<(), MediaBackendError> {
         match self {
             MediaBackend::Local { root } => {
                 let root = canonical_root(root)?;
@@ -243,11 +254,14 @@ impl MediaBackend {
                         )));
                     }
                 }
-                tokio::fs::write(&path, bytes).await.map_err(|e| {
-                    MediaBackendError::Storage(format!("write {path:?}: {e}"))
-                })
+                tokio::fs::write(&path, bytes)
+                    .await
+                    .map_err(|e| MediaBackendError::Storage(format!("write {path:?}: {e}")))
             }
-            MediaBackend::Azure { settings, container } => {
+            MediaBackend::Azure {
+                settings,
+                container,
+            } => {
                 let blob = azure_blob_client(settings, container, key);
                 blob.put_block_blob(bytes.to_vec())
                     .content_type(content_type.to_string())
@@ -275,9 +289,7 @@ impl MediaBackend {
                     Ok(r) => r,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                     Err(e) => {
-                        return Err(MediaBackendError::Storage(format!(
-                            "resolve {path:?}: {e}"
-                        )))
+                        return Err(MediaBackendError::Storage(format!("resolve {path:?}: {e}")))
                     }
                 };
                 if !resolved.starts_with(&root) {
@@ -289,14 +301,20 @@ impl MediaBackend {
                     .map_err(|e| MediaBackendError::Storage(format!("stat {resolved:?}: {e}")))?
                     .len();
                 if len > cap {
-                    return Err(MediaBackendError::TooLarge { size: len, limit: cap });
+                    return Err(MediaBackendError::TooLarge {
+                        size: len,
+                        limit: cap,
+                    });
                 }
                 tokio::fs::read(&resolved)
                     .await
                     .map(Some)
                     .map_err(|e| MediaBackendError::Storage(format!("read {resolved:?}: {e}")))
             }
-            MediaBackend::Azure { settings, container } => {
+            MediaBackend::Azure {
+                settings,
+                container,
+            } => {
                 use futures::StreamExt;
                 let blob = azure_blob_client(settings, container, key);
                 let mut stream = blob.get().into_stream();
@@ -351,7 +369,10 @@ impl MediaBackend {
                     Err(e) => Err(MediaBackendError::Storage(format!("delete {path:?}: {e}"))),
                 }
             }
-            MediaBackend::Azure { settings, container } => {
+            MediaBackend::Azure {
+                settings,
+                container,
+            } => {
                 let blob = azure_blob_client(settings, container, key);
                 match blob.delete().await {
                     Ok(_) => Ok(()),
@@ -381,7 +402,10 @@ impl MediaBackend {
                 url: None,
                 expires_at: now + Duration::minutes(UPLOAD_SAS_TTL_MINUTES),
             }),
-            MediaBackend::Azure { settings, container } => {
+            MediaBackend::Azure {
+                settings,
+                container,
+            } => {
                 use azure_storage::prelude::*;
                 let blob = azure_blob_client(settings, container, key);
                 let expires = now + Duration::minutes(UPLOAD_SAS_TTL_MINUTES);
@@ -426,7 +450,10 @@ impl MediaBackend {
                 url: None,
                 expires_at: now + Duration::minutes(UPLOAD_SAS_TTL_MINUTES),
             }),
-            MediaBackend::Azure { settings, container } => {
+            MediaBackend::Azure {
+                settings,
+                container,
+            } => {
                 use azure_storage::prelude::*;
                 use azure_storage_blobs::prelude::*;
 
@@ -434,8 +461,7 @@ impl MediaBackend {
                     settings.account_name.clone(),
                     settings.account_key().to_string(),
                 );
-                let service =
-                    BlobServiceClient::new(settings.account_url.clone(), credentials);
+                let service = BlobServiceClient::new(settings.account_url.clone(), credentials);
                 let blob = service
                     .container_client(container.clone())
                     .blob_client(key.clone());
@@ -450,9 +476,7 @@ impl MediaBackend {
                         to_offset_datetime(expires),
                     )
                     .await
-                    .map_err(|e| {
-                        MediaBackendError::Storage(format!("sas signing failed: {e}"))
-                    })?;
+                    .map_err(|e| MediaBackendError::Storage(format!("sas signing failed: {e}")))?;
                 let token = sig.token().map_err(|e| {
                     MediaBackendError::Storage(format!("sas token render failed: {e}"))
                 })?;
@@ -504,12 +528,10 @@ fn safe_join(root: &Path, key: &str) -> Result<PathBuf, MediaBackendError> {
 /// Canonical, absolute form of the storage root — created if absent — used as
 /// the boundary every resolved object path must stay under.
 fn canonical_root(root: &Path) -> Result<PathBuf, MediaBackendError> {
-    std::fs::create_dir_all(root).map_err(|e| {
-        MediaBackendError::Config(format!("media root {root:?}: {e}"))
-    })?;
-    std::fs::canonicalize(root).map_err(|e| {
-        MediaBackendError::Config(format!("media root {root:?}: {e}"))
-    })
+    std::fs::create_dir_all(root)
+        .map_err(|e| MediaBackendError::Config(format!("media root {root:?}: {e}")))?;
+    std::fs::canonicalize(root)
+        .map_err(|e| MediaBackendError::Config(format!("media root {root:?}: {e}")))
 }
 
 fn to_offset_datetime(t: DateTime<Utc>) -> time::OffsetDateTime {

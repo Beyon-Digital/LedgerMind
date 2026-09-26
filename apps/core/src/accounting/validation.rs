@@ -135,16 +135,10 @@ pub fn validate_journal_entry(
             }
         }
         total_debits = total_debits.checked_add(debit).ok_or_else(|| {
-            JournalValidationError::new(
-                "lines",
-                "total debits overflow the NUMERIC(28,4) domain",
-            )
+            JournalValidationError::new("lines", "total debits overflow the NUMERIC(28,4) domain")
         })?;
         total_credits = total_credits.checked_add(credit).ok_or_else(|| {
-            JournalValidationError::new(
-                "lines",
-                "total credits overflow the NUMERIC(28,4) domain",
-            )
+            JournalValidationError::new("lines", "total credits overflow the NUMERIC(28,4) domain")
         })?;
     }
 
@@ -234,8 +228,7 @@ mod tests {
     // Validates: Requirements 1.2
     fn rejects_negative_and_nondecimal_amounts() {
         for bad in ["-1", "abc", "1.2.3"] {
-            let err =
-                validate_journal_entry(&spec(vec![line("1000", bad, "0")])).unwrap_err();
+            let err = validate_journal_entry(&spec(vec![line("1000", bad, "0")])).unwrap_err();
             assert!(err.field.contains("debit_amount"), "{bad}: {err}");
         }
     }

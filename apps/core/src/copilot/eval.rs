@@ -10,7 +10,6 @@
 //!   equality; re-running over the same script yields an equal report
 //!   (Requirement 11.5 posture).
 
-
 use rust_decimal::Decimal;
 
 use crate::copilot::modules::{ChatModule, ReconciliationModule, SuggestionModule};
@@ -70,11 +69,7 @@ impl EvalReport {
     }
 }
 
-fn record(
-    results: &mut Vec<ExampleResult>,
-    label: &str,
-    checks: Vec<(String, bool)>,
-) -> bool {
+fn record(results: &mut Vec<ExampleResult>, label: &str, checks: Vec<(String, bool)>) -> bool {
     let matched = checks.iter().all(|(_, ok)| *ok);
     results.push(ExampleResult {
         name: label.to_string(),
@@ -101,7 +96,10 @@ pub async fn evaluate_suggestion(
     let mut passed = 0usize;
     for (index, example) in examples.iter().enumerate() {
         let produced = module
-            .forward(&example.grounding, example.transaction_text.as_deref().unwrap_or_default())
+            .forward(
+                &example.grounding,
+                example.transaction_text.as_deref().unwrap_or_default(),
+            )
             .await;
         let label = example.label(index);
         let matched = match produced {
@@ -111,7 +109,10 @@ pub async fn evaluate_suggestion(
                 vec![
                     (
                         "suggested_account".to_string(),
-                        eq_opt(&Some(prediction.suggested_account), &example.expected_suggested_account),
+                        eq_opt(
+                            &Some(prediction.suggested_account),
+                            &example.expected_suggested_account,
+                        ),
                     ),
                     (
                         "rationale".to_string(),
@@ -119,11 +120,7 @@ pub async fn evaluate_suggestion(
                     ),
                 ],
             ),
-            Err(_) => record(
-                &mut results,
-                &label,
-                vec![("output".to_string(), false)],
-            ),
+            Err(_) => record(&mut results, &label, vec![("output".to_string(), false)]),
         };
         if matched {
             passed += 1;
@@ -177,11 +174,7 @@ pub async fn evaluate_reconciliation(
                     ],
                 )
             }
-            Err(_) => record(
-                &mut results,
-                &label,
-                vec![("output".to_string(), false)],
-            ),
+            Err(_) => record(&mut results, &label, vec![("output".to_string(), false)]),
         };
         if matched {
             passed += 1;
@@ -211,7 +204,10 @@ pub async fn evaluate_chat(module: &ChatModule, examples: &[LabeledExample]) -> 
                 &mut results,
                 &label,
                 vec![
-                    ("answer".to_string(), eq_opt(&Some(prediction.answer), &example.expected_answer)),
+                    (
+                        "answer".to_string(),
+                        eq_opt(&Some(prediction.answer), &example.expected_answer),
+                    ),
                     (
                         "proposed_action".to_string(),
                         eq_opt(
@@ -221,11 +217,7 @@ pub async fn evaluate_chat(module: &ChatModule, examples: &[LabeledExample]) -> 
                     ),
                 ],
             ),
-            Err(_) => record(
-                &mut results,
-                &label,
-                vec![("output".to_string(), false)],
-            ),
+            Err(_) => record(&mut results, &label, vec![("output".to_string(), false)]),
         };
         if matched {
             passed += 1;

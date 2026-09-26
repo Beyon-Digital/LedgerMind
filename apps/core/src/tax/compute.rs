@@ -145,7 +145,12 @@ fn apply_components(
         let taxable = if c.compound { subtotal } else { base };
         let tax = round4(bounded_mul(taxable, r)?);
         subtotal = bounded_add(subtotal, tax)?;
-        out.push((c.name.clone(), c.rate.clone(), c.account_number.clone(), tax));
+        out.push((
+            c.name.clone(),
+            c.rate.clone(),
+            c.account_number.clone(),
+            tax,
+        ));
     }
     Ok(out)
 }
@@ -243,12 +248,14 @@ pub fn compute_tax(
         gross_amount: crate::render::format_money(&gross),
         components: rows
             .into_iter()
-            .map(|(name, rate, account_number, tax_amount)| TaxComponentAmount {
-                name,
-                rate,
-                account_number,
-                tax_amount: crate::render::format_money(&tax_amount),
-            })
+            .map(
+                |(name, rate, account_number, tax_amount)| TaxComponentAmount {
+                    name,
+                    rate,
+                    account_number,
+                    tax_amount: crate::render::format_money(&tax_amount),
+                },
+            )
             .collect(),
     })
 }
@@ -280,12 +287,14 @@ mod tests {
             inclusive,
             components: components
                 .iter()
-                .map(|(name, rate, compound)| crate::tax::types::TaxComponentSpec {
-                    name: name.to_string(),
-                    rate: rate.to_string(),
-                    account_number: "2100".to_string(),
-                    compound: *compound,
-                })
+                .map(
+                    |(name, rate, compound)| crate::tax::types::TaxComponentSpec {
+                        name: name.to_string(),
+                        rate: rate.to_string(),
+                        account_number: "2100".to_string(),
+                        compound: *compound,
+                    },
+                )
                 .collect(),
             is_active: true,
         }
@@ -313,11 +322,7 @@ mod tests {
         // CGST 9% + SGST 9% on 999.99
         let c = code(false, &[("CGST", "9", false), ("SGST", "9", false)]);
         let out = compute_tax_str("999.99", &c, None).unwrap();
-        let total: Decimal = out
-            .components
-            .iter()
-            .map(|c| dec(&c.tax_amount))
-            .sum();
+        let total: Decimal = out.components.iter().map(|c| dec(&c.tax_amount)).sum();
         assert_eq!(dec(&out.base_amount) + total, dec(&out.gross_amount));
     }
 
@@ -325,10 +330,7 @@ mod tests {
     // Validates: Requirements 3.2, 3.3
     fn compound_component_applies_on_running_subtotal() {
         // Base 100, GST 5% flat then QST 9.975% compound on 105
-        let c = code(
-            false,
-            &[("GST", "5", false), ("QST", "9.975", true)],
-        );
+        let c = code(false, &[("GST", "5", false), ("QST", "9.975", true)]);
         let out = compute_tax_str("100", &c, None).unwrap();
         assert_eq!(out.components[0].tax_amount, "5.0000");
         // 105 * 0.09975 = 10.473750 → round4 = 10.4738
@@ -352,11 +354,7 @@ mod tests {
         // 119.9999 gross at 20% — base = 99.999916… → 99.9999, tax 19.9999…
         let c = code(true, &[("VAT", "20", false)]);
         let out = compute_tax_str("119.9999", &c, None).unwrap();
-        let sum: Decimal = out
-            .components
-            .iter()
-            .map(|c| dec(&c.tax_amount))
-            .sum();
+        let sum: Decimal = out.components.iter().map(|c| dec(&c.tax_amount)).sum();
         assert_eq!(dec(&out.base_amount) + sum, dec(&out.gross_amount));
         assert_eq!(out.gross_amount, "119.9999");
     }
@@ -373,11 +371,7 @@ mod tests {
             &[("A", "33", false), ("B", "33", false), ("C", "0", false)],
         );
         let out = compute_tax_str("0.0003", &c, None).unwrap();
-        let sum: Decimal = out
-            .components
-            .iter()
-            .map(|c| dec(&c.tax_amount))
-            .sum();
+        let sum: Decimal = out.components.iter().map(|c| dec(&c.tax_amount)).sum();
         assert_eq!(dec(&out.base_amount) + sum, dec(&out.gross_amount));
         assert_eq!(out.gross_amount, "0.0003");
         for comp in &out.components {
@@ -396,10 +390,7 @@ mod tests {
             Err(TaxComputeError::Overflow(_))
         ));
         // Huge rate rejected at parse.
-        let c2 = code(
-            false,
-            &[("GST", "79228162514264337593543950335", false)],
-        );
+        let c2 = code(false, &[("GST", "79228162514264337593543950335", false)]);
         assert!(matches!(
             compute_tax_str("100", &c2, None),
             Err(TaxComputeError::Rate { .. })
