@@ -388,7 +388,7 @@ mod tests {
     // Property 1 (local-desktop): a minted session token resolves to the
     // same tenant with the full local scope set under its signing secret,
     // and never resolves under a different secret.
-    // Validates: Requirements 4.1, 4.4.
+    // Validates: Requirements 2.3, 2.4.
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 

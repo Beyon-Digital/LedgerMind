@@ -312,6 +312,13 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+function Redirect({ to }: { to: string }): null {
+  useEffect(() => {
+    navigate(to);
+  }, [to]);
+  return null;
+}
+
 function Onboarding(): React.JSX.Element {
   const [name, setName] = useState("");
   const [country, setCountry] = useState("IN");
@@ -619,7 +626,7 @@ async function loadOverview(): Promise<OverviewData> {
     (account) => account.account_type === "LIABILITY" && nameMatches(account, "payable"),
   );
   const ledgers = await Promise.all(
-    accounts.slice(0, 20).map((account) =>
+    accounts.map((account) =>
       accountingApi
         .ledger(account.account_number)
         .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
@@ -1746,7 +1753,7 @@ export function AccountingPage(): React.JSX.Element {
   const { data, error, loading } = useLiveData(async () => {
     const { accounts } = await accountingApi.accounts();
     const ledgers = await Promise.all(
-      accounts.slice(0, 12).map((account) =>
+      accounts.map((account) =>
         accountingApi
           .ledger(account.account_number)
           .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
@@ -2322,7 +2329,9 @@ function Marketing(): React.JSX.Element {
           <Link href="/features">Product</Link>
           <Link href="/security">Security</Link>
           <Link href="/app/overview">Sign in</Link>
-          <Button onClick={() => navigate("/app/onboarding")}>Create workspace</Button>
+          <Button onClick={() => navigate("/app/onboarding")}>
+            {isLocalRuntime() ? "Open your books" : "Create workspace"}
+          </Button>
         </nav>
       </header>
       <section className="marketing-hero">
@@ -2339,7 +2348,7 @@ function Marketing(): React.JSX.Element {
           </p>
           <div className="hero-actions">
             <Button onClick={() => navigate("/app/onboarding")}>
-              Create your workspace <span>→</span>
+              {isLocalRuntime() ? "Open your books" : "Create your workspace"} <span>→</span>
             </Button>
             <Link href="/features" className="text-link">
               See how it works <span>↗</span>
@@ -2431,7 +2440,11 @@ export function App(): React.JSX.Element {
   if (path === "/features" || path === "/security") return <Marketing />;
   if (appRoute && !token) return <SignInGate />;
   if (!appRoute) return <Marketing />;
-  if (path === "/app/onboarding") return <Onboarding />;
+  if (path === "/app/onboarding") {
+    // Local mode is single-tenant: the workspace is provisioned at boot, so
+    // onboarding would create books the session can never reach.
+    return isLocalRuntime() ? <Redirect to="/app/overview" /> : <Onboarding />;
+  }
   return (
     <div className={`app-shell ${copilotOpen ? "copilot-docked" : ""}`}>
       <Sidebar path={path} onCopilot={() => setCopilotOpen(true)} />

@@ -135,7 +135,19 @@ export const accountingApi = {
   balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),
   tenants: () =>
     request<{ tenant_mappings: TenantMapping[]; active_tenant_context?: string }>("/auth/tenants"),
-  media: () => request<{ objects: MediaObject[] }>("/api/v1/media"),
+  media: async () => {
+    // The service caps a page at 200 objects — walk pages until a short one.
+    const limit = 200;
+    const objects: MediaObject[] = [];
+    for (let offset = 0; offset < limit * 50; offset += limit) {
+      const page = await request<{ objects: MediaObject[] }>(
+        `/api/v1/media?limit=${limit}&offset=${offset}`,
+      );
+      objects.push(...page.objects);
+      if (page.objects.length < limit) break;
+    }
+    return { objects };
+  },
   taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
   upsertAccount: (spec: { account_number: string; account_name: string; account_type: string }) =>
     request<unknown>("/api/v1/accounts", { method: "POST", body: JSON.stringify(spec) }),

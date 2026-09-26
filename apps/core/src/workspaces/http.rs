@@ -158,6 +158,13 @@ async fn create_workspace(
         Ok(value) => value,
         Err(response) => return response,
     };
+    // Local mode is single-tenant: sessions always resolve to the tenant
+    // provisioned at boot, so a second workspace would be unreachable.
+    if state.local.is_some() {
+        return error(WorkspaceError::Invalid(
+            "the local runtime is single-tenant — the workspace provisioned at boot is already active",
+        ));
+    }
     let Some(registry) = state.registry.as_ref() else {
         return auth_error(AuthError::ServerMisconfiguration(
             "auth data plane is not configured",

@@ -205,6 +205,10 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         .canonicalize()
         .unwrap_or_else(|_| options.data_dir.clone().unwrap_or_else(super::data_dir));
     std::fs::create_dir_all(&data_dir)?;
+    // Propagate the resolved dir so MCP/copilot tool paths (e.g. OCR model
+    // materialization) share it even when it came from --data-dir rather
+    // than the env var.
+    std::env::set_var(super::DATA_DIR_ENV, &data_dir);
     let media_root = data_dir.join("media");
     std::fs::create_dir_all(&media_root)?;
     std::fs::create_dir_all(data_dir.join("pg"))?;

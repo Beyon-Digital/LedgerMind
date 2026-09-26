@@ -138,6 +138,12 @@ fn show_failure(app: &tauri::AppHandle, message: &str) {
     }
 }
 
+fn sidecar_pid(app: &tauri::AppHandle) -> Option<u32> {
+    let sidecar = app.try_state::<Sidecar>()?;
+    let guard = sidecar.process.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(Child::id)
+}
+
 fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
     let started = Instant::now();
     let server_file = data_dir.join("server.json");
@@ -147,25 +153,35 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(&server_file) {
-            if let Some(origin) = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|f| f.get("origin").and_then(|v| v.as_str()).map(String::from))
-            {
-                // Give the listener a beat to accept connections before we
-                // hand the URL to the webview.
-                if std::net::TcpStream::connect(
-                    origin.trim_start_matches("http://").split('/').next().unwrap_or(""),
-                )
-                .is_ok()
-                {
-                    if let Some(window) = app.get_webview_window("main") {
-                        if let Ok(url) = origin.parse() {
-                            let _ = window.navigate(url);
-                            let _ = window.show();
-                            let _ = window.set_focus();
+            if let Some(file) = serde_json::from_str::<serde_json::Value>(&text).ok() {
+                // A stale server.json from a crashed run could name a reused
+                // port — only trust the record our own sidecar published.
+                let from_this_sidecar = file
+                    .get("pid")
+                    .and_then(|v| v.as_u64())
+                    .map(|pid| Some(pid as u32) == sidecar_pid(&app))
+                    .unwrap_or(false);
+                let origin = file
+                    .get("origin")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                if let (true, Some(origin)) = (from_this_sidecar, origin) {
+                    // Give the listener a beat to accept connections before we
+                    // hand the URL to the webview.
+                    if std::net::TcpStream::connect(
+                        origin.trim_start_matches("http://").split('/').next().unwrap_or(""),
+                    )
+                    .is_ok()
+                    {
+                        if let Some(window) = app.get_webview_window("main") {
+                            if let Ok(url) = origin.parse() {
+                                let _ = window.navigate(url);
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
                         }
+                        return;
                     }
-                    return;
                 }
             }
         }

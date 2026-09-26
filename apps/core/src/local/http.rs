@@ -122,6 +122,7 @@ async fn local_status(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "cloud": {
             "connected": local.cloud_connected(),
             "provider": cloud_provider_label(local),
+            "model": CloudSession::load(&local.data_dir).map(|s| s.model()),
             "auth_configured": auth_login_configured(),
         },
         "ocr": { "models_bundled": ocr_models_available() },
@@ -174,6 +175,32 @@ pub fn local_tenants(local: &LocalContext, headers: &HeaderMap) -> Response {
         "active_tenant_context": local.tenant_id,
     }))
     .into_response()
+}
+
+/// The persisted cloud session's token is sent to `base_url` on every Copilot
+/// call — confine it to https origins (plain http only for loopback, for local
+/// inference gateways) so a caller-supplied endpoint cannot redirect
+/// credentials to arbitrary/internal hosts.
+fn allowed_base_url(url: &str) -> bool {
+    let (scheme, rest) = match url.split_once("://") {
+        Some(pair) => pair,
+        None => return false,
+    };
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .and_then(|a| a.rsplit('@').next())
+        .unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    match scheme {
+        "https" => !host.is_empty(),
+        "http" => matches!(host, "localhost" | "127.0.0.1" | "::1"),
+        _ => false,
+    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<String> {
@@ -239,12 +266,21 @@ async fn cloud_connect(
             "token is required to connect cloud inference",
         );
     }
+    let base_url = body
+        .base_url
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty());
+    if let Some(url) = &base_url {
+        if !allowed_base_url(url) {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "base_url must be an https URL (http only for loopback hosts)",
+            );
+        }
+    }
     let session = CloudSession {
         token: body.token.trim().to_string(),
-        base_url: body
-            .base_url
-            .map(|v| v.trim().trim_end_matches('/').to_string())
-            .filter(|v| !v.is_empty()),
+        base_url,
         model: body
             .model
             .map(|v| v.trim().to_string())
