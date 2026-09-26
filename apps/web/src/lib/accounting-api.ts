@@ -10,13 +10,23 @@ export interface Account {
   is_active: boolean;
 }
 
-export interface LedgerLine {
-  entry_id: string;
+export interface LedgerRow {
+  id: string;
+  journal_entry_id: string;
+  posted_at: string;
   description: string;
-  value_date: string;
   debit_amount: string;
   credit_amount: string;
   running_balance: string;
+}
+
+export interface GeneralLedger {
+  account_number: string;
+  account_name: string;
+  account_type: string;
+  opening_balance: string;
+  rows: LedgerRow[];
+  closing_balance: string;
 }
 
 export interface ReportRow {
@@ -56,9 +66,7 @@ export interface BalanceSheet {
   assets: ReportSection;
   liabilities: ReportSection;
   equity: ReportSection;
-  total_assets: string;
-  total_liabilities: string;
-  total_equity: string;
+  liabilities_plus_equity: string;
   balanced: boolean;
 }
 
@@ -121,7 +129,7 @@ export const accountingApi = {
   account: (number: string) =>
     request<{ account: Account }>(`/api/v1/accounts/${encodeURIComponent(number)}`),
   ledger: (number: string) =>
-    request<{ lines: LedgerLine[] }>(`/api/v1/ledger/${encodeURIComponent(number)}`),
+    request<GeneralLedger>(`/api/v1/ledger/${encodeURIComponent(number)}`),
   trialBalance: () => request<TrialBalance>("/api/v1/reports/trial-balance"),
   incomeStatement: () => request<IncomeStatement>("/api/v1/reports/income-statement"),
   balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),

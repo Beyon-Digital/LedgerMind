@@ -243,6 +243,17 @@ pub fn unbind_lm() {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+/// True when a process-wide LM is bound (dsir `GLOBAL_SETTINGS` non-empty).
+/// dsir module `forward` calls panic on an empty binding; capability handlers
+/// check this first so an unbound LM surfaces an error instead of aborting
+/// the request task.
+pub fn lm_bound() -> bool {
+    dsir::GLOBAL_SETTINGS
+        .read()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
 /// Startup bind: configure from env when valid; absent/invalid configuration
 /// is non-fatal here (mirrors the reference engine construction posture) —
 /// copilot fields then surface an internal error instead of issuing requests.

@@ -126,6 +126,11 @@ impl CopilotEngine {
             .map_err(CopilotFailure::GroundingUnavailable)?;
 
         // 2. Module invocation — inputs solely from grounding + request.
+        if !crate::copilot::lm::lm_bound() {
+            return Err(CopilotFailure::ModelOutput(
+                "no language model is bound to this runtime".to_string(),
+            ));
+        }
         let prediction = (self.suggestion_factory)()
             .forward(&grounding.render(), &request.transaction_text)
             .await
@@ -222,6 +227,11 @@ impl CopilotEngine {
             .iter()
             .map(|(_, description)| description.clone())
             .collect();
+        if !crate::copilot::lm::lm_bound() {
+            return Err(CopilotFailure::ModelOutput(
+                "no language model is bound to this runtime".to_string(),
+            ));
+        }
         let prediction = (self.reconciliation_factory)()
             .forward(
                 &grounding.render(),
@@ -319,6 +329,11 @@ impl CopilotEngine {
             .await
             .map_err(CopilotFailure::GroundingUnavailable)?;
 
+        if !crate::copilot::lm::lm_bound() {
+            return Err(CopilotFailure::ModelOutput(
+                "no language model is bound to this runtime".to_string(),
+            ));
+        }
         let prediction = (self.chat_factory)()
             .forward(&grounding.render(), message)
             .await

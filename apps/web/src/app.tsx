@@ -26,7 +26,7 @@ import {
   sumMoney,
   type Account,
   type Automation,
-  type LedgerLine,
+  type LedgerRow,
   type MediaObject,
   type Suggestion,
 } from "./lib/accounting-api";
@@ -142,6 +142,11 @@ function useLiveData<T>(load: () => Promise<T>): LiveState<T> {
     error: "",
     loading: true,
   });
+  useEffect(() => {
+    const onChanged = () => setTick((value) => value + 1);
+    window.addEventListener("ledgermind:data-changed", onChanged);
+    return () => window.removeEventListener("ledgermind:data-changed", onChanged);
+  }, []);
   useEffect(() => {
     let cancelled = false;
     void load()
@@ -617,8 +622,8 @@ async function loadOverview(): Promise<OverviewData> {
     accounts.slice(0, 20).map((account) =>
       accountingApi
         .ledger(account.account_number)
-        .then((result) => result.lines.map((line) => ({ line, account: account.account_name })))
-        .catch(() => [] as { line: LedgerLine; account: string }[]),
+        .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
+        .catch(() => [] as { line: LedgerRow; account: string }[]),
     ),
   );
   const allLines = ledgers.flat();
@@ -627,7 +632,7 @@ async function loadOverview(): Promise<OverviewData> {
   let inTotal = 0n;
   let outTotal = 0n;
   for (const { line } of allLines) {
-    const day = new Date(line.value_date).getTime();
+    const day = new Date(line.posted_at).getTime();
     if (Number.isNaN(day) || day < start) continue;
     const debit = scaledMoney(line.debit_amount);
     const credit = scaledMoney(line.credit_amount);
@@ -637,12 +642,12 @@ async function loadOverview(): Promise<OverviewData> {
     if (bucket >= 0) buckets[bucket] = (buckets[bucket] ?? 0n) + debit + credit;
   }
   const activity = [...allLines]
-    .sort((a, b) => b.line.value_date.localeCompare(a.line.value_date))
+    .sort((a, b) => b.line.posted_at.localeCompare(a.line.posted_at))
     .slice(0, 5)
     .map(({ line, account }) => ({
-      id: line.entry_id,
+      id: line.journal_entry_id,
       title: line.description || "Journal entry",
-      detail: shortDate(line.value_date),
+      detail: shortDate(line.posted_at),
       account,
       amount: line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount,
     }));
@@ -650,7 +655,7 @@ async function loadOverview(): Promise<OverviewData> {
   return {
     tenantLabel:
       tenant?.label ?? tenant?.name ?? (isLocalRuntime() ? "Local workspace" : "Workspace"),
-    totalAssets: balance.total_assets,
+    totalAssets: balance.assets.total,
     receivables: sumMoney(receivable.map((a) => a.balance)),
     receivableCount: receivable.length,
     payables: sumMoney(payable.map((a) => a.balance)),
@@ -972,6 +977,7 @@ function NewAccountModal({
         account_type: type,
       });
       onSaved();
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
       onClose();
       setNumber("");
       setName("");
@@ -1082,6 +1088,7 @@ function JournalEntryModal({
           })),
       });
       onSaved();
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
       onClose();
       setDescription("");
       setLines([
@@ -1227,7 +1234,7 @@ function AccountRow({ account }: { account: Account }): React.JSX.Element {
 
 function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
   const [account, setAccount] = useState<Account | null>(null);
-  const [lines, setLines] = useState<LedgerLine[]>([]);
+  const [lines, setLines] = useState<LedgerRow[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
@@ -1235,7 +1242,7 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
       .then(([detail, ledger]) => {
         if (!cancelled) {
           setAccount(detail.account);
-          setLines(ledger.lines ?? []);
+          setLines(ledger.rows ?? []);
         }
       })
       .catch(
@@ -1301,9 +1308,9 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
         ) : (
           <div className="data-table">
             {lines.map((line) => (
-              <div className="data-row" key={line.entry_id}>
+              <div className="data-row" key={line.id}>
                 <strong>{line.description}</strong>
-                <span>{line.value_date}</span>
+                <span>{shortDate(line.posted_at)}</span>
                 <strong className="money">
                   {line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount}
                 </strong>
@@ -1530,6 +1537,7 @@ function ImportModal({
       const object = await accountingApi.uploadMedia(file);
       setState("done");
       setMessage(object.original_filename ?? file.name);
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
     } catch (reason) {
       setState("error");
       setMessage(reason instanceof Error ? reason.message : "Upload failed.");
@@ -1651,7 +1659,7 @@ function ReportsPage(): React.JSX.Element {
         <ReportCard
           title="Balance sheet"
           detail="What the business owns and owes"
-          value={data?.balance.total_assets ?? "—"}
+          value={data?.balance.assets.total ?? "—"}
           change={data ? (data.balance.balanced ? "Balanced" : "Unbalanced") : "—"}
           tone={data && !data.balance.balanced ? "warning" : "positive"}
         />
@@ -1741,8 +1749,8 @@ export function AccountingPage(): React.JSX.Element {
       accounts.slice(0, 12).map((account) =>
         accountingApi
           .ledger(account.account_number)
-          .then((result) => result.lines.map((line) => ({ line, account: account.account_name })))
-          .catch(() => [] as { line: LedgerLine; account: string }[]),
+          .then((result) => result.rows.map((line) => ({ line, account: account.account_name })))
+          .catch(() => [] as { line: LedgerRow; account: string }[]),
       ),
     );
     return { accounts, lines: ledgers.flat() };
@@ -1752,7 +1760,7 @@ export function AccountingPage(): React.JSX.Element {
       ? "Balance sheet"
       : "Profit & loss";
   const recent = [...(data?.lines ?? [])]
-    .sort((a, b) => b.line.value_date.localeCompare(a.line.value_date))
+    .sort((a, b) => b.line.posted_at.localeCompare(a.line.posted_at))
     .slice(0, 5);
   return (
     <div className="page">
@@ -1823,9 +1831,9 @@ export function AccountingPage(): React.JSX.Element {
           ) : (
             recent.map(({ line, account }) => (
               <Activity
-                key={line.entry_id}
+                key={line.id}
                 title={line.description || "Journal entry"}
-                detail={shortDate(line.value_date)}
+                detail={shortDate(line.posted_at)}
                 account={account}
                 amount={line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount}
                 status="Posted"
