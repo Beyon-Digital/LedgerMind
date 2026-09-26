@@ -176,6 +176,32 @@ fn write_secret(path: &Path, contents: &str) -> std::io::Result<()> {
     }
 }
 
+/// Re-assert 0600 on every secret file that already exists — covers files
+/// written by third-party code (zonky's `.pgpass`) and data dirs created
+/// before create-time modes were applied.
+#[cfg(feature = "local")]
+pub(crate) fn tighten_secret_perms(data_dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for rel in [
+            "local-signing-secret",
+            "cloud-session.json",
+            "pg-credentials.json",
+            "pg/.pgpass",
+        ] {
+            let path = data_dir.join(rel);
+            if path.is_file() {
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data_dir;
+    }
+}
+
 /// Read the persisted signing secret or generate it (0600 on unix).
 ///
 /// A shared HS256 secret keeps locally minted session tokens valid across

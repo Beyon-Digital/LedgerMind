@@ -60,3 +60,7 @@
   --features local,ocr`: 92 green; clippy `-D warnings` clean on both
   feature sets; eslint/prettier/vite clean; `cargo check` on src-tauri clean
   (with unix `libc` dep for SIGTERM).
+- 2026-09-26 — Follow-up from re-test: `tighten_secret_perms` re-asserts
+  0600 on `pg/.pgpass` (written 0644 by the zonky crate) and on any
+  pre-existing secret files from older data dirs, called after
+  `init_data_plane` in `boot`.

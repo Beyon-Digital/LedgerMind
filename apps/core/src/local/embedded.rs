@@ -266,6 +266,9 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             return Err(e);
         }
     };
+    // The engine writes `pg/.pgpass` itself (0644); tighten it plus any
+    // pre-existing secret files from older data dirs.
+    super::tighten_secret_perms(&data_dir);
     tracing::info!(
         tenant = %boot.tenant_id,
         schema = %boot.schema_name,

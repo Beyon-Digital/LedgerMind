@@ -1,6 +1,6 @@
 ---
 name: testing-local-runtime
-description: How to test the LedgerMind local desktop runtime (ledgermind-local / Tauri webview SPA) — server flags, session mint, API checks, and expected UI behavior in local mode.
+description: How to test the LedgerMind local desktop runtime (ledgermind-local / Tauri webview SPA) — server flags, session mint, auth gates, API checks, and expected UI behavior in local mode.
 ---
 
 # Testing the LedgerMind local runtime
@@ -9,28 +9,34 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
 
 ## Server
 
-- Binary: `./target/debug/ledgermind-local --data-dir <dir> --web-dir apps/web/dist` (run from repo root). Serves on `http://127.0.0.1:8480` (override `LEDGERMIND_LOCAL_PORT`, auto-falls back to a free port). Embedded Postgres lives in `<data-dir>/pg`.
+- Binary: `./target/debug/ledgermind-local --data-dir <dir> --web-dir apps/web/dist` (run from repo root). Serves on `http://127.0.0.1:8480` (override `LEDGERMIND_LOCAL_PORT`, auto-falls back to a free port). Embedded Postgres lives in `<data-dir>/pg`. Default data dir when `--data-dir` is omitted: `~/.local/share/app.ledgermind.desktop`.
 - Health: `GET /health` → `{"status":"ok"}`. `/runtime-config.json` → `{"desktop":true,"local":true,...}`.
-- If the binary is missing: `cd apps/core && CARGO_INCREMENTAL=0 cargo build --features local,ocr --bin ledgermind-local` (cold build ~25-45min — background it).
+- Rebuild after code changes: `cd apps/core && CARGO_INCREMENTAL=0 cargo build --features local,ocr --bin ledgermind-local` (incremental rebuild of just the core crate is ~10s once deps exist; cold ~25-45min). Rebuild the SPA too when `apps/web` changed.
+- **Fresh data-dir bootstrap needs Maven Central** (zonky binaries → repo1.maven.org, ~47M to `<data>/pg/install`). If it 429s/fails, seed from an existing data dir: `mkdir -p <new>/pg && cp -a <old>/pg/install <new>/pg/` — setup then skips the download.
+- SIGTERM shuts down cleanly ("local shutdown signal received" in log) and stops the embedded PG child. Session tokens survive restart (persisted `local-signing-secret`), as do tenant data and the cloud-session file.
 
 ## Session / auth
 
 - No sign-in gate in local mode. `POST /api/v1/local/session` mints a 12h bearer (no body). The SPA calls it automatically at boot (`bootstrapLocalSession`); the token lands in localStorage key `ledgermind.access_token`.
-- All `/api/v1/*` calls take `Authorization: Bearer <token>`; `GET /api/v1/local/status` without one returns 401.
+- All `/api/v1/*` calls take `Authorization: Bearer <token>`; without one → 401 `UNAUTHENTICATED`. Since c5874a9 the same gate covers `POST /mcp` and `/api/v1/local/cloud/*` — always mint a token first; a garbage bearer → 401 too.
 - `/` is a public marketing page — the app shell is at `/app/overview`. Sign-out (sidebar user row) is a no-op by design in local mode.
-- `authConfigured()` is false unless `VITE_AUTH_*`/`authIssuerUrl` etc. are set — so the Settings → Cloud AI card shows a `Sign-in not configured` badge instead of Connect/Disconnect even when `cloud.connected=true`.
+- `authConfigured()` is false unless `VITE_AUTH_*`/`authIssuerUrl` etc. are set. Cloud AI card: Disconnect button shows whenever `cloud.connected` (IdP not needed); Connect requires an IdP → shows `Sign-in not configured` badge otherwise.
 
 ## Useful API checks (shell)
 
-- `GET /api/v1/local/status` → mode/port/data_dir/tenant/cloud.connected/ocr.models_bundled/media_root.
+- `GET /api/v1/local/status` → mode/port/data_dir/tenant/cloud.connected/ocr.models_bundled/media_root (bearer-gated — it leaks paths).
 - Seed an account: `POST /api/v1/accounts` `{"account_number":"1000","account_name":"Cash","account_type":"asset"}` → makes `/app/accounting/accounts` show a live row + drillable detail/ledger view.
-- Media: `POST /api/v1/media` (raw bytes + `x-filename` + `content-type` headers) → `{"object":{id,...}}`; `GET /api/v1/media`; `GET /api/v1/media/{id}/download` round-trips bytes.
-- OCR: `POST /api/v1/media/{id}/extract` → 503 `SERVICE_UNAVAILABLE` with remediation hint when `models_bundled=false` (expected unless `LEDGERMIND_OCR_MODELS_DIR` was set at launch).
+- Cloud connect without an IdP: `POST /api/v1/local/cloud/connect` `{"token":"any","base_url":"https://example.invalid","model":"m"}` → `{"connected":true,"lm_bound":true}` (dsir validates lazily on first call). Disconnect via the card's button or `POST /api/v1/local/cloud/disconnect` → clears `cloud-session.json` + unbinds LM live.
+- Media: `POST /api/v1/media` (raw bytes + `x-filename` + `content-type` headers) → `{"object":{id,...}}`; `GET /api/v1/media`; `GET /api/v1/media/{id}/download` round-trips bytes. Note: a 0-byte body still registers an object (extract then 415s).
+- OCR: `POST /api/v1/media/{id}/extract` → 503 code `OCR_MODELS_UNAVAILABLE` with remediation hint when `models_bundled=false`; 415 `UNSUPPORTED_MEDIA_TYPE` for non-images. Decode is checked before models.
 - Copilot: `POST /api/v1/copilot/chat` → 500 `INTERNAL_ERROR "model output rejected: LLM call failed"` when the hosted LM is unbound/bogus; the SPA renders this inline as `Copilot request failed (500).` — graceful, not a crash.
-- MCP bridge: `POST /mcp` `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` → tools array (unauthenticated, loopback-only).
+- MCP bridge: `POST /mcp` `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` → 19 tools (bearer required); notifications → 202 empty.
+- Secret-file perms on a fresh dir: `local-signing-secret`, `pg-credentials.json`, `cloud-session.json` → 0600. Known gap: `pg/.pgpass` (written by the zonky crate) stays 0644. `server.json` (0644) holds only {port,pid,origin}.
 
 ## Gotchas
 
 - SPA has no real file-upload affordance: Documents "Upload document" and the Import modal "Browse files" are dead buttons — verify media via API.
 - Copilot composer: Enter inserts a newline — click the ↑ send button.
-- `apps/web/dist` must be built (`cd apps/web && npx vite build`) for `--web-dir` to serve real assets.
+- Node isn't on the non-interactive shell PATH — use `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"` then `../../node_modules/.bin/vite build` from `apps/web` (vite is hoisted to repo-root node_modules).
+- `/tmp` fixtures may vanish between sessions — regenerate test files before uploading (`--data-binary @missing` silently uploads 0 bytes).
+- Verify the served JS bundle hash changes after `vite build` — `--web-dir` serves whatever is in `apps/web/dist`, stale builds hide frontend fixes.
