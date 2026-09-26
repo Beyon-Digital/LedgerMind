@@ -18,11 +18,20 @@ declare -A SHA256=(
   [text-recognition]="e484866d4cce403175bd8d00b128feb08ab42e208de30e42cd9889d8f1735a6e"
 )
 
+sha256check() {
+  # macOS ships shasum but not sha256sum.
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "$1  $2" | sha256sum -c - >/dev/null 2>&1
+  else
+    echo "$1  $2" | shasum -a 256 -c - >/dev/null 2>&1
+  fi
+}
+
 mkdir -p "$OUT"
 for name in text-detection text-recognition; do
   dest="$OUT/$name.rten"
   if [[ -f "$dest" ]]; then
-    if echo "${SHA256[$name]}  $dest" | sha256sum -c - >/dev/null 2>&1; then
+    if sha256check "${SHA256[$name]}" "$dest"; then
       echo "ok   $dest (already present, sha256 verified)"
       continue
     fi
@@ -31,7 +40,7 @@ for name in text-detection text-recognition; do
   fi
   echo "get  $BASE/$name.rten -> $dest"
   curl -fsSL --retry 3 -o "$dest.tmp" "$BASE/$name.rten"
-  echo "${SHA256[$name]}  $dest.tmp" | sha256sum -c - >/dev/null
+  sha256check "${SHA256[$name]}" "$dest.tmp"
   mv "$dest.tmp" "$dest"
 done
 echo "done — rebuild core with --features ocr to embed them"
