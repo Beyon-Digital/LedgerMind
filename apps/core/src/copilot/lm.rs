@@ -184,7 +184,9 @@ mod tests {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn clear_env() {
@@ -198,7 +200,6 @@ mod tests {
             std::env::remove_var(name);
         }
     }
-
 
     #[tokio::test]
     async fn mock_provider_binds_network_free_test_client() {
@@ -215,10 +216,22 @@ mod tests {
     #[tokio::test]
     async fn azure_provider_builds_case1_openai_compatible_client() {
         let params = BTreeMap::from([
-            (AZURE_OPENAI_ENDPOINT_ENV.to_string(), "https://acct.example/openai/v1".to_string()),
-            (AZURE_OPENAI_API_KEY_ENV.to_string(), "test-key-value".to_string()),
-            (AZURE_OPENAI_DEPLOYMENT_ENV.to_string(), "deploy-x".to_string()),
-            (AZURE_OPENAI_API_VERSION_ENV.to_string(), "2024-10-21".to_string()),
+            (
+                AZURE_OPENAI_ENDPOINT_ENV.to_string(),
+                "https://acct.example/openai/v1".to_string(),
+            ),
+            (
+                AZURE_OPENAI_API_KEY_ENV.to_string(),
+                "test-key-value".to_string(),
+            ),
+            (
+                AZURE_OPENAI_DEPLOYMENT_ENV.to_string(),
+                "deploy-x".to_string(),
+            ),
+            (
+                AZURE_OPENAI_API_VERSION_ENV.to_string(),
+                "2024-10-21".to_string(),
+            ),
         ]);
         let settings = LMSettings {
             provider: PROVIDER_AZURE_OPENAI.to_string(),
@@ -226,15 +239,24 @@ mod tests {
         };
         let lm = build_lm(&settings).await.expect("azure binds");
         // Case-1 shape: endpoint + key carried, deployment becomes the model.
-        assert_eq!(lm.base_url.as_deref(), Some("https://acct.example/openai/v1"));
+        assert_eq!(
+            lm.base_url.as_deref(),
+            Some("https://acct.example/openai/v1")
+        );
         assert_eq!(lm.model, "deploy-x");
     }
 
     #[test]
     fn settings_debug_never_renders_credential_values() {
         let params = BTreeMap::from([
-            (AZURE_OPENAI_API_KEY_ENV.to_string(), "super-secret-key".to_string()),
-            (AZURE_OPENAI_ENDPOINT_ENV.to_string(), "https://acct.example".to_string()),
+            (
+                AZURE_OPENAI_API_KEY_ENV.to_string(),
+                "super-secret-key".to_string(),
+            ),
+            (
+                AZURE_OPENAI_ENDPOINT_ENV.to_string(),
+                "https://acct.example".to_string(),
+            ),
         ]);
         let settings = LMSettings {
             provider: PROVIDER_AZURE_OPENAI.to_string(),

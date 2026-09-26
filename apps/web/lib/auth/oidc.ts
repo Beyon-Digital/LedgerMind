@@ -141,12 +141,22 @@ export class BrowserAuthClient {
     return (await response.json()) as TokenResponse;
   }
 
-  public async refresh(options: { refreshToken: string }): Promise<TokenResponse> {
+  public async refresh(options: {
+    refreshToken: string;
+    resource?: string | string[];
+  }): Promise<TokenResponse> {
     const body = new URLSearchParams({
       grant_type: "refresh_token",
       client_id: this.clientId,
       refresh_token: options.refreshToken,
     });
+    for (const resource of options.resource === undefined
+      ? []
+      : Array.isArray(options.resource)
+        ? options.resource
+        : [options.resource]) {
+      body.append("resource", resource);
+    }
     const response = await fetch(`${this.issuerUrl}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },

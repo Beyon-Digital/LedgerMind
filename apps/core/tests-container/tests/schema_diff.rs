@@ -156,10 +156,12 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "ai_chat_turns",
             "ai_reconciliation_proposals",
             "ai_suggestions",
+            "document_sequences",
             "media_objects",
             "tax_codes",
             "tax_postings",
             "tenant_documents",
+            "workspace_preferences",
         ]
     );
 

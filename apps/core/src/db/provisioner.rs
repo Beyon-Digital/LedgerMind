@@ -18,10 +18,7 @@ use crate::identifiers::assert_safe_schema_name;
 /// Idempotent: the migrator applies only pending revisions and is a success
 /// no-op at head (Requirement 12.4). Each target carries its own
 /// `seaql_migrations` version rows inside the target schema.
-pub async fn apply_tenant_template(
-    conn: &DatabaseConnection,
-    schema: &str,
-) -> Result<(), DbErr> {
+pub async fn apply_tenant_template(conn: &DatabaseConnection, schema: &str) -> Result<(), DbErr> {
     let safe = assert_safe_schema_name(schema)
         .map_err(|e| DbErr::Custom(format!("unsafe schema name: {e}")))?;
 

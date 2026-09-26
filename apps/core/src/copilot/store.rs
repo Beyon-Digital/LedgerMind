@@ -147,12 +147,8 @@ pub async fn read_suggestions(
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 out.push(Suggestion {
-                    id: Some(parse_uuid(
-                        row.try_get("", "id").map_err(db_err)?,
-                    )?),
-                    suggestion_type: row
-                        .try_get("", "suggestion_type")
-                        .map_err(db_err)?,
+                    id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
+                    suggestion_type: row.try_get("", "suggestion_type").map_err(db_err)?,
                     payload: serde_json::from_str(
                         &row.try_get::<String>("", "payload").map_err(db_err)?,
                     )
@@ -236,15 +232,14 @@ const PROPOSAL_SELECT: &str =
 fn row_to_proposal(row: sea_orm::QueryResult) -> Result<ReconciliationProposal> {
     Ok(ReconciliationProposal {
         id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
-        bank_transaction_id: parse_uuid(
-            row.try_get("", "bank_transaction_id").map_err(db_err)?,
-        )?,
+        bank_transaction_id: parse_uuid(row.try_get("", "bank_transaction_id").map_err(db_err)?)?,
         matched_system_entity_id: parse_uuid(
             row.try_get("", "matched_system_entity_id")
                 .map_err(db_err)?,
         )?,
         match_confidence: Decimal::from_str(
-            &row.try_get::<String>("", "match_confidence").map_err(db_err)?,
+            &row.try_get::<String>("", "match_confidence")
+                .map_err(db_err)?,
         )
         .unwrap_or(Decimal::ZERO),
         proposed_amount: money_to_string(
@@ -429,16 +424,10 @@ pub async fn read_session(
                 .map_err(db_err)?;
             for row in turn_rows {
                 session.turns.push(ChatTurn {
-                    id: Some(parse_uuid(
-                        row.try_get("", "id").map_err(db_err)?,
-                    )?),
+                    id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
                     turn_index: row.try_get("", "turn_index").map_err(db_err)?,
-                    user_message: row
-                        .try_get("", "user_message")
-                        .map_err(db_err)?,
-                    assistant_answer: row
-                        .try_get("", "assistant_answer")
-                        .map_err(db_err)?,
+                    user_message: row.try_get("", "user_message").map_err(db_err)?,
+                    assistant_answer: row.try_get("", "assistant_answer").map_err(db_err)?,
                     proposed_action: row
                         .try_get::<Option<String>>("", "proposed_action")
                         .map_err(db_err)?,
@@ -466,12 +455,11 @@ const DEFINITION_SELECT: &str =
      required_scope, created_at FROM ai_automation_definitions";
 
 fn row_to_definition(row: sea_orm::QueryResult) -> Result<AutomationDefinition> {
-    let decode_json = |raw: std::result::Result<String, sea_orm::DbErr>| -> Result<
-        serde_json::Value,
-    > {
-        serde_json::from_str(&raw.map_err(db_err)?)
-            .map_err(|e| storage_err(format!("json decode: {e}")))
-    };
+    let decode_json =
+        |raw: std::result::Result<String, sea_orm::DbErr>| -> Result<serde_json::Value> {
+            serde_json::from_str(&raw.map_err(db_err)?)
+                .map_err(|e| storage_err(format!("json decode: {e}")))
+        };
     Ok(AutomationDefinition {
         id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
         owner_user_id: row
@@ -586,17 +574,14 @@ pub async fn list_automations(
     .await
 }
 
-const RUN_SELECT: &str =
-    "SELECT id::text AS id, definition_id::text AS definition_id, status, \
+const RUN_SELECT: &str = "SELECT id::text AS id, definition_id::text AS definition_id, status, \
      submitted_action_ref::text AS submitted_action_ref, started_at, finished_at \
      FROM ai_automation_runs";
 
 fn row_to_run(row: sea_orm::QueryResult) -> Result<AutomationRun> {
     Ok(AutomationRun {
         id: parse_uuid(row.try_get("", "id").map_err(db_err)?)?,
-        definition_id: parse_uuid(
-            row.try_get("", "definition_id").map_err(db_err)?,
-        )?,
+        definition_id: parse_uuid(row.try_get("", "definition_id").map_err(db_err)?)?,
         status: row.try_get("", "status").map_err(db_err)?,
         submitted_action_ref: row
             .try_get::<Option<String>>("", "submitted_action_ref")
@@ -625,10 +610,7 @@ pub async fn create_run(
                 DbBackend::Postgres,
                 "INSERT INTO ai_automation_runs (id, definition_id, status) \
                  VALUES ($1::uuid, $2::uuid, 'RUNNING')",
-                [
-                    run_id.to_string().into(),
-                    definition_id.to_string().into(),
-                ],
+                [run_id.to_string().into(), definition_id.to_string().into()],
             ))
             .await
             .map_err(db_err)?;

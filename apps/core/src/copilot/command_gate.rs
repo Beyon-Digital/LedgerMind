@@ -181,9 +181,9 @@ pub async fn submit(
     )
     .await
     .map_err(|_| AuditUnavailableError::new(&ctx.tenant_id))
-    .map_err(|e| CopilotStoreError::Persistence(
-        crate::errors::PersistenceError::Storage(e.to_string()),
-    ))?;
+    .map_err(|e| {
+        CopilotStoreError::Persistence(crate::errors::PersistenceError::Storage(e.to_string()))
+    })?;
 
     let outcome = forward(registry, ctx, action).await?;
     Ok(GateResult {
@@ -211,8 +211,7 @@ async fn forward(
     let cmd = ledger::CommitCommand {
         user_id: ctx.user_id.clone(),
         command_type: command_type.to_string(),
-        aggregate_id: Uuid::parse_str(&action.aggregate_id)
-            .unwrap_or_else(|_| Uuid::new_v4()),
+        aggregate_id: Uuid::parse_str(&action.aggregate_id).unwrap_or_else(|_| Uuid::new_v4()),
         expected_version: action.expected_version,
         raw_json_payload: action.payload.to_string(),
     };

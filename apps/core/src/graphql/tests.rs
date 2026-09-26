@@ -55,7 +55,9 @@ fn normalize_sdl(sdl: &str) -> String {
             // cut through the balanced closing paren
             let rest = &line[at..];
             if let Some(close_rel) = rest.find(')') {
-                line = format!("{}{}", &line[..at], &rest[close_rel + 1..]).trim_end().to_string();
+                line = format!("{}{}", &line[..at], &rest[close_rel + 1..])
+                    .trim_end()
+                    .to_string();
             }
         }
         line = line.replace(" = null", "");

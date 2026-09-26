@@ -219,9 +219,7 @@ pub fn parse_date_bound(
     } else {
         chrono::NaiveTime::MIN.into()
     };
-    Ok(date
-        .and_time(time.unwrap_or_default())
-        .and_utc())
+    Ok(date.and_time(time.unwrap_or_default()).and_utc())
 }
 
 /// Parse a decimal text column into `Decimal` (storage decode helper).
@@ -241,8 +239,7 @@ mod tests {
             account_type: ty.to_string(),
             debit_total: Decimal::from_str(debit).unwrap(),
             credit_total: Decimal::from_str(credit).unwrap(),
-            net_balance: Decimal::from_str(debit).unwrap()
-                - Decimal::from_str(credit).unwrap(),
+            net_balance: Decimal::from_str(debit).unwrap() - Decimal::from_str(credit).unwrap(),
         }
     }
 

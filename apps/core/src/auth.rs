@@ -17,9 +17,9 @@
 
 use crate::errors::AuthError;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,8 +86,7 @@ impl ExternalUser {
             return false;
         }
         if self.scopes.iter().any(|granted| granted == scope)
-            || (self.is_system_admin
-                && self.scopes.iter().any(|granted| granted == "admin:*"))
+            || (self.is_system_admin && self.scopes.iter().any(|granted| granted == "admin:*"))
         {
             return true;
         }
@@ -317,8 +316,9 @@ pub fn external_verifier_from_env() -> Result<Option<Arc<ExternalVerifier>>, Str
         return Ok(None);
     };
 
-    let audience = std::env::var(AUTH_SERVICE_AUDIENCE_ENV)
-        .map_err(|_| format!("{AUTH_SERVICE_AUDIENCE_ENV} is required when canonical auth is enabled"))?;
+    let audience = std::env::var(AUTH_SERVICE_AUDIENCE_ENV).map_err(|_| {
+        format!("{AUTH_SERVICE_AUDIENCE_ENV} is required when canonical auth is enabled")
+    })?;
     if audience.trim().is_empty() {
         return Err(format!(
             "{AUTH_SERVICE_AUDIENCE_ENV} is required when canonical auth is enabled"
@@ -372,7 +372,11 @@ pub async fn resolve_external_tenant_context(
 
     let row = registry
         .catalog
-        .query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            sql,
+            values,
+        ))
         .await
         .map_err(|_| unauthorized("Invalid or expired token"))?
         .ok_or(AuthError::Forbidden("Security Context Violation"))?;
@@ -424,9 +428,7 @@ pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext
         &validation,
     )
     .map_err(|e| match e.kind() {
-        jsonwebtoken::errors::ErrorKind::ExpiredSignature => {
-            unauthorized("Token has expired")
-        }
+        jsonwebtoken::errors::ErrorKind::ExpiredSignature => unauthorized("Token has expired"),
         _ => unauthorized("Invalid token signature"),
     })?;
 
@@ -626,7 +628,11 @@ mod tests {
             json!({"sub": "u", "exp": 4102444800i64, "active_tenant_context": "t"}),
         ] {
             let err = resolve_tenant_context(&mint(claims.clone()), SECRET).unwrap_err();
-            assert_eq!(err, AuthError::Unauthorized("Malformed token claims"), "{claims}");
+            assert_eq!(
+                err,
+                AuthError::Unauthorized("Malformed token claims"),
+                "{claims}"
+            );
         }
     }
 

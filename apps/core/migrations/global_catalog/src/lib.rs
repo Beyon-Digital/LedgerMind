@@ -3,6 +3,7 @@
 pub use sea_orm_migration::prelude::*;
 
 mod m20260824_000001_create_global_catalog;
+mod m20260921_000002_workspaces;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -11,6 +12,9 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(M20260824_000001)]
+        vec![
+            Box::new(M20260824_000001),
+            Box::new(m20260921_000002_workspaces::Migration),
+        ]
     }
 }

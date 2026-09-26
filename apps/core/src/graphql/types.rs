@@ -1,7 +1,7 @@
 //! Perimeter output/input types — exact mirrors of the reference SDL
 //! (`tests/golden/sdl.txt`).
 
-use async_graphql::{ID, InputObject, SimpleObject};
+use async_graphql::{InputObject, SimpleObject, ID};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------

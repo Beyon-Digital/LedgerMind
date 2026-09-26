@@ -4,8 +4,8 @@
 //! `9f8ba6c899b2_create_tenant_template_tables`.
 
 use sea_orm_migration::async_trait;
-use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::sea_orm::ConnectionTrait;
+use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub struct Migration;
@@ -92,7 +92,6 @@ DROP TABLE IF EXISTS events;
         Ok(())
     }
 }
-
 
 impl sea_orm_migration::MigrationName for Migration {
     fn name(&self) -> &str {

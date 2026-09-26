@@ -1,0 +1,303 @@
+# Adaptive Accounting Workspace Tasks
+
+Implementation follows dependency waves. Each task is a vertical, reviewable
+slice and must append a dated Progress Log entry after verification.
+
+## Wave 1 — foundations
+
+### Task 1: Migrate the web runtime and adaptive shell
+
+- status: complete
+- owner: controller
+- depends_on: -
+- files: `apps/web/package.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/src`, `apps/web/tsconfig.json`, `apps/web/tailwind.config.ts`, `apps/web/vitest.config.ts`, `apps/web/vitest.setup.ts`, `package-lock.json`
+- requirements: R1, R2, R10, R11, R12, N1, N2, N5
+- scope: large
+- model: capable
+
+Objective: replace Next runtime with a tested Vite/React Router foundation while
+porting existing auth, exact-money, GraphQL, and realtime behavior.
+
+Steps:
+1. Add failing tests for runtime config, theme-before-render, viewport shell modes,
+   Responsive_Surface switching, Entity_Option paging, and legacy auth/money behavior.
+2. Run `npm test -w @finops/web` and confirm failures are missing Vite/router/primitives.
+3. Implement Vite entry, runtime config, route shell, design tokens, theme provider,
+   ResponsiveModal, EntityPicker, navigation, and public/authenticated route boundaries.
+4. Port existing libraries/tests without overwriting the dirty canonical auth changes.
+5. Run test, lint, format, and build through npm/Turbo.
+
+Acceptance:
+- [ ] R1/R2 — all viewport, modal, theme, and picker states are tested.
+- [ ] R10/R11 — public and authenticated route shells are reachable by URL.
+- [ ] R12/N5 — existing auth, money, GraphQL, and realtime tests remain green.
+
+### Task 2: Add workspace provisioning and preferences
+
+- status: in_progress
+- owner: controller
+- depends_on: -
+- files: `apps/core/src/workspaces`, `apps/core/src/lib.rs`, `apps/core/src/auth.rs`, `apps/core/migrations/global_catalog/src`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R3, R12, N3, N4, N5
+- scope: large
+- model: capable
+
+Objective: an authenticated unassigned identity can idempotently create and discover
+an active Workspace with seeded accounting preferences.
+
+Steps:
+1. Add failing unit/property tests for request validation and idempotency plus a
+   container test for failure/resume, user assignment, schema creation, and discovery.
+2. Run targeted tests with `CARGO_INCREMENTAL=0` and confirm missing routes/migrations.
+3. Implement additive catalog/tenant migrations, provisioning state machine, safe schema
+   generation, canonical profile binding, default chart templates, and auth endpoints.
+4. Verify default and container suites sequentially.
+
+Acceptance:
+- [ ] R3.1–R3.5 are demonstrated by named tests.
+- [ ] R12 tenant routing and auth behavior remain unchanged for existing endpoints.
+
+## Wave 2 — accounting domains
+
+### Task 3: Deliver contacts, items, invoices, bills, credits, and payments
+
+- status: pending
+- owner: -
+- depends_on: 2
+- files: `apps/core/src/commercial`, `apps/core/src/api/commercial.rs`, `apps/core/src/api/mod.rs`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R2, R4, R12, N3, N4, N5
+- scope: large
+- model: capable
+
+Objective: commercial documents progress through exact, immutable lifecycles and post
+balanced effects through the native ledger.
+
+Steps:
+1. Add failing properties for totals, balanced posting, allocations, versions, and
+   reversal immutability plus container happy/failure paths.
+2. Implement models, migrations, validation, services, entity search, and REST handlers.
+3. Run fmt, targeted tests, default tests, and clippy with `CARGO_INCREMENTAL=0`.
+
+Acceptance:
+- [ ] R4.1–R4.6 and Entity_Option behavior pass.
+- [ ] All amounts use Decimal internally and four-place strings externally.
+
+### Task 4: Deliver one-warehouse inventory costing
+
+- status: pending
+- owner: -
+- depends_on: 3
+- files: `apps/core/src/inventory`, `apps/core/src/api/inventory.rs`, `apps/core/src/api/mod.rs`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R5, R12, N4, N5
+- scope: medium
+- model: capable
+
+Objective: stock documents and adjustments maintain exact non-negative quantity and
+weighted-average value in the same transaction as ledger effects.
+
+Steps:
+1. Write the weighted-average/non-negative property and concurrent stock container test.
+2. Implement immutable movements, locked balances, posting adapter, valuation endpoint.
+3. Run targeted/default/container tests and clippy sequentially.
+
+Acceptance:
+- [ ] R5.1–R5.4 pass for arbitrary generated valid movements.
+- [ ] A failed issue changes neither inventory nor ledger state.
+
+### Task 5: Deliver statement import and reconciliation
+
+- status: pending
+- owner: -
+- depends_on: 3
+- files: `apps/core/src/banking`, `apps/core/src/api/banking.rs`, `apps/core/src/api/mod.rs`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R6, R12, N3, N4, N5
+- scope: large
+- model: capable
+
+Objective: CSV/OFX/QFX statements import with preview, stable dedupe, exact splits, and
+single-winner reconciliation.
+
+Steps:
+1. Add parser examples, fingerprint/reconciliation properties, and concurrent container test.
+2. Implement format adapters, import state, duplicate review, transaction inbox, and commit.
+3. Run targeted/default/container tests and clippy sequentially.
+
+Acceptance:
+- [ ] R6.1–R6.4 pass and malformed uploads produce contract errors.
+- [ ] Re-import and concurrent reconcile never duplicate financial effects.
+
+## Wave 3 — integrations and assistant
+
+### Task 6: Deliver tenant-owned payments and document delivery
+
+- status: pending
+- owner: -
+- depends_on: 3
+- files: `apps/core/src/integrations`, `apps/core/src/api/integrations.rs`, `apps/core/src/api/mod.rs`, `apps/core/src/config.rs`, `apps/core/Cargo.toml`, `apps/core/migrations/global_catalog/src`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R7, R12, N3, N4, N5
+- scope: large
+- model: capable
+
+Objective: configured tenants can connect Stripe/Razorpay, collect invoice payments,
+render deterministic PDFs, and queue SMTP delivery without exposing secrets.
+
+Steps:
+1. Add fake-adapter tests for OAuth state, encryption, link ownership, webhook replay,
+   refund posting, deterministic PDF hash, and SMTP attempt states.
+2. Implement provider traits/adapters, encrypted global connection registry, webhook
+   routing, payment effects, PDF storage, and SMTP worker.
+3. Run all Rust verification sequentially.
+
+Acceptance:
+- [ ] R7.1–R7.5 pass using deterministic fakes.
+- [ ] Provider/browser responses and logs contain no secret material.
+
+### Task 7: Deliver durable streamed Copilot conversations
+
+- status: pending
+- owner: -
+- depends_on: 3, 4, 5, 6
+- files: `apps/core/src/copilot/conversations`, `apps/core/src/copilot/mod.rs`, `apps/core/src/copilot/tools.rs`, `apps/core/src/api/copilot.rs`, `apps/core/src/api/mod.rs`, `apps/core/src/config.rs`, `apps/core/Cargo.toml`, `apps/core/migrations/tenant_template/src`, `apps/core/tests`
+- requirements: R8, R9, R12, N3, N4, N5
+- scope: large
+- model: capable
+
+Objective: OpenRouter-backed conversations stream durably and write tools pause for a
+single fresh human approval before domain dispatch.
+
+Steps:
+1. Add state-machine properties for ordered events, resume, cancel, model filtering,
+   read-tool audit, and approval exactly-once semantics.
+2. Implement provider-neutral OpenAI-compatible client, model catalog cache, durable SQL
+   state, Redis Streams, SSE endpoints, cancellation, and tool proposal/resume flow.
+3. Run mock-provider default/container tests and clippy sequentially.
+
+Acceptance:
+- [ ] R8.1–R8.6 and R9.1–R9.5 pass.
+- [ ] Existing copilot delegates and command-gate tests remain green.
+
+## Wave 4 — complete user-facing product
+
+### Task 8: Deliver onboarding and accounting product routes
+
+- status: pending
+- owner: -
+- depends_on: 1, 2, 3, 4, 5, 6
+- files: `apps/web/src/features/onboarding`, `apps/web/src/features/overview`, `apps/web/src/features/sales`, `apps/web/src/features/purchases`, `apps/web/src/features/banking`, `apps/web/src/features/accounting`, `apps/web/src/features/inventory`, `apps/web/src/features/reports`, `apps/web/src/features/documents`, `apps/web/src/features/settings`, `apps/web/src/routes.tsx`
+- requirements: R2–R7, R10, R11, R12, N1, N2, N5
+- scope: large
+- model: capable
+
+Objective: every planned accounting route is functional against real REST contracts,
+with mobile lists, desktop tables, full-page editors, onboarding, and complete states.
+
+Steps:
+1. Add failing RTL flow tests for onboarding, issue/pay invoice, bill/stock, import/reconcile,
+   reports, documents, settings, errors, permissions, and mobile transformations.
+2. Implement route-split feature modules and shared API/query adapters.
+3. Run test/lint/format/build and Playwright responsive journeys.
+
+Acceptance:
+- [ ] R10.1–R10.5 and R11.1–R11.3 pass.
+- [ ] No planned navigation item leads to a placeholder or fixture-only page.
+
+### Task 9: Deliver the adaptive Copilot UI
+
+- status: pending
+- owner: -
+- depends_on: 1, 7
+- files: `apps/web/src/features/copilot`, `apps/web/src/components/app-shell`, `apps/web/src/routes.tsx`
+- requirements: R1, R2, R8, R9, R10, N1, N2, N3
+- scope: large
+- model: capable
+
+Objective: full-screen mobile, overlay tablet, and docked desktop Copilot supports
+history, model/mode selection, streaming, smart prompts, tools, and approvals.
+
+Steps:
+1. Add failing RTL/SSE tests for all panel modes, reconnect, tool states, approval,
+   cancellation, attachment compatibility, live regions, and keyboard behavior.
+2. Implement thread navigation, composer, model/mode selectors, message rendering,
+   smart prompts, source chips, tool timeline, and responsive approval review.
+3. Run test/lint/format/build and Playwright viewport/theme journeys.
+
+Acceptance:
+- [ ] R8/R9 behaviors are available in every viewport.
+- [ ] No hidden reasoning or secret provider data is rendered.
+
+### Task 10: Redesign and prerender marketing
+
+- status: pending
+- owner: -
+- depends_on: 1
+- files: `apps/web/src/features/marketing`, `apps/web/src/entry-server.tsx`, `apps/web/scripts/prerender.mjs`, `apps/web/src/routes.tsx`
+- requirements: R11, N1, N2
+- scope: medium
+- model: capable
+
+Objective: public routes explain the real accounting/Copilot product and continue
+through sign-in into self-service onboarding.
+
+Steps:
+1. Add tests for anonymous rendering, route metadata, CTA continuation, and no auth/API boot.
+2. Implement product-led flat marketing pages and build-time static rendering.
+3. Run build and inspect phone/desktop light/dark screenshots.
+
+Acceptance:
+- [ ] R11.1–R11.3 pass with real product copy and no placeholder sections.
+
+## Wave 5 — system proof
+
+### Task 11: End-to-end verification and release wiring
+
+- status: pending
+- owner: -
+- depends_on: 8, 9, 10
+- files: `apps/web/e2e`, `apps/web/playwright.config.ts`, `docker-compose.yml`, `docs/ui-spec.md`, `.kiro/specs/adaptive-accounting-workspace/tasks.md`
+- requirements: R1–R12, N1–N5
+- scope: large
+- model: capable
+
+Objective: prove the approved acceptance journeys through the static web deployment and
+Rust core, document the final UI contract, and make all repo gates pristine.
+
+Steps:
+1. Add deterministic end-to-end journeys for workspace creation, invoice payment,
+   stock bill/sale, statement reconciliation, and Copilot approval.
+2. Update Compose to Vite dev/static conventions while preserving existing auth edits.
+3. Run JS gates, default Rust tests, container tests with Docker confirmation, both
+   clippy commands, golden contract tests, and `git diff --check`.
+4. Append the final dated Progress Log and record any environment-gated sandbox checks.
+
+Acceptance:
+- [ ] Every acceptance journey passes at phone, tablet, and desktop where applicable.
+- [ ] Frozen contracts and tenant/financial invariants remain green.
+
+## Dependency graph
+
+```json
+{
+  "waves": [
+    {"id": 1, "tasks": [1, 2]},
+    {"id": 2, "tasks": [3]},
+    {"id": 3, "tasks": [4, 5, 6]},
+    {"id": 4, "tasks": [7, 8, 10]},
+    {"id": 5, "tasks": [9]},
+    {"id": 6, "tasks": [11]}
+  ]
+}
+```
+
+## Progress Log
+
+- 2026-09-21 — Approved product plan translated into EARS requirements, architecture,
+  typed interfaces, vertical tasks, and dependency waves. Implementation branch:
+  `codex/adaptive-accounting-workspace`.
+- 2026-09-21 — Vite runtime, theme bootstrap, adaptive shell, responsive surfaces,
+  route-level accounting workspace, PKCE callback, onboarding form, and
+  searchable EntityPicker implemented. Web verification: 48 files, 241 tests,
+  Vite build, lint, and TypeScript check passed.
+- 2026-09-21 — Workspace provisioning migrations, idempotent owner flow,
+  invitation acceptance, preferences concurrency guard, REST perimeter routes,
+  and anonymous-auth regression tests implemented. Targeted workspace tests:
+  3 passed.

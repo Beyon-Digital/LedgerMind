@@ -34,9 +34,7 @@ const ENTERPRISE_SILO: &str = "ENTERPRISE_SILO";
 #[derive(Debug, Clone)]
 pub enum Target {
     /// Shared pool + the validated schema unqualified names resolve into.
-    Pool {
-        schema: String,
-    },
+    Pool { schema: String },
     /// Dedicated silo database connection (template tables live in `public`).
     Silo(DatabaseConnection),
 }
@@ -69,9 +67,7 @@ pub async fn resolve_target(
     let tier: String = row.try_get("", "tier").map_err(db_err)?;
     let db_connection_string: Option<String> =
         row.try_get("", "db_connection_string").map_err(db_err)?;
-    let target_schema_name: String = row
-        .try_get("", "target_schema_name")
-        .map_err(db_err)?;
+    let target_schema_name: String = row.try_get("", "target_schema_name").map_err(db_err)?;
 
     if tier == ENTERPRISE_SILO {
         // A misconfigured silo must refuse to fall back to the shared pool.
@@ -87,12 +83,11 @@ pub async fn resolve_target(
 
     // STARTUP_POOL (the default): validate the schema name at the single
     // injection gate before it can reach any SQL interpolation.
-    let safe_schema =
-        assert_safe_schema_name(&target_schema_name).map_err(|e| {
-            PersistenceError::Config(crate::errors::PersistenceConfigError::new(format!(
-                "unsafe target_schema_name for tenant {tenant_uuid}: {e}"
-            )))
-        })?;
+    let safe_schema = assert_safe_schema_name(&target_schema_name).map_err(|e| {
+        PersistenceError::Config(crate::errors::PersistenceConfigError::new(format!(
+            "unsafe target_schema_name for tenant {tenant_uuid}: {e}"
+        )))
+    })?;
     Ok(Target::Pool {
         schema: safe_schema.to_string(),
     })

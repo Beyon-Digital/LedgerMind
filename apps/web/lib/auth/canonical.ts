@@ -54,7 +54,19 @@ export function canonicalAuthClient(): BrowserAuthClient {
     issuerUrl,
     clientId,
     redirectUri: `${window.location.origin}/auth/callback`,
-    scopes: ["openid", "profile", "email"],
+    scopes: [
+      "openid",
+      "profile",
+      "email",
+      "ledger:read",
+      "ledger:write",
+      "invoice:approve",
+      "tax:read",
+      "tax:write",
+      "media:read",
+      "media:write",
+      "copilot:write",
+    ],
   });
 }
 
@@ -153,7 +165,11 @@ export async function refreshCanonicalSession(): Promise<string> {
   if (refreshToken === null || refreshToken === "") {
     throw new Error("No refresh token is held");
   }
-  const tokens = await canonicalAuthClient().refresh({ refreshToken });
+  const audience = canonicalAuthAudience();
+  const tokens = await canonicalAuthClient().refresh({
+    refreshToken,
+    resource: audience ?? undefined,
+  });
   if (typeof tokens.access_token !== "string" || tokens.access_token.length === 0) {
     throw new Error("Issuer returned no access token");
   }

@@ -72,11 +72,11 @@ mod tests {
         let cases = [
             ("1200", "1200.0000"),
             ("1200.5", "1200.5000"),
-            ("1200.00004", "1200.0000"),          // truncation-free pad
+            ("1200.00004", "1200.0000"), // truncation-free pad
             ("-318204.1", "-318204.1000"),
             ("0", "0.0000"),
-            ("0.00005", "0.0000"),                // half-even rounds DOWN
-            ("0.00015", "0.0002"),                // half-even rounds UP (even target)
+            ("0.00005", "0.0000"), // half-even rounds DOWN
+            ("0.00015", "0.0002"), // half-even rounds UP (even target)
             ("99999999999999999999.99995", "100000000000000000000.0000"),
         ];
         for (input, expected) in cases {
@@ -149,9 +149,6 @@ mod tests {
         let t0 = chrono::Utc.with_ymd_and_hms(2026, 1, 20, 12, 0, 0).unwrap();
         assert_eq!(format_utc_isoformat(t0), "2026-01-20T12:00:00+00:00");
         let t1 = t0 + chrono::Duration::microseconds(123_456);
-        assert_eq!(
-            format_utc_isoformat(t1),
-            "2026-01-20T12:00:00.123456+00:00"
-        );
+        assert_eq!(format_utc_isoformat(t1), "2026-01-20T12:00:00.123456+00:00");
     }
 }

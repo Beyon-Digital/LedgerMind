@@ -50,8 +50,7 @@ async fn main() {
         .ok()
         .is_some_and(|issuer| !issuer.trim().is_empty());
     if std::env::var("CORE_DEV_AUTH").as_deref() == Ok("1") && !canonical_auth_configured {
-        let secret = std::env::var(core_lib::auth::JWT_SIGNING_SECRET_ENV)
-            .unwrap_or_default();
+        let secret = std::env::var(core_lib::auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
         let dev = DevAuthState {
             registry: Arc::clone(&registry),
             secret,
@@ -81,7 +80,9 @@ async fn dev_token(
 ) -> axum::response::Response {
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
-    let body = body.map(|axum::Json(v)| v).unwrap_or(serde_json::Value::Null);
+    let body = body
+        .map(|axum::Json(v)| v)
+        .unwrap_or(serde_json::Value::Null);
     let requested_tenant = body
         .get("tenantId")
         .and_then(|v| v.as_str())
@@ -195,7 +196,6 @@ impl IntoApiResponse for axum::http::StatusCode {
 use axum::response::IntoResponse as _;
 
 async fn serve(app: axum::Router) {
-
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000")
         .await
         .expect("failed to bind 0.0.0.0:8000");

@@ -85,8 +85,7 @@ impl std::error::Error for VaultConfigurationError {}
 /// Mirrors the reference loader exactly: values are trimmed, and an absent or
 /// blank variable is a named misconfiguration (never a hardcoded fallback).
 pub fn load_vault_settings() -> Result<VaultSettings, VaultConfigurationError> {
-    let missing =
-        |name: &str| VaultConfigurationError(format!("{name} is not configured"));
+    let missing = |name: &str| VaultConfigurationError(format!("{name} is not configured"));
     let required = |name: &str| -> Result<String, VaultConfigurationError> {
         let value = std::env::var(name).unwrap_or_default();
         let trimmed = value.trim().to_string();
@@ -138,9 +137,8 @@ pub async fn lookup_document(
 /// Receives every security-relevant input so tests assert them directly; the
 /// production path ([`mint_read_sas_with_default_signer`]) delegates to
 /// azure_storage_blobs' account-key signing instead.
-pub type SasSigner = Arc<
-    dyn Fn(&SasRequest<'_>) -> Result<String, VaultConfigurationError> + Send + Sync,
->;
+pub type SasSigner =
+    Arc<dyn Fn(&SasRequest<'_>) -> Result<String, VaultConfigurationError> + Send + Sync>;
 
 /// Everything the signer needs, bundled for testability (Property 13).
 #[derive(Debug, Clone)]
@@ -206,7 +204,10 @@ pub fn mint_read_sas(
 ) -> Result<(String, DateTime<Utc>), VaultConfigurationError> {
     let req = build_sas_request(record, settings, now);
     let token = signer(&req)?;
-    Ok((compose_authorized_url(settings, record, &token), req.expires_at))
+    Ok((
+        compose_authorized_url(settings, record, &token),
+        req.expires_at,
+    ))
 }
 
 /// Production minting path: sign through the Azure SDK's account-key SAS
@@ -218,7 +219,10 @@ pub async fn mint_read_sas_with_default_signer(
 ) -> Result<(String, DateTime<Utc>), VaultConfigurationError> {
     let req = build_sas_request(record, settings, now);
     let token = issue_account_key_sas_token(&req, &settings.account_key).await?;
-    Ok((compose_authorized_url(settings, record, &token), req.expires_at))
+    Ok((
+        compose_authorized_url(settings, record, &token),
+        req.expires_at,
+    ))
 }
 
 /// Sign a read-only single-blob SAS with the SDK. The canonicalized resource
@@ -275,7 +279,9 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn clear_vault_env() {
@@ -397,13 +403,19 @@ mod tests {
         clear_vault_env();
         let secret = "super-secret-key-material";
         std::env::set_var(AZURE_STORAGE_ACCOUNT_NAME_ENV, "vaultacct");
-        std::env::set_var(AZURE_STORAGE_ACCOUNT_URL_ENV, "https://vaultacct.blob.core.windows.net");
+        std::env::set_var(
+            AZURE_STORAGE_ACCOUNT_URL_ENV,
+            "https://vaultacct.blob.core.windows.net",
+        );
         std::env::set_var(AZURE_STORAGE_ACCOUNT_KEY_ENV, secret);
 
         let settings = load_vault_settings().unwrap();
         let rendered = format!("{settings:?}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
-        assert!(!rendered.contains(secret), "key leaked via Debug: {rendered}");
+        assert!(
+            !rendered.contains(secret),
+            "key leaked via Debug: {rendered}"
+        );
 
         clear_vault_env();
     }

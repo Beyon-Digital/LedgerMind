@@ -107,28 +107,38 @@ where
     T: 'static,
     F: for<'c> FnOnce(
         &'c sea_orm::DatabaseTransaction,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, AccountingError>> + Send + 'c>>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<T, AccountingError>> + Send + 'c>,
+    >,
 {
     let target = db::routing::resolve_target(registry, ctx).await?;
     db::with_tenant_connection::<T, AccountingError, _>(registry, target, f).await
 }
 
 fn map_account_row(row: &sea_orm::QueryResult) -> Result<Account, AccountingError> {
-    let balance_text: String = row.try_get("", "current_balance").map_err(AccountingError::storage)?;
+    let balance_text: String = row
+        .try_get("", "current_balance")
+        .map_err(AccountingError::storage)?;
     let balance = Decimal::from_str(&balance_text)
         .map(|d| render::format_money(&d))
         .map_err(|e| {
-            AccountingError::Persistence(PersistenceError::Storage(format!(
-                "decimal decode: {e}"
-            )))
+            AccountingError::Persistence(PersistenceError::Storage(format!("decimal decode: {e}")))
         })?;
     Ok(Account {
         id: row.try_get("", "id").map_err(AccountingError::storage)?,
-        account_number: row.try_get("", "account_number").map_err(AccountingError::storage)?,
-        account_name: row.try_get("", "account_name").map_err(AccountingError::storage)?,
-        account_type: row.try_get("", "account_type").map_err(AccountingError::storage)?,
+        account_number: row
+            .try_get("", "account_number")
+            .map_err(AccountingError::storage)?,
+        account_name: row
+            .try_get("", "account_name")
+            .map_err(AccountingError::storage)?,
+        account_type: row
+            .try_get("", "account_type")
+            .map_err(AccountingError::storage)?,
         balance,
-        is_active: row.try_get("", "is_active").map_err(AccountingError::storage)?,
+        is_active: row
+            .try_get("", "is_active")
+            .map_err(AccountingError::storage)?,
     })
 }
 
@@ -268,7 +278,15 @@ pub async fn upsert_account(
         "account_type": account_type.as_str(),
         "is_active": spec.is_active,
     });
-    commit(registry, ctx, ACCOUNT_UPSERT_COMMAND, &aggregate_id, expected_version, payload).await
+    commit(
+        registry,
+        ctx,
+        ACCOUNT_UPSERT_COMMAND,
+        &aggregate_id,
+        expected_version,
+        payload,
+    )
+    .await
 }
 
 /// The canonical event payload for a validated journal spec — the exact
@@ -311,7 +329,15 @@ pub async fn post_journal_entry(
     let validated = validate_journal_entry(spec).map_err(AccountingError::Validation)?;
     let payload = journal_payload(&validated);
     let aggregate = Uuid::new_v4().to_string();
-    commit(registry, ctx, ledger::projections::BOOK_JOURNAL_ENTRY, &aggregate, 0, payload).await
+    commit(
+        registry,
+        ctx,
+        ledger::projections::BOOK_JOURNAL_ENTRY,
+        &aggregate,
+        0,
+        payload,
+    )
+    .await
 }
 
 /// Shared commit plumbing: resolve target, open tenant tx, commit the
@@ -413,10 +439,12 @@ async fn account_activity(
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let debit = reports::decimal_from_text(
-                    &row.try_get::<String>("", "debit_total").map_err(AccountingError::storage)?,
+                    &row.try_get::<String>("", "debit_total")
+                        .map_err(AccountingError::storage)?,
                 );
                 let credit = reports::decimal_from_text(
-                    &row.try_get::<String>("", "credit_total").map_err(AccountingError::storage)?,
+                    &row.try_get::<String>("", "credit_total")
+                        .map_err(AccountingError::storage)?,
                 );
                 out.push(reports::AccountTotals {
                     account_id: row.try_get("", "id").map_err(AccountingError::storage)?,
@@ -447,7 +475,11 @@ pub async fn trial_balance(
     range: &ReportRange,
 ) -> Result<TrialBalance, AccountingError> {
     let accounts = account_activity(registry, ctx, range, None).await?;
-    Ok(reports::trial_balance(&accounts, range.start.clone(), range.end.clone()))
+    Ok(reports::trial_balance(
+        &accounts,
+        range.start.clone(),
+        range.end.clone(),
+    ))
 }
 
 /// Income statement for the period (REVENUE/EXPENSE sections + net income).
@@ -538,8 +570,9 @@ pub async fn general_ledger(
                 .map_err(AccountingError::storage)?;
             let mut lines = Vec::with_capacity(rows.len());
             for row in rows {
-                let posted_at: chrono::DateTime<chrono::Utc> =
-                    row.try_get("", "posted_at").map_err(AccountingError::storage)?;
+                let posted_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("", "posted_at")
+                    .map_err(AccountingError::storage)?;
                 lines.push(reports::LedgerLine {
                     id: row.try_get("", "id").map_err(AccountingError::storage)?,
                     journal_entry_id: row

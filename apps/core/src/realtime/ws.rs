@@ -34,11 +34,7 @@ async fn ws_session(mut socket: WebSocket, state: crate::AppState) {
         // 1. Parse + validate → reply frame (always replies; never closes).
         let reply = handle_text_frame(&raw);
         let reply_json = serde_json::to_string(&reply).unwrap_or_default();
-        if socket
-            .send(Message::Text(reply_json.into()))
-            .await
-            .is_err()
-        {
+        if socket.send(Message::Text(reply_json.into())).await.is_err() {
             return;
         }
 
@@ -63,9 +59,7 @@ async fn ws_session(mut socket: WebSocket, state: crate::AppState) {
                 (Some(_), None) => Err(crate::errors::HubError::Authentication(
                     "auth data plane is not configured",
                 )),
-                (None, _) => {
-                    crate::realtime::hub::authenticate_envelope(&env.authentication_token)
-                }
+                (None, _) => crate::realtime::hub::authenticate_envelope(&env.authentication_token),
             };
             if let Ok(ctx) = ctx {
                 if let Some(registry) = state.registry.clone() {

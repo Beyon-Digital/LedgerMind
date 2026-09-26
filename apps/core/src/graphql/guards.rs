@@ -17,8 +17,8 @@
 //! is derived from the request-scoped [`super::PerimeterContext`] data, so the
 //! guard is correct under concurrent execution.
 
-use async_graphql::{Context, Guard, Result};
 use async_graphql::ErrorExtensions;
+use async_graphql::{Context, Guard, Result};
 use std::sync::Arc;
 
 /// Verbatim reference error messages (golden-pinned).
@@ -28,9 +28,11 @@ pub const MSG_TENANT_MISMATCH: &str =
 pub const MSG_SCOPE_DENIED: &str = "Authorization failure: required scope is not granted";
 
 fn coded_error(message: &'static str, code: &'static str) -> async_graphql::Error {
-    async_graphql::Error::new(message).extend_with(|_, extensions: &mut async_graphql::ErrorExtensionValues| {
-        extensions.set("code", code);
-    })
+    async_graphql::Error::new(message).extend_with(
+        |_, extensions: &mut async_graphql::ErrorExtensionValues| {
+            extensions.set("code", code);
+        },
+    )
 }
 
 /// Per-operation required-scope table (Requirement 4.3) — deny-by-default.
@@ -57,9 +59,7 @@ pub struct PerimeterGuard {
 impl PerimeterGuard {
     pub fn new(required_scopes: &[&str], tenant_id: Option<async_graphql::ID>) -> Self {
         Self {
-            required_scopes: Arc::new(
-                required_scopes.iter().map(|s| (*s).to_string()).collect(),
-            ),
+            required_scopes: Arc::new(required_scopes.iter().map(|s| (*s).to_string()).collect()),
             requested_tenant_id: tenant_id.map(|id| id.0),
         }
     }

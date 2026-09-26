@@ -15,7 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::auth::TenantContext;
-use crate::copilot::command_gate::{self, ACTION_SCOPES, GateResult};
+use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
@@ -76,10 +76,8 @@ pub struct ProposeReconciliationRequest {
 /// only through the dsir abstraction.
 pub struct CopilotEngine {
     registry: Arc<DbRegistry>,
-    suggestion_factory:
-        Box<dyn Fn() -> SuggestionModule + Send + Sync>,
-    reconciliation_factory:
-        Box<dyn Fn() -> ReconciliationModule + Send + Sync>,
+    suggestion_factory: Box<dyn Fn() -> SuggestionModule + Send + Sync>,
+    reconciliation_factory: Box<dyn Fn() -> ReconciliationModule + Send + Sync>,
     chat_factory: Box<dyn Fn() -> ChatModule + Send + Sync>,
 }
 
@@ -233,10 +231,8 @@ impl CopilotEngine {
             .await
             .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
-        let matched_entity_id = resolve_matched_entity(
-            &request.candidates,
-            prediction.matched_candidate.as_deref(),
-        );
+        let matched_entity_id =
+            resolve_matched_entity(&request.candidates, prediction.matched_candidate.as_deref());
 
         let proposal = ReconciliationProposal {
             id: None,
@@ -277,15 +273,10 @@ impl CopilotEngine {
             expected_version: 0,
         };
 
-        let result = command_gate::submit(
-            &self.registry,
-            ctx,
-            action,
-            CAPABILITY_RECONCILIATION,
-            None,
-        )
-        .await
-        .map_err(CopilotFailure::from_gate_error)?;
+        let result =
+            command_gate::submit(&self.registry, ctx, action, CAPABILITY_RECONCILIATION, None)
+                .await
+                .map_err(CopilotFailure::from_gate_error)?;
 
         // ACCEPTED only on a submitted result; denied leaves it untouched.
         let updated = if result.submitted {
@@ -337,9 +328,7 @@ impl CopilotEngine {
             Some(id) => id,
             None => Uuid::new_v4(),
         };
-        let turn_index = match store::read_session(&self.registry, ctx, session_id)
-            .await
-        {
+        let turn_index = match store::read_session(&self.registry, ctx, session_id).await {
             Ok(session) => session.turns.len() as i32,
             Err(_) => 0,
         };
@@ -349,8 +338,7 @@ impl CopilotEngine {
 
         // Route a real state-changing proposal through the single gate.
         let mut proposed_action: Option<String> = None;
-        let mut action_outcome: Option<String> =
-            Some(ACTION_OUTCOME_NONE.to_string());
+        let mut action_outcome: Option<String> = Some(ACTION_OUTCOME_NONE.to_string());
         if let Some(name) = actionable_chat_action(&prediction.proposed_action) {
             proposed_action = Some(name.to_string());
             let action = ScopeGatedAction {
@@ -359,15 +347,9 @@ impl CopilotEngine {
                 aggregate_id: session_id.to_string(),
                 expected_version: 0,
             };
-            let result = command_gate::submit(
-                &self.registry,
-                ctx,
-                action,
-                CAPABILITY_CHAT,
-                None,
-            )
-            .await
-            .map_err(CopilotFailure::from_gate_error)?;
+            let result = command_gate::submit(&self.registry, ctx, action, CAPABILITY_CHAT, None)
+                .await
+                .map_err(CopilotFailure::from_gate_error)?;
             if result.submitted {
                 action_outcome = Some(ACTION_OUTCOME_SUBMITTED.to_string());
             } else if result.authorization_denied {
@@ -459,9 +441,7 @@ impl CopilotFailure {
         match e {
             CopilotStoreError::Persistence(inner) => {
                 // Audit failures block the action distinctly (Req 11.2).
-                CopilotFailure::AuditUnavailable(AuditUnavailableError::new(
-                    format!("{inner}"),
-                ))
+                CopilotFailure::AuditUnavailable(AuditUnavailableError::new(format!("{inner}")))
             }
             other => CopilotFailure::Store(other),
         }
@@ -517,10 +497,7 @@ async fn audit_blocking(
 /// Map the module's ranked candidate description back to its entity id;
 /// ambiguous descriptions keep the FIRST pair, an unrecognized/absent ranking
 /// pairs the first supplied candidate so the proposal stays concrete.
-fn resolve_matched_entity(
-    candidates: &[(Uuid, String)],
-    matched_candidate: Option<&str>,
-) -> Uuid {
+fn resolve_matched_entity(candidates: &[(Uuid, String)], matched_candidate: Option<&str>) -> Uuid {
     if let Some(description) = matched_candidate {
         for (entity_id, candidate_description) in candidates {
             if candidate_description == description {
@@ -542,9 +519,9 @@ fn build_journal_entry_action(suggestion: &Suggestion) -> ScopeGatedAction {
         _ => Default::default(),
     };
     if let Some(amount) = &suggestion.proposed_amount {
-        payload.entry("amount".to_string()).or_insert_with(|| {
-            serde_json::Value::String(amount.clone())
-        });
+        payload
+            .entry("amount".to_string())
+            .or_insert_with(|| serde_json::Value::String(amount.clone()));
     }
     let aggregate_id = payload
         .remove("aggregate_id")

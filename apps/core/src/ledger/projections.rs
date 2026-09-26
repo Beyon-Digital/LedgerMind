@@ -46,8 +46,14 @@ pub async fn apply_journal_entry(
         if account_number.is_empty() {
             continue;
         }
-        let debit = line.get("debit_amount").and_then(|v| v.as_str()).unwrap_or("0");
-        let credit = line.get("credit_amount").and_then(|v| v.as_str()).unwrap_or("0");
+        let debit = line
+            .get("debit_amount")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0");
+        let credit = line
+            .get("credit_amount")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0");
 
         // Optional account hints: used only when the upsert INSERTS a new
         // account; an existing row keeps its stored name/type.
@@ -139,10 +145,8 @@ pub async fn apply_journal_entry(
                     .unwrap_or("0");
                 // Index of the taxed base line in the entry — lets reports
                 // count the base once per taxed line across components.
-                let line_seq: i32 = tax
-                    .get("line_seq")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0) as i32;
+                let line_seq: i32 =
+                    tax.get("line_seq").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 // `debit`/`credit` are canonicalized Monetary_Strings — a
                 // credit-side component arrives as "0.0000", so compare
                 // numerically and take the side that actually carries value.

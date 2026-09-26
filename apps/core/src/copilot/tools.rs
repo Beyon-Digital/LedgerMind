@@ -188,10 +188,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "get_tax_code",
             description: "Fetch one tax code by code.",
             required_scope: "tax:read",
-            parameters: params(
-                serde_json::json!({"code": {"type": "string"}}),
-                &["code"],
-            ),
+            parameters: params(serde_json::json!({"code": {"type": "string"}}), &["code"]),
         },
         ToolSpec {
             name: "compute_tax",
@@ -238,10 +235,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "deactivate_tax_code",
             description: "Deactivate a tax code (soft delete).",
             required_scope: "tax:write",
-            parameters: params(
-                serde_json::json!({"code": {"type": "string"}}),
-                &["code"],
-            ),
+            parameters: params(serde_json::json!({"code": {"type": "string"}}), &["code"]),
         },
         ToolSpec {
             name: "tax_report",
@@ -355,10 +349,12 @@ impl std::error::Error for ToolError {}
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     match args.get(key) {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.as_str()),
-        Some(Value::String(_)) | None | Some(Value::Null) => Err(ToolError::Arguments(
-            format!("missing string argument {key:?}"),
-        )),
-        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
+        Some(Value::String(_)) | None | Some(Value::Null) => Err(ToolError::Arguments(format!(
+            "missing string argument {key:?}"
+        ))),
+        Some(_) => Err(ToolError::Arguments(format!(
+            "argument {key:?} must be a string"
+        ))),
     }
 }
 
@@ -367,7 +363,9 @@ fn arg_str_opt<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, ToolEr
     match args.get(key) {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
         Some(Value::String(_)) | None | Some(Value::Null) => Ok(None),
-        Some(_) => Err(ToolError::Arguments(format!("argument {key:?} must be a string"))),
+        Some(_) => Err(ToolError::Arguments(format!(
+            "argument {key:?} must be a string"
+        ))),
     }
 }
 
@@ -379,9 +377,7 @@ fn arg_i64(args: &Value, key: &str, default: i64) -> Result<i64, ToolError> {
         Some(v) => v
             .as_i64()
             .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .ok_or_else(|| {
-                ToolError::Arguments(format!("argument {key:?} must be an integer"))
-            }),
+            .ok_or_else(|| ToolError::Arguments(format!("argument {key:?} must be an integer"))),
     }
 }
 
@@ -616,10 +612,15 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let _ = backend; // listing is registry-only
-            media::list(registry, ctx, arg_i64(args, "limit", 50)?, arg_i64(args, "offset", 0)?)
-                .await
-                .map_err(|e| ToolError::Service(e.to_string()))
-                .map(|v| serde_json::json!({"objects": v}))
+            media::list(
+                registry,
+                ctx,
+                arg_i64(args, "limit", 50)?,
+                arg_i64(args, "offset", 0)?,
+            )
+            .await
+            .map_err(|e| ToolError::Service(e.to_string()))
+            .map(|v| serde_json::json!({"objects": v}))
         }
 
         "get_media" => {
@@ -731,8 +732,7 @@ async fn gate_forward(
 fn parse_journal_spec(args: &Value) -> Result<accounting::JournalEntrySpec, ToolError> {
     let spec: accounting::JournalEntrySpec = serde_json::from_value(args.clone())
         .map_err(|e| ToolError::Arguments(format!("journal entry: {e}")))?;
-    accounting::validate_journal_entry(&spec)
-        .map_err(|e| ToolError::Arguments(format!("{e}")))
+    accounting::validate_journal_entry(&spec).map_err(|e| ToolError::Arguments(format!("{e}")))
 }
 
 /// Deserialize a `create_tax_code` argument object into the contract input

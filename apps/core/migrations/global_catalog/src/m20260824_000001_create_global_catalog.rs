@@ -7,8 +7,8 @@
 //! fixture pins.
 
 use sea_orm_migration::async_trait;
-use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::sea_orm::ConnectionTrait;
+use sea_orm_migration::sea_orm::DbErr;
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub struct Migration;
@@ -91,7 +91,6 @@ DROP TYPE IF EXISTS global_catalog.tenant_tier;
         Ok(())
     }
 }
-
 
 impl sea_orm_migration::MigrationName for Migration {
     fn name(&self) -> &str {
