@@ -234,6 +234,15 @@ pub async fn configure_lm(settings: &LMSettings) -> bool {
     }
 }
 
+/// Remove the process-wide LM binding entirely. Local-mode cloud disconnect
+/// uses this so a previously connected hosted session stops serving
+/// inference immediately instead of lingering until restart.
+pub fn unbind_lm() {
+    *dsir::GLOBAL_SETTINGS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// Startup bind: configure from env when valid; absent/invalid configuration
 /// is non-fatal here (mirrors the reference engine construction posture) —
 /// copilot fields then surface an internal error instead of issuing requests.

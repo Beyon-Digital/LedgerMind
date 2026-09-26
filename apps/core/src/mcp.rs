@@ -116,11 +116,20 @@ pub async fn dispatch(
                 }),
             )
         }
-        "ping" => rpc_result(&id, json!({})),
+        "ping" => {
+            if is_notification {
+                Outcome::Ignored
+            } else {
+                rpc_result(&id, json!({}))
+            }
+        }
         "notifications/initialized" | "notifications/cancelled" | "notifications/progress" => {
             Outcome::Ignored
         }
         "tools/list" => {
+            if is_notification {
+                return Outcome::Ignored;
+            }
             let tools: Vec<Value> = tools::tool_specs()
                 .into_iter()
                 .map(|spec| {
@@ -134,6 +143,9 @@ pub async fn dispatch(
             rpc_result(&id, json!({"tools": tools}))
         }
         "tools/call" => {
+            if is_notification {
+                return Outcome::Ignored;
+            }
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params
                 .get("arguments")
@@ -147,10 +159,20 @@ pub async fn dispatch(
                 Err(err) => rpc_result(&id, tool_error(&err)),
             }
         }
-        "resources/list" => rpc_result(&id, json!({"resources": []})),
-        "resources/templates/list" => rpc_result(&id, json!({"resourceTemplates": []})),
-        "prompts/list" => rpc_result(&id, json!({"prompts": []})),
-        "logging/setLevel" => rpc_result(&id, json!({})),
+        "resources/list" | "resources/templates/list" | "prompts/list" | "logging/setLevel" => {
+            if is_notification {
+                Outcome::Ignored
+            } else {
+                let result = match method {
+                    "resources/list" => json!({"resources": []}),
+                    "resources/templates/list" => json!({"resourceTemplates": []}),
+                    "prompts/list" => json!({"prompts": []}),
+                    _ => json!({}),
+                };
+                rpc_result(&id, result)
+            }
+        }
+        _ if is_notification && method.starts_with("notifications/") => Outcome::Ignored,
         _ => {
             if is_notification {
                 // Unknown notification → silently ignore per JSON-RPC.

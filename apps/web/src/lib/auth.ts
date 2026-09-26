@@ -119,13 +119,23 @@ export async function completeCloudConnect(code: string, verifier: string): Prom
   }
 }
 
-/** Mint/refresh the loopback session token for the local runtime. */
+/** Mint/refresh the loopback session token for the local runtime. A failed
+ * mint clears any stale token so the retry gate sees the real state instead
+ * of a dead bearer that 401s on every request. */
 export async function bootstrapLocalSession(): Promise<void> {
-  const response = await fetch("/api/v1/local/session", { method: "POST", cache: "no-store" });
-  if (!response.ok) throw new Error(`Local session failed (${response.status})`);
-  const body = (await response.json()) as { token?: string };
-  if (!body.token) throw new Error("Local session returned no token");
-  localStorage.setItem(tokenKey, body.token);
+  try {
+    const response = await fetch("/api/v1/local/session", {
+      method: "POST",
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error(`Local session failed (${response.status})`);
+    const body = (await response.json()) as { token?: string };
+    if (!body.token) throw new Error("Local session returned no token");
+    localStorage.setItem(tokenKey, body.token);
+  } catch (error) {
+    localStorage.removeItem(tokenKey);
+    throw error;
+  }
 }
 
 export interface LocalStatus {

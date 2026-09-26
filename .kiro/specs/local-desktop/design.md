@@ -5,8 +5,8 @@
 ```
 ┌─ LedgerMind.app / ledgermind.exe ─────────────────────────┐
 │  Tauri webview  ──► http://127.0.0.1:8480                 │
-│       ▲                    │                              │
-│  core_lib (in-process axum)│                              │
+│       ▲                    │ (spawned sidecar process)    │
+│  ledgermind-local sidecar  │                              │
 │    ├─ /graphql /api/v1/* /ws/chat /auth/*  (unchanged)    │
 │    ├─ /api/v1/local/*      (local session, cloud connect) │
 │    ├─ /mcp                 (MCP over HTTP, local bearer)  │
@@ -70,11 +70,12 @@ message. Extracted text is persisted as `<media_root>/_extracted/{id}.json`
 ### 6. MCP as a thin shell over the tool registry
 
 `mcp.rs` implements the JSON-RPC method dispatch once; two transports:
-- `POST /mcp` on the running local server (bearer = MCP token minted by
-  `POST /api/v1/local/mcp-token`, 30-day expiry).
+- `POST /mcp` on the running local server — bearer-gated with the standard
+  local session token (mint via `POST /api/v1/local/session`), so only a
+  caller that can mint a loopback token can drive tools over HTTP.
 - `ledgermind-mcp` stdio binary — if `<data>/server.json` points at a live
-  server it proxies `POST /mcp` (single-Postgres invariant), else it boots
-  the embedded runtime itself.
+  server it mints a session token and proxies `POST /mcp` (single-Postgres
+  invariant), else it boots the embedded runtime itself.
 
 `tools/list` = `tool_specs()`; `tools/call` → `tools::invoke` with the local
 context → `result.result` serialized as MCP content.

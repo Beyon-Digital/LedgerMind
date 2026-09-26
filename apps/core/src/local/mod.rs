@@ -6,9 +6,11 @@
 //!
 //! * [`LocalContext`] — the resolved local identity (fixed user uuid, the
 //!   bootstrap seed tenant, the full local scope set) plus filesystem layout.
-//! * Data root: `LEDGERMIND_DATA_DIR` or the platform data dir
-//!   (`~/.local/share/ledger-mind`, `%LOCALAPPDATA%\LedgerMind`,
-//!   `~/Library/Application Support/ledger-mind`).
+//! * Data root: `LEDGERMIND_DATA_DIR` or the platform data dir — the same
+//!   `app_local_data_dir()` the Tauri identifier resolves to
+//!   (`~/.local/share/app.ledgermind.desktop`,
+//!   `%LOCALAPPDATA%\app.ledgermind.desktop`,
+//!   `~/Library/Application Support/app.ledgermind.desktop`).
 //! * The JWT signing secret lives at `<data>/local-signing-secret` (0600) —
 //!   generated once so session tokens survive restarts without leaking.
 //! * Cloud inference credentials live at `<data>/cloud-session.json`; they
@@ -136,7 +138,11 @@ impl LocalContext {
 }
 
 /// Resolve the local data root: `LEDGERMIND_DATA_DIR` first, then the
-/// platform convention.
+/// platform convention. The fallback matches the Tauri shell's
+/// `app_local_data_dir()` (`$XDG_DATA_HOME/app.ledgermind.desktop`,
+/// `%APPDATA%\\app.ledgermind.desktop`, `~/Library/Application Support/
+/// app.ledgermind.desktop`) so the desktop app, `ledgermind-local`, and
+/// `ledgermind-mcp` all share one vault by default.
 pub fn data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var(DATA_DIR_ENV) {
         let trimmed = custom.trim();
@@ -146,7 +152,28 @@ pub fn data_dir() -> PathBuf {
     }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("ledger-mind")
+        .join("app.ledgermind.desktop")
+}
+
+/// Write `contents` to `path` with owner-only mode applied at creation —
+/// the window between "file exists" and "chmod 0600" never opens.
+fn write_secret(path: &Path, contents: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(contents.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)
+    }
 }
 
 /// Read the persisted signing secret or generate it (0600 on unix).
@@ -164,12 +191,7 @@ pub fn ensure_signing_secret(data_dir: &Path) -> std::io::Result<String> {
     }
     // 128 bits of entropy, twice → a 64-char hex secret.
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    std::fs::write(&path, &secret)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_secret(&path, &secret)?;
     Ok(secret)
 }
 
@@ -241,13 +263,7 @@ impl CloudSession {
 
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
         let path = data_dir.join("cloud-session.json");
-        std::fs::write(&path, serde_json::to_string_pretty(self).unwrap_or_default())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(())
+        write_secret(&path, &serde_json::to_string_pretty(self).unwrap_or_default())
     }
 
     pub fn clear(data_dir: &Path) {
@@ -279,6 +295,7 @@ impl CloudSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn local_scopes_cover_every_gate() {
@@ -325,5 +342,54 @@ mod tests {
         CloudSession::clear(&dir);
         assert!(CloudSession::load(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn context(tenant_id: &str) -> LocalContext {
+        LocalContext {
+            data_dir: PathBuf::from("/tmp"),
+            web_dir: None,
+            port: 0,
+            tenant_id: tenant_id.to_string(),
+            schema_name: format!("tenant_{}", tenant_id.replace('-', "_")),
+            tenant_label: "t".into(),
+            user_id: LOCAL_USER_ID.into(),
+            scopes: local_scopes(),
+            issuer: LOCAL_ISSUER.into(),
+            media_root: PathBuf::from("/tmp"),
+        }
+    }
+
+    // Property 1 (local-desktop): a minted session token resolves to the
+    // same tenant with the full local scope set under its signing secret,
+    // and never resolves under a different secret.
+    // Validates: Requirements 4.1, 4.4.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn minted_token_roundtrips_and_rejects_wrong_secret(
+            secret in "[a-zA-Z0-9]{32,64}",
+            wrong_secret in "[a-zA-Z0-9]{32,64}",
+            tenant in "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
+        ) {
+            let ctx = context(&tenant);
+            let token = mint_session_token(&ctx, &secret).unwrap();
+            let resolved = resolve_local_context(&token, &secret)
+                .unwrap_or_else(|e| panic!("resolve failed: {e}"));
+            prop_assert_eq!(resolved.tenant_id, tenant.clone());
+            for gate in ["ledger:read", "ledger:write", "tax:read", "tax:write",
+                         "media:read", "media:write", "copilot:write",
+                         "workspace:read", "workspace:write"] {
+                prop_assert!(
+                    resolved.scopes.iter().any(|s| s == gate),
+                    "resolved context missing scope {gate}"
+                );
+            }
+            prop_assume!(secret != wrong_secret);
+            prop_assert!(
+                resolve_local_context(&token, &wrong_secret).is_err(),
+                "token resolved under a foreign secret"
+            );
+        }
     }
 }

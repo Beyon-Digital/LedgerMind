@@ -173,6 +173,34 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
     }
 }
 
+/// Ask the sidecar to exit on its own (SIGTERM on unix) so it can shut the
+/// embedded Postgres down cleanly; a SIGKILL orphan would leave the engine
+/// mid-transaction. Windows has no graceful stdlib signal — kill() there is
+/// TerminateProcess, which the sidecar's next-boot recovery handles.
+fn stop_sidecar(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use std::io::ErrorKind;
+        let sent = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) } == 0;
+        if sent {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Ok(None) => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -207,8 +235,7 @@ fn main() {
                 if let Some(sidecar) = app.try_state::<Sidecar>() {
                     let mut guard = sidecar.process.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        stop_sidecar(&mut child);
                     }
                     if let Some(drain) = sidecar.drain.lock().unwrap_or_else(|e| e.into_inner()).take()
                     {

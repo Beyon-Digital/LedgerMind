@@ -278,8 +278,16 @@ fn app_router_inner(
     // Media backend resolves at startup and fails fast on misconfiguration —
     // same posture as the auth verifier. The size cap is validated here too:
     // an unparseable MEDIA_MAX_UPLOAD_BYTES must fail startup, not every upload.
-    let media_backend = media::MediaBackend::from_env()
-        .unwrap_or_else(|error| panic!("media backend configuration error: {error}"));
+    // Local mode pins the filesystem backend to the data dir: inherited
+    // MEDIA_STORAGE_* env must never redirect a desktop vault to Azure or an
+    // unrelated root.
+    let media_backend = match &local {
+        Some(local) => media::MediaBackend::Local {
+            root: local.media_root.clone(),
+        },
+        None => media::MediaBackend::from_env()
+            .unwrap_or_else(|error| panic!("media backend configuration error: {error}")),
+    };
     let media_max_bytes =
         media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
     let mut router = realtime::ws::route(axum::Router::new())

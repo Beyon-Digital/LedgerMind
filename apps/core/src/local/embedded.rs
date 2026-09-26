@@ -141,17 +141,58 @@ fn read_or_init_pg_credentials(data_dir: &Path) -> std::io::Result<(String, Stri
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    std::fs::write(
+    super::write_secret(
         &path,
-        serde_json::to_string_pretty(&json!({"username": username, "password": password}))
+        &serde_json::to_string_pretty(&json!({"username": username, "password": password}))
             .unwrap_or_default(),
     )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
     Ok((username, password))
+}
+
+/// Post-`start()` work: create the databases, open the pools, run the
+/// migration/bootstrap chain. Split out so callers can stop the engine on
+/// failure instead of leaving an orphan holding the cluster lock.
+async fn init_data_plane(
+    pg: &postgresql_embedded::PostgreSQL,
+    pg_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<(Arc<DbRegistry>, crate::db::BootstrapResult), LocalError> {
+    // The two databases the engine expects — create on first boot only.
+    for db_name in ["global_catalog", "tenant_pool"] {
+        match pg.database_exists(db_name).await {
+            Ok(true) => {}
+            Ok(false) => pg
+                .create_database(db_name)
+                .await
+                .map_err(|e| LocalError::Postgres(format!("create {db_name}: {e}")))?,
+            Err(e) => {
+                return Err(LocalError::Postgres(format!(
+                    "database probe for {db_name} failed: {e}"
+                )))
+            }
+        }
+    }
+
+    let settings = Settings {
+        global_catalog: DbTarget::new(
+            "127.0.0.1",
+            pg_port,
+            "global_catalog",
+            username,
+            password,
+        ),
+        tenant_pool: DbTarget::new("127.0.0.1", pg_port, "tenant_pool", username, password),
+    };
+    let registry = Arc::new(
+        DbRegistry::from_settings(&settings)
+            .await
+            .map_err(|e| LocalError::Db(format!("registry init: {e}")))?,
+    );
+    let boot = bootstrap(&registry)
+        .await
+        .map_err(|e| LocalError::Db(format!("bootstrap: {e}")))?;
+    Ok((registry, boot))
 }
 
 /// Boot the embedded engine + data plane. Idempotent: a data dir that was
@@ -180,16 +221,9 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         let _ = super::ensure_signing_secret(&data_dir);
     }
     std::env::set_var(super::LOCAL_MODE_ENV, "1");
-    // Media lands under the data dir unless the operator pinned a root.
-    if std::env::var(crate::media::backend::MEDIA_STORAGE_ROOT_ENV).is_err() {
-        std::env::set_var(
-            crate::media::backend::MEDIA_STORAGE_ROOT_ENV,
-            media_root.as_os_str(),
-        );
-    }
-    if std::env::var("MEDIA_STORAGE_BACKEND").is_err() {
-        std::env::set_var("MEDIA_STORAGE_BACKEND", "local");
-    }
+    // Media never honors inherited MEDIA_STORAGE_* env in local mode — the
+    // router and the stdio runtime both pin `MediaBackend::Local` at
+    // `media_root` directly.
 
     let (username, password) = read_or_init_pg_credentials(&data_dir)?;
     let pg_port = pick_port(0)?;
@@ -224,40 +258,14 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     // persisted password — the cluster is loopback-bound so the role is not
     // reachable off-machine.
 
-    // The two databases the engine expects — create on first boot only.
-    for db_name in ["global_catalog", "tenant_pool"] {
-        match pg.database_exists(db_name).await {
-            Ok(true) => {}
-            Ok(false) => pg
-                .create_database(db_name)
-                .await
-                .map_err(|e| LocalError::Postgres(format!("create {db_name}: {e}")))?,
-            Err(e) => {
-                return Err(LocalError::Postgres(format!(
-                    "database probe for {db_name} failed: {e}"
-                )))
-            }
+    // Everything after start() must not strand the engine on failure.
+    let (registry, boot) = match init_data_plane(&pg, pg_port, &username, &password).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = pg.stop().await;
+            return Err(e);
         }
-    }
-
-    let settings = Settings {
-        global_catalog: DbTarget::new(
-            "127.0.0.1",
-            pg_port,
-            "global_catalog",
-            &username,
-            &password,
-        ),
-        tenant_pool: DbTarget::new("127.0.0.1", pg_port, "tenant_pool", &username, &password),
     };
-    let registry = Arc::new(
-        DbRegistry::from_settings(&settings)
-            .await
-            .map_err(|e| LocalError::Db(format!("registry init: {e}")))?,
-    );
-    let boot = bootstrap(&registry)
-        .await
-        .map_err(|e| LocalError::Db(format!("bootstrap: {e}")))?;
     tracing::info!(
         tenant = %boot.tenant_id,
         schema = %boot.schema_name,

@@ -17,8 +17,15 @@ cd "$ROOT/apps/core"
 echo ">> cargo build --release --bin ledgermind-local --features local-bundled,ocr"
 CARGO_INCREMENTAL=0 cargo build --release --bin ledgermind-local --features local-bundled,ocr
 
+# The cargo binary carries an .exe suffix on Windows hosts, and tauri expects
+# the staged sidecar name to match.
+EXT=""
+case "$TRIPLE" in
+  *windows*) EXT=".exe" ;;
+esac
+
 mkdir -p "$TAURI_DIR/binaries" "$TAURI_DIR/web"
-cp "$ROOT/target/release/ledgermind-local" "$TAURI_DIR/binaries/ledgermind-local-$TRIPLE"
+cp "$ROOT/target/release/ledgermind-local$EXT" "$TAURI_DIR/binaries/ledgermind-local-$TRIPLE$EXT"
 cp -a "$ROOT/apps/web/dist/." "$TAURI_DIR/web/"
 
-echo ">> staged binaries/ledgermind-local-$TRIPLE and web/ — run tauri build"
+echo ">> staged binaries/ledgermind-local-$TRIPLE$EXT and web/ — run tauri build"

@@ -146,32 +146,27 @@ pub fn available() -> bool {
     model_paths(None).is_ok()
 }
 
-static ENGINE: OnceLock<Result<ocrs::OcrEngine, OcrError>> = OnceLock::new();
+static ENGINE: OnceLock<ocrs::OcrEngine> = OnceLock::new();
 
 fn engine(data_dir: Option<&Path>) -> Result<&'static ocrs::OcrEngine, OcrError> {
-    // The models dir resolved once per process; engine construction is the
-    // expensive step (model parse + tensor warm-up) so it is cached.
-    let resolved = ENGINE.get_or_init(|| {
-        model_paths(data_dir).and_then(|(det, rec)| {
-            let detection = rten::Model::load_file(&det)
-                .map_err(|e| OcrError::Engine(format!("load {det:?}: {e}")))?;
-            let recognition = rten::Model::load_file(&rec)
-                .map_err(|e| OcrError::Engine(format!("load {rec:?}: {e}")))?;
-            ocrs::OcrEngine::new(ocrs::OcrEngineParams {
-                detection_model: Some(detection),
-                recognition_model: Some(recognition),
-                ..Default::default()
-            })
-            .map_err(|e| OcrError::Engine(format!("init: {e}")))
-        })
-    });
-    resolved.as_ref().map_err(|e| match e {
-        OcrError::ModelsUnavailable(m) => OcrError::ModelsUnavailable(m.clone()),
-        OcrError::Storage(m) => OcrError::Storage(m.clone()),
-        OcrError::Unsupported(m) => OcrError::Unsupported(m.clone()),
-        OcrError::Engine(m) => OcrError::Engine(m.clone()),
-        OcrError::Media(m) => OcrError::Engine(m.to_string()),
+    // Only a successfully built engine is cached: a transient failure (models
+    // not yet materialized, first-boot fs error) must not poison the process
+    // until restart.
+    if let Some(engine) = ENGINE.get() {
+        return Ok(engine);
+    }
+    let (det, rec) = model_paths(data_dir)?;
+    let detection = rten::Model::load_file(&det)
+        .map_err(|e| OcrError::Engine(format!("load {det:?}: {e}")))?;
+    let recognition = rten::Model::load_file(&rec)
+        .map_err(|e| OcrError::Engine(format!("load {rec:?}: {e}")))?;
+    let built = ocrs::OcrEngine::new(ocrs::OcrEngineParams {
+        detection_model: Some(detection),
+        recognition_model: Some(recognition),
+        ..Default::default()
     })
+    .map_err(|e| OcrError::Engine(format!("init: {e}")))?;
+    Ok(ENGINE.get_or_init(|| built))
 }
 
 /// Extract text from a media object's bytes.

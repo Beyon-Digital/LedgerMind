@@ -160,11 +160,20 @@ function SignInGate(): React.JSX.Element {
   );
 }
 
+// Module-level claim: React StrictMode mounts the callback effect twice, and
+// the second pass must not re-run the exchange — it would consume the
+// (already-removed) cloud intent and store the issuer token as the local
+// bearer. The claim survives effect re-runs for the page's lifetime, which is
+// fine because the callback URL is single-use.
+let authCallbackClaimed = false;
+
 function AuthCallback(): React.JSX.Element {
   const [message, setMessage] = useState("Finishing your secure sign-in…");
   useEffect(() => {
     let cancelled = false;
     const finish = async () => {
+      if (authCallbackClaimed) return;
+      authCallbackClaimed = true;
       const callback = consumeCallback();
       if (!callback) {
         setMessage("This sign-in link is incomplete or expired.");

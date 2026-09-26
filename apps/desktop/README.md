@@ -58,9 +58,10 @@ CARGO_INCREMENTAL=0 cargo build --features local,ocr \
 | `GET /api/v1/local/status` | mode/data-dir/cloud/OCR status |
 | `POST /api/v1/local/cloud/{connect,disconnect}` | hosted LLM on/off |
 | `POST /api/v1/media/{id}/extract` | on-device OCR (`ocr` feature) |
-| `POST /mcp` | streamable-HTTP MCP (loopback) |
-| `ledgermind-mcp` binary | stdio MCP for agent harnesses |
+| `POST /mcp` | streamable-HTTP MCP (bearer = session token) |
+| `ledgermind-mcp` binary | stdio MCP for agent harnesses — mints a session token and proxies `POST /mcp` when the app is running, else boots its own embedded runtime |
 
-Data lives under the OS app-data dir (`~/.local/share/ledger-mind`,
-`%APPDATA%/ledger-mind`, `~/Library/Application Support/ledger-mind`) unless
+Data lives under the OS app-data dir (`~/.local/share/app.ledgermind.desktop`,
+`%APPDATA%/app.ledgermind.desktop`,
+`~/Library/Application Support/app.ledgermind.desktop`) unless
 `LEDGERMIND_DATA_DIR` overrides it.

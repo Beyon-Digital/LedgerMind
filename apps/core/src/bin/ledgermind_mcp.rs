@@ -43,14 +43,31 @@ async fn running_server_origin(
     healthy.then_some(origin)
 }
 
+/// Mint a loopback session token from the running server — `POST /mcp` is
+/// bearer-gated, so the proxy authenticates like the SPA does.
+async fn mint_session(client: &reqwest::Client, origin: &str) -> Option<String> {
+    let response = client
+        .post(format!("{origin}/api/v1/local/session"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let value = response.json::<serde_json::Value>().await.ok()?;
+    value.get("token").and_then(|v| v.as_str()).map(str::to_string)
+}
+
 /// Forward one JSON-RPC message to the running server's `POST /mcp`.
 async fn proxy(
     client: &reqwest::Client,
     origin: &str,
+    token: &str,
     message: &serde_json::Value,
 ) -> Result<mcp::Outcome, String> {
     let response = client
         .post(format!("{origin}/mcp"))
+        .bearer_auth(token)
         .json(message)
         .send()
         .await
@@ -109,10 +126,22 @@ async fn main() {
     // per-launch, not per-request, so a mid-session server shutdown cleanly
     // fails frames rather than silently flapping between modes.
     let http = reqwest::Client::new();
+    let mut proxy_token: Option<String> = None;
     let proxy_origin = running_server_origin(&http, &data_dir).await;
     if let Some(origin) = &proxy_origin {
-        log(format!("proxying to running server at {origin}"));
+        match mint_session(&http, origin).await {
+            Some(token) => {
+                proxy_token = Some(token);
+                log(format!("proxying to running server at {origin}"));
+            }
+            None => {
+                log(format!(
+                    "running server at {origin} refused a session token; falling back to standalone"
+                ));
+            }
+        }
     }
+    let proxy_origin = proxy_token.as_ref().map(|_| proxy_origin.unwrap());
 
     // Standalone mode boots the embedded runtime in-process. It is kept
     // alive for the whole stdio session and stopped on EOF.
@@ -138,7 +167,12 @@ async fn main() {
             }
         }
     }
-    let media_backend = core_lib::media::MediaBackend::from_env().ok();
+    // Local mode never inherits MEDIA_STORAGE_* — the vault is the data dir.
+    let media_backend = standalone
+        .as_ref()
+        .map(|runtime| core_lib::media::MediaBackend::Local {
+            root: runtime.ctx.media_root.clone(),
+        });
 
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
@@ -164,8 +198,10 @@ async fn main() {
             continue;
         }
         let id = message.get("id").cloned().unwrap_or(serde_json::Value::Null);
-        let outcome = if let Some(origin) = &proxy_origin {
-            match proxy(&http, origin, &message).await {
+        let outcome = if let (Some(origin), Some(token)) =
+            (proxy_origin.as_ref(), proxy_token.as_deref())
+        {
+            match proxy(&http, origin, token, &message).await {
                 Ok(outcome) => outcome,
                 Err(e) => mcp::Outcome::Response(rpc_error(&id, e)),
             }

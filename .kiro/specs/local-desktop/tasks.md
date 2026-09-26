@@ -41,3 +41,22 @@
   `cargo clippy --all-targets --features local,ocr -- -D warnings`: clean.
   `cargo check` on `apps/desktop/src-tauri`: clean (tauri 2.9).
   `apps/web`: eslint + `vite build` + prettier all clean.
+- 2026-09-26 — Addressed all 16 Devin Review findings on PR #50: `POST /mcp`
+  is now bearer-gated (stdio proxy mints a session token first);
+  `spa_fallback` canonicalizes and refuses symlink escapes; all secret files
+  (`cloud-session.json`, signing secret, pg creds) are created with 0600
+  atomically; `cloud_disconnect` unbinds the dsir LM immediately; the
+  embedded engine is stopped on post-start boot failures and the desktop
+  shell sends SIGTERM + waits before killing; local mode pins
+  `MediaBackend::Local` at the data dir ignoring inherited `MEDIA_STORAGE_*`;
+  the default data root now matches Tauri `app_local_data_dir()`
+  (`app.ledgermind.desktop`); failed session bootstrap clears the stale
+  bearer; `AuthCallback` claims the callback synchronously so StrictMode
+  double-mounts can't overwrite the local token; `prepare-desktop.sh` stages
+  `.exe` on Windows triples; the OCR engine caches success only; id-less
+  JSON-RPC notifications are ignored without a response; design.md topology
+  corrected to sidecar. Added Property 1 proptest (128 cases): local token
+  mint→resolve roundtrip + foreign-secret rejection. `cargo test
+  --features local,ocr`: 92 green; clippy `-D warnings` clean on both
+  feature sets; eslint/prettier/vite clean; `cargo check` on src-tauri clean
+  (with unix `libc` dep for SIGTERM).

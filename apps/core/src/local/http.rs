@@ -14,8 +14,9 @@
 //!   the copilot LM to the hosted provider. Inference is the only egress.
 //! * `GET /runtime-config.json` — SPA runtime config (same-origin API,
 //!   `desktop: true`, cloud-login issuer details when configured).
-//! * `POST /mcp` — single-shot MCP JSON-RPC (Streamable-HTTP style) for
-//!   agentic harnesses that prefer HTTP over stdio.
+//! * `POST /mcp` — bearer-gated single-shot MCP JSON-RPC (Streamable-HTTP
+//!   style) for agentic harnesses; `ledgermind-mcp` mints a session token
+//!   first and attaches it.
 //! * Fallback — static SPA serving from the resolved web dir with
 //!   client-route fallback to `index.html`.
 
@@ -279,9 +280,10 @@ async fn cloud_disconnect(State(state): State<AppState>, headers: HeaderMap) -> 
         return r;
     }
     CloudSession::clear(&local.data_dir);
-    // The in-process LM keeps its last binding until restart — a documented
-    // limitation; subsequent requests either use env config (rebound at boot)
-    // or fail gracefully through the copilot's internal-error posture.
+    // Drop the live binding first so the just-revoked hosted session can't
+    // serve another request, then rebind from env when an operator configured
+    // a provider there (env config outranks the file session).
+    crate::copilot::lm::unbind_lm();
     let _ = crate::copilot::lm::bind_from_env_lenient().await;
     Json(json!({"connected": false})).into_response()
 }
@@ -307,13 +309,22 @@ async fn runtime_config(State(state): State<AppState>) -> Response {
     .into_response()
 }
 
-/// `POST /mcp` — unauthenticated loopback MCP dispatch (Streamable-HTTP
-/// style: one JSON-RPC message in, one JSON response or 202 for
-/// notifications). Agent harnesses that cannot spawn stdio use this.
-async fn mcp_http(State(state): State<AppState>, Json(message): Json<serde_json::Value>) -> Response {
+/// `POST /mcp` — bearer-gated loopback MCP dispatch (Streamable-HTTP style:
+/// one JSON-RPC message in, one JSON response or 202 for notifications).
+/// `tools/call` can mutate the ledger, so even though only local processes
+/// can reach this port, a valid session token is required — the stdio
+/// `ledgermind-mcp` proxy mints one via `/api/v1/local/session` first.
+async fn mcp_http(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(message): Json<serde_json::Value>,
+) -> Response {
     let Some(local) = local_ctx(&state) else {
         return err(StatusCode::NOT_FOUND, "local mode is not active");
     };
+    if let Some(r) = require_local_auth(local, &headers) {
+        return r;
+    }
     let Some(registry) = state.registry.as_deref() else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "data plane is not configured");
     };
@@ -387,7 +398,11 @@ pub async fn spa_fallback(State(state): State<AppState>, uri: axum::http::Uri) -
     }
     if !raw.is_empty() {
         let candidate = web_dir.join(raw);
-        if candidate.is_file() {
+        // Canonicalize both ends: a symlink inside the bundle must not hand
+        // out files outside it.
+        let candidate = candidate.canonicalize().unwrap_or(candidate);
+        let root = web_dir.canonicalize().unwrap_or_else(|_| web_dir.clone());
+        if candidate.is_file() && candidate.starts_with(&root) {
             if let Some(resp) = serve_file(&candidate).await {
                 return resp;
             }
