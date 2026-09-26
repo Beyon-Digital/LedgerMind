@@ -12,6 +12,30 @@ path = "src/lib.rs"
 name = "core"
 path = "src/main.rs"
 
+# Headless local server — embedded Postgres + loopback perimeter + SPA.
+[[bin]]
+name = "ledgermind-local"
+path = "src/bin/ledgermind_local.rs"
+required-features = ["local"]
+
+# stdio MCP server exposing the copilot tool registry to agent harnesses.
+[[bin]]
+name = "ledgermind-mcp"
+path = "src/bin/ledgermind_mcp.rs"
+required-features = ["local"]
+
+[features]
+default = []
+# Local/desktop runtime: embedded PostgreSQL, platform data dirs, SPA static
+# serving, MCP surface. `local` alone downloads PG binaries on first run and
+# caches them; `local-bundled` embeds the archive for fully offline installers.
+local = ["dep:postgresql_embedded", "dep:postgresql_archive"]
+local-bundled = ["local", "postgresql_embedded/bundled"]
+# On-device OCR (ocrs/rten engine + image decoding). Model files are embedded
+# when apps/core/models/{text-detection,text-recognition}.rten exist at build
+# time (see scripts/fetch-ocr-models.sh); otherwise extraction returns 503.
+ocr = ["dep:ocrs", "dep:image", "dep:rten"]
+
 [dependencies]
 tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 axum = { version = "0.8.4", features = ["ws"] }
@@ -45,6 +69,19 @@ chrono = { version = "0.4.42", features = ["serde"] }
 thiserror = "2.0.17"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+
+# --- local desktop runtime (optional) -------------------------------------
+postgresql_embedded = { version = "0.21.0", optional = true, default-features = false, features = ["tokio", "theseus"] }
+# Enables the zonky/Maven-Central binary source so runtime PG acquisition does
+# not hit the (frequently rate-limited) GitHub releases API.
+postgresql_archive = { version = "0.21.0", optional = true, default-features = false, features = ["zonky"] }
+# Platform data-dir resolution for the local runtime — unconditional because
+# `local::LocalContext` is part of AppState in every build.
+dirs = "6.0.0"
+# --- on-device OCR (optional) ---------------------------------------------
+ocrs = { version = "0.13.1", optional = true }
+image = { version = "0.25.8", optional = true, default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
+rten = { version = "0.26.0", optional = true }
 
 [dev-dependencies]
 proptest = "1.9.0"

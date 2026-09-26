@@ -1,0 +1,388 @@
+//! Embedded-PostgreSQL runtime — `feature = "local"` only.
+//!
+//! One self-contained data plane per data dir: a `postgresql_embedded`
+//! instance bound to `127.0.0.1` on a free port, holding `global_catalog` +
+//! `tenant_pool` databases, bootstrapped through the unchanged
+//! [`crate::db::bootstrap`] routine — migrations, seed tenant, template
+//! provisioning all run exactly as they do against the compose cluster.
+//!
+//! Lifecycle invariants:
+//! * At most one engine per data dir — a stale `server.json` is only a
+//!   pointer for the MCP proxy path, never a lock.
+//! * The engine stops on graceful shutdown; `--local` and the desktop shell
+//!   both route through [`run_server`].
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::config::{DbTarget, Settings};
+use crate::db::{bootstrap, DbRegistry};
+
+use super::{LocalContext, DEFAULT_PORT, PORT_ENV, WEB_DIR_ENV};
+
+/// Local boot/serve failures — all carry an actionable message.
+#[derive(Debug)]
+pub enum LocalError {
+    Io(std::io::Error),
+    Postgres(String),
+    Config(String),
+    Db(String),
+}
+
+impl std::fmt::Display for LocalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LocalError::Io(e) => write!(f, "filesystem error: {e}"),
+            LocalError::Postgres(m) => write!(f, "embedded postgres: {m}"),
+            LocalError::Config(m) => write!(f, "configuration: {m}"),
+            LocalError::Db(m) => write!(f, "data plane: {m}"),
+        }
+    }
+}
+impl std::error::Error for LocalError {}
+impl From<std::io::Error> for LocalError {
+    fn from(e: std::io::Error) -> Self {
+        LocalError::Io(e)
+    }
+}
+
+/// Boot parameters — all optional; defaults resolve from env/platform.
+#[derive(Debug, Default, Clone)]
+pub struct LocalOptions {
+    /// `LEDGERMIND_DATA_DIR` override (tests should always pass one).
+    pub data_dir: Option<PathBuf>,
+    /// `LEDGERMIND_WEB_DIR` override; falls back to `<exe>/../web` then
+    /// `<data>/web`.
+    pub web_dir: Option<PathBuf>,
+    /// `LEDGERMIND_LOCAL_PORT` override; 0 picks a free port.
+    pub port: Option<u16>,
+}
+
+/// A live local runtime: data plane + identity + media root. The embedded
+/// Postgres is owned here — `stop()` flushes and exits the engine.
+pub struct LocalRuntime {
+    pub ctx: Arc<LocalContext>,
+    pub registry: Arc<DbRegistry>,
+    pg: postgresql_embedded::PostgreSQL,
+}
+
+impl LocalRuntime {
+    /// Graceful stop — the embedded engine writes its final checkpoint.
+    pub async fn shutdown(self) {
+        let _ = self.pg.stop().await;
+    }
+
+    /// HTTP origin this server is reachable at.
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.ctx.port)
+    }
+}
+
+/// Pick a free loopback port (or honor `requested` when nonzero).
+fn pick_port(requested: u16) -> Result<u16, LocalError> {
+    if requested != 0 {
+        TcpListener::bind(("127.0.0.1", requested))
+            .map(|listener| {
+                drop(listener);
+                requested
+            })
+            .map_err(|e| {
+                LocalError::Config(format!("cannot bind 127.0.0.1:{requested}: {e}"))
+            })
+    } else {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        Ok(listener.local_addr()?.port())
+    }
+}
+
+fn resolve_web_dir(data_dir: &Path, explicit: Option<PathBuf>) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = [
+        explicit,
+        std::env::var(WEB_DIR_ENV).ok().map(PathBuf::from),
+        // Desktop bundle: <install>/web next to the executable.
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("web"))),
+        // Headless installs ship the bundle inside the data dir.
+        Some(data_dir.join("web")),
+        // Dev convenience: the repo's vite build output.
+        std::env::current_exe().ok().and_then(|exe| {
+            exe.parent()
+                .map(|p| p.join("../../apps/web/dist"))
+                .map(|p| p.canonicalize().unwrap_or(p))
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    candidates.into_iter().find(|dir| dir.join("index.html").is_file())
+}
+
+/// The embedded cluster's bootstrap superuser is fixed by
+/// `postgresql_embedded` (`initdb -U postgres`); only the password is ours.
+/// Persisted so restarts keep verifying against the same cluster.
+fn read_or_init_pg_credentials(data_dir: &Path) -> std::io::Result<(String, String)> {
+    let path = data_dir.join("pg-credentials.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let user = value.get("username").and_then(|v| v.as_str()).unwrap_or("");
+            let pass = value.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            if !user.is_empty() && !pass.is_empty() {
+                return Ok((user.to_string(), pass.to_string()));
+            }
+        }
+    }
+    let username = postgresql_embedded::BOOTSTRAP_SUPERUSER.to_string();
+    let password = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&json!({"username": username, "password": password}))
+            .unwrap_or_default(),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok((username, password))
+}
+
+/// Boot the embedded engine + data plane. Idempotent: a data dir that was
+/// used before resumes with its existing PG cluster and media store.
+pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
+    let data_dir = options
+        .data_dir
+        .clone()
+        .unwrap_or_else(super::data_dir)
+        .canonicalize()
+        .unwrap_or_else(|_| options.data_dir.clone().unwrap_or_else(super::data_dir));
+    std::fs::create_dir_all(&data_dir)?;
+    let media_root = data_dir.join("media");
+    std::fs::create_dir_all(&media_root)?;
+    std::fs::create_dir_all(data_dir.join("pg"))?;
+    std::fs::create_dir_all(data_dir.join("pg/socket"))?;
+
+    // The perimeter resolves legacy HS256 through this env — populate it
+    // BEFORE any pool opens so a token minted at boot verifies for the whole
+    // run. Honors a caller-provided secret (tests pin one).
+    if std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).is_err() {
+        let secret = super::ensure_signing_secret(&data_dir)?;
+        std::env::set_var(crate::auth::JWT_SIGNING_SECRET_ENV, secret);
+    } else {
+        // Keep the file in sync so later runs recover the same secret.
+        let _ = super::ensure_signing_secret(&data_dir);
+    }
+    std::env::set_var(super::LOCAL_MODE_ENV, "1");
+    // Media lands under the data dir unless the operator pinned a root.
+    if std::env::var(crate::media::backend::MEDIA_STORAGE_ROOT_ENV).is_err() {
+        std::env::set_var(
+            crate::media::backend::MEDIA_STORAGE_ROOT_ENV,
+            media_root.as_os_str(),
+        );
+    }
+    if std::env::var("MEDIA_STORAGE_BACKEND").is_err() {
+        std::env::set_var("MEDIA_STORAGE_BACKEND", "local");
+    }
+
+    let (username, password) = read_or_init_pg_credentials(&data_dir)?;
+    let pg_port = pick_port(0)?;
+    let pg_dir = data_dir.join("pg");
+    let mut pg = postgresql_embedded::PostgreSQL::new(
+        postgresql_embedded::SettingsBuilder::new()
+            .host("127.0.0.1")
+            .port(pg_port)
+            .username(&username)
+            .password(&password)
+            .temporary(false)
+            .installation_dir(pg_dir.join("install"))
+            .data_dir(pg_dir.join("data"))
+            .password_file(pg_dir.join(".pgpass"))
+            .socket_dir(pg_dir.join("socket"))
+            .config("listen_addresses", "127.0.0.1")
+            // Zonky's repo URL resolves to the maven provider — binaries come
+            // from repo1.maven.org, so no GitHub API token or rate limit.
+            .releases_url("https://github.com/zonkyio/embedded-postgres-binaries")
+            .build(),
+    );
+    tracing::info!(data_dir = %data_dir.display(), port = pg_port, "starting embedded postgres");
+    pg.setup()
+        .await
+        .map_err(|e| LocalError::Postgres(format!("setup failed: {e}")))?;
+    pg.start()
+        .await
+        .map_err(|e| LocalError::Postgres(format!("start failed: {e}")))?;
+
+    // `postgresql_embedded` initdb's only ever creates the bootstrap
+    // superuser; the pool credentials therefore use `postgres` + our
+    // persisted password — the cluster is loopback-bound so the role is not
+    // reachable off-machine.
+
+    // The two databases the engine expects — create on first boot only.
+    for db_name in ["global_catalog", "tenant_pool"] {
+        match pg.database_exists(db_name).await {
+            Ok(true) => {}
+            Ok(false) => pg
+                .create_database(db_name)
+                .await
+                .map_err(|e| LocalError::Postgres(format!("create {db_name}: {e}")))?,
+            Err(e) => {
+                return Err(LocalError::Postgres(format!(
+                    "database probe for {db_name} failed: {e}"
+                )))
+            }
+        }
+    }
+
+    let settings = Settings {
+        global_catalog: DbTarget::new(
+            "127.0.0.1",
+            pg_port,
+            "global_catalog",
+            &username,
+            &password,
+        ),
+        tenant_pool: DbTarget::new("127.0.0.1", pg_port, "tenant_pool", &username, &password),
+    };
+    let registry = Arc::new(
+        DbRegistry::from_settings(&settings)
+            .await
+            .map_err(|e| LocalError::Db(format!("registry init: {e}")))?,
+    );
+    let boot = bootstrap(&registry)
+        .await
+        .map_err(|e| LocalError::Db(format!("bootstrap: {e}")))?;
+    tracing::info!(
+        tenant = %boot.tenant_id,
+        schema = %boot.schema_name,
+        created = boot.created,
+        "local bootstrap complete"
+    );
+
+    // Copilot LM: explicit provider env wins; else a persisted cloud session;
+    // else stay unbound (copilot fields degrade to internal errors).
+    let lm_bound = if crate::copilot::lm::bind_from_env_lenient().await {
+        true
+    } else if let Some(session) = super::CloudSession::load(&data_dir) {
+        crate::copilot::lm::configure_lm(&crate::copilot::lm::hosted_settings(
+            session.base_url(),
+            session.model(),
+            session.token,
+        ))
+        .await
+    } else {
+        false
+    };
+    tracing::info!(lm_bound, "local copilot LM binding resolved");
+
+    let web_dir = resolve_web_dir(&data_dir, options.web_dir.clone());
+    let ctx = Arc::new(LocalContext {
+        data_dir: data_dir.clone(),
+        web_dir,
+        port: options
+            .port
+            .or_else(|| std::env::var(PORT_ENV).ok().and_then(|p| p.parse().ok()))
+            .unwrap_or(DEFAULT_PORT),
+        tenant_id: boot.tenant_id.to_string(),
+        schema_name: boot.schema_name.clone(),
+        tenant_label: "Local Workspace".to_string(),
+        user_id: super::LOCAL_USER_ID.to_string(),
+        scopes: super::local_scopes(),
+        issuer: super::LOCAL_ISSUER.to_string(),
+        media_root,
+    });
+    Ok(LocalRuntime {
+        ctx,
+        registry,
+        pg,
+    })
+}
+
+/// Write `<data>/server.json` — the discovery file the `ledgermind-mcp`
+/// stdio binary reads to decide between proxying (server running) and
+/// booting an embedded runtime itself.
+fn write_server_file(data_dir: &Path, port: u16, pid: u32) -> std::io::Result<()> {
+    std::fs::write(
+        data_dir.join("server.json"),
+        serde_json::to_string_pretty(&json!({
+            "port": port,
+            "pid": pid,
+            "origin": format!("http://127.0.0.1:{port}"),
+        }))
+        .unwrap_or_default(),
+    )
+}
+
+fn clear_server_file(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join("server.json"));
+}
+
+/// Boot + serve until SIGTERM/SIGINT, then stop the embedded engine.
+pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
+    let mut runtime = boot(options).await?;
+    // Bind AFTER boot so a failed boot never leaves a half-open port, and so
+    // `port=0` collapses onto the default-or-env selection with fallback to a
+    // free port when the preferred one is taken.
+    let requested = runtime.ctx.port;
+    let port = match pick_port(requested) {
+        Ok(p) => p,
+        Err(e) if requested != 0 => {
+            tracing::warn!(%e, "preferred port unavailable; picking a free port");
+            pick_port(0)?
+        }
+        Err(e) => return Err(e),
+    };
+    let ctx = Arc::new(LocalContext {
+        port,
+        ..(*runtime.ctx).clone()
+    });
+    runtime.ctx = Arc::clone(&ctx);
+    let app = crate::app_router_local(
+        Some(Arc::clone(&runtime.registry)),
+        Arc::clone(&ctx),
+    );
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| LocalError::Config(format!("bind 127.0.0.1:{port}: {e}")))?;
+    write_server_file(&ctx.data_dir, port, std::process::id())?;
+    tracing::info!(origin = %format!("http://127.0.0.1:{port}"), "local ledgermind serving");
+
+    let serve_result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    clear_server_file(&ctx.data_dir);
+    if let Err(e) = serve_result {
+        let _ = runtime.shutdown().await;
+        return Err(LocalError::Config(format!("server error: {e}")));
+    }
+    runtime.shutdown().await;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("local shutdown signal received");
+}

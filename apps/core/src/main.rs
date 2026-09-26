@@ -6,6 +6,33 @@ use core_lib::{app_router_with, config::Settings, db::DbRegistry};
 
 #[tokio::main]
 async fn main() {
+    // `core --local` runs the loopback local runtime — same code path as
+    // `ledgermind-local`; gated on the `local` feature so a non-local build
+    // fails fast with a clear message rather than silently serving.
+    if std::env::args().any(|a| a == "--local") {
+        #[cfg(feature = "local")]
+        {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| "core=info,tower=info".into()),
+                )
+                .init();
+            if let Err(e) = core_lib::local::run_server(&core_lib::local::LocalOptions::default())
+                .await
+            {
+                eprintln!("local mode failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(feature = "local"))]
+        {
+            eprintln!("this build lacks the 'local' feature; use ledgermind-local");
+            std::process::exit(2);
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

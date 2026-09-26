@@ -33,6 +33,33 @@ pub const AZURE_OPENAI_VARS: [&str; 4] = [
 
 pub const PROVIDER_AZURE_OPENAI: &str = "azure_openai";
 pub const PROVIDER_MOCK: &str = "mock";
+/// Hosted LedgerMind cloud inference — the only provider that talks to the
+/// network in local mode. OpenAI-compatible; credentials arrive via
+/// `LEDGERMIND_CLOUD_*` env or the persisted `cloud-session.json`.
+pub const PROVIDER_HOSTED: &str = "hosted";
+
+/// Hosted-provider parameter keys inside [`LMSettings::params`].
+pub const HOSTED_BASE_URL: &str = "LEDGERMIND_CLOUD_LM_BASE_URL";
+pub const HOSTED_MODEL: &str = "LEDGERMIND_CLOUD_MODEL";
+pub const HOSTED_TOKEN: &str = "LEDGERMIND_CLOUD_TOKEN";
+
+/// Build settings for the hosted provider directly (local cloud-connect
+/// path). `base_url`/`model` carry their caller-resolved defaults; the
+/// token is the cloud session's access token used as the bearer.
+pub fn hosted_settings(
+    base_url: impl Into<String>,
+    model: impl Into<String>,
+    token: impl Into<String>,
+) -> LMSettings {
+    let mut params = BTreeMap::new();
+    params.insert(HOSTED_BASE_URL.to_string(), base_url.into());
+    params.insert(HOSTED_MODEL.to_string(), model.into());
+    params.insert(HOSTED_TOKEN.to_string(), token.into());
+    LMSettings {
+        provider: PROVIDER_HOSTED.to_string(),
+        params,
+    }
+}
 
 /// An immutable snapshot of the resolved LM configuration.
 ///
@@ -95,6 +122,35 @@ pub fn load_lm_settings() -> Result<LMSettings, CopilotConfigError> {
         });
     }
 
+    if provider == PROVIDER_HOSTED {
+        // Base URL is required; the token resolves from env directly or a
+        // token file (the local runtime exports LEDGERMIND_CLOUD_TOKEN_FILE
+        // pointing at the persisted session when one exists).
+        let base_url = std::env::var(HOSTED_BASE_URL).unwrap_or_default();
+        if base_url.is_empty() {
+            return Err(CopilotConfigError::new(HOSTED_BASE_URL));
+        }
+        let token = std::env::var(HOSTED_TOKEN)
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                std::env::var("LEDGERMIND_CLOUD_TOKEN_FILE")
+                    .ok()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+            })
+            .ok_or_else(|| CopilotConfigError::new(HOSTED_TOKEN))?;
+        return Ok(hosted_settings(
+            base_url,
+            std::env::var(HOSTED_MODEL)
+                .ok()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| "ledgermind-copilot".to_string()),
+            token,
+        ));
+    }
+
     // Unrecognized provider: the provider variable itself is the offender.
     Err(CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV))
 }
@@ -140,6 +196,24 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
                 .base_url(endpoint.to_string())
                 .api_key(api_key.to_string())
                 .model(deployment.to_string())
+                .build()
+                .await
+                .map_err(|_| CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV))
+        }
+        PROVIDER_HOSTED => {
+            let endpoint = settings
+                .param(HOSTED_BASE_URL)
+                .ok_or_else(|| CopilotConfigError::new(HOSTED_BASE_URL))?;
+            let token = settings
+                .param(HOSTED_TOKEN)
+                .ok_or_else(|| CopilotConfigError::new(HOSTED_TOKEN))?;
+            let model = settings
+                .param(HOSTED_MODEL)
+                .ok_or_else(|| CopilotConfigError::new(HOSTED_MODEL))?;
+            dsir::LM::builder()
+                .base_url(endpoint.to_string())
+                .api_key(token.to_string())
+                .model(model.to_string())
                 .build()
                 .await
                 .map_err(|_| CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV))
@@ -323,7 +397,9 @@ mod tests {
         fn unknown_provider_names_the_provider_variable(
             bogus in "[a-z_]{2,20}",
         ) {
-            prop_assume!(bogus != PROVIDER_AZURE_OPENAI && bogus != PROVIDER_MOCK);
+            prop_assume!(
+                bogus != PROVIDER_AZURE_OPENAI && bogus != PROVIDER_MOCK && bogus != PROVIDER_HOSTED
+            );
             let _guard = env_lock();
             clear_env();
             std::env::set_var(COPILOT_LM_PROVIDER_ENV, bogus);

@@ -13,7 +13,11 @@ pub mod errors;
 pub mod graphql;
 pub mod identifiers;
 pub mod ledger;
+pub mod local;
+pub mod mcp;
 pub mod media;
+#[cfg(feature = "ocr")]
+pub mod ocr;
 pub mod realtime;
 pub mod render;
 pub mod tax;
@@ -42,6 +46,11 @@ pub struct AppState {
     /// Media bucket byte backend (env-resolved; `MEDIA_STORAGE_BACKEND` selects
     /// `local`|`azure`, defaulting to azure when vault envs are present).
     pub media_backend: Option<Arc<media::MediaBackend>>,
+    /// Local-runtime context — populated only when the process runs the
+    /// loopback perimeter (`ledgermind-local`, desktop, `core --local`).
+    /// Its presence switches the canonical-only auth surface
+    /// (`/auth/tenants`, workspaces) onto the fixed local identity.
+    pub local: Option<Arc<local::LocalContext>>,
 }
 
 /// Unauthenticated liveness probe (Requirement 4.4) — body parity with the
@@ -147,6 +156,11 @@ async fn canonical_tenants_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> axum::response::Response {
+    // Local mode: the single seeded tenant's mapping is resolved from the
+    // verified local session token — no external verifier exists to consult.
+    if let Some(local) = state.local.as_deref() {
+        return local::http::local_tenants(local, &headers);
+    }
     let Some(verifier) = state.auth_verifier.as_ref() else {
         return (axum::http::StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -241,6 +255,23 @@ pub fn app_router() -> axum::Router {
 
 /// Assemble the full axum router with a live data plane (production path).
 pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
+    app_router_inner(registry, None)
+}
+
+/// Assemble the local-mode router: the full hosted surface plus the
+/// loopback routes (`/api/v1/local/*`, `/mcp`, runtime-config) and the SPA
+/// static fallback. `local` is the resolved runtime context.
+pub fn app_router_local(
+    registry: Option<Arc<db::DbRegistry>>,
+    local: Arc<local::LocalContext>,
+) -> axum::Router {
+    app_router_inner(registry, Some(local))
+}
+
+fn app_router_inner(
+    registry: Option<Arc<db::DbRegistry>>,
+    local: Option<Arc<local::LocalContext>>,
+) -> axum::Router {
     let schema = graphql::build_schema();
     let auth_verifier = auth::external_verifier_from_env()
         .unwrap_or_else(|error| panic!("auth configuration error: {error}"));
@@ -251,19 +282,24 @@ pub fn app_router_with(registry: Option<Arc<db::DbRegistry>>) -> axum::Router {
         .unwrap_or_else(|error| panic!("media backend configuration error: {error}"));
     let media_max_bytes =
         media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
-    realtime::ws::route(axum::Router::new())
+    let mut router = realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
-        .merge(api::api_router(media_max_bytes))
-        .layer(cors_layer())
-        .with_state(AppState {
-            schema: Arc::new(schema),
-            registry,
-            auth_verifier,
-            media_backend: Some(Arc::new(media_backend)),
-        })
+        .merge(api::api_router(media_max_bytes));
+    if local.is_some() {
+        router = router
+            .merge(local::http::router())
+            .fallback(local::http::spa_fallback);
+    }
+    router.layer(cors_layer()).with_state(AppState {
+        schema: Arc::new(schema),
+        registry,
+        auth_verifier,
+        media_backend: Some(Arc::new(media_backend)),
+        local,
+    })
 }
 
 /// Process-wide env-mutation lock shared by integration tests (JWT secret is

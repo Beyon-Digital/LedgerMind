@@ -3,13 +3,20 @@ import { useEffect, useState } from "react";
 import {
   beginSignIn,
   authConfigured,
+  bootstrapLocalSession,
+  beginCloudConnect,
+  completeCloudConnect,
+  consumeAuthIntent,
+  disconnectCloud,
   exchangeCallback,
+  localStatus,
   readAccessToken,
   signOut,
   consumeCallback,
+  type LocalStatus,
 } from "./lib/auth";
 import { Link, navigate, usePathname } from "./lib/router";
-import { runtimeConfig } from "./lib/runtime-config";
+import { isLocalRuntime, runtimeConfig } from "./lib/runtime-config";
 import { Badge, Button, EntityPicker, ResponsiveModal, Stat } from "./components/primitives";
 import { Copilot } from "./components/copilot";
 import { accountingApi, type Account, type LedgerLine } from "./lib/accounting-api";
@@ -102,6 +109,31 @@ function SignInGate(): React.JSX.Element {
     sessionStorage.setItem("ledgermind.after_sign_in", window.location.pathname);
     void beginSignIn();
   };
+  if (isLocalRuntime()) {
+    // Local mode: the loopback session token is minted at bootstrap; landing
+    // here means that mint failed. Retry re-asks the embedded runtime.
+    return (
+      <main className="auth-page">
+        <div className="auth-card">
+          <div className="brand-mark">L</div>
+          <span className="eyebrow">LedgerMind Local</span>
+          <h1>Local session unavailable.</h1>
+          <p>
+            The embedded runtime did not issue a session. This usually means it is still starting.
+          </p>
+          <Button
+            onClick={() => {
+              void bootstrapLocalSession()
+                .then(() => window.location.reload())
+                .catch(() => undefined);
+            }}
+          >
+            Retry connection
+          </Button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="auth-page">
       <div className="auth-card">
@@ -138,7 +170,13 @@ function AuthCallback(): React.JSX.Element {
         setMessage("This sign-in link is incomplete or expired.");
         return;
       }
+      const intent = consumeAuthIntent();
       try {
+        if (intent === "cloud") {
+          await completeCloudConnect(callback.code, callback.verifier);
+          if (!cancelled) navigate("/app/settings");
+          return;
+        }
         await exchangeCallback(callback.code, callback.verifier);
         if (!cancelled)
           navigate(sessionStorage.getItem("ledgermind.after_sign_in") ?? "/app/onboarding");
@@ -347,6 +385,9 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
         <button
           className="user-row"
           onClick={() => {
+            // Local mode has no external identity — the session token is
+            // re-minted on every launch, so signing out is a no-op.
+            if (isLocalRuntime()) return;
             signOut();
             navigate("/");
           }}
@@ -1401,6 +1442,87 @@ function DocumentsPage(): React.JSX.Element {
   );
 }
 
+function CloudAiCard(): React.JSX.Element {
+  const [status, setStatus] = useState<LocalStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void localStatus().then(setStatus);
+  }, []);
+  const connected = Boolean(status?.cloud?.connected);
+  const refresh = () => void localStatus().then(setStatus);
+  return (
+    <section className="panel settings-section">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">Cloud AI</span>
+          <h2>Hosted inference</h2>
+        </div>
+        <Badge tone={connected ? "positive" : "neutral"}>
+          {connected ? "Connected" : "Not connected"}
+        </Badge>
+      </div>
+      <p className="muted">
+        Everything else — ledger, vault, OCR, reconciliation — runs fully offline on this machine.
+        Only Copilot chat calls out to the hosted model, and only after you connect your account.
+      </p>
+      <div className="team-row">
+        <span className="user-avatar">✦</span>
+        <div>
+          <strong>
+            {connected ? (status?.cloud?.model ?? "Hosted model") : "No cloud session"}
+          </strong>
+          <small>
+            {connected
+              ? "Requests are signed with your account token"
+              : "Copilot stays disabled until connected"}
+          </small>
+        </div>
+        {authConfigured() ? (
+          <Button
+            variant={connected ? "outline" : "primary"}
+            onClick={() => {
+              if (connected) {
+                setBusy(true);
+                void disconnectCloud()
+                  .then(refresh)
+                  .finally(() => setBusy(false));
+              } else {
+                void beginCloudConnect();
+              }
+            }}
+            disabled={busy}
+          >
+            {connected ? "Disconnect" : "Connect account"}
+          </Button>
+        ) : (
+          <Badge>Sign-in not configured</Badge>
+        )}
+      </div>
+      {status?.ocr && (
+        <div className="team-row">
+          <span className="user-avatar team-muted">▤</span>
+          <div>
+            <strong>On-device OCR</strong>
+            <small>
+              {status.ocr.models_bundled
+                ? "Bundled models — ready"
+                : "Models not bundled — set LEDGERMIND_OCR_MODELS_DIR"}
+            </small>
+          </div>
+          <Badge tone={status.ocr.models_bundled ? "positive" : "neutral"}>
+            {status.ocr.models_bundled ? "Ready" : "Unavailable"}
+          </Badge>
+        </div>
+      )}
+      {status?.data_dir && (
+        <p className="muted">
+          Data directory: <code>{status.data_dir}</code>
+        </p>
+      )}
+    </section>
+  );
+}
+
 function SettingsPage(): React.JSX.Element {
   return (
     <div className="page">
@@ -1469,6 +1591,7 @@ function SettingsPage(): React.JSX.Element {
             <Badge>Pending</Badge>
           </div>
         </section>
+        {isLocalRuntime() && <CloudAiCard />}
       </div>
     </div>
   );
