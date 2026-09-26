@@ -1402,8 +1402,8 @@ async fn delete_media(
 
 /// `POST /api/v1/media/{id}/extract` — on-device OCR over the stored bytes.
 /// Served from the content-checksum-keyed sidecar cache when present; the
-/// `ocr` feature gates this route entirely (503 on models-missing is
-/// surfaced as SERVICE_UNAVAILABLE with a remediation hint).
+/// `ocr` feature gates this route entirely (503 `OCR_MODELS_UNAVAILABLE`
+/// with a remediation hint when the models aren't on disk).
 #[cfg(feature = "ocr")]
 async fn extract_media_text(
     State(state): State<AppState>,
@@ -1431,9 +1431,11 @@ async fn extract_media_text(
         .map(|local| local.data_dir.clone());
     match crate::ocr::extract_media_text(registry, &ctx, backend, &id, data_dir.as_deref()).await {
         Ok(extraction) => Json(serde_json::json!({"extraction": extraction})).into_response(),
-        Err(crate::ocr::OcrError::ModelsUnavailable(m)) => error(
+        Err(crate::ocr::OcrError::ModelsUnavailable(m)) => error_with_field(
             StatusCode::SERVICE_UNAVAILABLE,
+            "OCR_MODELS_UNAVAILABLE",
             format!("{m}; rebuild with bundled models or set LEDGERMIND_OCR_MODELS_DIR"),
+            None,
         ),
         Err(crate::ocr::OcrError::Unsupported(m)) => {
             error_with_field(StatusCode::UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE", m, None)

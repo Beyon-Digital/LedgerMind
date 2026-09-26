@@ -1477,7 +1477,7 @@ function CloudAiCard(): React.JSX.Element {
               : "Copilot stays disabled until connected"}
           </small>
         </div>
-        {authConfigured() ? (
+        {connected || authConfigured() ? (
           <Button
             variant={connected ? "outline" : "primary"}
             onClick={() => {
