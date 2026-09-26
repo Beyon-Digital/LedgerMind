@@ -5,12 +5,12 @@ name: Desktop release
 #
 # Trigger: push a tag `desktop-v*`, or run manually with a tag name.
 #
-# macOS signing/notarization secrets (repo Settings → Secrets → Actions):
+# macOS signing secrets (repo Settings → Secrets → Actions):
 #   APPLE_CERTIFICATE            base64-encoded .p12 Developer ID certificate
 #   APPLE_CERTIFICATE_PASSWORD   .p12 export password
 #   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: Name (TEAMID)"
-#   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   notarytool credentials (optional;
-#                                 without them the .app is signed but not notarized)
+# No Apple ID/password is stored — bundles are signed but NOT notarized
+# (notarization would need an Apple ID app-password or a Connect API key).
 # When APPLE_CERTIFICATE is absent the macOS builds fall back to an unsigned
 # (ad-hoc) bundle so a release still ships for Linux/Windows.
 
@@ -123,18 +123,15 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "$APPLE_CERTIFICATE" ]; then
             echo "APPLE_CERTIFICATE not configured — producing an unsigned (ad-hoc) bundle"
             exit 0
           fi
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
             printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
           done
-          echo "Apple signing configured (.p12 certificate; notarization if APPLE_ID/TEAM_ID set)"
+          echo "Apple .p12 signing configured (no Apple ID credentials — notarization skipped)"
 
       - name: Build desktop bundle
         working-directory: apps/desktop
