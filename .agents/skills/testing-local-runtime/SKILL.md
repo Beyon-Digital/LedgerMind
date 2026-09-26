@@ -29,14 +29,16 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
 - Cloud connect without an IdP: `POST /api/v1/local/cloud/connect` `{"token":"any","base_url":"https://example.invalid","model":"m"}` → `{"connected":true,"lm_bound":true}` (dsir validates lazily on first call). Disconnect via the card's button or `POST /api/v1/local/cloud/disconnect` → clears `cloud-session.json` + unbinds LM live.
 - Media: `POST /api/v1/media` (raw bytes + `x-filename` + `content-type` headers) → `{"object":{id,...}}`; `GET /api/v1/media`; `GET /api/v1/media/{id}/download` round-trips bytes. Note: a 0-byte body still registers an object (extract then 415s).
 - OCR: `POST /api/v1/media/{id}/extract` → 503 code `OCR_MODELS_UNAVAILABLE` with remediation hint when `models_bundled=false`; 415 `UNSUPPORTED_MEDIA_TYPE` for non-images. Decode is checked before models.
-- Copilot: `POST /api/v1/copilot/chat` → 500 `INTERNAL_ERROR "model output rejected: LLM call failed"` when the hosted LM is unbound/bogus; the SPA renders this inline as `Copilot request failed (500).` — graceful, not a crash.
+- Copilot behavior depends on bind state: connected-to-bogus → 500 `INTERNAL_ERROR "model output rejected: LLM call failed"` (SPA shows `Copilot request failed (500).`); never-connected/unbound → **dsir panics** (`predict.rs` unwrap on None), connection aborted (`curl: Empty reply`), SPA shows `Failed to fetch`. Per-task panic — server survives, but it is not a graceful HTTP error.
 - MCP bridge: `POST /mcp` `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` → 19 tools (bearer required); notifications → 202 empty.
 - Secret-file perms on a fresh dir: `local-signing-secret`, `pg-credentials.json`, `cloud-session.json` → 0600. Known gap: `pg/.pgpass` (written by the zonky crate) stays 0644. `server.json` (0644) holds only {port,pid,origin}.
 
 ## Gotchas
 
-- SPA has no real file-upload affordance: Documents "Upload document" and the Import modal "Browse files" are dead buttons — verify media via API.
+- Upload affordances are REAL since a85e841: Documents "Upload document" and Banking "Import statement → Browse files" both open native file pickers and POST via `accountingApi.uploadMedia` (raw body + `x-filename`); uploads list in the vault and download via blob/anchor. ImportModal uploads land in the same media vault ("nothing posts to the ledger").
+- Wire-format traps in the SPA↔API contract (verify against live curl, not just the UI): `GET /api/v1/ledger/{n}` returns `{rows: [{id, journal_entry_id, posted_at, debit_amount, credit_amount, running_balance}]}` — NOT `lines` with `value_date`/`entry_id`; `GET /api/v1/reports/balance-sheet` returns `{assets:{rows,total}, liabilities, equity, balanced}` — no `total_assets` key. If the SPA reads `lines`/`total_assets`, posting history, Overview activity, cash chart, and the Total assets stat silently render empty/`—` (swallowed by `.catch(() => [])`).
 - Copilot composer: Enter inserts a newline — click the ↑ send button.
 - Node isn't on the non-interactive shell PATH — use `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"` then `../../node_modules/.bin/vite build` from `apps/web` (vite is hoisted to repo-root node_modules).
-- `/tmp` fixtures may vanish between sessions — regenerate test files before uploading (`--data-binary @missing` silently uploads 0 bytes).
+- `/tmp` fixtures may vanish between sessions — regenerate test files before uploading (`--data-binary @missing` silently uploads 0 bytes). GTK file dialog: `Ctrl+L` then type the absolute path, Enter.
+- Stale-data nit observed: after an ImportModal upload, the Banking page stat cards don't re-render until the route reloads (useLiveData has no modal-close reload).
 - Verify the served JS bundle hash changes after `vite build` — `--web-dir` serves whatever is in `apps/web/dist`, stale builds hide frontend fixes.
