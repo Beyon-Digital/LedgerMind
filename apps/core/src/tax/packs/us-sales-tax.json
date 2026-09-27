@@ -1,0 +1,2620 @@
+{
+  "pack_id": "us-sales-tax",
+  "version": "2026.1.0",
+  "display_name": "United States \u2014 state sales tax",
+  "registration_label": "State sales tax permit",
+  "registration_hint": "Register per state where you have nexus. Jurisdiction ids are US-<ST> (e.g. US-CA).",
+  "notes": "Statewide base rates only \u2014 city/county/district surtaxes and economic-nexus rules are not modelled. An out-of-state buyer resolves to the 0% code; register that state's pack if you have nexus there. Confirm the combined rate before filing.",
+  "approximate": true,
+  "account_roles": [
+    {
+      "role": "SALES_TAX_PAYABLE",
+      "suggested_number": "2300",
+      "suggested_name": "Sales tax payable",
+      "account_type": "LIABILITY"
+    }
+  ],
+  "jurisdictions": [
+    {
+      "id": "US-AL",
+      "name": "Alabama",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4% \u2014 Alabama statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-AK",
+      "name": "Alaska",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 0% \u2014 Alaska statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-AZ",
+      "name": "Arizona",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5.6% \u2014 Arizona statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5.6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-AR",
+      "name": "Arkansas",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.5% \u2014 Arkansas statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-CA",
+      "name": "California",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 7.25% \u2014 California statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "7.25",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-CO",
+      "name": "Colorado",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 2.9% \u2014 Colorado statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "2.9",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-CT",
+      "name": "Connecticut",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.35% \u2014 Connecticut statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.35",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-DE",
+      "name": "Delaware",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 0% \u2014 Delaware statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-DC",
+      "name": "District of Columbia",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 District of Columbia statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-FL",
+      "name": "Florida",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Florida statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-GA",
+      "name": "Georgia",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4% \u2014 Georgia statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-HI",
+      "name": "Hawaii",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4% \u2014 Hawaii statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-ID",
+      "name": "Idaho",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Idaho statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-IL",
+      "name": "Illinois",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.25% \u2014 Illinois statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.25",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-IN",
+      "name": "Indiana",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 7% \u2014 Indiana statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "7",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-IA",
+      "name": "Iowa",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Iowa statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-KS",
+      "name": "Kansas",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.5% \u2014 Kansas statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-KY",
+      "name": "Kentucky",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Kentucky statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-LA",
+      "name": "Louisiana",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5% \u2014 Louisiana statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-ME",
+      "name": "Maine",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5.5% \u2014 Maine statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MD",
+      "name": "Maryland",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Maryland statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MA",
+      "name": "Massachusetts",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.25% \u2014 Massachusetts statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.25",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MI",
+      "name": "Michigan",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Michigan statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MN",
+      "name": "Minnesota",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.875% \u2014 Minnesota statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.875",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MS",
+      "name": "Mississippi",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 7% \u2014 Mississippi statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "7",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MO",
+      "name": "Missouri",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4.225% \u2014 Missouri statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4.225",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-MT",
+      "name": "Montana",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 0% \u2014 Montana statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NE",
+      "name": "Nebraska",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5.5% \u2014 Nebraska statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NV",
+      "name": "Nevada",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.85% \u2014 Nevada statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.85",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NH",
+      "name": "New Hampshire",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 0% \u2014 New Hampshire statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NJ",
+      "name": "New Jersey",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.625% \u2014 New Jersey statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.625",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NM",
+      "name": "New Mexico",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4.875% \u2014 New Mexico statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4.875",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NY",
+      "name": "New York",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4% \u2014 New York statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-NC",
+      "name": "North Carolina",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4.75% \u2014 North Carolina statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4.75",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-ND",
+      "name": "North Dakota",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5% \u2014 North Dakota statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-OH",
+      "name": "Ohio",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5.75% \u2014 Ohio statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5.75",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-OK",
+      "name": "Oklahoma",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4.5% \u2014 Oklahoma statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-OR",
+      "name": "Oregon",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 0% \u2014 Oregon statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-PA",
+      "name": "Pennsylvania",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Pennsylvania statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-RI",
+      "name": "Rhode Island",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 7% \u2014 Rhode Island statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "7",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-SC",
+      "name": "South Carolina",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 South Carolina statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-SD",
+      "name": "South Dakota",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4.2% \u2014 South Dakota statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4.2",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-TN",
+      "name": "Tennessee",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 7% \u2014 Tennessee statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "7",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-TX",
+      "name": "Texas",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.25% \u2014 Texas statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.25",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-UT",
+      "name": "Utah",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.1% \u2014 Utah statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.1",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-VT",
+      "name": "Vermont",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 Vermont statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-VA",
+      "name": "Virginia",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5.3% \u2014 Virginia statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5.3",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-WA",
+      "name": "Washington",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6.5% \u2014 Washington statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6.5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-WV",
+      "name": "West Virginia",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 6% \u2014 West Virginia statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "6",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-WI",
+      "name": "Wisconsin",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 5% \u2014 Wisconsin statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "5",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "US-WY",
+      "name": "Wyoming",
+      "codes": [
+        {
+          "code": "SALES-{j}",
+          "name": "Sales tax 4% \u2014 Wyoming statewide base",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "domestic"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "4",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-NR",
+          "name": "Out-of-state buyer \u2014 0% (no in-state nexus)",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "inter_state"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        },
+        {
+          "code": "SALES-{j}-EXP",
+          "name": "Foreign/exports \u2014 0%",
+          "inclusive": false,
+          "applies_when": {
+            "supply": "export"
+          },
+          "components": [
+            {
+              "name": "SalesTax",
+              "rate": "0",
+              "account_role": "SALES_TAX_PAYABLE"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

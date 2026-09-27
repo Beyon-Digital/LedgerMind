@@ -1,0 +1,99 @@
+{
+  "pack_id": "in-gst",
+  "version": "2026.1.0",
+  "display_name": "India — Goods and Services Tax",
+  "provider": "in-gst",
+  "registration_label": "GSTIN",
+  "registration_hint": "15-character GSTIN (e.g. 24ABCDE1234F1Z5); the embedded state code drives intra/inter-state resolution",
+  "notes": "CGST+SGST split applies to intra-state supplies, IGST to inter-state and import/export. GST 2.0 (2025-09-22) merged the 12% and 28% slabs into 18% and added the 40% demerit slab — effective dates encode both eras so backdated books resolve correctly.",
+  "account_roles": [
+    { "role": "CGST_PAYABLE", "suggested_number": "2110", "suggested_name": "CGST payable", "account_type": "LIABILITY" },
+    { "role": "SGST_PAYABLE", "suggested_number": "2120", "suggested_name": "SGST/UTGST payable", "account_type": "LIABILITY" },
+    { "role": "IGST_PAYABLE", "suggested_number": "2130", "suggested_name": "IGST payable", "account_type": "LIABILITY" }
+  ],
+  "jurisdictions": [
+    {
+      "id": "IN",
+      "name": "India",
+      "codes": [
+        { "code": "GST0", "name": "GST 0% — nil-rated (intra-state)", "inclusive": false,
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "0", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "0", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "GST5", "name": "GST 5% — intra-state", "inclusive": false,
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "2.5", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "2.5", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "GST12", "name": "GST 12% — intra-state (legacy slab)", "inclusive": false,
+          "effective_to": "2025-09-21",
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "6", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "6", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "GST18", "name": "GST 18% — intra-state", "inclusive": false,
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "9", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "9", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "GST28", "name": "GST 28% — intra-state (legacy slab)", "inclusive": false,
+          "effective_to": "2025-09-21",
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "14", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "14", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "GST40", "name": "GST 40% — intra-state demerit", "inclusive": false,
+          "effective_from": "2025-09-22",
+          "applies_when": { "supply": "intra_state" },
+          "components": [
+            { "name": "CGST", "rate": "20", "account_role": "CGST_PAYABLE" },
+            { "name": "SGST", "rate": "20", "account_role": "SGST_PAYABLE" }
+          ] },
+        { "code": "IGST0", "name": "IGST 0% — inter-state", "inclusive": false,
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "0", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "IGST5", "name": "IGST 5% — inter-state", "inclusive": false,
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "5", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "IGST12", "name": "IGST 12% — inter-state (legacy slab)", "inclusive": false,
+          "effective_to": "2025-09-21",
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "12", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "IGST18", "name": "IGST 18% — inter-state", "inclusive": false,
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "18", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "IGST28", "name": "IGST 28% — inter-state (legacy slab)", "inclusive": false,
+          "effective_to": "2025-09-21",
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "28", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "IGST40", "name": "IGST 40% — inter-state demerit", "inclusive": false,
+          "effective_from": "2025-09-22",
+          "applies_when": { "supply": "inter_state" },
+          "components": [
+            { "name": "IGST", "rate": "40", "account_role": "IGST_PAYABLE" }
+          ] },
+        { "code": "EXP0", "name": "Export / SEZ — zero-rated (LUT)", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [
+            { "name": "IGST", "rate": "0", "account_role": "IGST_PAYABLE" }
+          ] }
+      ]
+    }
+  ]
+}

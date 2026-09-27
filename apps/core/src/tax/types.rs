@@ -79,11 +79,17 @@ impl TaxCodeSpec {
             inclusive: self.inclusive,
             components: self.components,
             is_active: true,
+            pack_id: None,
+            pack_version: None,
+            registration_id: None,
         }
     }
 }
 
 /// A persisted tax code (row of `tax_codes`; `components` rides as JSONB).
+/// The `pack_*`/`registration_id` provenance fields are populated only for
+/// codes materialized by a tax-pack registration — hand-authored codes carry
+/// `None`/`NULL`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaxCode {
     pub id: Option<String>,
@@ -94,6 +100,15 @@ pub struct TaxCode {
     pub inclusive: bool,
     pub components: Vec<TaxComponentSpec>,
     pub is_active: bool,
+    /// Originating pack id (e.g. `in-gst`) — `None` for hand-authored codes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    /// The pack descriptor version this code was materialized from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_version: Option<String>,
+    /// The tenant registration that materialized the code (uuid text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<String>,
 }
 
 /// One computed component amount.

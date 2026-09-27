@@ -155,14 +155,24 @@ pub async fn apply_journal_entry(
                     .map(|d| !d.is_zero())
                     .unwrap_or(false);
                 let tax_amount = if debit_nonzero { debit } else { credit };
+                // Pack provenance (optional — absent on hand-authored codes).
+                let registration_id: Option<String> = tax
+                    .get("registration_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let jurisdiction = tax
+                    .get("jurisdiction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
                 tx.execute(Statement::from_sql_and_values(
                     sea_orm::DatabaseBackend::Postgres,
                     "INSERT INTO tax_postings \
                      (source_event_id, journal_entry_id, account_id, tax_code, \
                       component_name, direction, taxed_line_seq, base_amount, tax_amount, \
-                      posted_at) \
+                      registration_id, jurisdiction, posted_at) \
                      VALUES ($1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, \
-                             $6::varchar, $7, $8::numeric, $9::numeric, NOW())",
+                             $6::varchar, $7, $8::numeric, $9::numeric, \
+                             $10::uuid, $11::varchar, NOW())",
                     [
                         source_event_id.into(),
                         journal_entry_id.into(),
@@ -173,6 +183,8 @@ pub async fn apply_journal_entry(
                         line_seq.into(),
                         base_amount.into(),
                         tax_amount.into(),
+                        registration_id.into(),
+                        jurisdiction.into(),
                     ],
                 ))
                 .await?;

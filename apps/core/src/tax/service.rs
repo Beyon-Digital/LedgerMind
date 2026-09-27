@@ -34,7 +34,8 @@ pub enum TaxError {
 }
 
 impl TaxError {
-    fn validation(field: &str, message: impl Into<String>) -> TaxError {
+    /// Construct a validation error — `field` is the request field at fault.
+    pub fn validation(field: &str, message: impl Into<String>) -> TaxError {
         TaxError::Validation {
             field: field.to_string(),
             message: message.into(),
@@ -183,14 +184,26 @@ fn row_to_tax_code(row: &sea_orm::QueryResult) -> Result<TaxCode, TaxError> {
             )))
         })?,
         is_active: row.try_get("", "is_active").map_err(db::routing::db_err)?,
+        pack_id: row.try_get("", "pack_id").map_err(db::routing::db_err)?,
+        pack_version: row
+            .try_get("", "pack_version")
+            .map_err(db::routing::db_err)?,
+        registration_id: row
+            .try_get("", "registration_id")
+            .map_err(db::routing::db_err)?,
     })
 }
 
 const TAX_CODE_SELECT: &str = "SELECT id::text AS id, code, name, jurisdiction, \
-                               inclusive, components::text AS components, is_active \
+                               inclusive, components::text AS components, is_active, \
+                               pack_id, pack_version, registration_id::text AS registration_id \
                                FROM tax_codes";
 
-async fn scoped<T, F>(registry: &DbRegistry, ctx: &TenantContext, f: F) -> Result<T, TaxError>
+pub(crate) async fn scoped<T, F>(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    f: F,
+) -> Result<T, TaxError>
 where
     T: 'static,
     F: for<'c> FnOnce(
@@ -203,7 +216,7 @@ where
     db::with_tenant_connection::<T, TaxError, _>(registry, target, f).await
 }
 
-fn db_err(e: sea_orm::DbErr) -> TaxError {
+pub(crate) fn db_err(e: sea_orm::DbErr) -> TaxError {
     TaxError::Persistence(db::routing::db_err(e))
 }
 
@@ -404,6 +417,10 @@ pub fn expand_taxed_entry(
             )),
             Some(code_name) => {
                 let code = resolve(code_name)?;
+                // Pack provenance rides the line metadata so the projection
+                // can attribute each posting to a registration/jurisdiction.
+                let registration_id = code.registration_id.clone();
+                let jurisdiction = code.jurisdiction.clone();
                 if !code.is_active {
                     return Err(TaxError::validation(
                         &format!("lines[{i}].tax_code"),
@@ -440,13 +457,17 @@ pub fn expand_taxed_entry(
                 ));
                 // One component line each on its own account.
                 for c in &comp.components {
-                    let meta = serde_json::json!({
+                    let mut meta = serde_json::json!({
                         "code": comp.code,
                         "component": c.name,
                         "direction": direction.as_str(),
                         "base_amount": comp.base_amount,
                         "line_seq": base_line_seq,
+                        "jurisdiction": jurisdiction,
                     });
+                    if let Some(reg) = &registration_id {
+                        meta["registration_id"] = serde_json::Value::String(reg.clone());
+                    }
                     lines.push(mk_line(
                         &c.account_number,
                         c.tax_amount.clone(),
@@ -497,6 +518,7 @@ pub async fn tax_report(
     registry: &DbRegistry,
     ctx: &TenantContext,
     range: &crate::accounting::ReportRange,
+    registration_id: Option<&str>,
 ) -> Result<TaxReport, TaxError> {
     let mut values: Vec<sea_orm::Value> = Vec::new();
     let mut clause = String::new();
@@ -511,6 +533,13 @@ pub async fn tax_report(
             .map_err(|e| TaxError::validation("end", e))?;
         values.push(t.into());
         clause.push_str(&format!(" AND posted_at <= ${}", values.len()));
+    }
+    if let Some(reg) = registration_id.filter(|r| !r.trim().is_empty()) {
+        uuid::Uuid::parse_str(reg.trim()).map_err(|_| {
+            TaxError::validation("registration_id", "not a uuid")
+        })?;
+        values.push(reg.trim().to_string().into());
+        clause.push_str(&format!(" AND registration_id = ${}::uuid", values.len()));
     }
 
     let rows = scoped(registry, ctx, move |tx| {

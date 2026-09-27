@@ -15,6 +15,7 @@ mod m20260824_000104_create_ai_tables;
 mod m20260919_000105_create_finance_tables;
 mod m20260921_000106_preferences;
 mod m20260922_000107_commercial_documents;
+mod m20260927_000108_tax_registrations;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -35,6 +36,7 @@ impl MigratorTrait for Migrator {
             Box::new(M20260919_000105),
             Box::new(m20260921_000106_preferences::Migration),
             Box::new(m20260922_000107_commercial_documents::Migration),
+            Box::new(m20260927_000108_tax_registrations::Migration),
         ]
     }
 }

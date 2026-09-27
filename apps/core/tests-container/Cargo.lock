@@ -1275,6 +1275,7 @@ dependencies = [
  "azure_storage_blobs",
  "bon",
  "chrono",
+ "dirs",
  "dsir",
  "futures",
  "global-catalog-migration",

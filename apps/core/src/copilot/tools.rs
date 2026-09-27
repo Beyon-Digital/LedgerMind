@@ -239,9 +239,70 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "tax_report",
-            description: "Per-code taxable base, collected/paid tax, and net payable.",
+            description: "Per-code taxable base, collected/paid tax, and net payable. \
+                          Pass registration_id to scope the report to one tax registration.",
             required_scope: "tax:read",
-            parameters: params(range_params(), &[]),
+            parameters: {
+                let mut p = range_params();
+                p["properties"]["registration_id"] =
+                    serde_json::json!({"type": "string", "format": "uuid"});
+                p
+            },
+        },
+        ToolSpec {
+            name: "list_tax_packs",
+            description: "List the bundled tax packs — jurisdiction systems that can be \
+                          enabled (IN GST, EU/UK/GCC VAT, AU/NZ GST, US sales tax).",
+            required_scope: "tax:read",
+            parameters: params(serde_json::json!({}), &[]),
+        },
+        ToolSpec {
+            name: "list_tax_registrations",
+            description: "List the tenant's enabled tax registrations (pack + jurisdiction).",
+            required_scope: "tax:read",
+            parameters: params(
+                serde_json::json!({"include_inactive": {"type": "boolean"}}),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "enable_tax_pack",
+            description: "Enable a tax pack for a jurisdiction: materializes its tax \
+                          codes and upserts the pack's chart accounts. Id-style ids \
+                          like 'IN', 'DE', 'US-CA'.",
+            required_scope: "tax:write",
+            parameters: params(
+                serde_json::json!({
+                    "pack_id": {"type": "string"},
+                    "jurisdiction": {"type": "string"},
+                    "registration_number": {"type": "string"},
+                    "account_map": {
+                        "type": "object",
+                        "description": "role → account_number overrides",
+                        "additionalProperties": {"type": "string"},
+                    },
+                }),
+                &["pack_id", "jurisdiction"],
+            ),
+        },
+        ToolSpec {
+            name: "resolve_tax",
+            description: "Ask the enabled registrations which tax code applies to a \
+                          supply — returns suggested codes with reasons (intra/inter \
+                          state, export, reverse charge).",
+            required_scope: "tax:read",
+            parameters: params(
+                serde_json::json!({
+                    "registration_id": {"type": "string", "format": "uuid"},
+                    "jurisdiction": {"type": "string"},
+                    "counterparty_country": {"type": "string", "description": "ISO-2"},
+                    "counterparty_region": {"type": "string", "description": "state/region code"},
+                    "home_region": {"type": "string"},
+                    "document_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "direction": {"type": "string", "enum": ["OUTPUT", "INPUT"]},
+                }),
+                &[],
+            ),
         },
         ToolSpec {
             name: "list_media",
@@ -615,10 +676,69 @@ async fn dispatch(
 
         "tax_report" => {
             let range = range_from(args)?;
-            tax::tax_report(registry, ctx, &range)
+            let registration_id = arg_str_opt(args, "registration_id")?;
+            tax::tax_report(registry, ctx, &range, registration_id)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+
+        "list_tax_packs" => Ok(serde_json::json!({"packs": tax::list_packs()})),
+
+        "list_tax_registrations" => {
+            let include_inactive = arg_bool(args, "include_inactive", false)?;
+            tax::list_registrations(registry, ctx, include_inactive)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|v| serde_json::json!({"registrations": v}))
+        }
+
+        "enable_tax_pack" => {
+            let mut account_map = std::collections::HashMap::new();
+            if let Some(Value::Object(map)) = args.get("account_map") {
+                for (k, v) in map {
+                    match v.as_str() {
+                        Some(s) => {
+                            account_map.insert(k.clone(), s.to_string());
+                        }
+                        None => {
+                            return Err(ToolError::Arguments(format!(
+                                "account_map[{k:?}] must be a string"
+                            )))
+                        }
+                    }
+                }
+            }
+            let req = tax::EnableRequest {
+                pack_id: arg_str(args, "pack_id")?.to_string(),
+                jurisdiction: arg_str(args, "jurisdiction")?.to_string(),
+                registration_number: arg_str_opt(args, "registration_number")?
+                    .unwrap_or("")
+                    .to_string(),
+                account_map,
+            };
+            tax::enable_registration(registry, ctx, &req)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|r| serde_json::json!({"registration": r}))
+        }
+
+        "resolve_tax" => {
+            let req = tax::ResolveRequest {
+                registration_id: arg_str_opt(args, "registration_id")?.map(str::to_string),
+                jurisdiction: arg_str_opt(args, "jurisdiction")?.map(str::to_string),
+                counterparty_country: arg_str_opt(args, "counterparty_country")?
+                    .map(str::to_string),
+                counterparty_region: arg_str_opt(args, "counterparty_region")?
+                    .map(str::to_string),
+                home_region: arg_str_opt(args, "home_region")?.map(str::to_string),
+                document_date: arg_str_opt(args, "document_date")?.map(str::to_string),
+                direction: arg_str_opt(args, "direction")?.map(str::to_string),
+            };
+            tax::resolve_tax(registry, ctx, &req)
+                .await
+                .map_err(|e| ToolError::Service(e.to_string()))
+                .map(|v| serde_json::json!({"suggestions": v}))
         }
 
         "list_media" => {
