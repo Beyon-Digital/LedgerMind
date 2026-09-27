@@ -29,6 +29,9 @@ import {
   type LedgerRow,
   type MediaObject,
   type Suggestion,
+  type TaxPack,
+  type TaxRegistration,
+  type TaxResolveSuggestion,
 } from "./lib/accounting-api";
 
 const navGroups = [
@@ -2049,6 +2052,374 @@ function CloudAiCard(): React.JSX.Element {
   );
 }
 
+function EnableTaxPackModal({
+  pack,
+  onClose,
+  onEnabled,
+}: {
+  pack: TaxPack;
+  onClose: () => void;
+  onEnabled: () => void;
+}): React.JSX.Element {
+  const [jurisdiction, setJurisdiction] = useState(pack.jurisdictions[0]?.id ?? "");
+  const [registrationNumber, setRegistrationNumber] = useState("");
+  const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const [state, setState] = useState<"idle" | "saving" | "error">("idle");
+  const [error, setError] = useState("");
+  const selected = pack.jurisdictions.find((entry) => entry.id === jurisdiction);
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setState("saving");
+    setError("");
+    const account_map = Object.fromEntries(
+      Object.entries(overrides).filter(([, value]) => value.trim() !== ""),
+    );
+    try {
+      await accountingApi.enableTaxPack({
+        pack_id: pack.pack_id,
+        jurisdiction,
+        registration_number: registrationNumber.trim(),
+        account_map,
+      });
+      onEnabled();
+      onClose();
+    } catch (reason) {
+      setState("error");
+      setError(reason instanceof Error ? reason.message : "The pack could not be enabled.");
+    }
+  };
+  return (
+    <ResponsiveModal
+      open
+      title={`Enable ${pack.display_name}`}
+      description={pack.notes ?? undefined}
+      onClose={onClose}
+    >
+      <form className="modal-form" onSubmit={submit}>
+        <label className="form-field">
+          <span>Jurisdiction</span>
+          <select
+            value={jurisdiction}
+            onChange={(event) => setJurisdiction(event.target.value)}
+            required
+          >
+            {pack.jurisdictions.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.name} ({entry.id}) · {entry.code_count} codes
+              </option>
+            ))}
+          </select>
+        </label>
+        {selected && selected.codes.length > 0 && (
+          <p className="form-footnote">
+            Enables codes like {selected.codes.slice(0, 4).join(", ")}.
+          </p>
+        )}
+        <label className="form-field">
+          <span>{pack.registration_label}</span>
+          <input
+            value={registrationNumber}
+            onChange={(event) => setRegistrationNumber(event.target.value)}
+            placeholder={pack.registration_hint ?? "Optional"}
+          />
+        </label>
+        {pack.approximate && (
+          <p className="form-footnote">
+            Rates are statewide approximations — verify the combined rate for each filing address.
+          </p>
+        )}
+        {pack.account_roles.length > 0 && (
+          <div className="form-grid">
+            {pack.account_roles.map((role) => (
+              <label className="form-field" key={role.role}>
+                <span>{role.role.replaceAll("_", " ").toLowerCase()} account</span>
+                <input
+                  value={overrides[role.role] ?? ""}
+                  onChange={(event) =>
+                    setOverrides((current) => ({ ...current, [role.role]: event.target.value }))
+                  }
+                  placeholder={`Default: ${role.suggested_number} ${role.suggested_name}`}
+                />
+              </label>
+            ))}
+          </div>
+        )}
+        {state === "error" && (
+          <div className="notice" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="modal-actions">
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={state === "saving" || jurisdiction === ""}>
+            {state === "saving" ? "Enabling…" : "Enable pack"}
+          </Button>
+        </div>
+      </form>
+    </ResponsiveModal>
+  );
+}
+
+function TaxResolvePreview({
+  registrations,
+}: {
+  registrations: TaxRegistration[];
+}): React.JSX.Element {
+  const active = registrations.filter((entry) => entry.is_active);
+  const [registrationId, setRegistrationId] = useState("");
+  const [counterpartyCountry, setCounterpartyCountry] = useState("");
+  const [counterpartyRegion, setCounterpartyRegion] = useState("");
+  const [direction, setDirection] = useState("OUTPUT");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [rows, setRows] = useState<TaxResolveSuggestion[] | null>(null);
+  const check = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await accountingApi.resolveTax({
+        registration_id: registrationId || undefined,
+        counterparty_country: counterpartyCountry,
+        counterparty_region: counterpartyRegion,
+        direction,
+      });
+      setRows(response.suggestions);
+    } catch (reason) {
+      setRows(null);
+      setError(reason instanceof Error ? reason.message : "Resolve failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="tax-resolve">
+      <form className="form-grid" onSubmit={check}>
+        {active.length > 1 && (
+          <label className="form-field">
+            <span>Registration</span>
+            <select
+              value={registrationId}
+              onChange={(event) => setRegistrationId(event.target.value)}
+            >
+              <option value="">All active</option>
+              {active.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.jurisdiction} · {entry.pack_id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="form-field">
+          <span>Counterparty country</span>
+          <input
+            value={counterpartyCountry}
+            onChange={(event) => setCounterpartyCountry(event.target.value.toUpperCase())}
+            placeholder="DE"
+            maxLength={2}
+          />
+        </label>
+        <label className="form-field">
+          <span>Region</span>
+          <input
+            value={counterpartyRegion}
+            onChange={(event) => setCounterpartyRegion(event.target.value.toUpperCase())}
+            placeholder="KA"
+          />
+        </label>
+        <label className="form-field">
+          <span>Direction</span>
+          <select value={direction} onChange={(event) => setDirection(event.target.value)}>
+            <option value="OUTPUT">Output (sale)</option>
+            <option value="INPUT">Input (purchase)</option>
+          </select>
+        </label>
+        <div className="modal-actions">
+          <Button type="submit" variant="outline" disabled={busy}>
+            {busy ? "Checking…" : "Resolve codes"}
+          </Button>
+        </div>
+      </form>
+      {error && (
+        <div className="notice" role="alert">
+          {error}
+        </div>
+      )}
+      {rows && rows.length === 0 && (
+        <p className="form-footnote">No tax codes match this supply scenario.</p>
+      )}
+      {rows && rows.length > 0 && (
+        <div>
+          {rows.map((row) => (
+            <div className="team-row" key={`${row.registration_id}-${row.code}`}>
+              <strong>{row.code}</strong>
+              <div>
+                <strong>{row.name}</strong>
+                <small>{row.reason}</small>
+              </div>
+              <Badge tone={row.available ? "positive" : "warning"}>
+                {row.supply.replaceAll("_", " ")}
+              </Badge>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TaxSettingsCard(): React.JSX.Element {
+  const { data, error, loading, reload } = useLiveData(async () => {
+    const [packs, regs] = await Promise.all([
+      accountingApi.taxPacks(),
+      accountingApi.taxRegistrations(),
+    ]);
+    return { packs: packs.packs, registrations: regs.registrations };
+  });
+  const [enabling, setEnabling] = useState<TaxPack | null>(null);
+  const [busy, setBusy] = useState("");
+  const [actionError, setActionError] = useState("");
+  const act = async (key: string, fn: () => Promise<unknown>) => {
+    setBusy(key);
+    setActionError("");
+    try {
+      await fn();
+      reload();
+      window.dispatchEvent(new Event("ledgermind:data-changed"));
+    } catch (reason) {
+      setActionError(
+        reason instanceof Error ? reason.message : "The request could not be completed.",
+      );
+    } finally {
+      setBusy("");
+    }
+  };
+  const packName = (packId: string) =>
+    data?.packs.find((pack) => pack.pack_id === packId)?.display_name ?? packId;
+  return (
+    <section className="panel settings-section wide">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">Tax</span>
+          <h2>Jurisdiction packs</h2>
+        </div>
+      </div>
+      {loading ? (
+        <div className="empty-state compact">
+          <span>Loading live data…</span>
+        </div>
+      ) : error ? (
+        <div className="empty-state compact" role="alert">
+          <strong>Tax packs unavailable</strong>
+          <span>{error}</span>
+        </div>
+      ) : (
+        <>
+          {actionError && (
+            <div className="notice" role="alert">
+              {actionError}
+            </div>
+          )}
+          {(data?.registrations ?? []).map((registration) => (
+            <div className="team-row" key={registration.id}>
+              <span className="account-number">{registration.jurisdiction.slice(0, 2)}</span>
+              <div>
+                <strong>
+                  {packName(registration.pack_id)} · {registration.jurisdiction}
+                </strong>
+                <small>
+                  v{registration.pack_version}
+                  {registration.registration_number
+                    ? ` · ${registration.registration_number}`
+                    : " · no registration number"}
+                </small>
+              </div>
+              {registration.update_available && <Badge tone="warning">Update</Badge>}
+              <Badge tone={registration.is_active ? "positive" : "neutral"}>
+                {registration.is_active ? "Active" : "Disabled"}
+              </Badge>
+              {registration.is_active && registration.update_available && (
+                <Button
+                  variant="quiet"
+                  disabled={busy === registration.id}
+                  onClick={() =>
+                    void act(registration.id, () =>
+                      accountingApi.upgradeTaxRegistration(registration.id),
+                    )
+                  }
+                >
+                  {busy === registration.id ? "Updating…" : "Update"}
+                </Button>
+              )}
+              {registration.is_active ? (
+                <Button
+                  variant="quiet"
+                  disabled={busy === registration.id}
+                  onClick={() =>
+                    void act(registration.id, () =>
+                      accountingApi.disableTaxRegistration(registration.id),
+                    )
+                  }
+                >
+                  Disable
+                </Button>
+              ) : (
+                <Button
+                  variant="quiet"
+                  disabled={busy === registration.id}
+                  onClick={() =>
+                    void act(registration.id, () =>
+                      accountingApi.enableTaxPack({
+                        pack_id: registration.pack_id,
+                        jurisdiction: registration.jurisdiction,
+                        registration_number: registration.registration_number,
+                        account_map: registration.account_map,
+                      }),
+                    )
+                  }
+                >
+                  Re-enable
+                </Button>
+              )}
+            </div>
+          ))}
+          {(data?.registrations ?? []).length === 0 && (
+            <div className="empty-state compact">
+              <strong>No jurisdictions enabled</strong>
+              <span>Enable a pack below to get its tax codes in this workspace.</span>
+            </div>
+          )}
+          {(data?.packs ?? []).map((pack) => (
+            <div className="team-row" key={pack.pack_id}>
+              <div>
+                <strong>{pack.display_name}</strong>
+                <small>
+                  v{pack.version} · {pack.jurisdictions.length} jurisdiction
+                  {pack.jurisdictions.length === 1 ? "" : "s"}
+                  {pack.provider ? " · smart supply rules" : ""}
+                  {pack.approximate ? " · approximate rates" : ""}
+                </small>
+              </div>
+              <Button variant="outline" onClick={() => setEnabling(pack)}>
+                Enable
+              </Button>
+            </div>
+          ))}
+          {(data?.registrations ?? []).some((entry) => entry.is_active) && (
+            <TaxResolvePreview registrations={data?.registrations ?? []} />
+          )}
+        </>
+      )}
+      {enabling && (
+        <EnableTaxPackModal pack={enabling} onClose={() => setEnabling(null)} onEnabled={reload} />
+      )}
+    </section>
+  );
+}
+
 function SettingsPage(): React.JSX.Element {
   const { data, loading } = useLiveData(() => accountingApi.tenants());
   const tenant = data?.tenant_mappings[0];
@@ -2090,6 +2461,7 @@ function SettingsPage(): React.JSX.Element {
           )}
         </section>
         {isLocalRuntime() && <CloudAiCard />}
+        <TaxSettingsCard />
       </div>
     </div>
   );
