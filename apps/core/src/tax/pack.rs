@@ -250,6 +250,22 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
     Ok(())
 }
 
+/// Whether a code template is effective on `document_date` (`YYYY-MM-DD`).
+/// Absent window bounds are always open.
+pub(crate) fn template_effective_on(t: &CodeTemplate, document_date: &str) -> bool {
+    if let Some(from) = &t.effective_from {
+        if document_date < from.as_str() {
+            return false;
+        }
+    }
+    if let Some(to) = &t.effective_to {
+        if document_date > to.as_str() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Instantiate a pack's jurisdiction codes into tenant-ready
 /// [`TaxCodeSpec`]s — `account_map` maps role → `account_number`. Missing map
 /// entries fall back to the role's `suggested_number`.
@@ -271,15 +287,8 @@ pub fn materialize(
     let mut out = Vec::with_capacity(spec.codes.len());
     for t in &spec.codes {
         if let Some(d) = document_date {
-            if let Some(from) = &t.effective_from {
-                if d < from.as_str() {
-                    continue;
-                }
-            }
-            if let Some(to) = &t.effective_to {
-                if d > to.as_str() {
-                    continue;
-                }
+            if !template_effective_on(t, d) {
+                continue;
             }
         }
         let code = t.code.replace("{j}", &spec.id);
@@ -430,5 +439,44 @@ mod tests {
               {"code":"C","name":"c","effective_from":"not-a-date",
                "components":[{"name":"T","rate":"1","account_role":"R"}]}]}]}"#;
         assert!(parse_pack(bad).is_err());
+    }
+
+    use proptest::prelude::*;
+    use std::collections::HashSet;
+
+    // Property: for every bundled pack and jurisdiction, materializing any
+    // in-range document date yields unique codes with no `{j}` placeholder,
+    // all carrying rates the engine accepts.
+    proptest! {
+        #[test]
+        fn materialized_codes_are_well_formed(
+            year in 2020i32..2031,
+            month in 1u32..13,
+            day in 1u32..29,
+            pack_idx in 0usize..6,
+        ) {
+            let packs = builtin_packs();
+            let pack = &packs[pack_idx.min(packs.len() - 1)];
+            let date = format!("{year}-{month:02}-{day:02}");
+            for j in &pack.jurisdictions {
+                match materialize(pack, &j.id, &HashMap::new(), Some(&date)) {
+                    Ok(codes) => {
+                        prop_assert!(!codes.is_empty());
+                        let mut seen = HashSet::new();
+                        for c in &codes {
+                            prop_assert!(seen.insert(c.code.clone()), "duplicate {}", c.code);
+                            let substituted = !c.code.contains("{j}");
+                            prop_assert!(substituted, "unsubstituted code {}", c.code);
+                            prop_assert_eq!(c.jurisdiction.as_str(), j.id.as_str());
+                            for comp in &c.components {
+                                prop_assert!(comp.rate.parse::<Decimal>().is_ok());
+                            }
+                            prop_assert!(crate::tax::validate_tax_code(&c.clone().into_code()).is_ok());
+                        }
+                    }
+                    Err(e) => prop_assert!(e.0.contains("no codes effective")),
+                }
+            }
+        }
     }
 }

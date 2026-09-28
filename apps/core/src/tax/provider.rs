@@ -148,15 +148,8 @@ pub trait TaxProvider: Send + Sync {
         for t in &spec.codes {
             let code = t.code.replace("{j}", &spec.id);
             if let Some(d) = &ctx.document_date {
-                if let Some(from) = &t.effective_from {
-                    if d < from {
-                        continue;
-                    }
-                }
-                if let Some(to) = &t.effective_to {
-                    if d > to {
-                        continue;
-                    }
+                if !crate::tax::pack::template_effective_on(t, d) {
+                    continue;
                 }
             }
             let applies = match &t.applies_when {
@@ -424,5 +417,21 @@ mod tests {
         let out = eu.resolve("DE", &ctx);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].code, "VAT-DE-RC");
+    }
+
+    #[test]
+    fn destination_registration_classifies_domestic() {
+        // Multi-registration: a DE workspace's FR registration is domestic
+        // for French supplies — its home country is FR, not the workspace's.
+        let eu = provider("eu-vat").unwrap();
+        let ctx = ResolveContext {
+            home_country: Some("FR".into()),
+            counterparty_country: Some("FR".into()),
+            ..Default::default()
+        };
+        let out = eu.resolve("FR", &ctx);
+        assert!(out.iter().all(|r| r.supply == "domestic"));
+        assert!(out.iter().any(|r| r.code == "VAT-FR-STD"));
+        assert!(!out.iter().any(|r| r.code == "VAT-FR-RC"));
     }
 }

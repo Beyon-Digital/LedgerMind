@@ -14,6 +14,7 @@
 //! intra/inter-state).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -116,7 +117,7 @@ pub struct ResolveRow {
     pub code: ResolvedCode,
 }
 
-fn pack_view(d: &PackDescriptor) -> PackView {
+fn pack_view(d: &PackDescriptor, today: &str) -> PackView {
     PackView {
         pack_id: d.pack_id.clone(),
         version: d.version.clone(),
@@ -137,6 +138,7 @@ fn pack_view(d: &PackDescriptor) -> PackView {
                 codes: j
                     .codes
                     .iter()
+                    .filter(|c| crate::tax::pack::template_effective_on(c, today))
                     .map(|c| c.code.replace("{j}", &j.id))
                     .collect(),
             })
@@ -144,12 +146,19 @@ fn pack_view(d: &PackDescriptor) -> PackView {
     }
 }
 
-/// The bundled pack catalog — no DB access needed.
+/// The bundled pack catalog — no DB access needed. Descriptors are static,
+/// so the rendered view is built once and reused.
 pub fn list_packs() -> Vec<PackView> {
-    provider::providers()
-        .iter()
-        .map(|p| pack_view(p.descriptor()))
-        .collect()
+    static VIEWS: OnceLock<Vec<PackView>> = OnceLock::new();
+    VIEWS
+        .get_or_init(|| {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            provider::providers()
+                .iter()
+                .map(|p| pack_view(p.descriptor(), &today))
+                .collect()
+        })
+        .clone()
 }
 
 fn row_to_registration(row: &sea_orm::QueryResult) -> Result<TaxRegistration, TaxError> {
@@ -238,40 +247,137 @@ async fn get_registration(
     .await
 }
 
-/// Upsert the pack's role accounts through the audited `ACCOUNT_UPSERT`
-/// path, then return the effective role → account_number map.
+/// Pure role → account_number resolution: an override wins, otherwise the
+/// pack's `suggested_number`.
+fn resolve_account_map(
+    pack: &PackDescriptor,
+    overrides: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    pack.account_roles
+        .iter()
+        .map(|role| {
+            (
+                role.role.clone(),
+                overrides
+                    .get(&role.role)
+                    .cloned()
+                    .unwrap_or_else(|| role.suggested_number.clone()),
+            )
+        })
+        .collect()
+}
+
+/// Create only the MISSING role accounts through the audited
+/// `ACCOUNT_UPSERT` path. An existing account keeps the tenant's name, type,
+/// and activity — the enable merely references it, after checking its
+/// `account_type` is compatible with the role's declared type.
 async fn ensure_role_accounts(
     registry: &DbRegistry,
     ctx: &TenantContext,
     pack: &PackDescriptor,
-    account_map: &HashMap<String, String>,
-) -> Result<HashMap<String, String>, TaxError> {
-    let mut resolved = HashMap::new();
+    resolved: &HashMap<String, String>,
+) -> Result<(), TaxError> {
     for role in &pack.account_roles {
-        let number = account_map
-            .get(&role.role)
-            .cloned()
-            .unwrap_or_else(|| role.suggested_number.clone());
-        crate::accounting::upsert_account(
-            registry,
-            ctx,
-            &crate::accounting::AccountSpec {
-                account_number: number.clone(),
-                account_name: role.suggested_name.clone(),
-                account_type: role.account_type.clone(),
-                is_active: Some(true),
-            },
-        )
-        .await
-        .map_err(|e| {
-            TaxError::validation(
-                "account_map",
-                format!("role {} → account '{number}': {e}", role.role),
-            )
-        })?;
-        resolved.insert(role.role.clone(), number);
+        let number = resolved[&role.role].clone();
+        match crate::accounting::get_account(registry, ctx, &number).await {
+            Err(e) => {
+                return Err(TaxError::validation(
+                    "account_map",
+                    format!("role {} → account '{number}': {e}", role.role),
+                ));
+            }
+            Ok(Some(existing)) => {
+                if !existing.account_type.eq_ignore_ascii_case(&role.account_type) {
+                    return Err(TaxError::Conflict(format!(
+                        "role {} → account '{number}' exists as {}, expected {}",
+                        role.role, existing.account_type, role.account_type
+                    )));
+                }
+            }
+            Ok(None) => {
+                crate::accounting::upsert_account(
+                    registry,
+                    ctx,
+                    &crate::accounting::AccountSpec {
+                        account_number: number.clone(),
+                        account_name: role.suggested_name.clone(),
+                        account_type: role.account_type.clone(),
+                        is_active: Some(true),
+                    },
+                )
+                .await
+                .map_err(|e| {
+                    TaxError::validation(
+                        "account_map",
+                        format!("role {} → account '{number}': {e}", role.role),
+                    )
+                })?;
+            }
+        }
     }
-    Ok(resolved)
+    Ok(())
+}
+
+/// Read-only conflict scan run BEFORE any account write: a materialized code
+/// colliding with a row owned by a different registration (or hand-authored)
+/// aborts the enable while the chart is still untouched. The enable txn
+/// re-checks in [`upsert_materialized_code`] against concurrent writers.
+async fn preflight_code_conflicts(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    pack_id: &str,
+    jurisdiction: &str,
+    specs: &[crate::tax::types::TaxCodeSpec],
+) -> Result<(), TaxError> {
+    let codes: Vec<String> = specs
+        .iter()
+        .map(|s| s.code.replace("{j}", jurisdiction))
+        .collect();
+    let pack_id_owned = pack_id.to_string();
+    let jurisdiction_owned = jurisdiction.to_string();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            // A prior (disabled) registration for this pack+jurisdiction owns
+            // its codes; codes owned by ANY row of this pack refresh in place.
+            let reg_id: Option<String> = tx
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id FROM tenant_tax_registrations \
+                     WHERE pack_id=$1::varchar AND jurisdiction=$2::varchar",
+                    [
+                        pack_id_owned.clone().into(),
+                        jurisdiction_owned.clone().into(),
+                    ],
+                ))
+                .await
+                .map_err(db_err)?
+                .and_then(|r| r.try_get("", "id").ok());
+            for code in &codes {
+                let row = tx
+                    .query_one(Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT pack_id, registration_id::text AS registration_id \
+                         FROM tax_codes WHERE code = $1::varchar",
+                        [code.clone().into()],
+                    ))
+                    .await
+                    .map_err(db_err)?;
+                let Some(row) = row else { continue };
+                let row_pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
+                let row_reg: Option<String> =
+                    row.try_get("", "registration_id").map_err(db_err)?;
+                let owned = (reg_id.is_some() && row_reg == reg_id)
+                    || row_pack.as_deref() == Some(pack_id_owned.as_str());
+                if !owned {
+                    return Err(TaxError::Conflict(format!(
+                        "tax code '{code}' already exists and is not owned by this pack"
+                    )));
+                }
+            }
+            Ok(())
+        })
+    })
+    .await
 }
 
 /// Insert-or-refresh one materialized code inside the registration txn.
@@ -392,9 +498,15 @@ pub async fn enable_registration(
         }
     }
 
-    let account_map = ensure_role_accounts(registry, ctx, pack, &req.account_map).await?;
+    // Order matters: resolve the role→number map and pre-check code
+    // conflicts BEFORE any account write — the role accounts commit as
+    // separate `ACCOUNT_UPSERT` events, so a conflict detected later could
+    // not roll them back.
+    let account_map = resolve_account_map(pack, &req.account_map);
     let specs = materialize(pack, &req.jurisdiction, &account_map, None)
         .map_err(|e| TaxError::validation("jurisdiction", e.to_string()))?;
+    preflight_code_conflicts(registry, ctx, &req.pack_id, &req.jurisdiction, &specs).await?;
+    ensure_role_accounts(registry, ctx, pack, &account_map).await?;
 
     let pack_id = req.pack_id.clone();
     let jurisdiction = req.jurisdiction.clone();
@@ -501,6 +613,22 @@ pub async fn disable_registration(
     scoped(registry, ctx, move |tx| {
         let reg_id = reg.id.clone();
         Box::pin(async move {
+            // Serialize against a concurrent upgrade/re-enable: the row lock
+            // makes the is_active decision and the writes atomic.
+            let row = tx
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT is_active FROM tenant_tax_registrations \
+                     WHERE id=$1::uuid FOR UPDATE",
+                    [reg_id.clone().into()],
+                ))
+                .await
+                .map_err(db_err)?
+                .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
+            let active: bool = row.try_get("", "is_active").map_err(db_err)?;
+            if !active {
+                return Ok(());
+            }
             tx.execute(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "UPDATE tenant_tax_registrations SET is_active=FALSE, \
@@ -560,6 +688,25 @@ pub async fn upgrade_registration(
         let reg_id = reg.id.clone();
         let pack_id = reg.pack_id.clone();
         Box::pin(async move {
+            // Re-check activity under the row lock: a concurrent disable
+            // must not be followed by this txn reactivating its codes.
+            let row = tx
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT is_active FROM tenant_tax_registrations \
+                     WHERE id=$1::uuid FOR UPDATE",
+                    [reg_id.clone().into()],
+                ))
+                .await
+                .map_err(db_err)?
+                .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
+            let active: bool = row.try_get("", "is_active").map_err(db_err)?;
+            if !active {
+                return Err(TaxError::validation(
+                    "id",
+                    "registration is disabled — re-enable it instead",
+                ));
+            }
             for spec in &specs {
                 let code = into_code_with_provenance(
                     spec.clone(),
@@ -596,27 +743,16 @@ pub async fn upgrade_registration(
     get_registration(registry, ctx, id).await
 }
 
-/// The workspace's home country (`workspace_preferences.country`) — `None`
-/// when preferences were never saved.
-async fn home_country(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-) -> Result<Option<String>, TaxError> {
-    scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_string(
-                    DbBackend::Postgres,
-                    "SELECT country FROM workspace_preferences WHERE singleton=TRUE"
-                        .to_string(),
-                ))
-                .await
-                .map_err(db_err)?;
-            Ok(row
-                .and_then(|r| r.try_get::<String>("", "country").ok()))
-        })
-    })
-    .await
+/// The registration's country — the first segment of its jurisdiction id
+/// (`US-CA` → `US`). Each registration classifies against ITS OWN country,
+/// not the workspace's: a DE workspace's FR registration is domestic for
+/// French supplies, while the DE registration still sees FR as export.
+fn registration_country(jurisdiction: &str) -> String {
+    jurisdiction
+        .split('-')
+        .next()
+        .unwrap_or(jurisdiction)
+        .to_string()
 }
 
 /// Resolve which of the tenant's materialized codes apply to a supply —
@@ -639,7 +775,6 @@ pub async fn resolve_tax(
         crate::accounting::reports::parse_date_bound(d, false)
             .map_err(|e| TaxError::validation("document_date", e))?;
     }
-    let home = home_country(registry, ctx).await?;
     let regs = list_registrations(registry, ctx, false).await?;
     let selected: Vec<&TaxRegistration> = regs
         .iter()
@@ -673,7 +808,7 @@ pub async fn resolve_tax(
             continue;
         };
         let rctx = ResolveContext {
-            home_country: home.clone(),
+            home_country: Some(registration_country(&reg.jurisdiction)),
             home_region: req.home_region.clone(),
             counterparty_country: req.counterparty_country.clone(),
             counterparty_region: req.counterparty_region.clone(),
@@ -690,4 +825,28 @@ pub async fn resolve_tax(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_country_uses_the_jurisdiction_country() {
+        assert_eq!(registration_country("IN"), "IN");
+        assert_eq!(registration_country("US-CA"), "US");
+        assert_eq!(registration_country("DE"), "DE");
+    }
+
+    #[test]
+    fn resolve_account_map_prefers_overrides() {
+        let pack = provider::provider("in-gst").unwrap().descriptor().clone();
+        let mut overrides = HashMap::new();
+        overrides.insert("CGST_PAYABLE".to_string(), "2150".to_string());
+        let map = resolve_account_map(&pack, &overrides);
+        assert_eq!(map["CGST_PAYABLE"], "2150");
+        // Unmapped roles fall back to the suggested number.
+        assert_eq!(map["SGST_PAYABLE"], "2120");
+        assert_eq!(map["IGST_PAYABLE"], "2130");
+    }
 }
