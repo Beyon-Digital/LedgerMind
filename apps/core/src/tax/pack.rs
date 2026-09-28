@@ -314,6 +314,8 @@ pub fn materialize(
             jurisdiction: spec.id.clone(),
             inclusive: t.inclusive,
             components,
+            effective_from: t.effective_from.clone(),
+            effective_to: t.effective_to.clone(),
         });
     }
     if out.is_empty() {

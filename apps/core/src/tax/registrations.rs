@@ -407,9 +407,9 @@ async fn upsert_materialized_code(
                 DbBackend::Postgres,
                 "INSERT INTO tax_codes \
                  (code, name, jurisdiction, inclusive, components, is_active, \
-                  pack_id, pack_version, registration_id) \
+                  pack_id, pack_version, registration_id, effective_from, effective_to) \
                  VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, TRUE, \
-                         $6::varchar, $7::varchar, $8::uuid)",
+                         $6::varchar, $7::varchar, $8::uuid, $9::varchar, $10::varchar)",
                 [
                     code.code.clone().into(),
                     code.name.clone().into(),
@@ -419,6 +419,8 @@ async fn upsert_materialized_code(
                     code.pack_id.clone().into(),
                     code.pack_version.clone().into(),
                     code.registration_id.clone().into(),
+                    code.effective_from.clone().into(),
+                    code.effective_to.clone().into(),
                 ],
             ))
             .await
@@ -441,7 +443,8 @@ async fn upsert_materialized_code(
                 "UPDATE tax_codes SET name=$2::varchar, jurisdiction=$3::varchar, \
                     inclusive=$4, components=$5::jsonb, is_active=TRUE, \
                     pack_id=$6::varchar, pack_version=$7::varchar, \
-                    registration_id=$8::uuid, updated_at=NOW() \
+                    registration_id=$8::uuid, effective_from=$9::varchar, \
+                    effective_to=$10::varchar, updated_at=NOW() \
                  WHERE code=$1::varchar",
                 [
                     code.code.clone().into(),
@@ -452,6 +455,8 @@ async fn upsert_materialized_code(
                     code.pack_id.clone().into(),
                     code.pack_version.clone().into(),
                     code.registration_id.clone().into(),
+                    code.effective_from.clone().into(),
+                    code.effective_to.clone().into(),
                 ],
             ))
             .await

@@ -66,6 +66,12 @@ pub struct TaxCodeSpec {
     /// `true` ⇒ amounts are tax-inclusive by default.
     pub inclusive: bool,
     pub components: Vec<TaxComponentSpec>,
+    /// First day (`YYYY-MM-DD`) the code is in force — unset = always.
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    /// Last day (`YYYY-MM-DD`) the code is in force — unset = open-ended.
+    #[serde(default)]
+    pub effective_to: Option<String>,
 }
 
 impl TaxCodeSpec {
@@ -82,6 +88,8 @@ impl TaxCodeSpec {
             pack_id: None,
             pack_version: None,
             registration_id: None,
+            effective_from: self.effective_from,
+            effective_to: self.effective_to,
         }
     }
 }
@@ -109,6 +117,12 @@ pub struct TaxCode {
     /// The tenant registration that materialized the code (uuid text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_id: Option<String>,
+    /// First in-force day (`YYYY-MM-DD`) carried over from the pack template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_from: Option<String>,
+    /// Last in-force day (`YYYY-MM-DD`); `None` = open-ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_to: Option<String>,
 }
 
 /// One computed component amount.

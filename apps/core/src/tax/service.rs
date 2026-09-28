@@ -165,6 +165,27 @@ pub fn validate_tax_code(code: &TaxCode) -> Result<(), TaxError> {
             ));
         }
     }
+    for (field, value) in [
+        ("effective_from", &code.effective_from),
+        ("effective_to", &code.effective_to),
+    ] {
+        if let Some(d) = value {
+            if chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").is_err() {
+                return Err(TaxError::validation(
+                    field,
+                    format!("'{d}' is not a YYYY-MM-DD date"),
+                ));
+            }
+        }
+    }
+    if let (Some(from), Some(to)) = (&code.effective_from, &code.effective_to) {
+        if from > to {
+            return Err(TaxError::validation(
+                "effective_from",
+                format!("window {from}..{to} is empty"),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -191,12 +212,19 @@ fn row_to_tax_code(row: &sea_orm::QueryResult) -> Result<TaxCode, TaxError> {
         registration_id: row
             .try_get("", "registration_id")
             .map_err(db::routing::db_err)?,
+        effective_from: row
+            .try_get("", "effective_from")
+            .map_err(db::routing::db_err)?,
+        effective_to: row
+            .try_get("", "effective_to")
+            .map_err(db::routing::db_err)?,
     })
 }
 
 const TAX_CODE_SELECT: &str = "SELECT id::text AS id, code, name, jurisdiction, \
                                inclusive, components::text AS components, is_active, \
-                               pack_id, pack_version, registration_id::text AS registration_id \
+                               pack_id, pack_version, registration_id::text AS registration_id, \
+                               effective_from, effective_to \
                                FROM tax_codes";
 
 pub(crate) async fn scoped<T, F>(
@@ -285,8 +313,9 @@ pub async fn create_tax_code(
             })?;
             tx.execute(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active) \
-             VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6)",
+            "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active, \
+             effective_from, effective_to) \
+             VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, $6, $7::varchar, $8::varchar)",
             [
                 code.code.clone().into(),
                 code.name.clone().into(),
@@ -294,6 +323,8 @@ pub async fn create_tax_code(
                 code.inclusive.into(),
                 components_json.into(),
                 code.is_active.into(),
+                code.effective_from.clone().into(),
+                code.effective_to.clone().into(),
             ],
         ))
         .await
@@ -362,6 +393,15 @@ pub fn expand_taxed_entry(
     resolve: &dyn Fn(&str) -> Result<TaxCode, TaxError>,
 ) -> Result<JournalEntrySpec, TaxError> {
     let mut lines: Vec<JournalLineSpec> = Vec::new();
+    // Posting-time window enforcement uses the document's value date (a
+    // backdated entry inside a closed window still posts); absent → today.
+    let doc_date = spec
+        .value_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
     for (i, line) in spec.lines.iter().enumerate() {
         let side = line.side.to_lowercase();
         if side != "debit" && side != "credit" {
@@ -426,6 +466,28 @@ pub fn expand_taxed_entry(
                         &format!("lines[{i}].tax_code"),
                         format!("tax code '{code_name}' is inactive"),
                     ));
+                }
+                if let Some(from) = &code.effective_from {
+                    if doc_date.as_str() < from.as_str() {
+                        return Err(TaxError::validation(
+                            &format!("lines[{i}].tax_code"),
+                            format!(
+                                "tax code '{code_name}' is not in force on {doc_date} \
+                                 (effective from {from})"
+                            ),
+                        ));
+                    }
+                }
+                if let Some(to) = &code.effective_to {
+                    if doc_date.as_str() > to.as_str() {
+                        return Err(TaxError::validation(
+                            &format!("lines[{i}].tax_code"),
+                            format!(
+                                "tax code '{code_name}' expired on {to} — \
+                                 document date {doc_date} is outside its window"
+                            ),
+                        ));
+                    }
                 }
                 let direction = match &line.tax_direction {
                     None => TaxDirection::Output,
@@ -605,4 +667,99 @@ pub async fn tax_report(
         total_paid: crate::render::format_money(&total_paid),
         total_net_payable: crate::render::format_money(&(total_collected - total_paid)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tax::types::TaxComponentSpec;
+
+    fn windowed_code(from: Option<&str>, to: Option<&str>) -> TaxCode {
+        TaxCode {
+            id: None,
+            code: "W".into(),
+            name: "Windowed".into(),
+            jurisdiction: "IN".into(),
+            inclusive: false,
+            components: vec![TaxComponentSpec {
+                name: "T".into(),
+                rate: "18".into(),
+                account_number: "2100".into(),
+                compound: false,
+            }],
+            is_active: true,
+            pack_id: None,
+            pack_version: None,
+            registration_id: None,
+            effective_from: from.map(str::to_string),
+            effective_to: to.map(str::to_string),
+        }
+    }
+
+    fn spec_with_date(value_date: Option<&str>) -> TaxedEntrySpec {
+        TaxedEntrySpec {
+            description: "d".into(),
+            value_date: value_date.map(str::to_string),
+            lines: vec![TaxedLineSpec {
+                account_number: "4100".into(),
+                amount: "100".into(),
+                side: "credit".into(),
+                tax_code: Some("W".into()),
+                tax_direction: None,
+                account_name: None,
+                account_type: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn posting_rejects_a_document_date_outside_the_code_window() {
+        let code = windowed_code(None, Some("2025-09-21"));
+        let resolve = |_: &str| Ok(code.clone());
+        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &resolve)
+            .unwrap_err();
+        assert!(matches!(err, TaxError::Validation { .. }));
+        // A backdated document inside the closed window still posts.
+        assert!(expand_taxed_entry(&spec_with_date(Some("2024-06-01")), &resolve).is_ok());
+        // Before the window opens also fails.
+        let future = windowed_code(Some("2027-01-01"), None);
+        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &|_: &str| Ok(future.clone()))
+            .unwrap_err();
+        assert!(matches!(err, TaxError::Validation { .. }));
+    }
+
+    #[test]
+    fn posting_without_value_date_uses_today() {
+        let code = windowed_code(None, Some("2000-01-01"));
+        let resolve = |_: &str| Ok(code.clone());
+        let err =
+            expand_taxed_entry(&spec_with_date(None), &resolve).unwrap_err();
+        assert!(matches!(err, TaxError::Validation { .. }));
+        let open = windowed_code(Some("2000-01-01"), None);
+        assert!(
+            expand_taxed_entry(&spec_with_date(None), &|_: &str| Ok(open.clone())).is_ok()
+        );
+        // Codes without a window are postable on any date.
+        let unbounded = windowed_code(None, None);
+        assert!(
+            expand_taxed_entry(&spec_with_date(Some("2030-12-31")), &|_: &str| Ok(unbounded.clone()))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_malformed_or_inverted_windows() {
+        let mut code = windowed_code(Some("15-01-2026"), None);
+        assert!(matches!(
+            validate_tax_code(&code),
+            Err(TaxError::Validation { .. })
+        ));
+        code = windowed_code(Some("2026-06-01"), Some("2026-01-01"));
+        assert!(matches!(
+            validate_tax_code(&code),
+            Err(TaxError::Validation { .. })
+        ));
+        code = windowed_code(Some("2026-01-01"), Some("2026-06-01"));
+        assert!(validate_tax_code(&code).is_ok());
+    }
 }
