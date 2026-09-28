@@ -717,10 +717,18 @@ async fn post_taxed_entry(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct TaxReportQuery {
+    start: Option<String>,
+    end: Option<String>,
+    /// Optional pack-registration filter (uuid).
+    registration_id: Option<String>,
+}
+
 async fn tax_report(
     State(state): State<AppState>,
     headers: HeaderMap,
-    ContractQuery(q): ContractQuery<RangeQuery>,
+    ContractQuery(q): ContractQuery<TaxReportQuery>,
 ) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
@@ -737,8 +745,158 @@ async fn tax_report(
         start: q.start,
         end: q.end,
     };
-    match tax::tax_report(registry, &ctx, &range).await {
+    match tax::tax_report(registry, &ctx, &range, q.registration_id.as_deref()).await {
         Ok(report) => Json(serde_json::to_value(report).unwrap_or_default()).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+// ---- tax packs & registrations (plugin tax systems)
+
+/// `GET /tax/packs` — the bundled pack catalog (static; no DB needed beyond
+/// the tenant gate).
+async fn list_tax_packs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    Json(serde_json::json!({"packs": tax::list_packs()})).into_response()
+}
+
+async fn list_tax_registrations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractQuery(q): ContractQuery<TaxCodeListQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::list_registrations(registry, &ctx, q.include_inactive.unwrap_or(false)).await {
+        Ok(regs) => Json(serde_json::json!({"registrations": regs})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn enable_tax_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractJson(req): ContractJson<tax::EnableRequest>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::enable_registration(registry, &ctx, &req).await {
+        Ok(reg) => (StatusCode::CREATED, Json(serde_json::json!({"registration": reg}))).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn disable_tax_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::disable_registration(registry, &ctx, &id).await {
+        Ok(reg) => Json(serde_json::json!({"registration": reg})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+async fn upgrade_tax_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match tax::upgrade_registration(registry, &ctx, &id).await {
+        Ok(reg) => Json(serde_json::json!({"registration": reg})).into_response(),
+        Err(e) => tax_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TaxResolveQuery {
+    registration_id: Option<String>,
+    jurisdiction: Option<String>,
+    counterparty_country: Option<String>,
+    counterparty_region: Option<String>,
+    home_region: Option<String>,
+    document_date: Option<String>,
+    direction: Option<String>,
+}
+
+/// `GET /tax/resolve` — ask the active registrations' providers which
+/// materialized codes apply to this supply.
+async fn resolve_tax(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractQuery(q): ContractQuery<TaxResolveQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "tax:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let req = tax::ResolveRequest {
+        registration_id: q.registration_id,
+        jurisdiction: q.jurisdiction,
+        counterparty_country: q.counterparty_country,
+        counterparty_region: q.counterparty_region,
+        home_region: q.home_region,
+        document_date: q.document_date,
+        direction: q.direction,
+    };
+    match tax::resolve_tax(registry, &ctx, &req).await {
+        Ok(rows) => Json(serde_json::json!({"suggestions": rows})).into_response(),
         Err(e) => tax_error(e),
     }
 }
@@ -1473,6 +1631,20 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/tax/compute", post(compute_tax))
         .route("/api/v1/tax/post", post(post_taxed_entry))
         .route("/api/v1/tax/report", get(tax_report))
+        .route("/api/v1/tax/packs", get(list_tax_packs))
+        .route("/api/v1/tax/resolve", get(resolve_tax))
+        .route(
+            "/api/v1/tax/registrations",
+            get(list_tax_registrations).post(enable_tax_registration),
+        )
+        .route(
+            "/api/v1/tax/registrations/{id}/upgrade",
+            post(upgrade_tax_registration),
+        )
+        .route(
+            "/api/v1/tax/registrations/{id}",
+            axum::routing::delete(disable_tax_registration),
+        )
         .route("/api/v1/copilot/chat", post(copilot_chat))
         .route("/api/v1/copilot/sessions/{id}", get(copilot_session))
         .route("/api/v1/copilot/suggest", post(copilot_suggest))

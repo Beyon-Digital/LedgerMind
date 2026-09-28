@@ -1,0 +1,71 @@
+{
+  "pack_id": "gcc-vat",
+  "version": "2026.1.0",
+  "display_name": "GCC — VAT (Unified Agreement states)",
+  "registration_label": "VAT registration number",
+  "registration_hint": "TRN (AE), VAT number (SA/BH/OM). Kuwait and Qatar have not implemented VAT — register only after local go-live.",
+  "notes": "Bahrain moved 5%→10% in 2022 and Saudi Arabia 5%→15% in 2020; those earlier rates are kept behind effective windows for backdated books.",
+  "account_roles": [
+    { "role": "VAT_PAYABLE", "suggested_number": "2200", "suggested_name": "VAT payable", "account_type": "LIABILITY" }
+  ],
+  "jurisdictions": [
+    {
+      "id": "AE",
+      "name": "United Arab Emirates",
+      "codes": [
+        { "code": "VAT-AE-5", "name": "VAT 5% — UAE standard", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "5", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-AE-ZERO", "name": "VAT 0% — zero-rated / export", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] }
+      ]
+    },
+    {
+      "id": "SA",
+      "name": "Saudi Arabia",
+      "codes": [
+        { "code": "VAT-SA-15", "name": "VAT 15% — KSA standard", "inclusive": false,
+          "effective_from": "2020-07-01",
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "15", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-SA-5", "name": "VAT 5% — KSA (legacy rate)", "inclusive": false,
+          "effective_to": "2020-06-30",
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "5", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-SA-ZERO", "name": "VAT 0% — zero-rated / export", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] }
+      ]
+    },
+    {
+      "id": "BH",
+      "name": "Bahrain",
+      "codes": [
+        { "code": "VAT-BH-10", "name": "VAT 10% — Bahrain standard", "inclusive": false,
+          "effective_from": "2022-01-01",
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "10", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-BH-5", "name": "VAT 5% — Bahrain (legacy rate)", "inclusive": false,
+          "effective_to": "2021-12-31",
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "5", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-BH-ZERO", "name": "VAT 0% — zero-rated / export", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] }
+      ]
+    },
+    {
+      "id": "OM",
+      "name": "Oman",
+      "codes": [
+        { "code": "VAT-OM-5", "name": "VAT 5% — Oman standard", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "VAT", "rate": "5", "account_role": "VAT_PAYABLE" } ] },
+        { "code": "VAT-OM-ZERO", "name": "VAT 0% — zero-rated / export", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "VAT", "rate": "0", "account_role": "VAT_PAYABLE" } ] }
+      ]
+    }
+  ]
+}

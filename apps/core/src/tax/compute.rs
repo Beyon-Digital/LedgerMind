@@ -297,6 +297,11 @@ mod tests {
                 )
                 .collect(),
             is_active: true,
+            pack_id: None,
+            pack_version: None,
+            registration_id: None,
+            effective_from: None,
+            effective_to: None,
         }
     }
 
@@ -469,6 +474,11 @@ mod tests {
                 inclusive: false,
                 components: specs,
                 is_active: true,
+                pack_id: None,
+                pack_version: None,
+                registration_id: None,
+                effective_from: None,
+                effective_to: None,
             };
             let out = compute_tax_str(&amount, &c, None).unwrap();
             let sum: Decimal = out.components.iter().map(|k| dec(&k.tax_amount)).sum();
@@ -507,6 +517,11 @@ mod tests {
                 inclusive: true,
                 components: specs,
                 is_active: true,
+                pack_id: None,
+                pack_version: None,
+                registration_id: None,
+                effective_from: None,
+                effective_to: None,
             };
             let out = compute_tax_str(&amount, &c, None).unwrap();
             let sum: Decimal = out.components.iter().map(|k| dec(&k.tax_amount)).sum();
@@ -550,6 +565,11 @@ mod tests {
                 inclusive: true,
                 components: specs,
                 is_active: true,
+                pack_id: None,
+                pack_version: None,
+                registration_id: None,
+                effective_from: None,
+                effective_to: None,
             };
             let out = compute_tax_str(&amount, &c, None).unwrap();
             let sum: Decimal = out.components.iter().map(|k| dec(&k.tax_amount)).sum();

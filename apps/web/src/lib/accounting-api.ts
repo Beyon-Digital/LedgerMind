@@ -104,6 +104,58 @@ export interface TaxCode {
   is_active?: boolean;
 }
 
+export interface TaxPackJurisdiction {
+  id: string;
+  name: string;
+  code_count: number;
+  codes: string[];
+}
+
+export interface TaxPackRole {
+  role: string;
+  suggested_number: string;
+  suggested_name: string;
+  account_type: string;
+}
+
+export interface TaxPack {
+  pack_id: string;
+  version: string;
+  display_name: string;
+  provider?: string | null;
+  registration_label: string;
+  registration_hint?: string | null;
+  notes?: string | null;
+  approximate: boolean;
+  account_roles: TaxPackRole[];
+  jurisdictions: TaxPackJurisdiction[];
+}
+
+export interface TaxRegistration {
+  id: string;
+  pack_id: string;
+  pack_version: string;
+  jurisdiction: string;
+  registration_number: string;
+  account_map: Record<string, string>;
+  is_active: boolean;
+  enabled_at: string;
+  disabled_at?: string | null;
+  upgraded_from_version?: string | null;
+  update_available: boolean;
+}
+
+export interface TaxResolveSuggestion {
+  registration_id: string;
+  pack_id: string;
+  code: string;
+  name: string;
+  jurisdiction: string;
+  supply: string;
+  reason: string;
+  available: boolean;
+}
+
 export interface Automation {
   id?: string;
   name: string;
@@ -120,7 +172,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, { ...init, headers });
-  if (!response.ok) throw new Error(`Could not load live data (${response.status}).`);
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const body = (await response.json()) as {
+        error?: { message?: unknown } | string;
+      };
+      if (typeof body?.error === "string") detail = body.error;
+      else if (typeof body?.error?.message === "string") detail = body.error.message;
+    } catch {
+      // non-JSON error body — fall through to the status-only message
+    }
+    throw new Error(
+      detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
+    );
+  }
   return response.json() as Promise<T>;
 }
 
@@ -149,6 +215,47 @@ export const accountingApi = {
     return { objects };
   },
   taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
+  taxPacks: () => request<{ packs: TaxPack[] }>("/api/v1/tax/packs"),
+  taxRegistrations: () =>
+    request<{ registrations: TaxRegistration[] }>(
+      "/api/v1/tax/registrations?include_inactive=true",
+    ),
+  enableTaxPack: (spec: {
+    pack_id: string;
+    jurisdiction: string;
+    registration_number?: string;
+    account_map?: Record<string, string>;
+  }) =>
+    request<{ registration: TaxRegistration }>("/api/v1/tax/registrations", {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
+  disableTaxRegistration: (id: string) =>
+    request<{ registration: TaxRegistration }>(
+      `/api/v1/tax/registrations/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  upgradeTaxRegistration: (id: string) =>
+    request<{ registration: TaxRegistration }>(
+      `/api/v1/tax/registrations/${encodeURIComponent(id)}/upgrade`,
+      { method: "POST" },
+    ),
+  resolveTax: (params: {
+    registration_id?: string;
+    jurisdiction?: string;
+    counterparty_country?: string;
+    counterparty_region?: string;
+    home_region?: string;
+    document_date?: string;
+    direction?: string;
+  }) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value) query.set(key, value);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+    return request<{ suggestions: TaxResolveSuggestion[] }>(`/api/v1/tax/resolve${suffix}`);
+  },
   upsertAccount: (spec: { account_number: string; account_name: string; account_type: string }) =>
     request<unknown>("/api/v1/accounts", { method: "POST", body: JSON.stringify(spec) }),
   postJournalEntry: (spec: {

@@ -2135,10 +2135,39 @@ a {
 .settings-section {
   padding-bottom: 18px;
 }
+.settings-section.wide {
+  grid-column: 1 / -1;
+}
 .settings-section > .form-field,
 .settings-section > .form-grid {
   margin-right: 20px;
   margin-left: 20px;
+}
+.settings-section > .notice,
+.tax-resolve {
+  margin: 0 20px;
+}
+.tax-resolve {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.tax-resolve .form-grid {
+  margin-bottom: 0;
+}
+.tax-resolve .modal-actions {
+  border: 0;
+  margin: 0;
+  padding: 10px 0 0;
+}
+.tax-resolve .form-footnote {
+  margin: 10px 0 0;
+}
+.tax-resolve > div:last-child {
+  border-top: 1px solid var(--border);
+}
+.tax-resolve .team-row {
+  border-top: 0;
+  padding: 10px 0 0;
 }
 .team-row {
   display: flex;

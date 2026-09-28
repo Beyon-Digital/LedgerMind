@@ -66,6 +66,12 @@ pub struct TaxCodeSpec {
     /// `true` ⇒ amounts are tax-inclusive by default.
     pub inclusive: bool,
     pub components: Vec<TaxComponentSpec>,
+    /// First day (`YYYY-MM-DD`) the code is in force — unset = always.
+    #[serde(default)]
+    pub effective_from: Option<String>,
+    /// Last day (`YYYY-MM-DD`) the code is in force — unset = open-ended.
+    #[serde(default)]
+    pub effective_to: Option<String>,
 }
 
 impl TaxCodeSpec {
@@ -79,11 +85,19 @@ impl TaxCodeSpec {
             inclusive: self.inclusive,
             components: self.components,
             is_active: true,
+            pack_id: None,
+            pack_version: None,
+            registration_id: None,
+            effective_from: self.effective_from,
+            effective_to: self.effective_to,
         }
     }
 }
 
 /// A persisted tax code (row of `tax_codes`; `components` rides as JSONB).
+/// The `pack_*`/`registration_id` provenance fields are populated only for
+/// codes materialized by a tax-pack registration — hand-authored codes carry
+/// `None`/`NULL`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaxCode {
     pub id: Option<String>,
@@ -94,6 +108,21 @@ pub struct TaxCode {
     pub inclusive: bool,
     pub components: Vec<TaxComponentSpec>,
     pub is_active: bool,
+    /// Originating pack id (e.g. `in-gst`) — `None` for hand-authored codes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    /// The pack descriptor version this code was materialized from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_version: Option<String>,
+    /// The tenant registration that materialized the code (uuid text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<String>,
+    /// First in-force day (`YYYY-MM-DD`) carried over from the pack template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_from: Option<String>,
+    /// Last in-force day (`YYYY-MM-DD`); `None` = open-ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_to: Option<String>,
 }
 
 /// One computed component amount.

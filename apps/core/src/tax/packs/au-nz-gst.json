@@ -1,0 +1,43 @@
+{
+  "pack_id": "au-nz-gst",
+  "version": "2026.1.0",
+  "display_name": "Australia / New Zealand — GST",
+  "registration_label": "ABN / GST number",
+  "registration_hint": "AU: 11-digit ABN. NZ: IRD GST number.",
+  "notes": "AU GST-free supplies (basic food, health, education) and exports post at 0% so they still appear on BAS/GST reporting.",
+  "account_roles": [
+    { "role": "GST_PAYABLE", "suggested_number": "2210", "suggested_name": "GST payable", "account_type": "LIABILITY" }
+  ],
+  "jurisdictions": [
+    {
+      "id": "AU",
+      "name": "Australia",
+      "codes": [
+        { "code": "GST-AU-10", "name": "GST 10% — Australia", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "GST", "rate": "10", "account_role": "GST_PAYABLE" } ] },
+        { "code": "GST-AU-FREE", "name": "GST-free / input-taxed — 0%", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] },
+        { "code": "GST-AU-EXP", "name": "Exports — GST-free 0%", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] }
+      ]
+    },
+    {
+      "id": "NZ",
+      "name": "New Zealand",
+      "codes": [
+        { "code": "GST-NZ-15", "name": "GST 15% — New Zealand", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "GST", "rate": "15", "account_role": "GST_PAYABLE" } ] },
+        { "code": "GST-NZ-ZERO", "name": "GST 0% — zero-rated", "inclusive": false,
+          "applies_when": { "supply": "domestic" },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] },
+        { "code": "GST-NZ-EXP", "name": "Exports — zero-rated 0%", "inclusive": false,
+          "applies_when": { "supply": "export" },
+          "components": [ { "name": "GST", "rate": "0", "account_role": "GST_PAYABLE" } ] }
+      ]
+    }
+  ]
+}

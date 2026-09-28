@@ -161,6 +161,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "tax_codes",
             "tax_postings",
             "tenant_documents",
+            "tenant_tax_registrations",
             "workspace_preferences",
         ]
     );

@@ -1,0 +1,484 @@
+//! Tax pack descriptors — versioned, jurisdiction-parameterized definitions
+//! of a tax system (rates, component splits, account roles) bundled into the
+//! binary as JSON. A pack materializes ordinary [`TaxCode`] rows on enable,
+//! so every pack computes and posts through the audited engine unchanged.
+//!
+//! Descriptor schema (JSON): `pack_id`, `version`, `display_name`,
+//! `provider` (optional code-provider id), `registration_label`,
+//! `account_roles[]`, `jurisdictions[]` — each jurisdiction carries `codes[]`
+//! templates where `{j}` in `code` is replaced by the jurisdiction id
+//! (e.g. `VAT-{j}-STD` → `VAT-DE-STD`).
+
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use std::collections::HashMap;
+
+use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComponentSpec};
+
+/// Error when parsing or validating a bundled pack descriptor.
+#[derive(Debug)]
+pub struct PackError(pub String);
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PackError {}
+
+/// Declarative applicability rule — every present key must match the resolved
+/// supply context for the code to be suggested. `None`/absent = matches all.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppliesWhen {
+    /// `domestic` | `intra_state` | `inter_state` | `export`.
+    pub supply: Option<String>,
+    /// `OUTPUT` | `INPUT`.
+    pub direction: Option<String>,
+}
+
+/// One component inside a code template — `account_role` resolves to a chart
+/// account through the registration's `account_map` at enable time.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentTemplate {
+    pub name: String,
+    /// Decimal percent string (`"9"` ⇒ 9%).
+    pub rate: String,
+    /// Role key into the pack's `account_roles`.
+    pub account_role: String,
+    #[serde(default)]
+    pub compound: bool,
+}
+
+/// A code template inside a jurisdiction. `code` may embed `{j}` which is
+/// replaced by the jurisdiction id at materialization.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeTemplate {
+    pub code: String,
+    pub name: String,
+    #[serde(default)]
+    pub inclusive: bool,
+    /// First date (YYYY-MM-DD) this code is valid for; `None` = unbounded.
+    pub effective_from: Option<String>,
+    /// Last date this code is valid for; `None` = unbounded.
+    pub effective_to: Option<String>,
+    #[serde(default)]
+    pub applies_when: Option<AppliesWhen>,
+    pub components: Vec<ComponentTemplate>,
+}
+
+/// A chart-account role the pack needs (e.g. `CGST_PAYABLE`). `suggested_*`
+/// fields seed the account automatically when the tenant's `account_map`
+/// doesn't override the role.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountRole {
+    pub role: String,
+    pub suggested_number: String,
+    pub suggested_name: String,
+    /// `ASSET` (recoverable/input tax) or `LIABILITY` (payable/output tax).
+    pub account_type: String,
+}
+
+/// One jurisdiction inside a pack — the codes a tenant gets when registering
+/// the pack for that jurisdiction.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JurisdictionSpec {
+    /// Jurisdiction id — ISO-3166-1 alpha-2 (`DE`), or `US-CA` style
+    /// subdivision codes.
+    pub id: String,
+    pub name: String,
+    pub codes: Vec<CodeTemplate>,
+}
+
+/// A complete tax pack descriptor.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackDescriptor {
+    pub pack_id: String,
+    /// Pack content version — pinned on the registration at enable time.
+    pub version: String,
+    pub display_name: String,
+    /// Optional Tier-B code provider id — names a registered provider whose
+    /// `resolve` overrides the pack's default `applies_when` matching.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Label for the registration-number field (e.g. `GSTIN`, `VAT ID`).
+    pub registration_label: String,
+    #[serde(default)]
+    pub registration_hint: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// When true the pack's rates are base/statewide figures only — callers
+    /// should surface that combined/local rates may differ.
+    #[serde(default)]
+    pub approximate: bool,
+    pub account_roles: Vec<AccountRole>,
+    pub jurisdictions: Vec<JurisdictionSpec>,
+}
+
+impl PackDescriptor {
+    /// The jurisdiction entry for `id`, e.g. `"DE"` or `"US-CA"`.
+    pub fn jurisdiction(&self, id: &str) -> Option<&JurisdictionSpec> {
+        self.jurisdictions.iter().find(|j| j.id == id)
+    }
+
+    fn role(&self, role: &str) -> Option<&AccountRole> {
+        self.account_roles.iter().find(|r| r.role == role)
+    }
+}
+
+fn validate_date(field: &str, value: &str) -> Result<(), PackError> {
+    // Lexicographic validation of a YYYY-MM-DD shape — the value is only ever
+    // compared as a string, never parsed into a calendar type.
+    let ok = value.len() == 10
+        && value.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    if !ok {
+        return Err(PackError(format!("{field} '{value}' is not YYYY-MM-DD")));
+    }
+    Ok(())
+}
+
+/// Structural validation for a descriptor — runs at startup registration and
+/// in the per-pack test. Anything failing here is a bad pack file, not bad
+/// input; pack errors are authoring defects.
+pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
+    if pack.pack_id.trim().is_empty() {
+        return Err(PackError("pack_id must not be empty".into()));
+    }
+    if pack.version.trim().is_empty() {
+        return Err(PackError(format!("pack {}: version must not be empty", pack.pack_id)));
+    }
+    let roles: std::collections::HashSet<&str> =
+        pack.account_roles.iter().map(|r| r.role.as_str()).collect();
+    if roles.len() != pack.account_roles.len() {
+        return Err(PackError(format!("pack {}: duplicate account_role", pack.pack_id)));
+    }
+    for r in &pack.account_roles {
+        if r.role.trim().is_empty()
+            || r.suggested_number.trim().is_empty()
+            || r.suggested_name.trim().is_empty()
+        {
+            return Err(PackError(format!(
+                "pack {}: account role has an empty field",
+                pack.pack_id
+            )));
+        }
+        match r.account_type.as_str() {
+            "ASSET" | "LIABILITY" => {}
+            other => {
+                return Err(PackError(format!(
+                    "pack {}: role {} has account_type '{other}' (expected ASSET|LIABILITY)",
+                    pack.pack_id, r.role
+                )))
+            }
+        }
+    }
+    let jurisdiction_ids: std::collections::HashSet<&str> =
+        pack.jurisdictions.iter().map(|j| j.id.as_str()).collect();
+    if jurisdiction_ids.len() != pack.jurisdictions.len() {
+        return Err(PackError(format!("pack {}: duplicate jurisdiction id", pack.pack_id)));
+    }
+    if pack.jurisdictions.is_empty() {
+        return Err(PackError(format!("pack {}: no jurisdictions", pack.pack_id)));
+    }
+    for j in &pack.jurisdictions {
+        if j.codes.is_empty() {
+            return Err(PackError(format!(
+                "pack {}: jurisdiction {} has no codes",
+                pack.pack_id, j.id
+            )));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for t in &j.codes {
+            let code = t.code.replace("{j}", &j.id);
+            if code.trim().is_empty() || code.chars().count() > 31 {
+                return Err(PackError(format!(
+                    "pack {}: code '{}' is empty or exceeds 31 chars",
+                    pack.pack_id, t.code
+                )));
+            }
+            if !seen.insert(code.clone()) {
+                return Err(PackError(format!(
+                    "pack {}: duplicate code '{code}'",
+                    pack.pack_id
+                )));
+            }
+            if let Some(d) = &t.effective_from {
+                validate_date("effective_from", d)?;
+            }
+            if let Some(d) = &t.effective_to {
+                validate_date("effective_to", d)?;
+            }
+            if t.components.is_empty() {
+                return Err(PackError(format!(
+                    "pack {}: code '{code}' has no components",
+                    pack.pack_id
+                )));
+            }
+            for c in &t.components {
+                if !roles.contains(c.account_role.as_str()) {
+                    return Err(PackError(format!(
+                        "pack {}: code '{code}' references undeclared role '{}'",
+                        pack.pack_id, c.account_role
+                    )));
+                }
+                let rate: Decimal = c.rate.trim().parse().map_err(|_| {
+                    PackError(format!(
+                        "pack {}: code '{code}' component '{}' rate '{}' is not a decimal",
+                        pack.pack_id, c.name, c.rate
+                    ))
+                })?;
+                if rate < Decimal::ZERO || !crate::tax::compute::in_domain(rate) {
+                    return Err(PackError(format!(
+                        "pack {}: code '{code}' component '{}' rate out of domain",
+                        pack.pack_id, c.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a code template is effective on `document_date` (`YYYY-MM-DD`).
+/// Absent window bounds are always open.
+pub(crate) fn template_effective_on(t: &CodeTemplate, document_date: &str) -> bool {
+    if let Some(from) = &t.effective_from {
+        if document_date < from.as_str() {
+            return false;
+        }
+    }
+    if let Some(to) = &t.effective_to {
+        if document_date > to.as_str() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Instantiate a pack's jurisdiction codes into tenant-ready
+/// [`TaxCodeSpec`]s — `account_map` maps role → `account_number`. Missing map
+/// entries fall back to the role's `suggested_number`.
+///
+/// `document_date` filters templates to their `effective_from/to` window when
+/// Some; `None` keeps every template (codes may carry a window themselves).
+pub fn materialize(
+    pack: &PackDescriptor,
+    jurisdiction: &str,
+    account_map: &HashMap<String, String>,
+    document_date: Option<&str>,
+) -> Result<Vec<TaxCodeSpec>, PackError> {
+    let spec = pack.jurisdiction(jurisdiction).ok_or_else(|| {
+        PackError(format!(
+            "pack {} has no jurisdiction '{jurisdiction}'",
+            pack.pack_id
+        ))
+    })?;
+    let mut out = Vec::with_capacity(spec.codes.len());
+    for t in &spec.codes {
+        if let Some(d) = document_date {
+            if !template_effective_on(t, d) {
+                continue;
+            }
+        }
+        let code = t.code.replace("{j}", &spec.id);
+        let mut components = Vec::with_capacity(t.components.len());
+        for c in &t.components {
+            let role = pack.role(&c.account_role).ok_or_else(|| {
+                PackError(format!("pack {}: undeclared role '{}'", pack.pack_id, c.account_role))
+            })?;
+            let account_number = account_map
+                .get(&c.account_role)
+                .cloned()
+                .unwrap_or_else(|| role.suggested_number.clone());
+            components.push(TaxComponentSpec {
+                name: c.name.clone(),
+                rate: c.rate.clone(),
+                account_number,
+                compound: c.compound,
+            });
+        }
+        out.push(TaxCodeSpec {
+            code,
+            name: t.name.replace("{j}", &spec.id),
+            jurisdiction: spec.id.clone(),
+            inclusive: t.inclusive,
+            components,
+            effective_from: t.effective_from.clone(),
+            effective_to: t.effective_to.clone(),
+        });
+    }
+    if out.is_empty() {
+        return Err(PackError(format!(
+            "pack {}: no codes effective for jurisdiction '{jurisdiction}'{date}",
+            pack.pack_id,
+            date = document_date
+                .map(|d| format!(" on {d}"))
+                .unwrap_or_default()
+        )));
+    }
+    Ok(out)
+}
+
+/// Parse a bundled descriptor — the packs directory is compile-time content,
+/// so a malformed file is a build defect surfaced at startup/test.
+pub fn parse_pack(raw: &str) -> Result<PackDescriptor, PackError> {
+    let pack: PackDescriptor =
+        serde_json::from_str(raw).map_err(|e| PackError(format!("descriptor json: {e}")))?;
+    validate_pack(&pack)?;
+    Ok(pack)
+}
+
+/// Load + validate every bundled descriptor. Called once by the registry.
+pub fn builtin_packs() -> Vec<PackDescriptor> {
+    const PACKS: &[(&str, &str)] = &[
+        ("in-gst", include_str!("packs/in-gst.json")),
+        ("eu-vat", include_str!("packs/eu-vat.json")),
+        ("uk-vat", include_str!("packs/uk-vat.json")),
+        ("gcc-vat", include_str!("packs/gcc-vat.json")),
+        ("au-nz-gst", include_str!("packs/au-nz-gst.json")),
+        ("us-sales-tax", include_str!("packs/us-sales-tax.json")),
+    ];
+    PACKS
+        .iter()
+        .map(|(name, raw)| {
+            let pack = parse_pack(raw).unwrap_or_else(|e| panic!("bundled pack '{name}': {e}"));
+            debug_assert_eq!(&pack.pack_id, name);
+            pack
+        })
+        .collect()
+}
+
+/// Convert a materialized [`TaxCodeSpec`] into the persisted [`TaxCode`] row
+/// shape carrying pack provenance.
+pub fn into_code_with_provenance(
+    spec: TaxCodeSpec,
+    pack_id: &str,
+    pack_version: &str,
+    registration_id: Option<String>,
+) -> TaxCode {
+    let mut code = spec.into_code();
+    code.pack_id = Some(pack_id.to_string());
+    code.pack_version = Some(pack_version.to_string());
+    code.registration_id = registration_id;
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bundled_pack_parses_and_validates() {
+        let packs = builtin_packs();
+        assert!(packs.len() >= 6);
+        for p in &packs {
+            assert!(!p.jurisdictions.is_empty(), "{}", p.pack_id);
+        }
+    }
+
+    #[test]
+    fn materialize_substitutes_jurisdiction_placeholder() {
+        let packs = builtin_packs();
+        let eu = packs.iter().find(|p| p.pack_id == "eu-vat").unwrap();
+        let codes = materialize(eu, "DE", &HashMap::new(), None).unwrap();
+        assert!(codes.iter().all(|c| c.jurisdiction == "DE"));
+        assert!(codes.iter().any(|c| c.code == "VAT-DE-STD"));
+        // The engine must accept every materialized code.
+        for c in &codes {
+            let code = c.clone().into_code();
+            crate::tax::validate_tax_code(&code).unwrap();
+        }
+    }
+
+    #[test]
+    fn materialize_maps_roles_to_accounts() {
+        let packs = builtin_packs();
+        let pk = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
+        let mut map = HashMap::new();
+        map.insert("CGST_PAYABLE".to_string(), "2150".to_string());
+        let codes = materialize(pk, "IN", &map, None).unwrap();
+        let gst18 = codes.iter().find(|c| c.code == "GST18").unwrap();
+        let cgst = gst18.components.iter().find(|c| c.name == "CGST").unwrap();
+        assert_eq!(cgst.account_number, "2150");
+        // Unmapped roles fall back to the pack's suggested number.
+        let sgst = gst18.components.iter().find(|c| c.name == "SGST").unwrap();
+        assert_eq!(sgst.account_number, "2120");
+    }
+
+    #[test]
+    fn materialize_filters_by_effective_window() {
+        let packs = builtin_packs();
+        let pk = packs.iter().find(|p| p.pack_id == "in-gst").unwrap();
+        // GST 28% was abolished by GST 2.0 (2025-09-22); the 40% demerit slab
+        // did not exist before it.
+        let before = materialize(pk, "IN", &HashMap::new(), Some("2024-01-01")).unwrap();
+        assert!(before.iter().any(|c| c.code == "GST28"));
+        assert!(!before.iter().any(|c| c.code == "GST40"));
+        let after = materialize(pk, "IN", &HashMap::new(), Some("2026-01-01")).unwrap();
+        assert!(!after.iter().any(|c| c.code == "GST28"));
+        assert!(after.iter().any(|c| c.code == "GST40"));
+    }
+
+    #[test]
+    fn unknown_jurisdiction_and_bad_dates_error() {
+        let packs = builtin_packs();
+        let pk = packs.iter().find(|p| p.pack_id == "uk-vat").unwrap();
+        assert!(materialize(pk, "XX", &HashMap::new(), None).is_err());
+        let bad = r#"{"pack_id":"x","version":"1","display_name":"X",
+            "registration_label":"ID","account_roles":[],
+            "jurisdictions":[{"id":"XX","name":"x","codes":[
+              {"code":"C","name":"c","effective_from":"not-a-date",
+               "components":[{"name":"T","rate":"1","account_role":"R"}]}]}]}"#;
+        assert!(parse_pack(bad).is_err());
+    }
+
+    use proptest::prelude::*;
+    use std::collections::HashSet;
+
+    // Property: for every bundled pack and jurisdiction, materializing any
+    // in-range document date yields unique codes with no `{j}` placeholder,
+    // all carrying rates the engine accepts.
+    proptest! {
+        #[test]
+        fn materialized_codes_are_well_formed(
+            year in 2020i32..2031,
+            month in 1u32..13,
+            day in 1u32..29,
+            pack_idx in 0usize..6,
+        ) {
+            let packs = builtin_packs();
+            let pack = &packs[pack_idx.min(packs.len() - 1)];
+            let date = format!("{year}-{month:02}-{day:02}");
+            for j in &pack.jurisdictions {
+                match materialize(pack, &j.id, &HashMap::new(), Some(&date)) {
+                    Ok(codes) => {
+                        prop_assert!(!codes.is_empty());
+                        let mut seen = HashSet::new();
+                        for c in &codes {
+                            prop_assert!(seen.insert(c.code.clone()), "duplicate {}", c.code);
+                            let substituted = !c.code.contains("{j}");
+                            prop_assert!(substituted, "unsubstituted code {}", c.code);
+                            prop_assert_eq!(c.jurisdiction.as_str(), j.id.as_str());
+                            for comp in &c.components {
+                                prop_assert!(comp.rate.parse::<Decimal>().is_ok());
+                            }
+                            prop_assert!(crate::tax::validate_tax_code(&c.clone().into_code()).is_ok());
+                        }
+                    }
+                    Err(e) => prop_assert!(e.0.contains("no codes effective")),
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,2100 @@
+{
+  "pack_id": "eu-vat",
+  "version": "2026.1.0",
+  "display_name": "European Union \u2014 VAT",
+  "registration_label": "VAT ID",
+  "registration_hint": "EU VAT identification number (e.g. DE123456789). Enable the member state you're registered in; add OSS destinations as additional registrations.",
+  "notes": "Materializes your home member state's rates. Cross-border B2B resolves to the zero-rated reverse-charge code; OSS destination-country rates need a registration per destination (register the pack again under another jurisdiction).",
+  "account_roles": [
+    {
+      "role": "VAT_PAYABLE",
+      "suggested_number": "2200",
+      "suggested_name": "VAT payable",
+      "account_type": "LIABILITY"
+    }
+  ],
+  "jurisdictions": [
+    {
+      "id": "AT",
+      "name": "Austria",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 20% \u2014 Austria standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "20",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 10% \u2014 Austria reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "10",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 13% \u2014 Austria reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "13",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "BE",
+      "name": "Belgium",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Belgium standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 6% \u2014 Belgium reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "6",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 12% \u2014 Belgium reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "12",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "BG",
+      "name": "Bulgaria",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 20% \u2014 Bulgaria standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "20",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 9% \u2014 Bulgaria reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "HR",
+      "name": "Croatia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 25% \u2014 Croatia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "25",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Croatia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 13% \u2014 Croatia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "13",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CY",
+      "name": "Cyprus",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 19% \u2014 Cyprus standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "19",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Cyprus reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 9% \u2014 Cyprus reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CZ",
+      "name": "Czechia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Czechia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 12% \u2014 Czechia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "12",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "DK",
+      "name": "Denmark",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 25% \u2014 Denmark standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "25",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "EE",
+      "name": "Estonia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 24% \u2014 Estonia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "24",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 9% \u2014 Estonia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "FI",
+      "name": "Finland",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 25.5% \u2014 Finland standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "25.5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 14% \u2014 Finland reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "14",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "FR",
+      "name": "France",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 20% \u2014 France standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "20",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5.5% \u2014 France reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5.5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 10% \u2014 France reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "10",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "DE",
+      "name": "Germany",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 19% \u2014 Germany standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "19",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 7% \u2014 Germany reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "7",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "GR",
+      "name": "Greece",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 24% \u2014 Greece standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "24",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 6% \u2014 Greece reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "6",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 13% \u2014 Greece reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "13",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "HU",
+      "name": "Hungary",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 27% \u2014 Hungary standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "27",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Hungary reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 18% \u2014 Hungary reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "18",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IE",
+      "name": "Ireland",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 23% \u2014 Ireland standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "23",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 9% \u2014 Ireland reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 13.5% \u2014 Ireland reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "13.5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "IT",
+      "name": "Italy",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 22% \u2014 Italy standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "22",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 4% \u2014 Italy reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "4",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 5% \u2014 Italy reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED3",
+          "name": "VAT 10% \u2014 Italy reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "10",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "LV",
+      "name": "Latvia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Latvia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Latvia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 12% \u2014 Latvia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "12",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "LT",
+      "name": "Lithuania",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Lithuania standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Lithuania reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 9% \u2014 Lithuania reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "LU",
+      "name": "Luxembourg",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 17% \u2014 Luxembourg standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "17",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 3% \u2014 Luxembourg reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "3",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 8% \u2014 Luxembourg reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "8",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED3",
+          "name": "VAT 14% \u2014 Luxembourg reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "14",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT",
+      "name": "Malta",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 18% \u2014 Malta standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "18",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Malta reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 7% \u2014 Malta reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "7",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "NL",
+      "name": "Netherlands",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Netherlands standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 9% \u2014 Netherlands reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "PL",
+      "name": "Poland",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 23% \u2014 Poland standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "23",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Poland reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 8% \u2014 Poland reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "8",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "PT",
+      "name": "Portugal",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 23% \u2014 Portugal standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "23",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 6% \u2014 Portugal reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "6",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 13% \u2014 Portugal reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "13",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RO",
+      "name": "Romania",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Romania standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 11% \u2014 Romania reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "11",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SK",
+      "name": "Slovakia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 23% \u2014 Slovakia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "23",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Slovakia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 19% \u2014 Slovakia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "19",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SI",
+      "name": "Slovenia",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 22% \u2014 Slovenia standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "22",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 5% \u2014 Slovenia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 9.5% \u2014 Slovenia reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "9.5",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ES",
+      "name": "Spain",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 21% \u2014 Spain standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "21",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 4% \u2014 Spain reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "4",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 10% \u2014 Spain reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "10",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SE",
+      "name": "Sweden",
+      "codes": [
+        {
+          "code": "VAT-{j}-STD",
+          "name": "VAT 25% \u2014 Sweden standard",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "25",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED",
+          "name": "VAT 6% \u2014 Sweden reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "6",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RED2",
+          "name": "VAT 12% \u2014 Sweden reduced",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "12",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-ZERO",
+          "name": "VAT 0% \u2014 zero-rated supplies",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "domestic"
+          }
+        },
+        {
+          "code": "VAT-{j}-RC",
+          "name": "0% \u2014 intra-EU B2B / export (reverse charge, customer accounts)",
+          "inclusive": false,
+          "components": [
+            {
+              "name": "VAT",
+              "rate": "0",
+              "account_role": "VAT_PAYABLE"
+            }
+          ],
+          "applies_when": {
+            "supply": "export"
+          }
+        }
+      ]
+    }
+  ]
+}
