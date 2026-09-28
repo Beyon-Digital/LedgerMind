@@ -14,7 +14,6 @@
 //! intra/inter-state).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -146,19 +145,15 @@ fn pack_view(d: &PackDescriptor, today: &str) -> PackView {
     }
 }
 
-/// The bundled pack catalog — no DB access needed. Descriptors are static,
-/// so the rendered view is built once and reused.
+/// The bundled pack catalog — no DB access needed. Descriptors are static
+/// (the provider registry is `OnceLock`-cached), but the effective-window
+/// filter moves with the date, so the view is rebuilt per call.
 pub fn list_packs() -> Vec<PackView> {
-    static VIEWS: OnceLock<Vec<PackView>> = OnceLock::new();
-    VIEWS
-        .get_or_init(|| {
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-            provider::providers()
-                .iter()
-                .map(|p| pack_view(p.descriptor(), &today))
-                .collect()
-        })
-        .clone()
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    provider::providers()
+        .iter()
+        .map(|p| pack_view(p.descriptor(), &today))
+        .collect()
 }
 
 fn row_to_registration(row: &sea_orm::QueryResult) -> Result<TaxRegistration, TaxError> {
@@ -684,6 +679,16 @@ pub async fn upgrade_registration(
     let specs = materialize(pack, &reg.jurisdiction, &reg.account_map, None)
         .map_err(|e| TaxError::validation("jurisdiction", e.to_string()))?;
     let new_version = pack.version.clone();
+    // Provision accounts for roles the new version introduces — existing
+    // mappings stand; unmapped roles fall back to the pack's suggestions.
+    // Same audited path as enable: reuse without mutating, type-checked.
+    let account_map = resolve_account_map(pack, &reg.account_map);
+    ensure_role_accounts(registry, ctx, pack, &account_map).await?;
+    let map_json = serde_json::to_string(&account_map).map_err(|e| {
+        TaxError::Persistence(crate::errors::PersistenceError::Storage(format!(
+            "account_map: {e}"
+        )))
+    })?;
     let keep: Vec<String> = specs.iter().map(|s| {
         s.code.replace("{j}", &reg.jurisdiction)
     }).collect();
@@ -735,9 +740,9 @@ pub async fn upgrade_registration(
             tx.execute(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "UPDATE tenant_tax_registrations SET pack_version=$2::varchar, \
-                    upgraded_from_version=$3::varchar, updated_at=NOW() \
-                 WHERE id=$1::uuid",
-                [reg_id.clone().into(), new_version.clone().into(), old_version.clone().into()],
+                    upgraded_from_version=$3::varchar, account_map=$4::jsonb, \
+                    updated_at=NOW() WHERE id=$1::uuid",
+                [reg_id.clone().into(), new_version.clone().into(), old_version.clone().into(), map_json.into()],
             ))
             .await
             .map_err(db_err)?;
@@ -801,10 +806,15 @@ pub async fn resolve_tax(
         )));
     }
 
-    // Active materialized codes — suggestions are filtered to these.
-    let active_codes: HashSet<String> = {
+    // Active materialized codes — a suggestion is available only when the
+    // active row is owned by this registration (or its pack), so a shared
+    // code name can't point a posting at another registration's ledger.
+    let code_owners: HashMap<String, (Option<String>, Option<String>)> = {
         let codes = crate::tax::list_tax_codes(registry, ctx, false).await?;
-        codes.into_iter().map(|c| c.code).collect()
+        codes
+            .into_iter()
+            .map(|c| (c.code, (c.pack_id, c.registration_id)))
+            .collect()
     };
 
     let mut out = Vec::new();
@@ -814,14 +824,23 @@ pub async fn resolve_tax(
         };
         let rctx = ResolveContext {
             home_country: Some(registration_country(&reg.jurisdiction)),
-            home_region: req.home_region.clone(),
+            home_region: req.home_region.clone().or_else(|| {
+                prov.home_region_from_registration(&reg.registration_number)
+            }),
             counterparty_country: req.counterparty_country.clone(),
             counterparty_region: req.counterparty_region.clone(),
             direction,
             document_date: req.document_date.clone(),
         };
         for mut code in prov.resolve(&reg.jurisdiction, &rctx) {
-            code.available = active_codes.contains(&code.code);
+            code.available = match code_owners.get(&code.code) {
+                Some((row_pack, row_reg)) => {
+                    row_reg.as_deref() == Some(reg.id.as_str())
+                        || (row_pack.is_some()
+                            && row_pack.as_deref() == Some(reg.pack_id.as_str()))
+                }
+                None => false,
+            };
             out.push(ResolveRow {
                 registration_id: reg.id.clone(),
                 pack_id: reg.pack_id.clone(),

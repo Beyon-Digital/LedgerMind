@@ -92,6 +92,16 @@ pub trait TaxProvider: Send + Sync {
     /// The pack descriptor this provider serves.
     fn descriptor(&self) -> &PackDescriptor;
 
+    /// Region implied by the tenant's own registration number, when the
+    /// pack's identifier encodes one (a GSTIN's first two digits are the
+    /// state code). Default: the identifier carries no region.
+    fn home_region_from_registration(
+        &self,
+        _registration_number: &str,
+    ) -> Option<String> {
+        None
+    }
+
     /// Classify the supply. The default is jurisdiction-agnostic: different
     /// country ⇒ export; same country + regions ⇒ intra/inter-state; no
     /// counterparty ⇒ domestic. When the registered jurisdiction carries a
@@ -145,12 +155,16 @@ pub trait TaxProvider: Send + Sync {
             .map(|d| d.as_str().to_string())
             .unwrap_or_default();
         let mut out = Vec::new();
+        // Undated resolution defaults to today — matching the posting-time
+        // window enforcement in `expand_taxed_entry`.
+        let doc_date = ctx
+            .document_date
+            .clone()
+            .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
         for t in &spec.codes {
             let code = t.code.replace("{j}", &spec.id);
-            if let Some(d) = &ctx.document_date {
-                if !crate::tax::pack::template_effective_on(t, d) {
-                    continue;
-                }
+            if !crate::tax::pack::template_effective_on(t, &doc_date) {
+                continue;
             }
             let applies = match &t.applies_when {
                 Some(a) => {
@@ -254,6 +268,26 @@ impl TaxProvider for IndiaGstProvider {
             _ => Supply::Unknown,
         }
     }
+
+    fn home_region_from_registration(&self, registration_number: &str) -> Option<String> {
+        gstin_state(registration_number).map(str::to_string)
+    }
+}
+
+/// GST state codes 01–38 in order, mapped to ISO 3166-2:IN region codes
+/// (28 was pre-bifurcation Andhra Pradesh, now TG's neighbor AP at 37;
+/// 99 = Other Territory maps to none). Used to recover the registered
+/// home state from a GSTIN's leading two digits.
+const GSTIN_STATES: &[&str] = &[
+    "JK", "HP", "PB", "CH", "UT", "HR", "DL", "RJ", "UP", "BR", // 01-10
+    "SK", "AR", "NL", "MN", "MZ", "TR", "ML", "AS", "WB", "JH", // 11-20
+    "OR", "CT", "MP", "GJ", "DD", "DH", "MH", "AP", "KA", "GA", // 21-30
+    "LD", "KL", "TN", "PY", "AN", "TG", "AP", "LA", // 31-38
+];
+
+fn gstin_state(gstin: &str) -> Option<&'static str> {
+    let code: usize = gstin.trim().get(..2)?.parse().ok()?;
+    GSTIN_STATES.get(code.checked_sub(1)?).copied()
 }
 
 /// Build the provider registry: every bundled pack gets a provider — a code
@@ -433,5 +467,39 @@ mod tests {
         assert!(out.iter().all(|r| r.supply == "domestic"));
         assert!(out.iter().any(|r| r.code == "VAT-FR-STD"));
         assert!(!out.iter().any(|r| r.code == "VAT-FR-RC"));
+    }
+
+    #[test]
+    fn gstin_leading_digits_derive_the_registered_state() {
+        let gst = gst();
+        assert_eq!(
+            gst.home_region_from_registration("24AALCA0932N1Z5"),
+            Some("GJ".to_string())
+        );
+        assert_eq!(
+            gst.home_region_from_registration(" 27AAAPL1234C1ZV"),
+            Some("MH".to_string())
+        );
+        assert_eq!(gst.home_region_from_registration("36XYZ"), Some("TG".to_string()));
+        assert_eq!(gst.home_region_from_registration("99OTHER"), None);
+        assert_eq!(gst.home_region_from_registration(""), None);
+        assert_eq!(gst.home_region_from_registration("GJ"), None);
+        // Other packs' identifiers carry no region.
+        let eu = provider("eu-vat").unwrap();
+        assert_eq!(eu.home_region_from_registration("DE123456789"), None);
+    }
+
+    #[test]
+    fn undated_resolve_uses_today_for_the_window() {
+        // GST28/IGST28 expired 2025-09-21 — an undated resolve must not
+        // suggest codes that posting would reject today.
+        let out = gst().resolve("IN", &ctx(Some("GJ"), Some("IN"), Some("GJ")));
+        assert!(!out.iter().any(|r| r.code == "GST28"));
+        assert!(out.iter().any(|r| r.code == "GST18"));
+        // An explicitly backdated document still sees the old code.
+        let mut dated = ctx(Some("GJ"), Some("IN"), Some("GJ"));
+        dated.document_date = Some("2024-06-01".to_string());
+        let out = gst().resolve("IN", &dated);
+        assert!(out.iter().any(|r| r.code == "GST28"));
     }
 }
