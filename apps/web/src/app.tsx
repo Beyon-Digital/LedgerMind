@@ -2171,6 +2171,7 @@ function TaxResolvePreview({
   const [registrationId, setRegistrationId] = useState("");
   const [counterpartyCountry, setCounterpartyCountry] = useState("");
   const [counterpartyRegion, setCounterpartyRegion] = useState("");
+  const [homeRegion, setHomeRegion] = useState("");
   const [direction, setDirection] = useState("OUTPUT");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -2184,6 +2185,7 @@ function TaxResolvePreview({
         registration_id: registrationId || undefined,
         counterparty_country: counterpartyCountry,
         counterparty_region: counterpartyRegion,
+        home_region: homeRegion,
         direction,
       });
       setRows(response.suggestions);
@@ -2223,10 +2225,18 @@ function TaxResolvePreview({
           />
         </label>
         <label className="form-field">
-          <span>Region</span>
+          <span>Counterparty region</span>
           <input
             value={counterpartyRegion}
             onChange={(event) => setCounterpartyRegion(event.target.value.toUpperCase())}
+            placeholder="MH"
+          />
+        </label>
+        <label className="form-field">
+          <span>Home region</span>
+          <input
+            value={homeRegion}
+            onChange={(event) => setHomeRegion(event.target.value.toUpperCase())}
             placeholder="KA"
           />
         </label>

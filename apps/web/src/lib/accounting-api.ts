@@ -172,7 +172,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, { ...init, headers });
-  if (!response.ok) throw new Error(`Could not load live data (${response.status}).`);
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const body = (await response.json()) as {
+        error?: { message?: unknown } | string;
+      };
+      if (typeof body?.error === "string") detail = body.error;
+      else if (typeof body?.error?.message === "string") detail = body.error.message;
+    } catch {
+      // non-JSON error body — fall through to the status-only message
+    }
+    throw new Error(
+      detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
+    );
+  }
   return response.json() as Promise<T>;
 }
 
@@ -203,7 +217,9 @@ export const accountingApi = {
   taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
   taxPacks: () => request<{ packs: TaxPack[] }>("/api/v1/tax/packs"),
   taxRegistrations: () =>
-    request<{ registrations: TaxRegistration[] }>("/api/v1/tax/registrations"),
+    request<{ registrations: TaxRegistration[] }>(
+      "/api/v1/tax/registrations?include_inactive=true",
+    ),
   enableTaxPack: (spec: {
     pack_id: string;
     jurisdiction: string;
