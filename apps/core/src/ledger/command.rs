@@ -44,6 +44,11 @@ pub struct CommitCommand {
     pub expected_version: i32,
     /// Verbatim payload JSON (string amounts preserved as-is).
     pub raw_json_payload: String,
+    /// Copilot execution identity (`ai_executions.id` = proposal id) — when
+    /// set, the event's metadata carries it and `idx_events_execution_id`
+    /// makes the commit idempotent: a retried dispatch reads back the prior
+    /// committed event instead of writing a second effect.
+    pub execution_id: Option<Uuid>,
 }
 
 /// Toolchain-neutral outcome mapped by resolvers onto TransactionStatus /
@@ -54,6 +59,9 @@ pub struct CommitOutcome {
     pub execution_code: i32,
     pub dynamic_version: i32,
     pub tracking_error: String,
+    /// True when this call matched an already-committed `execution_id` — the
+    /// prior event is the result; nothing new was appended.
+    pub deduplicated: bool,
 }
 
 impl CommitOutcome {
@@ -63,6 +71,7 @@ impl CommitOutcome {
             execution_code,
             dynamic_version: 0,
             tracking_error: tracking_error.into(),
+            deduplicated: false,
         }
     }
 
@@ -72,6 +81,18 @@ impl CommitOutcome {
             execution_code: 0,
             dynamic_version,
             tracking_error: String::new(),
+            deduplicated: false,
+        }
+    }
+
+    /// The event for `execution_id` already exists — dedupe result.
+    pub fn deduplicated(dynamic_version: i32) -> Self {
+        Self {
+            success: true,
+            execution_code: 0,
+            dynamic_version,
+            tracking_error: String::new(),
+            deduplicated: true,
         }
     }
 }
@@ -104,6 +125,28 @@ pub async fn commit(
         return Ok(outcome);
     }
 
+    // Execution-identity dedupe: a retried AI dispatch carries the same
+    // `execution_id`; if its event already exists inside this schema, the
+    // prior commit is the answer — no second effect can be appended.
+    if let Some(execution_id) = cmd.execution_id {
+        let prior = tx
+            .query_one(Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SELECT version::text AS version FROM events \
+                 WHERE metadata->>'execution_id' = $1",
+                [execution_id.to_string().into()],
+            ))
+            .await?;
+        if let Some(row) = prior {
+            let version: i64 = row
+                .try_get::<String>("", "version")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            return Ok(CommitOutcome::deduplicated(version as i32));
+        }
+    }
+
     // Step 2 — optimistic concurrency against the stored stream state.
     let head_row = tx
         .query_one(Statement::from_sql_and_values(
@@ -134,10 +177,13 @@ pub async fn commit(
 
     // Step 3 — append exactly one event. Payload/metadata stay JSONB; the
     // amount strings ride verbatim inside `data`.
-    let metadata = serde_json::json!({
+    let mut metadata = serde_json::json!({
         "user_id": cmd.user_id,
         "command_type": cmd.command_type,
     });
+    if let Some(execution_id) = cmd.execution_id {
+        metadata["execution_id"] = serde_json::json!(execution_id.to_string());
+    }
     let inserted = match tx
         .query_one(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
@@ -162,7 +208,10 @@ pub async fn commit(
         }
         // A concurrent commit on this stream won the same version between
         // the head read and this insert — translate the uniqueness failure
-        // into the standard version-conflict outcome instead of a 500.
+        // into the standard version-conflict outcome instead of a 500. The
+        // caller's transaction is now aborted; if the conflict was the
+        // execution-id dedupe index, `forward` re-reads the committed event
+        // in a fresh transaction.
         Err(e)
             if matches!(
                 e.sql_err(),

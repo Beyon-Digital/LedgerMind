@@ -408,6 +408,7 @@ async fn commit(
         aggregate_id: Uuid::parse_str(aggregate_id).unwrap_or_else(|_| Uuid::new_v4()),
         expected_version,
         raw_json_payload: payload.to_string(),
+        execution_id: None,
     };
     let target = db::routing::resolve_target(registry, ctx).await?;
     let outcome = db::with_tenant_connection(registry, target, |tx| {

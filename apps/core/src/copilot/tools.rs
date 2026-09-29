@@ -422,6 +422,10 @@ pub struct ToolInvocation {
     /// Dispatch result JSON when invoked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// True when the domain layer answered with a prior commit for this
+    /// `execution_id` (replayed dispatch — nothing new was written).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deduplicated: bool,
 }
 
 #[derive(Debug)]
@@ -531,6 +535,7 @@ pub async fn invoke(
     name: &str,
     arguments: Value,
     media_backend: Option<&MediaBackend>,
+    execution_id: Option<Uuid>,
 ) -> Result<ToolInvocation, ToolError> {
     let Some(scope) = required_scope(name) else {
         return Err(ToolError::Unknown(name.to_string()));
@@ -544,6 +549,7 @@ pub async fn invoke(
             denied_scope: Some(scope.to_string()),
             audit_id: None,
             result: None,
+            deduplicated: false,
         });
     }
 
@@ -566,13 +572,18 @@ pub async fn invoke(
     .await
     .map_err(|e| ToolError::AuditUnavailable(e.to_string()))?;
 
-    let result = dispatch(registry, ctx, name, &arguments, media_backend).await?;
+    let result = dispatch(registry, ctx, name, &arguments, media_backend, execution_id).await?;
+    let deduplicated = result
+        .pointer("/status/deduplicated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok(ToolInvocation {
         tool: name.to_string(),
         invoked: true,
         denied_scope: None,
         audit_id: audit.id,
         result: Some(result),
+        deduplicated,
     })
 }
 
@@ -582,6 +593,7 @@ async fn dispatch(
     name: &str,
     args: &Value,
     media_backend: Option<&MediaBackend>,
+    execution_id: Option<Uuid>,
 ) -> Result<Value, ToolError> {
     match name {
         "list_accounts" => accounting::list_accounts(registry, ctx)
@@ -601,7 +613,14 @@ async fn dispatch(
         "submit_journal_entry" => {
             let spec = parse_journal_spec(args)?;
             let payload = accounting::journal_payload(&spec);
-            gate_forward(registry, ctx, "bookManualJournalEntry", payload).await
+            gate_forward(
+                registry,
+                ctx,
+                "bookManualJournalEntry",
+                payload,
+                execution_id,
+            )
+            .await
         }
 
         "post_taxed_entry" => {
@@ -633,7 +652,7 @@ async fn dispatch(
             let journal = accounting::validate_journal_entry(&journal)
                 .map_err(|e| ToolError::Arguments(e.to_string()))?;
             let payload = accounting::journal_payload(&journal);
-            gate_forward(registry, ctx, "postTaxedEntry", payload).await
+            gate_forward(registry, ctx, "postTaxedEntry", payload, execution_id).await
         }
 
         "trial_balance" => {
@@ -922,19 +941,24 @@ async fn dispatch(
 }
 
 /// Forward a prepared command payload through the single Command_Gate.
+/// `execution_id` binds the dispatch to its durable execution receipt —
+/// command-gate effects dedupe on it inside the event store.
 async fn gate_forward(
     registry: &DbRegistry,
     ctx: &TenantContext,
     action_name: &str,
     payload: Value,
+    execution_id: Option<Uuid>,
 ) -> Result<Value, ToolError> {
     let action = ScopeGatedAction {
         name: action_name.to_string(),
         payload,
-        aggregate_id: Uuid::new_v4().to_string(),
+        // The deterministic aggregate is minted inside the gate when an
+        // execution identity exists (fresh uuid otherwise).
+        aggregate_id: String::new(),
         expected_version: 0,
     };
-    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None)
+    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None, execution_id)
         .await
         .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
     Ok(serde_json::json!({

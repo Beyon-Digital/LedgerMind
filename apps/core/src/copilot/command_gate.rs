@@ -19,6 +19,7 @@
 //!    payload fields cross verbatim as Monetary_Strings (no float ever
 //!    serializes into the event payload).
 
+use sea_orm::{ConnectionTrait, Statement};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -66,6 +67,9 @@ pub struct GateOutcome {
     pub success: bool,
     pub aggregate_version: i32,
     pub error_details: Option<String>,
+    /// The commit matched an already-recorded `execution_id` — the prior
+    /// effect is the result; nothing new was written.
+    pub deduplicated: bool,
 }
 
 impl GateOutcome {
@@ -78,6 +82,7 @@ impl GateOutcome {
             } else {
                 Some(outcome.tracking_error)
             },
+            deduplicated: outcome.deduplicated,
         }
     }
 }
@@ -140,6 +145,7 @@ pub async fn submit(
     action: ScopeGatedAction,
     capability: &str,
     lm_invocation_ref: Option<String>,
+    execution_id: Option<Uuid>,
 ) -> Result<GateResult, CopilotStoreError> {
     let Some(required) = required_scope(&action.name) else {
         return Err(CopilotStoreError::Persistence(
@@ -175,7 +181,8 @@ pub async fn submit(
             capability: capability.to_string(),
             action_kind: ACTION_KIND_COMMAND_SUBMITTED.to_string(),
             operation_ref: Some(action.name.clone()),
-            lm_invocation_ref,
+            lm_invocation_ref: lm_invocation_ref
+                .or_else(|| execution_id.map(|id| format!("execution:{id}"))),
             created_at: None,
         },
     )
@@ -185,7 +192,7 @@ pub async fn submit(
         CopilotStoreError::Persistence(crate::errors::PersistenceError::Storage(e.to_string()))
     })?;
 
-    let outcome = forward(registry, ctx, action).await?;
+    let outcome = forward(registry, ctx, action, execution_id).await?;
     Ok(GateResult {
         submitted: true,
         authorization_denied: false,
@@ -198,6 +205,7 @@ async fn forward(
     registry: &DbRegistry,
     ctx: &TenantContext,
     action: ScopeGatedAction,
+    execution_id: Option<Uuid>,
 ) -> Result<ledger::CommitOutcome, CopilotStoreError> {
     let Some(command_type) = command_type_for(&action.name) else {
         return Err(CopilotStoreError::Persistence(
@@ -211,9 +219,14 @@ async fn forward(
     let cmd = ledger::CommitCommand {
         user_id: ctx.user_id.clone(),
         command_type: command_type.to_string(),
-        aggregate_id: Uuid::parse_str(&action.aggregate_id).unwrap_or_else(|_| Uuid::new_v4()),
+        // An execution-bound dispatch anchors on the execution identity: the
+        // aggregate stays stable across retries, and the event metadata
+        // dedupe makes a replayed commit a no-op.
+        aggregate_id: Uuid::parse_str(&action.aggregate_id)
+            .unwrap_or_else(|_| execution_id.unwrap_or_else(Uuid::new_v4)),
         expected_version: action.expected_version,
         raw_json_payload: action.payload.to_string(),
+        execution_id,
     };
     let result = db::with_tenant_connection(registry, target, |tx| {
         Box::pin(async move {
@@ -225,11 +238,59 @@ async fn forward(
     .await;
     match result {
         Ok(outcome) => Ok(outcome),
-        // Degrade-don't-raise parity with the perimeter resolvers: downstream
-        // failures become a failure OUTCOME, never a raised error.
-        Err(e) => Ok(ledger::CommitOutcome::failure(
-            ledger::EXECUTION_CODE_VALIDATION_ERROR,
-            e.to_string(),
-        )),
+        Err(e) => {
+            // A concurrent same-execution dispatch may have committed while
+            // this transaction aborted on `idx_events_execution_id` — the
+            // event store is the authority: an existing row means the effect
+            // landed exactly once (deduplicated), not a failure.
+            if let Some(execution_id) = execution_id {
+                if let Ok(Some(version)) =
+                    committed_execution_version(registry, ctx, execution_id).await
+                {
+                    return Ok(ledger::CommitOutcome::deduplicated(version));
+                }
+            }
+            // Degrade-don't-raise parity with the perimeter resolvers:
+            // downstream failures become a failure OUTCOME, never a raised
+            // error.
+            Ok(ledger::CommitOutcome::failure(
+                ledger::EXECUTION_CODE_VALIDATION_ERROR,
+                e.to_string(),
+            ))
+        }
     }
+}
+
+/// Fresh-connection read: was an event already committed for this execution?
+/// (The failed `forward` transaction cannot be reused — Postgres aborts it.)
+async fn committed_execution_version(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    execution_id: Uuid,
+) -> Result<Option<i32>, CopilotStoreError> {
+    let target = db::routing::resolve_target(registry, ctx).await?;
+    db::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            let row = tx
+                .query_one(Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "SELECT version::text AS version FROM events \
+                     WHERE metadata->>'execution_id' = $1",
+                    [execution_id.to_string().into()],
+                ))
+                .await
+                .map_err(crate::errors::PersistenceError::from)?;
+            row.map(|r| {
+                r.try_get::<String>("", "version")
+                    .map_err(crate::errors::PersistenceError::from)
+                    .and_then(|s| {
+                        s.parse::<i32>()
+                            .map_err(|e| crate::errors::PersistenceError::Storage(e.to_string()))
+                    })
+            })
+            .transpose()
+        })
+    })
+    .await
+    .map_err(CopilotStoreError::Persistence)
 }

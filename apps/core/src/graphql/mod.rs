@@ -338,6 +338,7 @@ impl RootMutation {
             aggregate_id: uuid::Uuid::new_v4(),
             expected_version: 0,
             raw_json_payload: payload,
+            execution_id: None,
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::TransactionStatus {
@@ -377,6 +378,7 @@ impl RootMutation {
             aggregate_id: input.bank_transaction_id,
             expected_version: 0,
             raw_json_payload: payload,
+            execution_id: None,
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::ReconciliationStatus {
