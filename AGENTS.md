@@ -2,7 +2,9 @@
 
 Unified FinOps Engine — a single Rust service (`apps/core`) serving the GraphQL
 perimeter, native CQRS ledger, document vault, realtime `/ws/chat`, and the
-dsir-backed AI copilot. Frontend: Next.js in `apps/web`. Architecture source of
+dsir-backed AI copilot. Frontend: a Vite + React SPA in `apps/web/src` (entry
+`src/main.tsx`), using @tanstack/react-query over the REST perimeter — the
+GraphQL contract stays frozen for existing clients. Architecture source of
 truth: `docs/prd.md`; UI rules: `docs/ui-spec.md`.
 
 ## Workspace layout & toolchains
@@ -14,7 +16,7 @@ toolchain:
 | Package | Path | Toolchain | Notes |
 |---|---|---|---|
 | `@finops/core` | `apps/core` | Rust/cargo | axum + SeaORM + async-graphql + dsir 0.1.1; replaces former `apps/api` (FastAPI) + `apps/ledger` (gRPC stub) |
-| `@finops/web` | `apps/web` | Node | Next.js 14 App Router, Tailwind, urql; endpoint via `NEXT_PUBLIC_GRAPHQL_URL`, WS via `NEXT_PUBLIC_WS_URL` |
+| `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The `app/` + `components/` + `lib/` trees are RETAINED legacy Next.js/urql code kept deliberately: their suites (`vitest` on `{app,components,lib}/**`) still prove money/ledger/tax contract fixtures — don't delete them or their deps (`next`, `urql`, `graphql`, `decimal.js`, `@tanstack/react-table`) until the fixtures are ported; they are not in the Vite build graph |
 | `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
 | `@finops/config` | `packages/config` | Node | Shared eslint/prettier/tsconfig presets |
 
