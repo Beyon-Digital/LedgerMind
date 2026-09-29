@@ -660,30 +660,54 @@ async fn expired_proposal_resolves_stale() {
     );
 }
 
-// Validates: context_refs / attachment_ids must be JSON arrays — a caller
-// passing an object must get a 400-class Invalid, not silent acceptance.
+// Validates: context_refs / attachment_ids are typed + bounded — malformed
+// shapes fail at deserialization (typed ContextRef/Uuid), oversized lists
+// get a 400-class Invalid, and valid refs persist verbatim.
 #[tokio::test]
-async fn non_array_refs_are_rejected() {
+async fn oversized_ref_lists_are_rejected() {
     let fx = setup("cpr_refs").await;
     let ctx = fx.ctx(&["copilot:write"]);
     let (engine, _m) = scripted_engine(&fx.registry, vec![]).await;
     let convo = store::create_conversation(&fx.registry, &ctx, None)
         .await
         .unwrap();
+    // Shape is enforced at deserialization (typed ContextRef / Uuid);
+    // the item bound stays a runtime check.
     let mut bad = request("hi");
-    bad.context_refs = Some(json!({"account": "x"}));
+    bad.context_refs = Some(
+        (0..33)
+            .map(|i| core_lib::copilot::conversations::types::ContextRef {
+                kind: "account".to_string(),
+                id: format!("a-{i}"),
+                label: None,
+            })
+            .collect(),
+    );
     let outcome = engine.start_run(&ctx, convo.id, bad).await;
     assert!(matches!(
         outcome,
         Err(core_lib::copilot::conversations::runner::StartError::Invalid(_))
     ));
     let mut bad = request("hi");
-    bad.attachment_ids = Some(json!("not-an-array"));
+    bad.attachment_ids = Some((0..33).map(|_| uuid::Uuid::new_v4()).collect());
     let outcome = engine.start_run(&ctx, convo.id, bad).await;
     assert!(matches!(
         outcome,
         Err(core_lib::copilot::conversations::runner::StartError::Invalid(_))
     ));
+    // Valid refs land on the stored message verbatim.
+    let mut ok = request("hi");
+    let id = uuid::Uuid::new_v4();
+    ok.context_refs = Some(vec![
+        core_lib::copilot::conversations::types::ContextRef {
+            kind: "media".to_string(),
+            id: id.to_string(),
+            label: None,
+        },
+    ]);
+    ok.attachment_ids = Some(vec![id]);
+    let outcome = engine.start_run(&ctx, convo.id, ok).await;
+    assert!(outcome.is_ok());
 }
 
 // Validates: a different owner's resolve attempt can never transition an

@@ -193,6 +193,24 @@ pub struct Conversation {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A client-supplied grounding reference attached to a user message.
+///
+/// CONTRACT: refs are validated for shape/bounds and persisted on the
+/// message for audit — they are NOT yet resolved into model context.
+/// Follow-up work: resolve each ref with tenant + owner checks and feed the
+/// materialized content into the run's prompt assembly. Nothing in the API
+/// may advertise grounding as operational until that lands.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ContextRef {
+    /// What is referenced — e.g. "journal_entry", "account", "media", "conversation".
+    pub kind: String,
+    /// Identifier inside the referenced domain.
+    pub id: String,
+    /// Optional display label for audit/UI echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// `ai_messages` row.
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {

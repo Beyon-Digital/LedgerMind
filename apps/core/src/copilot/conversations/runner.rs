@@ -144,15 +144,17 @@ impl RunnerEngine {
                 "message exceeds {MAX_MESSAGE_CHARS} characters"
             )));
         }
-        let context_refs = request.context_refs.unwrap_or_else(|| json!([]));
-        let attachment_ids = request.attachment_ids.unwrap_or_else(|| json!([]));
+        // Refs are typed at the boundary (malformed shapes never reach
+        // here); what remains is the item/byte bound, checked on the
+        // canonical stored form.
+        let context_refs = serde_json::to_value(request.context_refs.unwrap_or_default())
+            .unwrap_or_else(|_| json!([]));
+        let attachment_ids = serde_json::to_value(request.attachment_ids.unwrap_or_default())
+            .unwrap_or_else(|_| json!([]));
         for (field, value) in [
             ("context_refs", &context_refs),
             ("attachment_ids", &attachment_ids),
         ] {
-            if !value.is_array() {
-                return Err(StartError::Invalid(format!("{field} must be a JSON array")));
-            }
             if value.as_array().is_some_and(|a| a.len() > MAX_REF_ITEMS) {
                 return Err(StartError::Invalid(format!(
                     "{field} exceeds {MAX_REF_ITEMS} items"
@@ -1800,10 +1802,14 @@ pub struct StartRunRequest {
     pub mode: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+    /// Typed refs — malformed shapes are rejected at deserialization.
+    /// Stored for audit only; NOT yet resolved into model context (see
+    /// [`types::ContextRef`] for the grounding contract).
     #[serde(default)]
-    pub context_refs: Option<Value>,
+    pub context_refs: Option<Vec<ContextRef>>,
+    /// Media attachment ids — same storage-only contract as `context_refs`.
     #[serde(default)]
-    pub attachment_ids: Option<Value>,
+    pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
     #[serde(default)]
