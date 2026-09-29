@@ -652,3 +652,380 @@ async fn expired_proposal_resolves_stale() {
         "expired write never applied"
     );
 }
+
+// Validates: context_refs / attachment_ids must be JSON arrays — a caller
+// passing an object must get a 400-class Invalid, not silent acceptance.
+#[tokio::test]
+async fn non_array_refs_are_rejected() {
+    let fx = setup("cpr_refs").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, _m) = scripted_engine(&fx.registry, vec![]).await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut bad = request("hi");
+    bad.context_refs = Some(json!({"account": "x"}));
+    let outcome = engine.start_run(&ctx, convo.id, bad).await;
+    assert!(matches!(
+        outcome,
+        Err(core_lib::copilot::conversations::runner::StartError::Invalid(_))
+    ));
+    let mut bad = request("hi");
+    bad.attachment_ids = Some(json!("not-an-array"));
+    let outcome = engine.start_run(&ctx, convo.id, bad).await;
+    assert!(matches!(
+        outcome,
+        Err(core_lib::copilot::conversations::runner::StartError::Invalid(_))
+    ));
+}
+
+// Validates: the expiry-mark on a stale resolve is owner-scoped — another
+// user's resolve attempt on an expired proposal must NOT transition it; the
+// owning user's attempt does.
+#[tokio::test]
+async fn expired_proposal_marks_only_for_owner() {
+    let fx = setup("cpr_xexpire").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let other = fx.other_ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G21", "name": "GST", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "21", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_write_proposals SET expires_at = NOW() - INTERVAL '1 hour' \
+                 WHERE id = '{}'",
+                fx.schema, proposal.id
+            ),
+        ))
+        .await
+        .unwrap();
+
+    // A different owner's resolve must not mark the proposal expired.
+    let outcome = engine.resolve_proposal(&other, proposal.id, true).await;
+    assert!(outcome.is_err());
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        proposal.status,
+        ProposalStatus::Pending,
+        "cross-owner expiry never mutates the row"
+    );
+
+    // The actual owner's resolve marks it expired.
+    let outcome = engine.resolve_proposal(&ctx, proposal.id, true).await;
+    assert!(matches!(outcome, Err(ResolveError::Stale)));
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Expired);
+}
+
+// Validates: restart recovery is schema-wide but runs follow-up work under
+// the run's OWN owner — a different user's request can trigger the sweep,
+// and queued/awaiting rows belonging to another owner still resume.
+#[tokio::test]
+async fn recovery_resumes_stranded_work_under_its_owner() {
+    let fx = setup("cpr_xrecover").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let other = fx.other_ctx(&["copilot:write"]);
+
+    // A's run parks on a write approval.
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G33", "name": "GST", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "33", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let parked = engine
+        .start_run(&ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    let parked = settle(&fx.registry, &ctx, parked.id).await;
+    assert_eq!(parked.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, parked.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A's second run sits queued, never started (inserted directly — no
+    // engine spawn).
+    let (queued_run, created) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "queued before crash"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created);
+
+    // Simulate the crash: the proposal was claimed (approved) but never
+    // settled, and both rows predate a NEW engine's boot.
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    for sql in [
+        format!(
+            "UPDATE \"{}\".ai_write_proposals SET status = 'approved', \
+                 resolved_at = NOW() - INTERVAL '1 hour' WHERE id = '{}'",
+            fx.schema, proposal.id
+        ),
+        format!(
+            "UPDATE \"{}\".ai_runs SET started_at = NOW() - INTERVAL '1 hour', \
+                 updated_at = NOW() - INTERVAL '1 hour' WHERE id IN ('{}', '{}')",
+            fx.schema, parked.id, queued_run.id
+        ),
+    ] {
+        dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+    }
+
+    // A DIFFERENT user triggers the sweep on a fresh engine (fresh
+    // booted_at, fresh `recovered` set).
+    let (engine2, _m2) = scripted_engine(
+        &fx.registry,
+        vec![
+            AssistantContent::text("resumed ok"),
+            AssistantContent::text("queued ok"),
+        ],
+    )
+    .await;
+    engine2.recover_once(&other);
+    // The parked run's current state is already "stable" per settle() —
+    // wait until it moves past awaiting_approval to a terminal state.
+    let mut parked = parked.clone();
+    for _ in 0..200 {
+        let r = store::get_run(&fx.registry, &ctx, parked.id).await.unwrap();
+        if r.status.is_terminal() {
+            parked = r;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        parked = r;
+    }
+    let queued = settle(&fx.registry, &ctx, queued_run.id).await;
+    assert!(
+        parked.status.is_terminal(),
+        "parked run resumed to a terminal state, got {:?}",
+        parked.status
+    );
+    assert_eq!(queued.status, RunStatus::Completed);
+
+    // The stranded approval is failed (never re-dispatched) and the run saw
+    // an interrupted tool_result — not a hung approval.
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Failed);
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 100)
+        .await
+        .unwrap();
+    assert!(messages.iter().any(|m| {
+        m.role == "tool"
+            && m.content
+                .get("result")
+                .and_then(|r| r.get("error"))
+                .and_then(|e| e.as_str())
+                == Some(error_code::INTERRUPTED)
+    }));
+    // And the write was never re-dispatched.
+    assert_eq!(fx.count("tax_codes").await, 0);
+}
+
+// Validates: a cancelled run's late terminal text is discarded — the
+// append+complete CAS rejects on the live-status guard, so no message row
+// or completion event lands for a cancelled run.
+#[tokio::test]
+async fn cancelled_run_keeps_no_late_answer() {
+    let fx = setup("cpr_noans").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (run, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "will be cancelled"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+
+    let appended = store::append_assistant_and_complete(
+        &fx.registry,
+        &ctx,
+        run.id,
+        convo.id,
+        store::NewMessage {
+            run_id: Some(run.id),
+            role: "assistant",
+            content: json!({"type": "text", "text": "too late"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        appended.is_none(),
+        "cancelled run must reject the terminal append"
+    );
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert!(messages.iter().all(|m| m.role != "assistant"));
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|e| e.event_type != event::RUN_COMPLETED));
+}
+
+// Validates: the rolling-summary fold commits only against the observed
+// (summary, watermark) pair — a concurrent fold's stale write loses the CAS
+// instead of clobbering the newer summary.
+#[tokio::test]
+async fn summary_fold_is_cas_guarded() {
+    let fx = setup("cpr_foldcas").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let wm1 = uuid::Uuid::new_v4();
+    let wm2 = uuid::Uuid::new_v4();
+
+    // First fold wins against the empty initial state.
+    let applied = store::fold_summary_cas(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        None,
+        None,
+        "summary v1".to_string(),
+        wm1,
+    )
+    .await
+    .unwrap();
+    assert!(applied);
+
+    // A concurrent folder that read the same empty state loses.
+    let applied = store::fold_summary_cas(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        None,
+        None,
+        "stale summary".to_string(),
+        wm2,
+    )
+    .await
+    .unwrap();
+    assert!(!applied, "stale expected state must lose the CAS");
+    let convo = store::get_conversation(&fx.registry, &ctx, convo.id)
+        .await
+        .unwrap();
+    assert_eq!(convo.summary.as_deref(), Some("summary v1"));
+    assert_eq!(convo.summary_through_message_id, Some(wm1));
+
+    // Re-reading and folding from the observed state wins again.
+    let applied = store::fold_summary_cas(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        convo.summary.clone(),
+        convo.summary_through_message_id,
+        "summary v2".to_string(),
+        wm2,
+    )
+    .await
+    .unwrap();
+    assert!(applied);
+    let convo = store::get_conversation(&fx.registry, &ctx, convo.id)
+        .await
+        .unwrap();
+    assert_eq!(convo.summary.as_deref(), Some("summary v2"));
+    assert_eq!(convo.summary_through_message_id, Some(wm2));
+}

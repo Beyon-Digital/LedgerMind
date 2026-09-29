@@ -2391,9 +2391,21 @@ async fn runs_events(
                                     Ok(_) => {}
                                     Err(_) => return None,
                                 }
-                                // Otherwise wait on the live fanout.
-                                match rx.recv().await {
-                                    Ok(e) if e.sequence > last => {
+                                // Otherwise wait on the live fanout — but
+                                // bounded: the fanout is process-local, so
+                                // events committed by ANOTHER instance (or
+                                // terminal transitions with no worker) only
+                                // surface through SQL. A poll timeout loops
+                                // back to `events_after`, which makes the
+                                // database the authoritative wake-up path
+                                // and re-runs the terminal check above.
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    rx.recv(),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(e)) if e.sequence == last + 1 => {
                                         last = e.sequence;
                                         if crate::copilot::conversations::types::event::is_terminal(
                                             &e.event_type,
@@ -2411,15 +2423,24 @@ async fn runs_events(
                                             (rx, last, done),
                                         ));
                                     }
-                                    Ok(_) => continue, // dedupe: already replayed
-                                    Err(_) => {
-                                        // Channel closed or lagged: resync
-                                        // from durable SQL instead of ending
-                                        // the stream — the next loop tick
-                                        // re-reads `events_after(last)`.
+                                    // A live event BEYOND last+1 means an
+                                    // earlier sequence committed but its
+                                    // broadcast hasn't arrived — don't
+                                    // advance the cursor past the gap; the
+                                    // event is already durable, so the next
+                                    // SQL read returns it in order.
+                                    Ok(Ok(e)) if e.sequence > last => continue,
+                                    Ok(Ok(_)) => continue, // dedupe: already replayed
+                                    // Channel closed/lagged → resync via
+                                    // the SQL read on the next tick.
+                                    Ok(Err(_)) => {
                                         rx = fanout.clone().subscribe(id);
                                         continue;
                                     }
+                                    // Poll timeout → re-read durable SQL
+                                    // (cross-process commits + terminal
+                                    // detection) before waiting again.
+                                    Err(_) => continue,
                                 }
                             }
                             Err(_) => return None, // transient store error ends the stream

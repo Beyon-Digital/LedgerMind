@@ -24,6 +24,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -143,6 +144,9 @@ impl RunnerEngine {
             ("context_refs", &context_refs),
             ("attachment_ids", &attachment_ids),
         ] {
+            if !value.is_array() {
+                return Err(StartError::Invalid(format!("{field} must be a JSON array")));
+            }
             if value.as_array().is_some_and(|a| a.len() > MAX_REF_ITEMS) {
                 return Err(StartError::Invalid(format!(
                     "{field} exceeds {MAX_REF_ITEMS} items"
@@ -414,12 +418,16 @@ impl RunnerEngine {
             }
 
             if response.tool_calls.is_empty() {
-                // Terminal text answer — persist the assistant message,
-                // emit, complete.
+                // Terminal text answer — the message append and the
+                // Completed transition commit TOGETHER under a live-status
+                // guard: a cancel that won during inference rejects the CAS,
+                // so no message row (and no event) ever lands for a
+                // cancelled run.
                 let text = response.output.text_content();
-                let message = store::append_message(
+                let finished = store::append_assistant_and_complete(
                     registry,
                     ctx,
+                    run_id,
                     run.conversation_id,
                     store::NewMessage {
                         run_id: Some(run_id),
@@ -432,23 +440,7 @@ impl RunnerEngine {
                 )
                 .await
                 .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
-                // Transition FIRST, then emit: a cancel that won during
-                // inference leaves the run cancelled — emitting
-                // message.completed before the CAS would publish an answer
-                // for a cancelled run. The message row stays persisted either
-                // way (the transcript is durable truth), only its completion
-                // event is conditional on winning the terminal state.
-                let finished = store::transition_run(
-                    registry,
-                    ctx,
-                    run_id,
-                    RunStatus::live(),
-                    RunStatus::Completed,
-                    None,
-                )
-                .await
-                .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
-                if finished.is_some() {
+                if let Some(message) = finished {
                     emit(
                         registry,
                         ctx,
@@ -807,15 +799,39 @@ impl RunnerEngine {
                 .map_err(ResolveError::Store)?;
                 return Err(ResolveError::Denied(required.to_string()));
             }
+            // Serialize the run-status re-check + dispatch + settle
+            // critical section against cancellation: `cancel_run` takes
+            // `pg_advisory_xact_lock` on this run inside its commit tx, so
+            // while we hold the matching SESSION lock a cancel either
+            // committed before our re-check (→ Stale) or waits until the
+            // authorized write has settled — never interleaving the two.
+            // Held on a DEDICATED connection because session locks survive
+            // the transactions the dispatch performs underneath them.
+            let lock_conn = self
+                .registry
+                .dedicated_tenant_pool_connection()
+                .await
+                .map_err(|e| resolve_store_err(e.to_string()))?;
+            lock_conn
+                .query_one(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+                    [won.run_id.to_string().into()],
+                ))
+                .await
+                .map_err(|e| resolve_store_err(e.to_string()))?;
             // Cancel can win between the proposal CAS and dispatch — a
             // write must never execute for a run that is no longer parked
-            // on this approval. Re-check the durable run status right
-            // before invoking (cancel also stales unsettled proposals, so
-            // this path additionally reports as stale).
-            let run = store::get_run(&self.registry, ctx, won.run_id)
-                .await
-                .map_err(ResolveError::Store)?;
+            // on this approval.
+            let run = match store::get_run(&self.registry, ctx, won.run_id).await {
+                Ok(run) => run,
+                Err(e) => {
+                    unlock_run_dispatch(&lock_conn, won.run_id).await;
+                    return Err(ResolveError::Store(e));
+                }
+            };
             if run.status != RunStatus::AwaitingApproval {
+                unlock_run_dispatch(&lock_conn, won.run_id).await;
                 let _ = store::settle_proposal(
                     &self.registry,
                     ctx,
@@ -826,10 +842,14 @@ impl RunnerEngine {
                 .await;
                 return Err(ResolveError::Stale);
             }
-            let provider_call_id = store::get_tool_call(&self.registry, ctx, won.tool_call_id)
-                .await
-                .map_err(ResolveError::Store)?
-                .provider_call_id;
+            let provider_call_id =
+                match store::get_tool_call(&self.registry, ctx, won.tool_call_id).await {
+                    Ok(t) => t.provider_call_id,
+                    Err(e) => {
+                        unlock_run_dispatch(&lock_conn, won.run_id).await;
+                        return Err(ResolveError::Store(e));
+                    }
+                };
             let outcome = tools::invoke(
                 &self.registry,
                 ctx,
@@ -838,17 +858,23 @@ impl RunnerEngine {
                 self.media_backend.as_deref(),
             )
             .await;
+            // Settle under the lock — a queued cancel can't stale the row
+            // out from under an executed write.
+            let settle = match &outcome {
+                Ok(inv) if inv.invoked => (ProposalStatus::Executed, inv.audit_id),
+                _ => (ProposalStatus::Failed, None),
+            };
+            if let Err(e) =
+                store::settle_proposal(&self.registry, ctx, proposal_id, settle.0, settle.1).await
+            {
+                unlock_run_dispatch(&lock_conn, won.run_id).await;
+                return Err(ResolveError::Store(e));
+            }
+            unlock_run_dispatch(&lock_conn, won.run_id).await;
+            // From here the write is durable — emits + the (potentially
+            // long) resume run outside the critical section.
             match outcome {
                 Ok(inv) if inv.invoked => {
-                    store::settle_proposal(
-                        &self.registry,
-                        ctx,
-                        proposal_id,
-                        ProposalStatus::Executed,
-                        inv.audit_id,
-                    )
-                    .await
-                    .map_err(ResolveError::Store)?;
                     emit(
                         &self.registry,
                         ctx,
@@ -869,15 +895,6 @@ impl RunnerEngine {
                         .await?;
                 }
                 Ok(inv) => {
-                    store::settle_proposal(
-                        &self.registry,
-                        ctx,
-                        proposal_id,
-                        ProposalStatus::Failed,
-                        None,
-                    )
-                    .await
-                    .map_err(ResolveError::Store)?;
                     self.spawnable(ctx.clone())
                         .resume_with_tool_result(
                             won.run_id,
@@ -888,15 +905,6 @@ impl RunnerEngine {
                         .await?;
                 }
                 Err(e) => {
-                    store::settle_proposal(
-                        &self.registry,
-                        ctx,
-                        proposal_id,
-                        ProposalStatus::Failed,
-                        None,
-                    )
-                    .await
-                    .map_err(ResolveError::Store)?;
                     self.spawnable(ctx.clone())
                         .resume_with_tool_result(
                             won.run_id,
@@ -925,6 +933,26 @@ impl RunnerEngine {
     }
 }
 
+/// `ResolveError::Store` adapter for errors raised outside the copilot
+/// store module (e.g. the dedicated advisory-lock connection).
+fn resolve_store_err(msg: String) -> ResolveError {
+    ResolveError::Store(CopilotStoreError::Persistence(
+        crate::errors::PersistenceError::Storage(msg),
+    ))
+}
+
+/// Release the per-run dispatch advisory lock — best-effort: closing the
+/// dedicated connection releases the session lock regardless.
+async fn unlock_run_dispatch(conn: &sea_orm::DatabaseConnection, run_id: Uuid) {
+    let _ = conn
+        .execute(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+            [run_id.to_string().into()],
+        ))
+        .await;
+}
+
 /// Rolling summary maintenance — once a conversation outgrows the recent
 /// window, fold older turns + the prior summary into a fresh digest on the
 /// conversation row (best-effort: provider/store failures never fail a run).
@@ -940,69 +968,89 @@ async fn maybe_refresh_summary(
     if count <= SUMMARY_THRESHOLD {
         return;
     }
-    let Ok(conversation) = store::get_conversation(registry, ctx, conversation_id).await else {
-        return;
-    };
-    // Fold the OLDEST unsummarized messages sitting outside the verbatim
-    // tail — the durable watermark in the query means a backlog larger than
-    // one page folds in order instead of re-folding (or skipping) the same
-    // window forever.
-    let Ok(older) = store::list_unsummarized_window(
-        registry,
-        ctx,
-        conversation_id,
-        CONTEXT_MESSAGES,
-        SUMMARY_THRESHOLD,
-    )
-    .await
-    else {
-        return;
-    };
-    let Some(last_folded) = older.last().map(|m| m.id) else {
-        return;
-    };
-    let transcript = older
-        .iter()
-        .filter_map(|m| {
-            let ty = m.content.get("type").and_then(Value::as_str);
-            match (m.role.as_str(), ty) {
-                (_, Some("text")) => m
-                    .content
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(|t| format!("{}: {t}", m.role)),
-                (_, Some("tool_call")) => Some(format!(
-                    "{} invoked tool {}",
-                    m.role,
-                    m.content.get("name").and_then(Value::as_str).unwrap_or("?")
-                )),
-                _ => None,
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if transcript.is_empty() {
-        return;
-    }
-    let prior = conversation
-        .summary
-        .clone()
-        .unwrap_or_else(|| "(none)".into());
-    let chat = dsir::Chat::new(vec![
-        dsir::Message::system(
-            "You compress accounting-assistant conversation history into a dense continuing summary. Output ONLY the summary text, at most 120 words.",
-        ),
-        dsir::Message::user(format!(
-            "Prior summary:\n{prior}\n\nNew messages to fold in:\n{transcript}"
-        )),
-    ]);
-    if let Ok(resp) = lm.call(chat, vec![]).await {
+    // A second concurrent fold can commit between our read and our write —
+    // the CAS below guards BOTH the summary text and the watermark against
+    // what we observed, and a lost CAS retries once against the fresher
+    // fold instead of clobbering it.
+    for _ in 0..2 {
+        let Ok(conversation) = store::get_conversation(registry, ctx, conversation_id).await else {
+            return;
+        };
+        // Fold the OLDEST unsummarized messages sitting outside the verbatim
+        // tail — the durable watermark in the query means a backlog larger
+        // than one page folds in order instead of re-folding (or skipping)
+        // the same window forever.
+        let Ok(older) = store::list_unsummarized_window(
+            registry,
+            ctx,
+            conversation_id,
+            CONTEXT_MESSAGES,
+            SUMMARY_THRESHOLD,
+        )
+        .await
+        else {
+            return;
+        };
+        let Some(last_folded) = older.last().map(|m| m.id) else {
+            return;
+        };
+        let transcript = older
+            .iter()
+            .filter_map(|m| {
+                let ty = m.content.get("type").and_then(Value::as_str);
+                match (m.role.as_str(), ty) {
+                    (_, Some("text")) => m
+                        .content
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(|t| format!("{}: {t}", m.role)),
+                    (_, Some("tool_call")) => Some(format!(
+                        "{} invoked tool {}",
+                        m.role,
+                        m.content.get("name").and_then(Value::as_str).unwrap_or("?")
+                    )),
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if transcript.is_empty() {
+            return;
+        }
+        let prior = conversation
+            .summary
+            .clone()
+            .unwrap_or_else(|| "(none)".into());
+        let chat = dsir::Chat::new(vec![
+            dsir::Message::system(
+                "You compress accounting-assistant conversation history into a dense continuing summary. Output ONLY the summary text, at most 120 words.",
+            ),
+            dsir::Message::user(format!(
+                "Prior summary:\n{prior}\n\nNew messages to fold in:\n{transcript}"
+            )),
+        ]);
+        let Ok(resp) = lm.call(chat, vec![]).await else {
+            return;
+        };
         let summary = resp.output.text_content().trim().to_string();
-        if !summary.is_empty() {
-            let _ = store::update_summary(registry, ctx, conversation_id, &summary).await;
-            // Advance the watermark only after the fold succeeded — a failed
-            // fold must leave the window eligible next refresh.
-            let _ = store::set_summary_watermark(registry, ctx, conversation_id, last_folded).await;
+        if summary.is_empty() {
+            return;
+        }
+        match store::fold_summary_cas(
+            registry,
+            ctx,
+            conversation_id,
+            conversation.summary.clone(),
+            conversation.summary_through_message_id,
+            summary,
+            last_folded,
+        )
+        .await
+        {
+            // CAS won → watermark and text committed together.
+            Ok(true) | Err(_) => return,
+            // Another fold landed first — re-read and retry once.
+            Ok(false) => continue,
         }
     }
 }
@@ -1299,6 +1347,21 @@ struct Spawned {
 }
 
 impl Spawned {
+    /// A TenantContext for the run's actual owner — the sweep is
+    /// schema-wide, but every store call in resume/execute is owner-scoped
+    /// and the requester who triggered recovery may own none of the rows.
+    /// Scopes are intentionally EMPTY: recovery must not let one user's
+    /// request lend its privileges to another owner's run (worst case a
+    /// recovered run sees tool denials — honest, never over-privileged).
+    fn owner_ctx(&self, owner_user_id: Uuid) -> TenantContext {
+        TenantContext {
+            user_id: owner_user_id.to_string(),
+            tenant_id: self.ctx.tenant_id.clone(),
+            schema_name: self.ctx.schema_name.clone(),
+            scopes: vec![],
+        }
+    }
+
     /// One restart-recovery sweep for THIS tenant schema (schema-wide — the
     /// sweep is not owner-bound). Predated rows only (`< booted_at`).
     /// Returns whether the sweep completed — `false` lets the caller unmark
@@ -1309,21 +1372,28 @@ impl Spawned {
             Ok(plan) => plan,
             Err(_) => return false,
         };
-        for proposal in plan.stranded_approvals {
-            // The claiming process died between CAS and dispatch — the write
-            // was NEVER executed; resume so the model sees an interrupted
-            // tool_result instead of a hung approval.
-            let _ = self
+        for (proposal, owner) in plan.stranded_approvals {
+            // The claiming process died between CAS and settle — the write
+            // was never RE-dispatched, but whether it already executed is
+            // unknowable, so the resumed model is told only that the outcome
+            // was not recorded (never "it didn't run" — that would invite a
+            // duplicate retry of a possibly-applied write). Ran under the
+            // proposal's OWN owner context — the requester's would fail
+            // every owner-scoped read.
+            let mut spawned = self.clone();
+            spawned.ctx = self.owner_ctx(owner);
+            let _ = spawned
                 .resume_with_tool_result(
                     proposal.run_id,
                     proposal.tool_call_id,
-                    json!({"error": error_code::INTERRUPTED, "detail": "approved but not executed before restart"}),
+                    json!({"error": error_code::INTERRUPTED, "detail": "write outcome was not recorded before restart — verify state before retrying"}),
                     None,
                 )
                 .await;
         }
-        for run_id in plan.queued {
-            let engine = self.clone();
+        for (run_id, owner) in plan.queued {
+            let mut engine = self.clone();
+            engine.ctx = self.owner_ctx(owner);
             tokio::spawn(async move {
                 engine.execute(run_id).await;
             });
@@ -1399,13 +1469,24 @@ impl Spawned {
             .ok()
             .and_then(|r| r.model_id);
         // Resolve the LM per run (provider-neutral — no process-global).
+        // The recorded model_id is re-checked against the CURRENT catalog:
+        // provider settings can change between start and execution, and the
+        // stored selector must never name a model the live config doesn't
+        // advertise.
         let lm = match self.lm_override.clone() {
             Some(lm) => Some(lm),
             None => match lm::load_lm_settings() {
-                Ok(settings) => lm::build_lm_for_model(&settings, model_id.as_deref())
-                    .await
-                    .ok(),
-                Err(_) => None,
+                Ok(settings)
+                    if model_id
+                        .as_deref()
+                        .map(|m| lm::catalog_model_ids(&settings).iter().any(|c| c == m))
+                        .unwrap_or(true) =>
+                {
+                    lm::build_lm_for_model(&settings, model_id.as_deref())
+                        .await
+                        .ok()
+                }
+                _ => None,
             },
         };
         let Some(lm) = lm else {

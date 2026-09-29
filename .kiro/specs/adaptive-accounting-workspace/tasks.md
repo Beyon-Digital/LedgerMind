@@ -367,6 +367,30 @@ Acceptance:
   full container suite 16/16, lib 111, clippy -D warnings both crates.
   Remaining for 7B+: Redis Streams fanout for multi-process scale,
   eval-suite expansion, OpenRouter live provider wiring.
+- 2026-09-29 — Copilot runtime review round 3 (crash/cancel/concurrency):
+  approval-dispatch vs cancel serialized on a per-run Postgres advisory
+  lock — `cancel_run` takes `pg_advisory_xact_lock` first in its commit tx,
+  the resolver holds the matching `pg_advisory_lock` on a dedicated
+  connection across run-status re-check + `tools::invoke` + settle, so a
+  cancel either commits before the re-check (→ stale) or waits until the
+  authorized write settles — never interleaved; terminal text answer now
+  lands via `append_assistant_and_complete` (message + `completed` + events
+  in ONE live-guarded transaction — a cancelled run retains no answer);
+  summary fold guarded by `fold_summary_cas` (summary + watermark compared
+  against the observed pair, one retry on a lost CAS); `recover_after_boot`
+  carries each stranded item's `owner_user_id` and re-executes/resumes under
+  a per-owner context with EMPTY scopes (recovery never lends requester
+  privileges); proposal expiry marking scoped to the owning conversation;
+  restart-resume transcript says outcome-not-recorded rather than claiming
+  non-execution; `context_refs`/`attachment_ids` require JSON arrays;
+  stored `model_id` re-validated against the live catalog before
+  execution; denied-call tool_results persisted for resume rebuild; SSE
+  emits only `seq == last+1` on the live path (larger sequences drop to
+  SQL replay, dupes skipped) and `rx.recv()` is bounded by a 2s poll that
+  re-reads durable SQL — cross-process commits and terminal checks become
+  authoritative. Proofs: 5 new container tests (non-array refs, owner-scoped
+  expiry, cross-owner recovery resume, cancelled-run append rejection,
+  summary CAS) — 16/16 suite, lib 113, clippy -D warnings both crates.
 - 2026-09-29 — Copilot performance/correctness hardening (handoff Phases 0–1):
   session-owner enforcement with server-assigned turn indexes under a
   FOR UPDATE session lock; advisory-only chat (no client-triggered writes);

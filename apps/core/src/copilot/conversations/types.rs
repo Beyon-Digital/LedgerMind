@@ -156,6 +156,9 @@ pub struct Conversation {
     pub title: Option<String>,
     pub status: String,
     pub summary: Option<String>,
+    /// Internal fold cursor — the last message covered by `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_through_message_id: Option<Uuid>,
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
