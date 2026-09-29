@@ -181,6 +181,10 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
             .map_err(db_err)?,
         step_budget: row.try_get::<i32>("", "step_budget").map_err(db_err)?,
         tool_call_budget: row.try_get::<i32>("", "tool_call_budget").map_err(db_err)?,
+        tokens_used: row
+            .try_get::<i64>("", "tokens_used")
+            .or_else(|_| row.try_get::<i32>("", "tokens_used").map(i64::from))
+            .map_err(db_err)?,
         token_budget: row
             .try_get::<Option<i64>>("", "token_budget")
             .or_else(|_| {
@@ -226,6 +230,9 @@ fn tool_call_from(row: &sea_orm::QueryResult) -> Result<ToolCallRow> {
         run_id: Uuid::parse_str(&row.try_get::<String>("", "run_id").map_err(db_err)?)
             .map_err(|e| storage_err(e.to_string()))?,
         name: row.try_get::<String>("", "name").map_err(db_err)?,
+        provider_call_id: row
+            .try_get::<Option<String>>("", "provider_call_id")
+            .map_err(db_err)?,
         arguments: json(row, "arguments")?,
         status: row.try_get::<String>("", "status").map_err(db_err)?,
         result: opt_json(row, "result")?,
@@ -283,13 +290,14 @@ const MESSAGE_COLS: &str =
      role, content, context_refs, attachment_ids, model_id, created_at";
 const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id, status, mode, \
      provider_id, model_id, last_sequence::bigint AS last_sequence, step_budget, \
-     tool_call_budget, token_budget::bigint AS token_budget, deadline, error, \
+     tool_call_budget, token_budget::bigint AS token_budget, tokens_used::bigint AS tokens_used, \
+     deadline, error, \
      idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, \
      started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
 const TOOL_CALL_COLS: &str =
-    "id::text AS id, run_id::text AS run_id, name, arguments, status, result, \
+    "id::text AS id, run_id::text AS run_id, name, provider_call_id, arguments, status, result, \
      audit_id::text AS audit_id, error_code, started_at, finished_at";
 const PROPOSAL_COLS: &str =
     "id::text AS id, run_id::text AS run_id, tool_call_id::text AS tool_call_id, \
@@ -305,7 +313,8 @@ const MESSAGE_COLS_M: &str =
 const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversation_id, \
      r.status, r.mode, r.provider_id, r.model_id, \
      r.last_sequence::bigint AS last_sequence, r.step_budget, \
-     r.tool_call_budget, r.token_budget::bigint AS token_budget, r.deadline, r.error, \
+     r.tool_call_budget, r.token_budget::bigint AS token_budget, \
+     r.tokens_used::bigint AS tokens_used, r.deadline, r.error, \
      r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, \
      r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
@@ -554,6 +563,53 @@ pub async fn list_messages(
     .await
 }
 
+/// Messages OLDER than the most recent `keep` rows, oldest-first — the window
+/// a rolling summary folds in. Everything outside the live context tail is
+/// what the summary must cover; folding the newest rows instead would drop
+/// early turns from the model's view.
+pub async fn list_messages_before_window(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+    keep: i64,
+    limit: i64,
+) -> Result<Vec<Message>> {
+    let owner = owner_uuid(ctx)?;
+    let keep = keep.clamp(0, 500);
+    let limit = limit.clamp(1, 500);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {MESSAGE_COLS_M} FROM ai_messages m \
+                         JOIN ai_conversations c ON c.id = m.conversation_id \
+                         WHERE m.conversation_id = $1::uuid AND c.owner_user_id = $2::uuid \
+                         AND (m.created_at, m.id) < (\
+                             SELECT m2.created_at, m2.id FROM ai_messages m2 \
+                             WHERE m2.conversation_id = $1::uuid \
+                             ORDER BY m2.created_at DESC, m2.id DESC \
+                             OFFSET $3::int LIMIT 1) \
+                         ORDER BY m.created_at ASC, m.id ASC LIMIT $4::int"
+                    ),
+                    [
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                        keep.into(),
+                        limit.into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            rows.iter().map(message_from).collect()
+        })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Runs
 // ---------------------------------------------------------------------------
@@ -567,6 +623,133 @@ pub struct NewRun {
     pub token_budget: Option<i64>,
     pub deadline: Option<DateTime<Utc>>,
     pub idempotency_key: Option<String>,
+}
+
+/// Atomically create a run AND its initiating user message in one
+/// transaction. The message is appended only when the run insert wins — an
+/// idempotent retry returns the original run with NO duplicate message.
+/// Returns `(run, created)`; `created` is false on an idempotency hit.
+pub async fn create_run_and_message(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+    new_run: NewRun,
+    message: NewMessage,
+) -> Result<(Run, bool)> {
+    let owner = owner_uuid(ctx)?;
+    let run_id = Uuid::new_v4();
+    let message_id = Uuid::new_v4();
+    let NewMessage {
+        role,
+        content,
+        context_refs,
+        attachment_ids,
+        model_id,
+        ..
+    } = message;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "INSERT INTO ai_runs \
+                         (id, conversation_id, status, mode, provider_id, model_id, \
+                          step_budget, tool_call_budget, token_budget, deadline, \
+                          idempotency_key, proposed_by_user_id) \
+                         SELECT $1::uuid, c.id, 'queued', $2, $3, $4, $5, $6, $7, \
+                                $8::timestamptz, $9, c.owner_user_id \
+                         FROM ai_conversations c \
+                         WHERE c.id = $10::uuid AND c.owner_user_id = $11::uuid \
+                         ON CONFLICT (conversation_id, idempotency_key) \
+                             WHERE idempotency_key IS NOT NULL \
+                         DO NOTHING \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        new_run.mode.as_str().into(),
+                        new_run.provider_id.into(),
+                        new_run.model_id.into(),
+                        new_run.step_budget.into(),
+                        new_run.tool_call_budget.into(),
+                        new_run.token_budget.into(),
+                        new_run
+                            .deadline
+                            .map(sval)
+                            .unwrap_or(sea_orm::Value::String(None)),
+                        new_run.idempotency_key.clone().into(),
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let run = match row {
+                Some(row) => (run_from(&row)?, true),
+                None => {
+                    // Idempotency hit → return the existing run untouched.
+                    let row = crate::db::observe::query_one(
+                        tx,
+                        Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            format!(
+                                "SELECT {RUN_COLS} FROM ai_runs \
+                                 WHERE conversation_id = $1::uuid AND idempotency_key = $2"
+                            ),
+                            [
+                                conversation_id.to_string().into(),
+                                new_run.idempotency_key.clone().unwrap_or_default().into(),
+                            ],
+                        ),
+                    )
+                    .await
+                    .map_err(db_err)?
+                    .ok_or_else(|| not_found(format!("conversation {conversation_id}")))?;
+                    (run_from(&row)?, false)
+                }
+            };
+            if run.1 {
+                crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "INSERT INTO ai_messages \
+                         (id, conversation_id, run_id, role, content, context_refs, \
+                          attachment_ids, model_id) \
+                         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6::jsonb, \
+                                 $7::jsonb, $8)",
+                        [
+                            message_id.to_string().into(),
+                            conversation_id.to_string().into(),
+                            run.0.id.to_string().into(),
+                            role.into(),
+                            sjson(content),
+                            sjson(context_refs),
+                            sjson(attachment_ids),
+                            model_id.into(),
+                        ],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE ai_conversations SET updated_at = NOW() WHERE id = $1::uuid",
+                        [conversation_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+            }
+            Ok(run)
+        })
+    })
+    .await
 }
 
 /// Create a run for an owned conversation. `idempotency_key` retries return
@@ -755,21 +938,284 @@ pub async fn transition_run(
     .await
 }
 
-/// Cancel any live run → `cancelled`. Returns the transitioned run; `None`
-/// when the run was already terminal (idempotent cancel).
+/// Cancel any live run → `cancelled`, staling its still-pending proposals in
+/// the same transaction — a cancelled run can never leave an approvable write
+/// behind. Returns the transitioned run; `None` when the run was already
+/// terminal (idempotent cancel).
 pub async fn cancel_run(
     registry: &DbRegistry,
     ctx: &TenantContext,
     run_id: Uuid,
 ) -> Result<Option<Run>> {
-    transition_run(
-        registry,
-        ctx,
-        run_id,
-        RunStatus::live(),
-        RunStatus::Cancelled,
-        None,
-    )
+    let owner = owner_uuid(ctx)?;
+    let from_states: Vec<String> = RunStatus::live()
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "UPDATE ai_runs SET status = 'cancelled', updated_at = NOW(), \
+                             finished_at = NOW() \
+                         WHERE id = $1::uuid AND status = ANY($2::varchar[]) \
+                         AND conversation_id IN (SELECT id FROM ai_conversations \
+                             WHERE owner_user_id = $3::uuid) \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        from_states.into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let run = row.map(|r| run_from(&r)).transpose()?;
+            if run.is_some() {
+                // Same transaction: any proposal still pending on this run is
+                // stale — resolve_proposal additionally requires the run to be
+                // awaiting_approval, so this is belt-and-braces for direct
+                // proposal readers.
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE ai_write_proposals SET status = 'stale', updated_at = NOW() \
+                         WHERE run_id = $1::uuid AND status = 'pending'",
+                        [run_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+            }
+            Ok(run)
+        })
+    })
+    .await
+}
+
+/// Durable step counter for a run: every engine loop iteration persists
+/// exactly one assistant message (a tool_call turn or the terminal text), so
+/// counting them survives process restarts instead of resetting budgets on
+/// resume.
+pub async fn count_run_steps(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+) -> Result<i64> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT COUNT(*)::bigint AS n FROM ai_messages m \
+                     JOIN ai_conversations c ON c.id = m.conversation_id \
+                     WHERE m.run_id = $1::uuid AND m.role = 'assistant' \
+                     AND c.owner_user_id = $2::uuid",
+                    [run_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| storage_err("count returned no row"))?;
+            row.try_get::<i64>("", "n").map_err(db_err)
+        })
+    })
+    .await
+}
+
+/// Durable tool-call counter for a run — same restart-survival property.
+pub async fn count_run_tool_calls(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+) -> Result<i64> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT COUNT(*)::bigint AS n FROM ai_tool_calls t \
+                     WHERE t.run_id = $1::uuid AND t.run_id IN \
+                     (SELECT r.id FROM ai_runs r JOIN ai_conversations c \
+                      ON c.id = r.conversation_id WHERE c.owner_user_id = $2::uuid)",
+                    [run_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| storage_err("count returned no row"))?;
+            row.try_get::<i64>("", "n").map_err(db_err)
+        })
+    })
+    .await
+}
+
+/// Accumulate token usage onto the run row so `token_budget` covers total run
+/// usage across resumes (not just the current provider call).
+pub async fn add_tokens_used(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    delta: i64,
+) -> Result<i64> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_runs SET tokens_used = tokens_used + $1::bigint \
+                     WHERE id = $2::uuid AND conversation_id IN \
+                     (SELECT id FROM ai_conversations WHERE owner_user_id = $3::uuid) \
+                     RETURNING tokens_used::bigint AS tokens_used",
+                    [
+                        delta.into(),
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(format!("run {run_id}")))?;
+            row.try_get::<i64>("", "tokens_used")
+                .or_else(|_| row.try_get::<i32>("", "tokens_used").map(i64::from))
+                .map_err(db_err)
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Restart recovery (schema-wide — the owner ACL is a per-user read/write
+// boundary; a stranded run must be recovered regardless of which owner's
+// request happens to trigger the sweep)
+// ---------------------------------------------------------------------------
+
+/// Outcome of one restart-recovery sweep over a tenant schema.
+#[derive(Debug, Default)]
+pub struct RecoveryPlan {
+    /// `queued` runs that never started — safe to re-execute.
+    pub queued: Vec<Uuid>,
+    /// `running` runs whose task died with the last process — failed with
+    /// `interrupted`.
+    pub interrupted: Vec<Uuid>,
+    /// Approved proposals the last process claimed but never settled —
+    /// marked `failed`; their awaiting runs get an interrupted tool_result.
+    pub stranded_approvals: Vec<WriteProposal>,
+}
+
+/// Recover work stranded by a restart: everything touched predates `boot`,
+/// so live runs of the CURRENT process are never swept. Owner join is
+/// intentionally absent — recovery is per-schema, not per-user.
+pub async fn recover_after_boot(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    boot: DateTime<Utc>,
+) -> Result<RecoveryPlan> {
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let interrupted_rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_runs SET status = 'failed', \
+                         error = '{\"code\":\"interrupted\"}'::jsonb, \
+                         finished_at = NOW(), updated_at = NOW() \
+                     WHERE status = 'running' AND updated_at < $1::timestamptz \
+                     RETURNING id::text AS id",
+                    [sval(boot)],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let mut plan = RecoveryPlan::default();
+            for row in &interrupted_rows {
+                let id: String = row.try_get("", "id").map_err(db_err)?;
+                plan.interrupted
+                    .push(Uuid::parse_str(&id).map_err(|e| storage_err(e.to_string()))?);
+            }
+            for run_id in &plan.interrupted {
+                let seq_row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE ai_runs SET last_sequence = last_sequence + 1 \
+                         WHERE id = $1::uuid RETURNING last_sequence::bigint AS last_sequence",
+                        [run_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?
+                .ok_or_else(|| storage_err("sequence bump failed"))?;
+                let sequence: i64 = seq_row
+                    .try_get::<i64>("", "last_sequence")
+                    .or_else(|_| seq_row.try_get::<i32>("", "last_sequence").map(i64::from))
+                    .map_err(db_err)?;
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "INSERT INTO ai_run_events (run_id, sequence, event_type, data) \
+                         VALUES ($1::uuid, $2::bigint, 'run.failed', \
+                             '{\"code\":\"interrupted\",\"message\":\"process restarted mid-run\"}'::jsonb)",
+                        [run_id.to_string().into(), sequence.into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+            }
+            // Approved-but-unsettled proposals: the claiming process died
+            // between CAS and dispatch — the write MUST NOT execute now.
+            let proposal_rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "UPDATE ai_write_proposals SET status = 'failed', \
+                             updated_at = NOW() \
+                         WHERE status = 'approved' AND resolved_at < $1::timestamptz \
+                         RETURNING {PROPOSAL_COLS}"
+                    ),
+                    [sval(boot)],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            for row in &proposal_rows {
+                plan.stranded_approvals.push(proposal_from(row)?);
+            }
+            let queued_rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id FROM ai_runs \
+                     WHERE status = 'queued' AND started_at < $1::timestamptz \
+                     ORDER BY started_at ASC",
+                    [sval(boot)],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            for row in &queued_rows {
+                let id: String = row.try_get("", "id").map_err(db_err)?;
+                plan.queued
+                    .push(Uuid::parse_str(&id).map_err(|e| storage_err(e.to_string()))?);
+            }
+            Ok(plan)
+        })
+    })
     .await
 }
 
@@ -885,6 +1331,7 @@ pub async fn create_tool_call(
     ctx: &TenantContext,
     run_id: Uuid,
     name: &str,
+    provider_call_id: Option<String>,
     arguments: Value,
 ) -> Result<ToolCallRow> {
     let owner = owner_uuid(ctx)?;
@@ -897,15 +1344,17 @@ pub async fn create_tool_call(
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!(
-                        "INSERT INTO ai_tool_calls (id, run_id, name, arguments, status) \
-                         SELECT $1::uuid, r.id, $2, $3::jsonb, 'running' \
+                        "INSERT INTO ai_tool_calls \
+                         (id, run_id, name, provider_call_id, arguments, status) \
+                         SELECT $1::uuid, r.id, $2, $3, $4::jsonb, 'running' \
                          FROM ai_runs r JOIN ai_conversations c ON c.id = r.conversation_id \
-                         WHERE r.id = $4::uuid AND c.owner_user_id = $5::uuid \
+                         WHERE r.id = $5::uuid AND c.owner_user_id = $6::uuid \
                          RETURNING {TOOL_CALL_COLS}"
                     ),
                     [
                         id.to_string().into(),
                         name.into(),
+                        provider_call_id.into(),
                         sjson(arguments),
                         run_id.to_string().into(),
                         owner.to_string().into(),
@@ -916,6 +1365,39 @@ pub async fn create_tool_call(
             .map_err(db_err)?
             .ok_or_else(|| not_found(format!("run {run_id}")))?;
             tool_call_from(&row)
+        })
+    })
+    .await
+}
+
+/// Fetch one tool-call row (owner-scoped via its run's conversation).
+pub async fn get_tool_call(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    tool_call_id: Uuid,
+) -> Result<ToolCallRow> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {TOOL_CALL_COLS} FROM ai_tool_calls t \
+                         WHERE t.id = $1::uuid \
+                         AND t.run_id IN (SELECT r.id FROM ai_runs r \
+                             JOIN ai_conversations c ON c.id = r.conversation_id \
+                             WHERE c.owner_user_id = $2::uuid)"
+                    ),
+                    [tool_call_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            row.map(|r| tool_call_from(&r))
+                .transpose()?
+                .ok_or_else(|| not_found(format!("tool call {tool_call_id}")))
         })
     })
     .await
@@ -1119,7 +1601,8 @@ pub async fn resolve_proposal(
                          WHERE id = $3::uuid AND status = 'pending' \
                          AND run_id IN (SELECT r.id FROM ai_runs r \
                              JOIN ai_conversations c ON c.id = r.conversation_id \
-                             WHERE c.owner_user_id = $2::uuid) \
+                             WHERE c.owner_user_id = $2::uuid \
+                             AND r.status = 'awaiting_approval') \
                          RETURNING {PROPOSAL_COLS}"
                     ),
                     [

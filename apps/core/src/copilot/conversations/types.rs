@@ -188,6 +188,9 @@ pub struct Run {
     pub step_budget: i32,
     pub tool_call_budget: i32,
     pub token_budget: Option<i64>,
+    /// Accumulated model tokens consumed across the whole run (resumes
+    /// included) — the durable side of the token budget.
+    pub tokens_used: i64,
     pub deadline: Option<DateTime<Utc>>,
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
@@ -213,6 +216,9 @@ pub struct ToolCallRow {
     pub id: Uuid,
     pub run_id: Uuid,
     pub name: String,
+    /// The provider-side call id, so a post-approval resume can emit a legal
+    /// tool_result turn even when the approval ran in another process.
+    pub provider_call_id: Option<String>,
     pub arguments: Value,
     pub status: String,
     pub result: Option<Value>,
@@ -258,6 +264,11 @@ pub mod event {
     pub const RUN_COMPLETED: &str = "run.completed";
     pub const RUN_FAILED: &str = "run.failed";
     pub const RUN_CANCELLED: &str = "run.cancelled";
+
+    /// Terminal event types — an SSE stream ends after emitting one.
+    pub fn is_terminal(event_type: &str) -> bool {
+        matches!(event_type, RUN_COMPLETED | RUN_FAILED | RUN_CANCELLED)
+    }
 }
 
 /// Structured run-error code vocabulary (durable wire contract).
@@ -270,5 +281,7 @@ pub mod error_code {
     pub const BUDGET_EXCEEDED: &str = "budget_exceeded";
     pub const DEADLINE_EXCEEDED: &str = "deadline_exceeded";
     pub const STALE_PROPOSAL: &str = "stale_proposal";
+    /// A process restart stranded the run/proposal — the write never ran.
+    pub const INTERRUPTED: &str = "interrupted";
     pub const INTERNAL: &str = "internal";
 }
