@@ -136,7 +136,10 @@ async fn native_commit_end_to_end() {
     .unwrap()
     .expect("event exists");
     assert_eq!(ev.try_get::<String>("", "v").unwrap(), "1");
-    assert_eq!(ev.try_get::<String>("", "event_type").unwrap(), "BOOK_JOURNAL_ENTRY");
+    assert_eq!(
+        ev.try_get::<String>("", "event_type").unwrap(),
+        "BOOK_JOURNAL_ENTRY"
+    );
     assert_eq!(
         ev.try_get::<String>("", "d0").unwrap(),
         "1200.0000",
@@ -178,20 +181,26 @@ async fn native_commit_end_to_end() {
         command_type: "LEDGER_SEED".into(),
         aggregate_id: agg,
         expected_version: 0,
+        execution_id: None,
         raw_json_payload: "{}".into(),
     };
-    let target = core_lib::db::routing::resolve_target(&registry, &core_lib::auth::TenantContext {
-        user_id: "user-cmds".into(),
-        tenant_id: tenant_a.to_string(),
-        schema_name: "tenant_cmds_a".into(),
-        scopes: vec![],
-    })
+    let target = core_lib::db::routing::resolve_target(
+        &registry,
+        &core_lib::auth::TenantContext {
+            user_id: "user-cmds".into(),
+            tenant_id: tenant_a.to_string(),
+            schema_name: "tenant_cmds_a".into(),
+            scopes: vec![],
+        },
+    )
     .await
     .unwrap();
 
     let outcome = core_lib::db::with_tenant_connection(&registry, target.clone(), |tx| {
         Box::pin(async move {
-            core_lib::ledger::commit(tx, cmd_ok).await.map_err(core_lib::errors::PersistenceError::from)
+            core_lib::ledger::commit(tx, cmd_ok)
+                .await
+                .map_err(core_lib::errors::PersistenceError::from)
         })
     })
     .await
@@ -205,11 +214,14 @@ async fn native_commit_end_to_end() {
         command_type: "LEDGER_SEED".into(),
         aggregate_id: agg,
         expected_version: 0,
+        execution_id: None,
         raw_json_payload: "{}".into(),
     };
     let outcome2 = core_lib::db::with_tenant_connection(&registry, target.clone(), |tx| {
         Box::pin(async move {
-            core_lib::ledger::commit(tx, cmd_conflict).await.map_err(core_lib::errors::PersistenceError::from)
+            core_lib::ledger::commit(tx, cmd_conflict)
+                .await
+                .map_err(core_lib::errors::PersistenceError::from)
         })
     })
     .await
@@ -225,6 +237,7 @@ async fn native_commit_end_to_end() {
         command_type: "BOOK_JOURNAL_ENTRY".into(),
         aggregate_id: bad_agg,
         expected_version: 0,
+        execution_id: None,
         raw_json_payload: r#"{"description":"bad","value_date":"2026-01-20","lines":[{"account_number":"BAD","debit_amount":"NOT_A_NUMBER","credit_amount":"0"}]}"#.into(),
     };
     let result = core_lib::db::with_tenant_connection(&registry, target, |tx| {
@@ -238,7 +251,7 @@ async fn native_commit_end_to_end() {
     })
     .await;
     // The numeric cast fails inside the transaction ⇒ whole unit rolls back.
-        match &result {
+    match &result {
         Err(_) => {} // transaction rolled back with the projection error
         Ok(Ok(outcome)) => assert!(!outcome.success, "bad payload must not commit"),
         Ok(Err(_)) => {} // commit surfaced the storage error
@@ -261,8 +274,7 @@ async fn native_commit_end_to_end() {
     );
 
     // --- overrideAiReconciliation records without AI matching ---------------
-    let token_approve =
-        mint(&tenant_a.to_string(), "tenant_cmds_a", &["invoice:approve"]);
+    let token_approve = mint(&tenant_a.to_string(), "tenant_cmds_a", &["invoice:approve"]);
     let out = post(
         &router,
         serde_json::json!({

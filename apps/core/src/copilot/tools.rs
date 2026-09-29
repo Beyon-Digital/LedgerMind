@@ -40,6 +40,9 @@ pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
     pub required_scope: &'static str,
+    /// What a call may touch — drives the run loop's inline-execute vs
+    /// write-proposal decision. Never inferred from the scope string.
+    pub effect: crate::copilot::conversations::types::ToolEffect,
     /// JSON Schema object shape for the tool's `arguments`.
     pub parameters: Value,
 }
@@ -71,12 +74,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "list_accounts",
             description: "List the chart of accounts for the acting tenant.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(serde_json::json!({}), &[]),
         },
         ToolSpec {
             name: "get_account",
             description: "Fetch one account by account_number.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({"account_number": {"type": "string"}}),
                 &["account_number"],
@@ -86,6 +91,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "submit_journal_entry",
             description: "Post a balanced journal entry through the command gate.",
             required_scope: "ledger:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(
                 serde_json::json!({
                     "description": {"type": "string"},
@@ -114,6 +120,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Post a journal entry whose lines carry tax codes — \
                           expanded to base + component postings through the gate.",
             required_scope: "tax:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(
                 serde_json::json!({
                     "description": {"type": "string"},
@@ -143,18 +150,21 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "trial_balance",
             description: "Trial balance over an optional YYYY-MM-DD range.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(range_params(), &[]),
         },
         ToolSpec {
             name: "income_statement",
             description: "Revenue/expense sections and net income over a range.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(range_params(), &[]),
         },
         ToolSpec {
             name: "balance_sheet",
             description: "Assets/liabilities/equity position at an optional date.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({
                     "as_of": {"type": "string", "description": "YYYY-MM-DD"},
@@ -166,6 +176,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "general_ledger",
             description: "Latest ledger lines for an account (newest window first; pass the returned next_cursor to walk older). With start/end set, returns the chronological report for that date range.",
             required_scope: "ledger:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({
                     "account_number": {"type": "string"},
@@ -181,6 +192,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "list_tax_codes",
             description: "List configured tax codes (active only by default).",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({"include_inactive": {"type": "boolean"}}),
                 &[],
@@ -190,12 +202,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "get_tax_code",
             description: "Fetch one tax code by code.",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(serde_json::json!({"code": {"type": "string"}}), &["code"]),
         },
         ToolSpec {
             name: "compute_tax",
             description: "Dry-run a tax computation against a stored code.",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({
                     "code": {"type": "string"},
@@ -209,6 +223,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "create_tax_code",
             description: "Create a tax code definition (duplicate codes conflict).",
             required_scope: "tax:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(
                 serde_json::json!({
                     "code": {"type": "string"},
@@ -237,6 +252,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "deactivate_tax_code",
             description: "Deactivate a tax code (soft delete).",
             required_scope: "tax:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(serde_json::json!({"code": {"type": "string"}}), &["code"]),
         },
         ToolSpec {
@@ -244,11 +260,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Per-code taxable base, collected/paid tax, and net payable. \
                           Pass registration_id to scope the report to one tax registration.",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: {
                 let mut p = range_params();
-                p["properties"]["registration_id"] =
-                    serde_json::json!({"type": "string", "format": "uuid"});
-                p
+                p["registration_id"] = serde_json::json!({"type": "string", "format": "uuid"});
+                params(p, &[])
             },
         },
         ToolSpec {
@@ -256,12 +272,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "List the bundled tax packs — jurisdiction systems that can be \
                           enabled (IN GST, EU/UK/GCC VAT, AU/NZ GST, US sales tax).",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(serde_json::json!({}), &[]),
         },
         ToolSpec {
             name: "list_tax_registrations",
             description: "List the tenant's enabled tax registrations (pack + jurisdiction).",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({"include_inactive": {"type": "boolean"}}),
                 &[],
@@ -273,6 +291,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                           codes and upserts the pack's chart accounts. Id-style ids \
                           like 'IN', 'DE', 'US-CA'.",
             required_scope: "tax:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(
                 serde_json::json!({
                     "pack_id": {"type": "string"},
@@ -293,6 +312,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                           supply — returns suggested codes with reasons (intra/inter \
                           state, export, reverse charge).",
             required_scope: "tax:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({
                     "registration_id": {"type": "string", "format": "uuid"},
@@ -310,6 +330,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "list_media",
             description: "List media objects, newest first.",
             required_scope: "media:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({
                     "limit": {"type": "integer"},
@@ -322,6 +343,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "get_media",
             description: "Fetch one media object's registry metadata by id.",
             required_scope: "media:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
                 &["id"],
@@ -332,6 +354,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             description: "Reserve an object key and mint a direct-upload URL \
                           (Azure SAS; local backend returns url=null).",
             required_scope: "media:write",
+            effect: crate::copilot::conversations::types::ToolEffect::ExternalEffect,
             parameters: params(
                 serde_json::json!({
                     "filename": {"type": "string"},
@@ -345,6 +368,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             name: "delete_media",
             description: "Delete a media object (registry row + stored bytes).",
             required_scope: "media:write",
+            effect: crate::copilot::conversations::types::ToolEffect::Mutation,
             parameters: params(
                 serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
                 &["id"],
@@ -358,6 +382,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                           results are cached per content checksum. PDFs are \
                           not supported.",
             required_scope: "media:read",
+            effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
                 serde_json::json!({"id": {"type": "string", "format": "uuid"}}),
                 &["id"],
@@ -372,6 +397,14 @@ pub fn required_scope(name: &str) -> Option<&'static str> {
         .into_iter()
         .find(|t| t.name == name)
         .map(|t| t.required_scope)
+}
+
+/// The effect classification for a known tool, else `None`.
+pub fn effect(name: &str) -> Option<crate::copilot::conversations::types::ToolEffect> {
+    tool_specs()
+        .into_iter()
+        .find(|t| t.name == name)
+        .map(|t| t.effect)
 }
 
 /// The outcome of one tool invocation.
@@ -389,6 +422,71 @@ pub struct ToolInvocation {
     /// Dispatch result JSON when invoked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// True when the domain layer answered with a prior commit for this
+    /// `execution_id` (replayed dispatch — nothing new was written).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deduplicated: bool,
+}
+
+/// Semantic outcome of a dispatched effect — `invoked` only means the scope
+/// gate passed and dispatch was ATTEMPTED; the domain result inside
+/// `result` is the authoritative verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectOutcome {
+    /// The domain layer confirmed the effect — including a deduplicated
+    /// replay of an already-committed execution.
+    Succeeded,
+    /// The domain layer rejected the effect — dispatched but not applied.
+    Failed,
+    /// Refused before dispatch completed (missing scope or gate deny).
+    Denied,
+    /// Dispatch reached the domain layer but no authoritative verdict is
+    /// readable — the effect may or may not have landed.
+    Ambiguous,
+}
+
+impl ToolInvocation {
+    /// Classify the dispatch outcome for durable settlement. Command-gate
+    /// results are authoritative via the embedded `GateOutcome`
+    /// (`success`; a `deduplicated` prior commit still counts as
+    /// succeeded); an `authorization_denied` envelope was refused inside
+    /// the gate; results without a status envelope are internal services
+    /// whose Ok return IS the success verdict. A `submitted` envelope
+    /// with no readable verdict cannot be proven either way.
+    pub fn outcome(&self) -> EffectOutcome {
+        if !self.invoked {
+            return EffectOutcome::Denied;
+        }
+        let Some(result) = &self.result else {
+            return EffectOutcome::Succeeded;
+        };
+        if result
+            .get("authorization_denied")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return EffectOutcome::Denied;
+        }
+        match result
+            .get("status")
+            .and_then(|s| s.get("success"))
+            .and_then(Value::as_bool)
+        {
+            Some(true) => EffectOutcome::Succeeded,
+            Some(false) => EffectOutcome::Failed,
+            None => {
+                if result
+                    .get("submitted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    EffectOutcome::Ambiguous
+                } else {
+                    EffectOutcome::Succeeded
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -498,6 +596,7 @@ pub async fn invoke(
     name: &str,
     arguments: Value,
     media_backend: Option<&MediaBackend>,
+    execution_id: Option<Uuid>,
 ) -> Result<ToolInvocation, ToolError> {
     let Some(scope) = required_scope(name) else {
         return Err(ToolError::Unknown(name.to_string()));
@@ -511,6 +610,7 @@ pub async fn invoke(
             denied_scope: Some(scope.to_string()),
             audit_id: None,
             result: None,
+            deduplicated: false,
         });
     }
 
@@ -533,13 +633,18 @@ pub async fn invoke(
     .await
     .map_err(|e| ToolError::AuditUnavailable(e.to_string()))?;
 
-    let result = dispatch(registry, ctx, name, &arguments, media_backend).await?;
+    let result = dispatch(registry, ctx, name, &arguments, media_backend, execution_id).await?;
+    let deduplicated = result
+        .pointer("/status/deduplicated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok(ToolInvocation {
         tool: name.to_string(),
         invoked: true,
         denied_scope: None,
         audit_id: audit.id,
         result: Some(result),
+        deduplicated,
     })
 }
 
@@ -549,6 +654,7 @@ async fn dispatch(
     name: &str,
     args: &Value,
     media_backend: Option<&MediaBackend>,
+    execution_id: Option<Uuid>,
 ) -> Result<Value, ToolError> {
     match name {
         "list_accounts" => accounting::list_accounts(registry, ctx)
@@ -568,7 +674,14 @@ async fn dispatch(
         "submit_journal_entry" => {
             let spec = parse_journal_spec(args)?;
             let payload = accounting::journal_payload(&spec);
-            gate_forward(registry, ctx, "bookManualJournalEntry", payload).await
+            gate_forward(
+                registry,
+                ctx,
+                "bookManualJournalEntry",
+                payload,
+                execution_id,
+            )
+            .await
         }
 
         "post_taxed_entry" => {
@@ -600,7 +713,7 @@ async fn dispatch(
             let journal = accounting::validate_journal_entry(&journal)
                 .map_err(|e| ToolError::Arguments(e.to_string()))?;
             let payload = accounting::journal_payload(&journal);
-            gate_forward(registry, ctx, "postTaxedEntry", payload).await
+            gate_forward(registry, ctx, "postTaxedEntry", payload, execution_id).await
         }
 
         "trial_balance" => {
@@ -889,19 +1002,24 @@ async fn dispatch(
 }
 
 /// Forward a prepared command payload through the single Command_Gate.
+/// `execution_id` binds the dispatch to its durable execution receipt —
+/// command-gate effects dedupe on it inside the event store.
 async fn gate_forward(
     registry: &DbRegistry,
     ctx: &TenantContext,
     action_name: &str,
     payload: Value,
+    execution_id: Option<Uuid>,
 ) -> Result<Value, ToolError> {
     let action = ScopeGatedAction {
         name: action_name.to_string(),
         payload,
-        aggregate_id: Uuid::new_v4().to_string(),
+        // The deterministic aggregate is minted inside the gate when an
+        // execution identity exists (fresh uuid otherwise).
+        aggregate_id: String::new(),
         expected_version: 0,
     };
-    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None)
+    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None, execution_id)
         .await
         .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
     Ok(serde_json::json!({

@@ -17,10 +17,7 @@ const DIFF_SCHEMA: &str = "tenant_diff_a";
 fn load_fixture(name: &str) -> serde_json::Value {
     // Fixtures live in `{SCHEMA}`-placeholder space (see capture script);
     // canonical_structure normalizes the actual side into the same space.
-    let path = format!(
-        "{}/../tests/golden/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let path = format!("{}/../tests/golden/{name}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).expect("fixture present"))
         .expect("fixture parses")
 }
@@ -40,8 +37,7 @@ fn assert_covers(component: &str, actual: &[serde_json::Value], fixture: &[serde
         report.push_str(&format!("  expected: {m}\n"));
         if component.ends_with("columns") {
             let key = &m[0];
-            let matches: Vec<&serde_json::Value> =
-                actual.iter().filter(|a| &a[0] == key).collect();
+            let matches: Vec<&serde_json::Value> = actual.iter().filter(|a| &a[0] == key).collect();
             for a in matches {
                 report.push_str(&format!("  actual:   {a}\n"));
             }
@@ -140,10 +136,12 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
         .unwrap()
         .iter()
         .filter_map(|v| v.as_str().map(str::to_string))
-        .filter(|t| !template_fixture["tables"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::Value::String(t.clone())))
+        .filter(|t| {
+            !template_fixture["tables"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::Value::String(t.clone()))
+        })
         .collect();
     extra_tables.sort();
     assert_eq!(
@@ -154,8 +152,15 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "ai_automation_runs",
             "ai_chat_sessions",
             "ai_chat_turns",
+            "ai_conversations",
+            "ai_executions",
+            "ai_messages",
             "ai_reconciliation_proposals",
+            "ai_run_events",
+            "ai_runs",
             "ai_suggestions",
+            "ai_tool_calls",
+            "ai_write_proposals",
             "commercial_documents",
             "contacts",
             "document_sequences",
@@ -193,9 +198,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
         &pool_conn,
         sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "UPDATE \"{DIFF_SCHEMA}\".events SET event_type = 'Y' WHERE id = '{id}'"
-            ),
+            format!("UPDATE \"{DIFF_SCHEMA}\".events SET event_type = 'Y' WHERE id = '{id}'"),
         ),
     )
     .await;

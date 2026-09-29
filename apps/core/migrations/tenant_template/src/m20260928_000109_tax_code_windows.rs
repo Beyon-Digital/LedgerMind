@@ -17,11 +17,11 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(TaxCodes::Table)
                     .add_column(
-                        ColumnDef::new(TaxCodes::EffectiveFrom).string_len(10).null(),
+                        ColumnDef::new(TaxCodes::EffectiveFrom)
+                            .string_len(10)
+                            .null(),
                     )
-                    .add_column(
-                        ColumnDef::new(TaxCodes::EffectiveTo).string_len(10).null(),
-                    )
+                    .add_column(ColumnDef::new(TaxCodes::EffectiveTo).string_len(10).null())
                     .to_owned(),
             )
             .await

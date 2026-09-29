@@ -290,6 +290,107 @@ Acceptance:
 
 ## Progress Log
 
+- 2026-09-29 — Task 7A review hardening, round 2 (PR #54): cancel_run now
+  commits status + proposal staling (pending AND approved-unsettled) + the
+  terminal run.cancelled event in one transaction, published via the
+  engine's fanout so SSE subscribers close even for worker-less runs;
+  resolve_proposal CAS additionally requires expires_at > NOW() (expired
+  proposals mark `expired` and resolve Stale) and re-checks the run is
+  still awaiting_approval immediately before dispatch so a cancelled run
+  can never see its write execute; step budget counts model turns via
+  durable ai_runs.steps_used (a multi-call turn no longer over-counts);
+  rolling summary advances a durable watermark
+  (ai_conversations.summary_through_message_id) folding only unsummarized
+  messages outside the tail — middle history can no longer be skipped or
+  refolded; recover_once unmarks a schema when its sweep fails so recovery
+  retries on the next request; start_run validates model_id against the
+  provider's advertised catalog (lm::catalog_model_ids) instead of trusting
+  any name as a deployment selector; message.completed is emitted only when
+  the Completed CAS wins (a cancelled run never publishes an answer);
+  calls after a parked write in the same turn persist as denied
+  call/result pairs so resumed transcripts stay balanced; SSE closes when
+  the run is terminal with nothing left to replay (reconnect-at-terminal)
+  and the fanout drops a run's channel once its terminal event is out.
+  E2E pass on the result (hosted provider → live LM): conversation,
+  atomic cancel (stale proposal + run.cancelled in one tx), CAS 409 on
+  stale resolve, SSE backlog-drain close, SIGKILL recovery, SPA turn —
+  all green; also fixed tax_report's tool schema missing the
+  type:object envelope (strict providers rejected the tools array).
+- 2026-09-29 — Task 7A review-hardening pass (PR #54 findings, all 18
+  addressed): proposal resolution CAS now requires run status
+  awaiting_approval and cancel_run stales pending proposals in the same
+  commit; run+message share one commit point (idempotent retries cannot
+  duplicate the user turn); SSE subscribes before replay, pages the durable
+  backlog unbounded, resyncs from SQL on broadcast lag/close, 404s unknown
+  runs, and ends on terminal events; rolling summary folds the oldest
+  window outside the 20-message tail; tool dispatch matches the
+  mode-filtered capability list so non-act runs can never stage writes
+  (TOOL_DENIED); step/tool-call budgets derive from durable counts and
+  token usage accumulates on ai_runs.tokens_used; each provider call is
+  bounded by the run deadline; cancelled runs emit run.cancelled not
+  run.completed; run.failed emits exactly once; ai_tool_calls persists the
+  provider call id so post-approval resumes emit a legal tool_result;
+  model_id drives build_lm_for_model (azure deployment / hosted model);
+  lazy per-schema restart recovery sweeps queued→re-execute,
+  running→failed interrupted, approved-unsettled→failed+resume (never
+  re-dispatches). New container proofs: ask-mode write denial,
+  cancel-stales-proposals, retry message dedup (9/9 copilot_runs, 18/18
+  suite, lib 113, clippy ×2 clean).
+- 2026-09-29 — Task 7A durable Copilot runtime foundation (handoff Phase 2):
+  tenant-template migration m20260929_000111 adds ai_conversations,
+  ai_messages, ai_runs, ai_run_events (run_id,sequence PK — ordered replay
+  source of truth), ai_tool_calls, ai_write_proposals; owner ACL enforced
+  in every store statement. RunnerEngine drives a dsir CallerManaged loop:
+  READ tools execute inline with TOOL_INVOKED audit; Mutation/ExternalEffect
+  tools (explicit ToolSpec.effect, never inferred) create WriteProposals,
+  park the run awaiting_approval, and stop — no ledger write before
+  approval; resolve is CAS pending->approved|rejected (exactly-once under
+  concurrent approvals, proven by a tokio::join! double-approve), then
+  scope re-check, dispatch through the tool gate, settle, resume.
+  Budgets (deadline/step/tool/token), cancellation to terminal state,
+  rolling summary above SUMMARY_THRESHOLD with recent CONTEXT_MESSAGES
+  verbatim. Additive REST: conversations CRUD+list, runs
+  start/get/cancel, proposals approve/reject, GET run events as JSON or
+  SSE (Last-Event-ID over after_sequence; SQL replay canonical, chained
+  into in-process Fanout deduped by sequence — Redis Streams is the
+  documented swap point), provider-aware model catalog, capability
+  registry (no false capability claims). EXPLAIN ANALYZE evidence:
+  owner keyset, runs list, events_after tail, pending-proposal lookup,
+  messages page, and idempotent run lookup all resolve to index-only or
+  index scans (idx_ai_conversations_owner_updated,
+  idx_ai_runs_conversation aligned to ORDER BY, pk_ai_run_events,
+  idx_ai_write_proposals_pending, idx_ai_messages_conversation,
+  idx_ai_runs_idempotency). Proofs: 7 new container tests over a
+  scripted dsir::TestCompletionModel (ordered gap-free events, gate +
+  exactly-once approve + resume, reject writes nothing, read-tool audit
+  count, idempotency-key dedup, terminal cancel, owner scoping);
+  full container suite 16/16, lib 111, clippy -D warnings both crates.
+  Remaining for 7B+: Redis Streams fanout for multi-process scale,
+  eval-suite expansion, OpenRouter live provider wiring.
+- 2026-09-29 — Copilot runtime review round 3 (crash/cancel/concurrency):
+  approval-dispatch vs cancel serialized on a per-run Postgres advisory
+  lock — `cancel_run` takes `pg_advisory_xact_lock` first in its commit tx,
+  the resolver holds the matching `pg_advisory_lock` on a dedicated
+  connection across run-status re-check + `tools::invoke` + settle, so a
+  cancel either commits before the re-check (→ stale) or waits until the
+  authorized write settles — never interleaved; terminal text answer now
+  lands via `append_assistant_and_complete` (message + `completed` + events
+  in ONE live-guarded transaction — a cancelled run retains no answer);
+  summary fold guarded by `fold_summary_cas` (summary + watermark compared
+  against the observed pair, one retry on a lost CAS); `recover_after_boot`
+  carries each stranded item's `owner_user_id` and re-executes/resumes under
+  a per-owner context with EMPTY scopes (recovery never lends requester
+  privileges); proposal expiry marking scoped to the owning conversation;
+  restart-resume transcript says outcome-not-recorded rather than claiming
+  non-execution; `context_refs`/`attachment_ids` require JSON arrays;
+  stored `model_id` re-validated against the live catalog before
+  execution; denied-call tool_results persisted for resume rebuild; SSE
+  emits only `seq == last+1` on the live path (larger sequences drop to
+  SQL replay, dupes skipped) and `rx.recv()` is bounded by a 2s poll that
+  re-reads durable SQL — cross-process commits and terminal checks become
+  authoritative. Proofs: 5 new container tests (non-array refs, owner-scoped
+  expiry, cross-owner recovery resume, cancelled-run append rejection,
+  summary CAS) — 16/16 suite, lib 113, clippy -D warnings both crates.
 - 2026-09-29 — Copilot performance/correctness hardening (handoff Phases 0–1):
   session-owner enforcement with server-assigned turn indexes under a
   FOR UPDATE session lock; advisory-only chat (no client-triggered writes);
@@ -308,6 +409,27 @@ Acceptance:
   scoped request, aborts in-flight calls on switch, and reloads keyed views;
   overview replaced per-account fan-out with one aggregate call; financial
   .catch(()=>[]) removed. Task 7's durable runtime lands separately as Task 7A.
+- 2026-09-29 — Task 7B P0 execution safety (hardening brief F–L, PR #54):
+  ai_executions receipt persisted before any effect dispatch (effect_kind,
+  idempotency_key, state, provider_reference, recovery_disposition);
+  claim_execution CASes proposal+run into execution-owned state under
+  pg_advisory_xact_lock shared with cancel — whichever commits first wins,
+  so cancel after claim is 409 write_in_progress, never a false
+  prevention claim; record_execution is idempotent (replay returns
+  fresh=false, no event re-emit/re-resume); fail_run emits run.failed only
+  on a winning CAS; post-inference run re-check before any tool staging;
+  recovery dispositions honor receipts — gate-dispatched retries via the
+  ledger's execution_id dedupe (exactly-once), unproven
+  internal/external effects go execution_unknown for operator resolution,
+  committed receipts replay lost settles; expired proposals resume their
+  run with an expiry tool_result (no forever-parked runs); retry/replay
+  spawns use gate_owner_ctx (write scopes justified by the receipt).
+  ai_write_proposals.status widened VARCHAR(15)->24 for
+  'execution_unknown'. Proofs: 9 new failpoint/concurrency tests —
+  blocking OpenAI-stub barrier for cancel-during-inference, VARCHAR
+  failpoint for park atomicity, advisory-lock orderings for
+  claim-vs-cancel — 25/25 copilot_runs, full container suite, lib 113,
+  clippy -D warnings both crates, schema_diff updated.
 - 2026-09-29 — Review-hardening wave 1 (deep-history ledger + Vite data
   layer): per-account keyset page `GET /api/v1/ledger/{number}/page` —
   newest window first, chronological rows, `next_cursor` walks

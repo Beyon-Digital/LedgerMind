@@ -222,6 +222,55 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
     }
 }
 
+/// The model ids this provider advertises — the same list `GET
+/// /api/v1/copilot/models` returns, and the allowlist a run's `model_id`
+/// must belong to (otherwise a caller could point inference at an arbitrary
+/// azure deployment / hosted model by name).
+pub fn catalog_model_ids(settings: &LMSettings) -> Vec<String> {
+    match settings.provider.as_str() {
+        PROVIDER_MOCK => vec!["openai:gpt-4o-mini".to_string()],
+        PROVIDER_AZURE_OPENAI => settings
+            .param(AZURE_OPENAI_DEPLOYMENT_ENV)
+            .map(|s| s.to_string())
+            .into_iter()
+            .collect(),
+        PROVIDER_HOSTED => settings
+            .param(HOSTED_MODEL)
+            .map(|s| s.to_string())
+            .into_iter()
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// Build the LM honoring a per-request model override: the run's recorded
+/// `model_id` selects the deployment/model on providers that accept one
+/// (azure_openai → deployment, hosted → model). `mock` ignores the override
+/// (the scripted model is content-driven).
+pub async fn build_lm_for_model(
+    settings: &LMSettings,
+    model_id: Option<&str>,
+) -> Result<dsir::LM, CopilotConfigError> {
+    let model_id = model_id.filter(|m| !m.trim().is_empty());
+    match (settings.provider.as_str(), model_id) {
+        (PROVIDER_AZURE_OPENAI, Some(m)) => {
+            let mut overridden = settings.clone();
+            overridden
+                .params
+                .insert(AZURE_OPENAI_DEPLOYMENT_ENV.to_string(), m.to_string());
+            build_lm(&overridden).await
+        }
+        (PROVIDER_HOSTED, Some(m)) => {
+            let mut overridden = settings.clone();
+            overridden
+                .params
+                .insert(HOSTED_MODEL.to_string(), m.to_string());
+            build_lm(&overridden).await
+        }
+        _ => build_lm(settings).await,
+    }
+}
+
 /// Bind the LM described by `settings` as the process-wide default
 /// (`configure(lm, ChatAdapter)`), returning whether the bind succeeded.
 pub async fn configure_lm(settings: &LMSettings) -> bool {

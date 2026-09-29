@@ -9,12 +9,7 @@ use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
 /// Start one PostgreSQL 16 container and return (container, base URL).
-pub async fn start_postgres() -> (
-    ContainerAsync<Postgres>,
-    String,
-    String,
-    String,
-) {
+pub async fn start_postgres() -> (ContainerAsync<Postgres>, String, String, String) {
     let container = Postgres::default()
         .start()
         .await
@@ -126,10 +121,8 @@ pub async fn canonical_structure(
             ),
         ))
         .await?;
-    let mut grouped: std::collections::BTreeMap<
-        (String, String, String),
-        Vec<String>,
-    > = std::collections::BTreeMap::new();
+    let mut grouped: std::collections::BTreeMap<(String, String, String), Vec<String>> =
+        std::collections::BTreeMap::new();
     for row in constraint_rows {
         grouped
             .entry((
@@ -177,7 +170,10 @@ pub async fn canonical_structure(
 
 async fn query_strings(conn: &DatabaseConnection, sql: &str) -> Result<Vec<String>, DbErr> {
     let rows = conn
-        .query_all(Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_string()))
+        .query_all(Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            sql.to_string(),
+        ))
         .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {

@@ -191,9 +191,16 @@ impl CopilotEngine {
         }
 
         let action = build_journal_entry_action(&suggestion);
-        command_gate::submit(&self.registry, ctx, action, CAPABILITY_SUGGESTION, None)
-            .await
-            .map_err(CopilotFailure::from_gate_error)
+        command_gate::submit(
+            &self.registry,
+            ctx,
+            action,
+            CAPABILITY_SUGGESTION,
+            None,
+            None,
+        )
+        .await
+        .map_err(CopilotFailure::from_gate_error)
     }
 
     /// Every suggestion resident in the acting tenant's scope.
@@ -307,10 +314,16 @@ impl CopilotEngine {
             expected_version: 0,
         };
 
-        let result =
-            command_gate::submit(&self.registry, ctx, action, CAPABILITY_RECONCILIATION, None)
-                .await
-                .map_err(CopilotFailure::from_gate_error)?;
+        let result = command_gate::submit(
+            &self.registry,
+            ctx,
+            action,
+            CAPABILITY_RECONCILIATION,
+            None,
+            None,
+        )
+        .await
+        .map_err(CopilotFailure::from_gate_error)?;
 
         // ACCEPTED only on a submitted result; denied leaves it untouched.
         let updated = if result.submitted {

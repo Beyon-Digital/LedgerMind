@@ -154,7 +154,7 @@ pub async fn dispatch(
             if name.is_empty() {
                 return rpc_error(&id, -32602, "tools/call requires params.name");
             }
-            match tools::invoke(registry, ctx, name, arguments, media_backend).await {
+            match tools::invoke(registry, ctx, name, arguments, media_backend, None).await {
                 Ok(invocation) => rpc_result(&id, tool_result_payload(&invocation)),
                 Err(err) => rpc_result(&id, tool_error(&err)),
             }

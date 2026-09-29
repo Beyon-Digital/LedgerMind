@@ -40,7 +40,10 @@ CREATE INDEX commercial_documents_kind_contact ON commercial_documents(kind, con
         Ok(())
     }
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager.get_connection().execute_unprepared("DROP TABLE commercial_documents; DROP TABLE contacts;").await?;
+        manager
+            .get_connection()
+            .execute_unprepared("DROP TABLE commercial_documents; DROP TABLE contacts;")
+            .await?;
         Ok(())
     }
 }

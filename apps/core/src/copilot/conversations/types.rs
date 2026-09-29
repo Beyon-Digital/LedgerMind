@@ -1,0 +1,385 @@
+//! Durable Copilot conversation/run domain types (Task 7A).
+//!
+//! Every type mirrors one `ai_*` row 1:1 — wire shape is the row shape.
+//! Status/mode vocabularies serialize lowercase, matching the VARCHAR
+//! check-free conventions the migration DDL uses.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+/// Run intent — which capabilities the model may reach for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunMode {
+    /// Conversational answer; read-only tools only.
+    Ask,
+    /// Deeper multi-tool investigation; read-only tools, larger budgets.
+    Analyze,
+    /// Analysis plus structured write proposals (approval-gated).
+    Act,
+}
+
+impl RunMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunMode::Ask => "ask",
+            RunMode::Analyze => "analyze",
+            RunMode::Act => "act",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "ask" => Some(RunMode::Ask),
+            "analyze" => Some(RunMode::Analyze),
+            "act" => Some(RunMode::Act),
+            _ => None,
+        }
+    }
+}
+
+/// Durable run lifecycle. A run is terminal iff `finished_at` is set;
+/// `status` mirrors that rule (terminal vocab below).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Queued,
+    Running,
+    AwaitingApproval,
+    /// An approved write is dispatching — cancellation cannot claim the run
+    /// is cancelled; it records `cancellation_requested_at` instead and the
+    /// settle path honors it once the write's receipt is durable.
+    Executing,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl RunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunStatus::Queued => "queued",
+            RunStatus::Running => "running",
+            RunStatus::AwaitingApproval => "awaiting_approval",
+            RunStatus::Executing => "executing",
+            RunStatus::Completed => "completed",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "queued" => Some(RunStatus::Queued),
+            "running" => Some(RunStatus::Running),
+            "awaiting_approval" => Some(RunStatus::AwaitingApproval),
+            "executing" => Some(RunStatus::Executing),
+            "completed" => Some(RunStatus::Completed),
+            "failed" => Some(RunStatus::Failed),
+            "cancelled" => Some(RunStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled
+        )
+    }
+
+    /// Statuses a live run may still transition FROM. `Executing` is live
+    /// but never a plain-cancel source — `cancel_run` handles it before
+    /// consulting this set.
+    pub fn live() -> &'static [RunStatus] {
+        &[
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::AwaitingApproval,
+            RunStatus::Executing,
+        ]
+    }
+
+    /// Statuses cancel may convert directly to `cancelled`.
+    pub fn cancellable() -> &'static [RunStatus] {
+        &[
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::AwaitingApproval,
+        ]
+    }
+}
+
+/// Write-proposal lifecycle — `pending` is the only resolvable state; every
+/// resolve is a compare-and-set on exactly that status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Pending,
+    Approved,
+    Rejected,
+    /// Execution was claimed — a dispatch (and its receipt row) exists;
+    /// only `record_execution` may move it from here.
+    Executing,
+    Executed,
+    Stale,
+    Expired,
+    Failed,
+    /// The process lost the race between effect and receipt — the write
+    /// MAY have committed and cannot be proven either way; requires
+    /// operator reconciliation, never a blind retry.
+    ExecutionUnknown,
+}
+
+impl ProposalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProposalStatus::Pending => "pending",
+            ProposalStatus::Approved => "approved",
+            ProposalStatus::Rejected => "rejected",
+            ProposalStatus::Executing => "executing",
+            ProposalStatus::Executed => "executed",
+            ProposalStatus::Stale => "stale",
+            ProposalStatus::Expired => "expired",
+            ProposalStatus::Failed => "failed",
+            ProposalStatus::ExecutionUnknown => "execution_unknown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(ProposalStatus::Pending),
+            "approved" => Some(ProposalStatus::Approved),
+            "rejected" => Some(ProposalStatus::Rejected),
+            "executing" => Some(ProposalStatus::Executing),
+            "executed" => Some(ProposalStatus::Executed),
+            "stale" => Some(ProposalStatus::Stale),
+            "expired" => Some(ProposalStatus::Expired),
+            "failed" => Some(ProposalStatus::Failed),
+            "execution_unknown" => Some(ProposalStatus::ExecutionUnknown),
+            _ => None,
+        }
+    }
+}
+
+/// What a tool call may touch — drives whether a run may execute it inline
+/// or must stage a write proposal instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ToolEffect {
+    /// No mutation — safe to execute inside a run in any mode.
+    ReadOnly,
+    /// Touches tenant state — requires a write proposal + human approval.
+    Mutation,
+    /// Reaches an external side effect — same approval posture as Mutation.
+    ExternalEffect,
+}
+
+/// `ai_conversations` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub owner_user_id: Uuid,
+    pub title: Option<String>,
+    pub status: String,
+    pub summary: Option<String>,
+    /// Internal fold cursor — the last message covered by `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_through_message_id: Option<Uuid>,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A client-supplied grounding reference attached to a user message.
+///
+/// CONTRACT: refs are validated for shape/bounds and persisted on the
+/// message for audit — they are NOT yet resolved into model context.
+/// Follow-up work: resolve each ref with tenant + owner checks and feed the
+/// materialized content into the run's prompt assembly. Nothing in the API
+/// may advertise grounding as operational until that lands.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ContextRef {
+    /// What is referenced — e.g. "journal_entry", "account", "media", "conversation".
+    pub kind: String,
+    /// Identifier inside the referenced domain.
+    pub id: String,
+    /// Optional display label for audit/UI echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// `ai_messages` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Message {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub role: String,
+    pub content: Value,
+    pub context_refs: Value,
+    pub attachment_ids: Value,
+    pub model_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `ai_runs` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Run {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub status: RunStatus,
+    pub mode: RunMode,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub last_sequence: i64,
+    pub step_budget: i32,
+    pub tool_call_budget: i32,
+    pub token_budget: Option<i64>,
+    /// Accumulated model tokens consumed across the whole run (resumes
+    /// included) — the durable side of the token budget.
+    pub tokens_used: i64,
+    /// Model turns taken so far — one per completion call (a single turn can
+    /// emit several tool-call messages, so this is counted explicitly rather
+    /// than derived from ai_messages).
+    pub steps_used: i32,
+    pub deadline: Option<DateTime<Utc>>,
+    pub error: Option<Value>,
+    pub idempotency_key: Option<String>,
+    pub proposed_by_user_id: Uuid,
+    /// Set when a cancel arrived while an approved write was dispatching —
+    /// the run stays `executing` until the write settles, then honours it.
+    pub cancellation_requested_at: Option<DateTime<Utc>>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `ai_run_events` row — replay unit for SSE/resume.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunEvent {
+    pub run_id: Uuid,
+    pub sequence: i64,
+    pub event_type: String,
+    pub data: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `ai_tool_calls` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolCallRow {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub name: String,
+    /// The provider-side call id, so a post-approval resume can emit a legal
+    /// tool_result turn even when the approval ran in another process.
+    pub provider_call_id: Option<String>,
+    pub arguments: Value,
+    pub status: String,
+    pub result: Option<Value>,
+    pub audit_id: Option<Uuid>,
+    pub error_code: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// `ai_write_proposals` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct WriteProposal {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub tool_call_id: Uuid,
+    pub tool: String,
+    pub payload: Value,
+    pub target: Option<Value>,
+    pub status: ProposalStatus,
+    pub proposed_by_user_id: Uuid,
+    pub resolved_by_user_id: Option<Uuid>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub execution_audit_id: Option<Uuid>,
+    /// `ai_executions.id` once execution is claimed (= proposal id).
+    pub execution_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `ai_executions` row — the durable receipt of one effect dispatch.
+#[derive(Debug, Clone, Serialize)]
+pub struct Execution {
+    /// Stable execution identity — always equal to `proposal_id`.
+    pub id: Uuid,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub tool_call_id: Uuid,
+    pub tool: String,
+    /// 'gate' | 'internal' | 'external' — drives the recovery disposition.
+    pub effect_kind: String,
+    /// 'dispatched' | 'committed' | 'failed' | 'ambiguous'.
+    pub state: String,
+    pub idempotency_key: String,
+    pub attempt_count: i32,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub result: Option<Value>,
+    pub audit_id: Option<Uuid>,
+    pub provider_reference: Option<String>,
+    pub error: Option<Value>,
+    /// 'retry_safe' | 'ambiguous' for a stranded dispatched row.
+    pub recovery_disposition: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Run event type vocabulary (durable wire contract — never rename).
+pub mod event {
+    pub const RUN_STARTED: &str = "run.started";
+    pub const MESSAGE_DELTA: &str = "message.delta";
+    pub const MESSAGE_COMPLETED: &str = "message.completed";
+    pub const TOOL_STARTED: &str = "tool.started";
+    pub const TOOL_COMPLETED: &str = "tool.completed";
+    pub const TOOL_DENIED: &str = "tool.denied";
+    pub const APPROVAL_REQUIRED: &str = "tool.approval_required";
+    pub const RUN_AWAITING: &str = "run.awaiting_approval";
+    pub const RUN_RESUMED: &str = "run.resumed";
+    pub const PROPOSAL_APPROVED: &str = "proposal.approved";
+    pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
+    pub const PROPOSAL_EXECUTED: &str = "proposal.executed";
+    /// Cancel requested while a write was in flight — not terminal; the
+    /// run cancels after the write's receipt lands.
+    pub const CANCELLATION_REQUESTED: &str = "run.cancellation_requested";
+    /// A pending/approved proposal outlived `expires_at`.
+    pub const PROPOSAL_EXPIRED: &str = "proposal.expired";
+    pub const RUN_COMPLETED: &str = "run.completed";
+    pub const RUN_FAILED: &str = "run.failed";
+    pub const RUN_CANCELLED: &str = "run.cancelled";
+
+    /// Terminal event types — an SSE stream ends after emitting one.
+    pub fn is_terminal(event_type: &str) -> bool {
+        matches!(event_type, RUN_COMPLETED | RUN_FAILED | RUN_CANCELLED)
+    }
+}
+
+/// Structured run-error code vocabulary (durable wire contract).
+pub mod error_code {
+    pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+    pub const PROVIDER_TIMEOUT: &str = "provider_timeout";
+    pub const INVALID_MODEL_RESPONSE: &str = "invalid_model_response";
+    pub const MODEL_NOT_CONFIGURED: &str = "model_not_configured";
+    pub const TOOL_DENIED: &str = "tool_denied";
+    pub const BUDGET_EXCEEDED: &str = "budget_exceeded";
+    pub const DEADLINE_EXCEEDED: &str = "deadline_exceeded";
+    pub const STALE_PROPOSAL: &str = "stale_proposal";
+    /// A process restart stranded the run/proposal — the write never ran.
+    pub const INTERRUPTED: &str = "interrupted";
+    /// Execution claimed but the receipt is unprovable — needs operator
+    /// reconciliation; no blind retry and no false "did not run" claim.
+    pub const EXECUTION_UNKNOWN: &str = "execution_unknown";
+    /// The approval window elapsed before resolution.
+    pub const PROPOSAL_EXPIRED: &str = "proposal_expired";
+    /// Cancel arrived while an approved write was dispatching.
+    pub const WRITE_IN_PROGRESS: &str = "write_in_progress";
+    pub const INTERNAL: &str = "internal";
+}

@@ -22,6 +22,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
+use futures::StreamExt;
 use serde::Deserialize;
 
 use crate::accounting::{self, AccountSpec, AccountingError, JournalEntrySpec, ReportRange};
@@ -97,6 +98,7 @@ fn status_code_label(status: StatusCode) -> &'static str {
         StatusCode::NOT_FOUND => "NOT_FOUND",
         StatusCode::CONFLICT => "CONFLICT",
         StatusCode::PAYLOAD_TOO_LARGE => "PAYLOAD_TOO_LARGE",
+        StatusCode::UNPROCESSABLE_ENTITY => "BAD_USER_INPUT",
         StatusCode::SERVICE_UNAVAILABLE => "SERVICE_UNAVAILABLE",
         _ => "INTERNAL_ERROR",
     }
@@ -1514,6 +1516,7 @@ async fn invoke_tool(
         &body.tool,
         body.arguments,
         state.media_backend.as_deref(),
+        None,
     )
     .await
     {
@@ -1991,6 +1994,29 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         )
         .route("/api/v1/copilot/tools", get(list_tools))
         .route("/api/v1/copilot/tools/invoke", post(invoke_tool))
+        // Durable conversations/runs (Task 7A) — additive.
+        .route(
+            "/api/v1/copilot/conversations",
+            get(conversations_list).post(conversations_create),
+        )
+        .route("/api/v1/copilot/conversations/{id}", get(conversations_get))
+        .route(
+            "/api/v1/copilot/conversations/{id}/runs",
+            post(conversations_start_run),
+        )
+        .route("/api/v1/copilot/runs/{id}", get(runs_get))
+        .route("/api/v1/copilot/runs/{id}/events", get(runs_events))
+        .route("/api/v1/copilot/runs/{id}/cancel", post(runs_cancel))
+        .route(
+            "/api/v1/copilot/proposals/{id}/approve",
+            post(proposals_approve),
+        )
+        .route(
+            "/api/v1/copilot/proposals/{id}/reject",
+            post(proposals_reject),
+        )
+        .route("/api/v1/copilot/models", get(copilot_models))
+        .route("/api/v1/copilot/capabilities", get(copilot_capabilities))
         .route(
             "/api/v1/media",
             get(list_media)
@@ -2014,6 +2040,560 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
 #[cfg(feature = "ocr")]
 fn ocr_routes() -> Router<AppState> {
     Router::new().route("/api/v1/media/{id}/extract", post(extract_media_text))
+}
+
+// ---------------------------------------------------------------------------
+// Durable Copilot conversations + runs (Task 7A)
+//
+// Same perimeter posture as the tool delegates: tenant-scoped reads stay
+// membership-gated; mutating endpoints require `copilot:write`. Every
+// handler delegates identity to `tenant_context` — no client field is
+// ever authoritative.
+// ---------------------------------------------------------------------------
+
+use crate::copilot::conversations::runner::{
+    ResolveError, RunnerEngine, StartError, StartRunRequest,
+};
+use crate::copilot::conversations::store as conv_store;
+
+#[allow(clippy::result_large_err)]
+fn runner_engine(state: &AppState) -> Result<std::sync::Arc<RunnerEngine>, Response> {
+    state.runner.clone().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "copilot run engine is not configured",
+        )
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn conv_registry(state: &AppState) -> Result<std::sync::Arc<crate::db::DbRegistry>, Response> {
+    state.registry.clone().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "data plane is not configured",
+        )
+    })
+}
+
+#[allow(clippy::result_large_err)]
+async fn run_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(TenantContext, std::sync::Arc<RunnerEngine>), Response> {
+    let ctx = tenant_context(state, headers).await.map_err(auth_error)?;
+    let engine = runner_engine(state)?;
+    // Lazy per-schema restart recovery — a sweep needs a TenantContext, so it
+    // can't run at bare startup; the first copilot request per schema sweeps
+    // rows stranded by the last process (once, then no-ops).
+    engine.recover_once(&ctx);
+    Ok((ctx, engine))
+}
+
+#[allow(clippy::result_large_err)]
+async fn run_write_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(TenantContext, std::sync::Arc<RunnerEngine>), Response> {
+    let pair = run_scope(state, headers).await?;
+    require_scope(&pair.0, "copilot:write")?;
+    Ok(pair)
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateConversationBody {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+async fn conversations_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractJson(body): ContractJson<CreateConversationBody>,
+) -> Response {
+    let (ctx, _) = match run_write_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match conv_store::create_conversation(&registry, &ctx, body.title.as_deref()).await {
+        Ok(conversation) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "conversation": conversation,
+            })),
+        )
+            .into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PageParams {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    before_updated_at: Option<String>,
+    #[serde(default)]
+    before_id: Option<Uuid>,
+}
+
+async fn conversations_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<PageParams>,
+) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let before = match (params.before_updated_at, params.before_id) {
+        (Some(ts), Some(id)) => match chrono::DateTime::parse_from_rfc3339(&ts) {
+            Ok(t) => Some((t.with_timezone(&chrono::Utc), id)),
+            Err(_) => {
+                return error_with_field(
+                    StatusCode::BAD_REQUEST,
+                    status_code_label(StatusCode::BAD_REQUEST),
+                    "must be RFC3339",
+                    Some("before_updated_at".into()),
+                )
+            }
+        },
+        _ => None,
+    };
+    match conv_store::list_conversations(&registry, &ctx, params.limit.unwrap_or(50), before).await
+    {
+        Ok(conversations) => {
+            let next_cursor = conversations.last().map(|c| {
+                serde_json::json!({
+                    "updated_at": c.updated_at.to_rfc3339(),
+                    "id": c.id,
+                })
+            });
+            Json(serde_json::json!({
+                "conversations": conversations,
+                "next_cursor": next_cursor,
+            }))
+            .into_response()
+        }
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+async fn conversations_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match conv_store::get_conversation(&registry, &ctx, id).await {
+        Ok(conversation) => match conv_store::list_messages(&registry, &ctx, id, 50).await {
+            Ok(mut messages) => {
+                messages.reverse(); // oldest → newest for clients
+                Json(serde_json::json!({
+                    "conversation": conversation,
+                    "messages": messages,
+                }))
+                .into_response()
+            }
+            Err(e) => copilot_store_error(e),
+        },
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+async fn conversations_start_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    ContractJson(body): ContractJson<StartRunRequest>,
+) -> Response {
+    let (ctx, engine) = match run_write_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    match engine.start_run(&ctx, id, body).await {
+        Ok(run) => (StatusCode::ACCEPTED, Json(serde_json::json!({"run": run}))).into_response(),
+        Err(StartError::Invalid(m)) => error_with_field(
+            StatusCode::BAD_REQUEST,
+            status_code_label(StatusCode::BAD_REQUEST),
+            m,
+            Some("message".into()),
+        ),
+        Err(StartError::Store(e)) => copilot_store_error(e),
+    }
+}
+
+async fn runs_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match conv_store::get_run(&registry, &ctx, id).await {
+        Ok(run) => Json(serde_json::json!({"run": run})).into_response(),
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+async fn runs_cancel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // Cancel goes through the engine: the store commits status + staled
+    // proposals + the terminal `run.cancelled` event in one tx, and the
+    // engine publishes it to live SSE subscribers (a queued or
+    // approval-parked run has no worker to emit it).
+    let (ctx, engine) = match run_write_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    match engine.cancel_run_detail(&ctx, id).await {
+        Ok(crate::copilot::conversations::store::CancelOutcome::Cancelled(run, _)) => {
+            Json(serde_json::json!({"run": run})).into_response()
+        }
+        Ok(crate::copilot::conversations::store::CancelOutcome::WriteInProgress(run, _)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "write_in_progress",
+                "run": run,
+                "detail": "an approved write is dispatching — cancellation was recorded and will be honored when the effect settles",
+            })),
+        )
+            .into_response(),
+        Ok(crate::copilot::conversations::store::CancelOutcome::NotFound) => {
+            error(StatusCode::CONFLICT, "run is already terminal")
+        }
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsParams {
+    #[serde(default)]
+    after_sequence: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+    /// `sse` upgrades the response to a Server-Sent-Events stream.
+    #[serde(default)]
+    stream: Option<String>,
+}
+
+/// `GET /api/v1/copilot/runs/{id}/events`
+///
+/// Default: one bounded JSON page `{events, next_sequence}` — poll-capable.
+/// `?stream=sse` (or `Accept: text/event-stream`): subscribe to the live
+/// fanout FIRST, then replay events strictly after
+/// `Last-Event-ID`/`after_sequence` from durable SQL in pages (no gap
+/// between the replay query and the subscription; no truncation at the page
+/// size). Broadcast lag/close resyncs from SQL rather than ending the
+/// stream, and the stream ends after a terminal event has been emitted.
+async fn runs_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(params): Query<EventsParams>,
+) -> Response {
+    let (ctx, engine) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let registry = match conv_registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    // Unknown (or cross-owner) run: 404 before any upgrade — no empty stream.
+    if let Err(e) = conv_store::get_run(&registry, &ctx, id).await {
+        return copilot_store_error(e);
+    }
+    // Lazy expiry sweep — a client (re)subscribing to a parked run is the
+    // natural moment to retire proposals past their TTL.
+    engine.sweep_expired_once(&ctx);
+    // Last-Event-ID wins over the query param (SSE reconnect contract).
+    let after = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok())
+        .or(params.after_sequence)
+        .unwrap_or(0);
+    let wants_sse = params.stream.as_deref() == Some("sse")
+        || headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("text/event-stream"));
+    if wants_sse {
+        use axum::response::sse::{Event, KeepAlive, Sse};
+        use std::convert::Infallible;
+
+        const PAGE: i64 = 500;
+        // Subscribe BEFORE the first replay read: events committed while the
+        // first page is in flight land in this receiver instead of falling
+        // between the two.
+        let fanout = engine.fanout();
+        let rx = fanout.subscribe(id);
+        let registry2 = registry.clone();
+        let ctx2 = ctx.clone();
+        let stream =
+            futures::stream::unfold((rx, after, false), move |(mut rx, mut last, mut done)| {
+                let registry = registry2.clone();
+                let ctx = ctx2.clone();
+                let fanout = fanout.clone();
+                async move {
+                    if done {
+                        return None;
+                    }
+                    // Drain durable backlog strictly after `last` in pages —
+                    // an event received while paging is held by `rx` and
+                    // deduped on sequence below.
+                    loop {
+                        match conv_store::events_after(&registry, &ctx, id, last, PAGE).await {
+                            Ok(events) => {
+                                let mut batch = Vec::with_capacity(events.len());
+                                for e in events {
+                                    last = e.sequence;
+                                    if crate::copilot::conversations::types::event::is_terminal(
+                                        &e.event_type,
+                                    ) {
+                                        done = true;
+                                    }
+                                    batch.push(Ok::<_, Infallible>(
+                                        Event::default()
+                                            .id(e.sequence.to_string())
+                                            .event(e.event_type)
+                                            .data(e.data.to_string()),
+                                    ));
+                                }
+                                if !batch.is_empty() {
+                                    // done ⇒ terminal event already in this
+                                    // batch; the next tick returns None.
+                                    return Some((
+                                        futures::stream::iter(batch).boxed(),
+                                        (rx, last, done),
+                                    ));
+                                }
+                                // Backlog drained — a run that is already
+                                // terminal with nothing left to replay has
+                                // nothing more to emit: close the stream
+                                // instead of hanging on the fanout (covers
+                                // reconnects whose cursor already sits at
+                                // the terminal event).
+                                match conv_store::get_run(&registry, &ctx, id).await {
+                                    Ok(run)
+                                        if run.status.is_terminal()
+                                            && run.last_sequence <= last =>
+                                    {
+                                        return None;
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => return None,
+                                }
+                                // Otherwise wait on the live fanout — but
+                                // bounded: the fanout is process-local, so
+                                // events committed by ANOTHER instance (or
+                                // terminal transitions with no worker) only
+                                // surface through SQL. A poll timeout loops
+                                // back to `events_after`, which makes the
+                                // database the authoritative wake-up path
+                                // and re-runs the terminal check above.
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    rx.recv(),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(e)) if e.sequence == last + 1 => {
+                                        last = e.sequence;
+                                        if crate::copilot::conversations::types::event::is_terminal(
+                                            &e.event_type,
+                                        ) {
+                                            done = true;
+                                        }
+                                        return Some((
+                                            futures::stream::iter([Ok::<_, Infallible>(
+                                                Event::default()
+                                                    .id(e.sequence.to_string())
+                                                    .event(e.event_type)
+                                                    .data(e.data.to_string()),
+                                            )])
+                                            .boxed(),
+                                            (rx, last, done),
+                                        ));
+                                    }
+                                    // A live event BEYOND last+1 means an
+                                    // earlier sequence committed but its
+                                    // broadcast hasn't arrived — don't
+                                    // advance the cursor past the gap; the
+                                    // event is already durable, so the next
+                                    // SQL read returns it in order.
+                                    Ok(Ok(e)) if e.sequence > last => continue,
+                                    Ok(Ok(_)) => continue, // dedupe: already replayed
+                                    // Channel closed/lagged → resync via
+                                    // the SQL read on the next tick.
+                                    Ok(Err(_)) => {
+                                        rx = fanout.clone().subscribe(id);
+                                        continue;
+                                    }
+                                    // Poll timeout → re-read durable SQL
+                                    // (cross-process commits + terminal
+                                    // detection) before waiting again.
+                                    Err(_) => continue,
+                                }
+                            }
+                            Err(_) => return None, // transient store error ends the stream
+                        }
+                    }
+                }
+            })
+            .flatten();
+        return Sse::new(stream)
+            .keep_alive(
+                KeepAlive::new()
+                    .interval(std::time::Duration::from_secs(15))
+                    .text("ping"),
+            )
+            .into_response();
+    }
+    match conv_store::events_after(&registry, &ctx, id, after, params.limit.unwrap_or(500)).await {
+        Ok(events) => {
+            let next = events.last().map(|e| e.sequence).unwrap_or(after);
+            Json(serde_json::json!({
+                "events": events,
+                "next_sequence": next,
+            }))
+            .into_response()
+        }
+        Err(e) => copilot_store_error(e),
+    }
+}
+
+async fn proposals_resolve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    approve: bool,
+) -> Response {
+    let (ctx, engine) = match run_write_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    match engine.resolve_proposal(&ctx, id, approve).await {
+        Ok(outcome) => Json(serde_json::json!({"run_id": outcome.run_id})).into_response(),
+        Err(ResolveError::Stale) => {
+            error(StatusCode::CONFLICT, "proposal already resolved or expired")
+        }
+        Err(ResolveError::Denied(scope)) => error(
+            StatusCode::FORBIDDEN,
+            format!("missing required scope {scope}"),
+        ),
+        Err(ResolveError::Unknown(tool)) => {
+            error(StatusCode::BAD_REQUEST, format!("unknown tool {tool}"))
+        }
+        Err(ResolveError::Store(e)) => copilot_store_error(e),
+        Err(ResolveError::Run(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn proposals_approve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    proposals_resolve_inner(state, headers, id, true).await
+}
+
+async fn proposals_reject(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    proposals_resolve_inner(state, headers, id, false).await
+}
+
+async fn proposals_resolve_inner(
+    state: AppState,
+    headers: HeaderMap,
+    id: Uuid,
+    approve: bool,
+) -> Response {
+    proposals_resolve(State(state), headers, Path(id), approve).await
+}
+
+/// `GET /api/v1/copilot/models` — the configured model catalog with
+/// capabilities. "auto" is the server-resolved default (never a label only).
+async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (_ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    let configured = copilot::lm::load_lm_settings().ok();
+    let mut models = Vec::new();
+    if let Some(settings) = &configured {
+        match settings.provider.as_str() {
+            copilot::lm::PROVIDER_MOCK => models.push(serde_json::json!({
+                "provider_id": "mock", "model_id": "openai:gpt-4o-mini",
+                "tools": true, "structured_output": true, "vision": false,
+                "available": true, "auto_default": true,
+            })),
+            copilot::lm::PROVIDER_AZURE_OPENAI => {
+                let deployment = settings
+                    .param(copilot::lm::AZURE_OPENAI_DEPLOYMENT_ENV)
+                    .unwrap_or("deployment");
+                models.push(serde_json::json!({
+                    "provider_id": "azure_openai", "model_id": deployment,
+                    "tools": true, "structured_output": true, "vision": false,
+                    "available": true, "auto_default": true,
+                }));
+            }
+            copilot::lm::PROVIDER_HOSTED => {
+                let model = settings
+                    .param(copilot::lm::HOSTED_MODEL)
+                    .unwrap_or("ledgermind-copilot");
+                models.push(serde_json::json!({
+                    "provider_id": "hosted", "model_id": model,
+                    "tools": true, "structured_output": true, "vision": false,
+                    "available": true, "auto_default": true,
+                }));
+            }
+            _ => {}
+        }
+    }
+    Json(serde_json::json!({
+        "models": models,
+        "auto": models.first().cloned().unwrap_or(serde_json::Value::Null),
+    }))
+    .into_response()
+}
+
+/// `GET /api/v1/copilot/capabilities` — the truth table for what the agent
+/// can do for this acting context (domains + scope-filtered tools).
+async fn copilot_capabilities(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let (ctx, _) = match run_scope(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(r) => return r,
+    };
+    Json(serde_json::json!(copilot::capabilities::report(&ctx))).into_response()
 }
 
 #[cfg(test)]
