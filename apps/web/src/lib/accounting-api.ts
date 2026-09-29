@@ -458,6 +458,10 @@ export const accountingApi = {
       tenant_mappings: TenantMapping[];
       active_tenant_context?: string;
     }>("/auth/tenants", {}, options);
+    // resolveActiveWorkspace MUST run here — it persists the choice and
+    // sets the tenant for subsequent requests. The returned `workspace` is a
+    // fetch-time snapshot: live label/id belong to `activeWorkspace()` —
+    // do not render the snapshot across workspace switches.
     const workspace = resolveActiveWorkspace(payload);
     return { ...payload, workspace };
   },

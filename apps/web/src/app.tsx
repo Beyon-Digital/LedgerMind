@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -18,6 +18,7 @@ import {
 } from "./lib/auth";
 import {
   activeTenantId,
+  activeWorkspace,
   clearWorkspace,
   onWorkspaceChange,
   selectWorkspace,
@@ -430,8 +431,10 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
     queryFn: ({ signal }) => accountingApi.tenants({ signal }),
   });
   const tenants: TenantMapping[] = tenantsQuery.data?.tenant_mappings ?? [];
-  const workspaceLabel =
-    tenantsQuery.data?.workspace?.label ?? tenants[0]?.label ?? tenants[0]?.name;
+  // Label is LIVE — resolved per workspace epoch, never from the cached
+  // tenants payload (a snapshot that would go stale across switches).
+  const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
+  const workspaceLabel = workspace?.label ?? tenants[0]?.label ?? tenants[0]?.name;
   const tenantLabel = workspaceLabel ?? (isLocalRuntime() ? "Local workspace" : "Workspace");
   // Cycles the membership list — an explicit switch (persisted + aborts
   // in-flight requests), only meaningful with more than one workspace.
@@ -633,7 +636,7 @@ function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
     (suggestions.error && queryError(suggestions.error)) ||
     "";
   const tenantLabel =
-    tenants.data?.workspace?.label ??
+    useSyncExternalStore(onWorkspaceChange, activeWorkspace)?.label ??
     tenants.data?.tenant_mappings[0]?.label ??
     tenants.data?.tenant_mappings[0]?.name ??
     (isLocalRuntime() ? "Local workspace" : "Workspace");
@@ -2570,9 +2573,10 @@ function SettingsPage(): React.JSX.Element {
     staleTime: stale.tenants,
     queryFn: ({ signal }) => accountingApi.tenants({ signal }),
   });
+  const active = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
   const tenant =
     data?.tenant_mappings.find(
-      (mapping) => mapping.tenant_id === (data.workspace?.tenant_id ?? activeTenantId()),
+      (mapping) => mapping.tenant_id === (active?.tenant_id ?? activeTenantId()),
     ) ?? data?.tenant_mappings[0];
   const label = tenant?.label ?? tenant?.name;
   return (

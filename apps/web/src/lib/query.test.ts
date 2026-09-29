@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   activeTenantId,
+  activeWorkspace,
   clearWorkspace,
   resolveActiveWorkspace,
   selectWorkspace,
@@ -97,6 +98,48 @@ describe("workspace query keys", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(client.getQueryData(workspaceKeys.tenants())).toBeUndefined();
     unbind();
+  });
+
+  it("first resolve does not cancel the tenants fetch that triggered it", async () => {
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    let fetchAborted = false;
+    const fetchMock = vi.fn().mockImplementation(
+      (_url: unknown, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            fetchAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    void client.prefetchQuery({
+      queryKey: workspaceKeys.tenants(),
+      queryFn: ({ signal }) =>
+        // resolve happens inside the fetch — the first-ever resolve must
+        // not cancel its own in-flight query.
+        accountingApi.tenants({ signal }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    // simulate the payload arriving + resolving mid-flight
+    resolve("tenant-a");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchAborted).toBe(false);
+    unbind();
+    vi.unstubAllGlobals();
+  });
+
+  it("live label follows the switch instantly — no stale workspace label", () => {
+    resolve("tenant-a");
+    expect(activeWorkspace()?.label).toBe("Alpha");
+    selectWorkspace("tenant-b");
+    // label resolves from the last-known membership immediately — not the
+    // previous tenant's label and not a "Workspace" fallback.
+    expect(activeWorkspace()?.tenant_id).toBe("tenant-b");
+    expect(activeWorkspace()?.label).toBe("Beta");
+    selectWorkspace("tenant-a");
+    expect(activeWorkspace()?.label).toBe("Alpha");
   });
 
   it("wipes cache on sign-out (clearWorkspace)", async () => {

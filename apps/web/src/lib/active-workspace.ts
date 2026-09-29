@@ -26,10 +26,23 @@ interface TenantsResponseLike {
   active_tenant_context?: string;
 }
 
+/** What changed, delivered to `onWorkspaceChange` listeners. */
+export interface WorkspaceChange {
+  /** Tenant data changed (switch or sign-out) — tenant caches must wipe.
+   * False on the first-ever resolve (nothing cached yet — and the tenants
+   * fetch itself must not cancel its own query). */
+  switched: boolean;
+  /** The login session ended — session-scoped caches wipe too. */
+  sessionEnded: boolean;
+}
+
 let current: WorkspaceRef | null = null;
 let epoch = 0;
-const listeners = new Set<(sessionEnded: boolean) => void>();
+const listeners = new Set<(change: WorkspaceChange) => void>();
 const inFlight = new Set<AbortController>();
+/** Last membership payload — lets a switch resolve the new label instantly
+ * (no waiting on a refetch) and keeps `activeWorkspace()` always live. */
+let knownMappings: TenantMappingLike[] = [];
 
 function readChoice(): string | null {
   try {
@@ -73,10 +86,15 @@ export function releaseRequestController(controller: AbortController): void {
   inFlight.delete(controller);
 }
 
+/** The resolved workspace — LIVE: re-evaluated on every switch, so labels
+ * read through it never lag the active tenant (unlike a cached snapshot). */
+export function activeWorkspace(): WorkspaceRef | null {
+  return current;
+}
+
 /** Subscribe to workspace changes; returns the unsubscribe. The callback
- * receives `sessionEnded` — true only for sign-out (clearWorkspace), which
- * clears membership/session caches in addition to tenant data. */
-export function onWorkspaceChange(listener: (sessionEnded: boolean) => void): () => void {
+ * receives a {@link WorkspaceChange} describing the transition. */
+export function onWorkspaceChange(listener: (change: WorkspaceChange) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -89,6 +107,7 @@ export function onWorkspaceChange(listener: (sessionEnded: boolean) => void): ()
  */
 export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceRef | null {
   const mappings = payload.tenant_mappings ?? [];
+  knownMappings = mappings;
   if (mappings.length === 0) {
     current = null;
     return null;
@@ -111,11 +130,13 @@ export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceR
   return current;
 }
 
-/** Switch the active workspace; a no-op on the same id. */
+/** Switch the active workspace; a no-op on the same id. The new label
+ * resolves from the last-known membership immediately. */
 export function selectWorkspace(tenantId: string): void {
   if (current?.tenant_id === tenantId) return;
   persistChoice(tenantId);
-  current = { tenant_id: tenantId, label: current?.label ?? "Workspace" };
+  const mapping = knownMappings.find((m) => m.tenant_id === tenantId);
+  current = { tenant_id: tenantId, label: mapping ? labelOf(mapping) : "Workspace" };
   bump(true);
 }
 
@@ -123,6 +144,7 @@ export function selectWorkspace(tenantId: string): void {
  * so membership data can never leak into the next login's caches. */
 export function clearWorkspace(): void {
   current = null;
+  knownMappings = [];
   try {
     localStorage.removeItem(CHOICE_KEY);
   } catch {
@@ -137,5 +159,5 @@ function bump(abort: boolean, sessionEnded = false): void {
     for (const controller of inFlight) controller.abort();
     inFlight.clear();
   }
-  for (const listener of listeners) listener(sessionEnded);
+  for (const listener of listeners) listener({ switched: abort, sessionEnded });
 }

@@ -105,7 +105,10 @@ export function createAppQueryClient(): QueryClient {
  * caches are NOT retained.
  */
 export function bindWorkspaceCache(client: QueryClient): () => void {
-  return onWorkspaceChange((sessionEnded) => {
+  return onWorkspaceChange(({ switched, sessionEnded }) => {
+    // First-ever resolve fires with switched=false — nothing to wipe, and
+    // cancelling here would kill the tenants fetch that triggered it.
+    if (!switched && !sessionEnded) return;
     void client.cancelQueries();
     client.removeQueries({ queryKey: workspaceKeys.all() });
     if (sessionEnded) client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
