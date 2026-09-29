@@ -164,13 +164,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "general_ledger",
-            description: "Chronological ledger lines with running balance for one account.",
+            description: "Latest ledger lines for an account (newest window first; pass the returned next_cursor to walk older). With start/end set, returns the chronological report for that date range.",
             required_scope: "ledger:read",
             parameters: params(
                 serde_json::json!({
                     "account_number": {"type": "string"},
                     "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
                     "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                    "cursor": {"type": "string", "description": "Opaque keyset cursor — pass next_cursor to fetch the next-older page"},
+                    "limit": {"type": "integer", "description": "Page size, 1-500 (default 50)"},
                 }),
                 &["account_number"],
             ),
@@ -629,10 +631,22 @@ async fn dispatch(
             let number = arg_str(args, "account_number")?;
             let range = range_from(args)?;
             let limit = arg_u32_opt(args, "limit")?;
-            accounting::general_ledger(registry, ctx, number, &range, limit)
-                .await
-                .map_err(|e| ToolError::Service(e.to_string()))
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            let cursor = arg_str_opt(args, "cursor")?;
+            // Unbounded/cursor calls use the newest-first page API — the legacy
+            // report path returns the OLDEST rows under `LIMIT`, so recent
+            // history would be unreachable on accounts deeper than `limit`.
+            // A start/end range keeps the chronological report semantics.
+            if range.start.is_none() && range.end.is_none() {
+                accounting::account_ledger_page(registry, ctx, number, cursor, limit)
+                    .await
+                    .map_err(|e| ToolError::Service(e.to_string()))
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            } else {
+                accounting::general_ledger(registry, ctx, number, &range, limit)
+                    .await
+                    .map_err(|e| ToolError::Service(e.to_string()))
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            }
         }
 
         "list_tax_codes" => {
