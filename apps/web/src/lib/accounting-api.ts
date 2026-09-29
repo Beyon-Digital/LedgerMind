@@ -293,11 +293,21 @@ export interface CallOptions {
   signal?: AbortSignal;
 }
 
-async function request<T>(
+interface WiredRequest {
+  init: RequestInit;
+  controller: AbortController;
+  url: string;
+}
+
+/** Auth + `x-tenant-id` headers and the two abort sources (workspace-switch
+ * registry + caller signal) wired into one controller. `release()` must be
+ * called once the body is consumed — the registration is what lets a
+ * workspace switch abort the in-flight read. */
+function wireRequest(
   path: string,
-  init: RequestInit = {},
-  options: CallOptions = {},
-): Promise<T> {
+  init: RequestInit,
+  options: CallOptions,
+): WiredRequest & { release: () => void } {
   const token = readAccessToken();
   const headers = new Headers(init.headers);
   if (init.body) headers.set("content-type", "application/json");
@@ -319,37 +329,89 @@ async function request<T>(
       });
   }
   registerRequestController(controller);
+  return {
+    init: { ...init, headers, signal: controller.signal },
+    controller,
+    url: `${runtimeConfig().apiBaseUrl}${path}`,
+    release: () => releaseRequestController(controller),
+  };
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as {
+      error?: { message?: unknown } | string;
+    };
+    if (typeof body?.error === "string") return body.error;
+    if (typeof body?.error?.message === "string") return body.error.message;
+  } catch {
+    // non-JSON error body — fall through to the status-only message
+  }
+  return "";
+}
+
+async function throwApiError(response: Response): Promise<never> {
+  const detail = await readErrorDetail(response);
+  throw new ApiError(
+    response.status,
+    errorKind(response.status),
+    detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
+  );
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  options: CallOptions = {},
+): Promise<T> {
+  return requestJson(path, init, options);
+}
+
+/** The tenant-scoped JSON request used by every typed client — also exported
+ * for sibling clients (copilot-api) so auth/tenant/abort wiring has ONE home. */
+export async function requestJson<T>(
+  path: string,
+  init: RequestInit = {},
+  options: CallOptions = {},
+): Promise<T> {
+  const wired = wireRequest(path, init, options);
   // The controller stays registered until the BODY is consumed — a workspace
   // switch during decode must still abort, or the stale payload (e.g. a
   // copilot session id) could land on the new workspace.
   try {
-    const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, {
-      ...init,
-      headers,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      let detail = "";
-      try {
-        const body = (await response.json()) as {
-          error?: { message?: unknown } | string;
-        };
-        if (typeof body?.error === "string") detail = body.error;
-        else if (typeof body?.error?.message === "string") detail = body.error.message;
-      } catch {
-        // non-JSON error body — fall through to the status-only message
-      }
-      throw new ApiError(
-        response.status,
-        errorKind(response.status),
-        detail
-          ? `${detail} (${response.status})`
-          : `Could not load live data (${response.status}).`,
-      );
-    }
+    const response = await fetch(wired.url, wired.init);
+    if (!response.ok) await throwApiError(response);
     return (await response.json()) as T;
   } finally {
-    releaseRequestController(controller);
+    wired.release();
+  }
+}
+
+export interface StreamedResponse {
+  response: Response;
+  /** Unregister the workspace-abort source — call when the stream closes. */
+  release: () => void;
+}
+
+/** `request` for streaming endpoints (SSE): returns the raw Response once
+ * headers pass, keeping the workspace-abort registration alive until the
+ * caller releases it. `allowStatuses` statuses return normally (their body
+ * still needs parsing — e.g. a 409 carrying a payload). */
+export async function apiFetch(
+  path: string,
+  init: RequestInit = {},
+  options: CallOptions & { allowStatuses?: number[] } = {},
+): Promise<StreamedResponse> {
+  const wired = wireRequest(path, init, options);
+  try {
+    const response = await fetch(wired.url, wired.init);
+    if (!response.ok && !(options.allowStatuses ?? []).includes(response.status)) {
+      await throwApiError(response);
+    }
+    return { response, release: wired.release };
+  } catch (e) {
+    wired.release();
+    throw e;
   }
 }
 
