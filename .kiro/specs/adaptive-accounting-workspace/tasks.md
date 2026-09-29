@@ -490,3 +490,25 @@ Acceptance:
   constant statement counts per ledger page at depth (first == depth-20
   page, <=6 stmts; overview <=8) with db_ms timings printed. 35/35 cases
   green in ~5s; full container suite green; clippy -D warnings.
+
+- 2026-09-29 — Stacked-hardening brief round 2 (P0/P1/items 6-9): on #54 —
+  EffectOutcome (Succeeded/Failed/Denied/Ambiguous) replaces invoked==true
+  so a GateOutcome success=false never settles committed (receipt failed /
+  domain_rejected, proposal+tool failed, no proposal.executed, real failure
+  fed to the model) in BOTH normal dispatch and recovery retry;
+  recovery_scopes(tool) replaces the blanket write-scope grant with
+  read-scopes + exactly required_scope(stored tool); context_refs /
+  attachment_ids typed (Vec<ContextRef>/Vec<Uuid>, malformed shapes rejected
+  at deserialization; stored for audit — resolution documented follow-up).
+  On #55 — subscribeRunEvents reconnects on transient failures
+  (fetch/reader exceptions + 502/503/504) with bounded exponential backoff
+  and after_sequence + Last-Event-ID cursors, terminates on 401/403/404;
+  tenants key moved to ["session","tenants"] (switch wipes only ["lm"],
+  sign-out clears both scopes); cancelRun returns writeInProgress only for
+  a VALIDATED run on a 409 write_in_progress body (malformed/non-JSON 409 →
+  ApiError conflict). Tests: 2 gate-rejection proofs (normal + recovery),
+  least-privilege unit test, ref-bounds test, reader-throw reconnect dedupe,
+  503/network recovery, 401/403 terminate, malformed-409 conflict,
+  session-vs-switch cache isolation. Full suite: 27/27 copilot_runs, lib
+  114, 38/38 evals + perf bench on the stack, 275 web tests, clippy x2,
+  eslint/tsc/prettier/vite build green.
