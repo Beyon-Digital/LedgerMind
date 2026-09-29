@@ -56,6 +56,7 @@ pub async fn resolve_target(
     let row = match registry.resolved_row(&tenant_uuid) {
         Some(row) => row,
         None => {
+            let fetch_started = std::time::Instant::now();
             let fetched = crate::db::observe::query_one_on(
                 &registry.catalog,
                 Statement::from_sql_and_values(
@@ -77,7 +78,7 @@ pub async fn resolve_target(
                     .map_err(db_err)?,
                 target_schema_name: fetched.try_get("", "target_schema_name").map_err(db_err)?,
             };
-            registry.cache_resolved_row(tenant_uuid, row.clone());
+            registry.cache_resolved_row(tenant_uuid, row.clone(), fetch_started);
             row
         }
     };

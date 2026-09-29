@@ -546,11 +546,10 @@ pub async fn income_statement(
     ))
 }
 
-/// Chart-only totals for the `as_of == None` balance sheet: `current_balance`
-/// already holds the full-history net (d−c) per account — the projected
-/// entries never need scanning. Row-level debit/credit totals are not
-/// derivable without that scan, so they render `0.0000` (callers needing
-/// period flows pass an explicit `as_of` and take the aggregation path).
+/// Totals for the `as_of == None` balance sheet in ONE aggregate query:
+/// lifetime SUM(debit)/SUM(credit) per account grouped in SQL (no row
+/// materialization), joined to the chart for names and ordering. The net
+/// (d−c) equals the stored `current_balance` the projection maintains.
 async fn current_balances(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -561,10 +560,17 @@ async fn current_balances(
                 tx,
                 Statement::from_string(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, account_type, \
-                     current_balance::text AS current_balance \
-                     FROM chart_of_accounts WHERE is_active \
-                     ORDER BY account_number ASC, id ASC"
+                    "SELECT c.id::text AS id, c.account_number, c.account_name, c.account_type, \
+                     COALESCE(s.debit_total, 0)::text AS debit_total, \
+                     COALESCE(s.credit_total, 0)::text AS credit_total \
+                     FROM chart_of_accounts c \
+                     LEFT JOIN ( \
+                         SELECT account_id, SUM(debit_amount) AS debit_total, \
+                                SUM(credit_amount) AS credit_total \
+                         FROM projected_ledger_entries GROUP BY account_id \
+                     ) s ON s.account_id = c.id \
+                     WHERE c.is_active \
+                     ORDER BY c.account_number ASC, c.id ASC"
                         .to_string(),
                 ),
             )
@@ -572,6 +578,14 @@ async fn current_balances(
             .map_err(AccountingError::storage)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
+                let debit_total = reports::decimal_from_text(
+                    &row.try_get::<String>("", "debit_total")
+                        .map_err(AccountingError::storage)?,
+                );
+                let credit_total = reports::decimal_from_text(
+                    &row.try_get::<String>("", "credit_total")
+                        .map_err(AccountingError::storage)?,
+                );
                 out.push(reports::AccountTotals {
                     account_id: row.try_get("", "id").map_err(AccountingError::storage)?,
                     account_number: row
@@ -583,12 +597,9 @@ async fn current_balances(
                     account_type: row
                         .try_get("", "account_type")
                         .map_err(AccountingError::storage)?,
-                    debit_total: Decimal::ZERO,
-                    credit_total: Decimal::ZERO,
-                    net_balance: reports::decimal_from_text(
-                        &row.try_get::<String>("", "current_balance")
-                            .map_err(AccountingError::storage)?,
-                    ),
+                    debit_total,
+                    credit_total,
+                    net_balance: debit_total - credit_total,
                 });
             }
             Ok(out)
@@ -598,8 +609,8 @@ async fn current_balances(
 }
 
 /// Balance sheet: cumulative per-account net (d−c) at `as_of`. With no bound
-/// the stored `current_balance` IS the answer — a chart read instead of an
-/// entry scan; an explicit `as_of` aggregates entries up to the bound.
+/// one grouped aggregate reads lifetime sums (no row materialization); an
+/// explicit `as_of` aggregates entries up to the bound.
 pub async fn balance_sheet(
     registry: &DbRegistry,
     ctx: &TenantContext,

@@ -123,8 +123,11 @@ async fn graphql_handler(
         (Some(_), None) => None,
         (None, _) => {
             let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+            let requested_tenant = headers
+                .get(auth::TENANT_CONTEXT_HEADER)
+                .and_then(|value| value.to_str().ok());
             bearer_token(&headers)
-                .map(|token| auth::resolve_tenant_context(&token, &secret).ok())
+                .map(|token| auth::resolve_tenant_context(&token, &secret, requested_tenant).ok())
                 .unwrap_or(None)
         }
     };

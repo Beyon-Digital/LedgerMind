@@ -437,9 +437,16 @@ pub fn resolve_claims_payload(token: &str, secret: &str) -> Result<Value, AuthEr
 
 /// Verify a raw bearer JWT string and resolve the tenant context.
 ///
-/// Pure function of `(token, secret)` — exercised directly by property and
-/// unit tests (Property 3).
-pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext, AuthError> {
+/// Pure function of `(token, secret, requested_tenant)` — exercised directly
+/// by property and unit tests (Property 3). `requested_tenant` is the
+/// explicit `x-tenant-id` selection: it only resolves when the token maps
+/// it (same BOLA boundary as the active context); an unmapped selection is
+/// Forbidden, never silently applied or downgraded to the active tenant.
+pub fn resolve_tenant_context(
+    token: &str,
+    secret: &str,
+    requested_tenant: Option<&str>,
+) -> Result<TenantContext, AuthError> {
     let payload = resolve_claims_payload(token, secret)?;
 
     // Step 2: extract claims required for BOLA resolution.
@@ -457,13 +464,16 @@ pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext
     };
 
     // Step 3: enforce the BOLA boundary — select the FIRST mapping whose
-    // tenant_id equals the active context and never let a later entry override
-    // it (Requirement 3.3).
+    // tenant_id equals the requested (or, absent, active) context and never
+    // let a later entry override it (Requirement 3.3).
+    let selected = requested_tenant
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(active);
     for entry in raw_mappings {
         let Some(obj) = entry.as_object() else {
             continue;
         };
-        if obj.get("tenant_id").and_then(Value::as_str) != Some(active) {
+        if obj.get("tenant_id").and_then(Value::as_str) != Some(selected) {
             continue;
         }
         let scopes = obj
@@ -483,7 +493,7 @@ pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext
             .to_string();
         return Ok(TenantContext {
             user_id: user_id.to_string(),
-            tenant_id: active.to_string(),
+            tenant_id: selected.to_string(),
             schema_name,
             scopes,
         });
@@ -547,7 +557,7 @@ mod tests {
                 "active_tenant_context": active,
                 "tenant_mappings": mappings,
             });
-            let err = resolve_tenant_context(&mint(claims), SECRET).unwrap_err();
+            let err = resolve_tenant_context(&mint(claims), SECRET, None).unwrap_err();
             prop_assert_eq!(err, AuthError::Forbidden("Security Context Violation"));
         }
 
@@ -568,7 +578,7 @@ mod tests {
                 "active_tenant_context": "tenant-a",
                 "tenant_mappings": mappings,
             });
-            let ctx = resolve_tenant_context(&mint(claims), SECRET).unwrap();
+            let ctx = resolve_tenant_context(&mint(claims), SECRET, None).unwrap();
             prop_assert_eq!(ctx.schema_name, "first-schema");
             prop_assert_eq!(ctx.scopes, vec!["one".to_string()]);
         }
@@ -576,11 +586,34 @@ mod tests {
 
     #[test]
     fn happy_path_maps_all_fields() {
-        let ctx = resolve_tenant_context(&mint(valid_claims()), SECRET).unwrap();
+        let ctx = resolve_tenant_context(&mint(valid_claims()), SECRET, None).unwrap();
         assert_eq!(ctx.user_id, "user-1");
         assert_eq!(ctx.tenant_id, "tenant-a");
         assert_eq!(ctx.schema_name, "s_a");
         assert_eq!(ctx.scopes, vec!["ledger:read"]);
+    }
+
+    #[test]
+    fn requested_tenant_selects_mapped_context() {
+        let claims = json!({
+            "sub": "u", "exp": 4102444800i64,
+            "active_tenant_context": "tenant-a",
+            "tenant_mappings": [
+                {"tenant_id": "tenant-a", "schema_name": "s_a", "scopes": ["ledger:read"]},
+                {"tenant_id": "tenant-b", "schema_name": "s_b", "scopes": ["ledger:write"]}
+            ],
+        });
+        let ctx = resolve_tenant_context(&mint(claims), SECRET, Some("tenant-b")).unwrap();
+        assert_eq!(ctx.tenant_id, "tenant-b");
+        assert_eq!(ctx.schema_name, "s_b");
+        assert_eq!(ctx.scopes, vec!["ledger:write"]);
+    }
+
+    #[test]
+    fn requested_tenant_unmapped_is_forbidden_not_active() {
+        let err =
+            resolve_tenant_context(&mint(valid_claims()), SECRET, Some("tenant-x")).unwrap_err();
+        assert!(matches!(err, AuthError::Forbidden(_)));
     }
 
     #[test]
@@ -590,7 +623,7 @@ mod tests {
             "active_tenant_context": "t",
             "tenant_mappings": [{"tenant_id": "t"}],
         });
-        let err = resolve_tenant_context(&mint(claims), SECRET).unwrap_err();
+        let err = resolve_tenant_context(&mint(claims), SECRET, None).unwrap_err();
         assert_eq!(err, AuthError::Unauthorized("Token has expired"));
     }
 
@@ -601,7 +634,7 @@ mod tests {
         let last = chars.pop().unwrap();
         chars.push(if last == 'A' { 'B' } else { 'A' });
         let tampered: String = chars.into_iter().collect();
-        let err = resolve_tenant_context(&tampered, SECRET).unwrap_err();
+        let err = resolve_tenant_context(&tampered, SECRET, None).unwrap_err();
         assert_eq!(err, AuthError::Unauthorized("Invalid token signature"));
     }
 
@@ -612,7 +645,7 @@ mod tests {
             "active_tenant_context": "t",
             "tenant_mappings": [{"tenant_id": "t"}],
         });
-        let err = resolve_tenant_context(&mint(claims), SECRET).unwrap_err();
+        let err = resolve_tenant_context(&mint(claims), SECRET, None).unwrap_err();
         assert_eq!(err, AuthError::Unauthorized("Invalid token signature"));
     }
 
@@ -624,7 +657,7 @@ mod tests {
             &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
         )
         .unwrap();
-        let err = resolve_tenant_context(&token, SECRET).unwrap_err();
+        let err = resolve_tenant_context(&token, SECRET, None).unwrap_err();
         assert_eq!(err, AuthError::Unauthorized("Invalid token signature"));
     }
 
@@ -635,7 +668,7 @@ mod tests {
             json!({"sub": "u", "exp": 4102444800i64}),
             json!({"sub": "u", "exp": 4102444800i64, "active_tenant_context": "t"}),
         ] {
-            let err = resolve_tenant_context(&mint(claims.clone()), SECRET).unwrap_err();
+            let err = resolve_tenant_context(&mint(claims.clone()), SECRET, None).unwrap_err();
             assert_eq!(
                 err,
                 AuthError::Unauthorized("Malformed token claims"),
@@ -646,7 +679,7 @@ mod tests {
 
     #[test]
     fn missing_secret_is_server_misconfiguration() {
-        let err = resolve_tenant_context("any", "").unwrap_err();
+        let err = resolve_tenant_context("any", "", None).unwrap_err();
         assert!(matches!(err, AuthError::ServerMisconfiguration(_)));
     }
 
@@ -657,7 +690,7 @@ mod tests {
             "active_tenant_context": "t",
             "tenant_mappings": [{"tenant_id": "t"}],
         });
-        let ctx = resolve_tenant_context(&mint(claims), SECRET).unwrap();
+        let ctx = resolve_tenant_context(&mint(claims), SECRET, None).unwrap();
         assert_eq!(ctx.scopes, Vec::<String>::new());
         assert_eq!(ctx.schema_name, "");
     }

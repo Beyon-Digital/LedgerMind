@@ -20,6 +20,7 @@ import {
   clearWorkspace,
   onWorkspaceChange,
   selectWorkspace,
+  workspaceEpoch,
 } from "./lib/active-workspace";
 import { Link, navigate, usePathname } from "./lib/router";
 import { isLocalRuntime, runtimeConfig } from "./lib/runtime-config";
@@ -1248,8 +1249,13 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
   const [account, setAccount] = useState<Account | null>(null);
   const [lines, setLines] = useState<LedgerRow[]>([]);
   const [error, setError] = useState("");
+  const [epoch, setEpoch] = useState(workspaceEpoch());
+  useEffect(() => onWorkspaceChange(() => setEpoch(workspaceEpoch())), []);
   useEffect(() => {
     let cancelled = false;
+    setAccount(null);
+    setLines([]);
+    setError("");
     void Promise.all([accountingApi.account(number), accountingApi.ledger(number)])
       .then(([detail, ledger]) => {
         if (!cancelled) {
@@ -1266,7 +1272,7 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [number]);
+  }, [number, epoch]);
   if (error)
     return (
       <div className="page">
@@ -2431,7 +2437,10 @@ function TaxSettingsCard(): React.JSX.Element {
 
 function SettingsPage(): React.JSX.Element {
   const { data, loading } = useLiveData(() => accountingApi.tenants());
-  const tenant = data?.tenant_mappings[0];
+  const tenant =
+    data?.tenant_mappings.find(
+      (mapping) => mapping.tenant_id === (data.workspace?.tenant_id ?? activeTenantId()),
+    ) ?? data?.tenant_mappings[0];
   const label = tenant?.label ?? tenant?.name;
   return (
     <div className="page">

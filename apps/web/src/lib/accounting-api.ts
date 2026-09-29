@@ -245,32 +245,36 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (tenantId) headers.set("x-tenant-id", tenantId);
   const controller = new AbortController();
   registerRequestController(controller);
-  let response: Response;
+  // The controller stays registered until the BODY is consumed — a workspace
+  // switch during decode must still abort, or the stale payload (e.g. a
+  // copilot session id) could land on the new workspace.
   try {
-    response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, {
+    const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, {
       ...init,
       headers,
       signal: controller.signal,
     });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = (await response.json()) as {
+          error?: { message?: unknown } | string;
+        };
+        if (typeof body?.error === "string") detail = body.error;
+        else if (typeof body?.error?.message === "string") detail = body.error.message;
+      } catch {
+        // non-JSON error body — fall through to the status-only message
+      }
+      throw new Error(
+        detail
+          ? `${detail} (${response.status})`
+          : `Could not load live data (${response.status}).`,
+      );
+    }
+    return (await response.json()) as T;
   } finally {
     releaseRequestController(controller);
   }
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const body = (await response.json()) as {
-        error?: { message?: unknown } | string;
-      };
-      if (typeof body?.error === "string") detail = body.error;
-      else if (typeof body?.error?.message === "string") detail = body.error.message;
-    } catch {
-      // non-JSON error body — fall through to the status-only message
-    }
-    throw new Error(
-      detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
-    );
-  }
-  return response.json() as Promise<T>;
 }
 
 export const accountingApi = {

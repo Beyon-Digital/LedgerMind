@@ -44,6 +44,10 @@ pub struct DbRegistry {
     silos: Mutex<HashMap<String, DatabaseConnection>>,
     /// tenant_id → catalog routing row (TTL-bounded; see RESOLVE_CACHE_TTL).
     resolve_cache: Mutex<HashMap<Uuid, (Instant, ResolvedRow)>>,
+    /// tenant_id → last invalidation time. A catalog read that STARTED before
+    /// an invalidation must never write the cache — it would resurrect the
+    /// pre-invalidation row until the TTL expired.
+    resolve_invalidated_at: Mutex<HashMap<Uuid, Instant>>,
 }
 
 impl DbRegistry {
@@ -62,6 +66,7 @@ impl DbRegistry {
             tenant_pool_url: settings.tenant_pool.url(),
             silos: Mutex::new(HashMap::new()),
             resolve_cache: Mutex::new(HashMap::new()),
+            resolve_invalidated_at: Mutex::new(HashMap::new()),
         })
     }
 
@@ -78,10 +83,24 @@ impl DbRegistry {
     /// a tenant's routing fields (e.g. provisioning marks the schema).
     pub fn invalidate_resolved_row(&self, tenant_id: &Uuid) {
         self.resolve_cache.lock().unwrap().remove(tenant_id);
+        self.resolve_invalidated_at
+            .lock()
+            .unwrap()
+            .insert(*tenant_id, Instant::now());
     }
 
-    /// Cache a freshly read catalog routing row.
-    pub fn cache_resolved_row(&self, tenant_id: Uuid, row: ResolvedRow) {
+    /// Cache a catalog routing row read at `fetched_at`. Skipped when an
+    /// invalidation landed after the read began — the row predates it.
+    pub fn cache_resolved_row(&self, tenant_id: Uuid, row: ResolvedRow, fetched_at: Instant) {
+        if self
+            .resolve_invalidated_at
+            .lock()
+            .unwrap()
+            .get(&tenant_id)
+            .is_some_and(|invalidated_at| fetched_at < *invalidated_at)
+        {
+            return;
+        }
         let mut guard = self.resolve_cache.lock().unwrap();
         // Bound the map: drop expired entries when the cache grows.
         if guard.len() > 1024 {

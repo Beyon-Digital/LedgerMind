@@ -45,7 +45,7 @@ pub fn bridge_topic(tenant_id: &str) -> String {
 /// to [`HubError::Authorization`].
 pub fn authenticate_envelope(token: &str) -> Result<TenantContext, HubError> {
     let secret = std::env::var(crate::auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
-    crate::auth::resolve_tenant_context(token, &secret).map_err(|e| match e {
+    crate::auth::resolve_tenant_context(token, &secret, None).map_err(|e| match e {
         AuthError::Forbidden(d) => HubError::Authorization(d),
         other => HubError::Authentication(match other {
             AuthError::Unauthorized(d) => d,

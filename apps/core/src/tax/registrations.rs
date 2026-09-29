@@ -278,7 +278,25 @@ async fn ensure_role_accounts(
         .iter()
         .map(|role| resolved[&role.role].clone())
         .collect();
-    let existing = crate::accounting::list_accounts_by_numbers(registry, ctx, &numbers)
+    // Two roles resolving to the same number must agree on account_type —
+    // otherwise the second upsert would silently overwrite the first role's
+    // declared type. Reject before any write (same Conflict posture as an
+    // existing-but-incompatible account).
+    {
+        let mut by_number: HashMap<&str, &str> = HashMap::new();
+        for role in &pack.account_roles {
+            let number: &str = &resolved[&role.role];
+            if let Some(prev_type) = by_number.insert(number, &role.account_type) {
+                if !prev_type.eq_ignore_ascii_case(&role.account_type) {
+                    return Err(TaxError::Conflict(format!(
+                        "roles map to account '{number}' with incompatible types {prev_type} and {}",
+                        role.account_type
+                    )));
+                }
+            }
+        }
+    }
+    let mut existing = crate::accounting::list_accounts_by_numbers(registry, ctx, &numbers)
         .await
         .map_err(|e| TaxError::validation("account_map", e.to_string()))?;
     for role in &pack.account_roles {
@@ -313,6 +331,21 @@ async fn ensure_role_accounts(
                         format!("role {} → account '{number}': {e}", role.role),
                     )
                 })?;
+                // The bulk snapshot predates this create — refresh it so a
+                // later role on the same number sees the new account's type
+                // and gets the compatibility check, not a blind overwrite.
+                if let Some(created) = crate::accounting::list_accounts_by_numbers(
+                    registry,
+                    ctx,
+                    std::slice::from_ref(&number),
+                )
+                .await
+                .map_err(|e| TaxError::validation("account_map", e.to_string()))?
+                .into_values()
+                .next()
+                {
+                    existing.insert(number.clone(), created);
+                }
             }
         }
     }

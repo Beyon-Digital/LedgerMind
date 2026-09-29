@@ -253,7 +253,7 @@ pub fn resolve_local_context(
     token: &str,
     secret: &str,
 ) -> Result<crate::auth::TenantContext, crate::errors::AuthError> {
-    crate::auth::resolve_tenant_context(token, secret)
+    crate::auth::resolve_tenant_context(token, secret, None)
 }
 
 fn env_token() -> Option<String> {

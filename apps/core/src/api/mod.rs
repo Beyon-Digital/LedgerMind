@@ -65,9 +65,12 @@ async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantC
                 .ok_or(AuthError::ServerMisconfiguration(
                     "JWT_SIGNING_SECRET is not configured",
                 ))?;
+            let requested_tenant = headers
+                .get(auth::TENANT_CONTEXT_HEADER)
+                .and_then(|v| v.to_str().ok());
             let token =
                 bearer_token(headers).ok_or(AuthError::Unauthorized("missing bearer token"))?;
-            auth::resolve_tenant_context(&token, &secret)
+            auth::resolve_tenant_context(&token, &secret, requested_tenant)
         }
     }
 }

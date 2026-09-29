@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { accountingApi } from "../lib/accounting-api";
-import { onWorkspaceChange } from "../lib/active-workspace";
+import { onWorkspaceChange, workspaceEpoch } from "../lib/active-workspace";
 
 interface Message {
   id: number;
@@ -75,6 +75,7 @@ export function Copilot({
     setWorking(true);
     let answer = "";
     let plannedTools: string[] = [];
+    const epochAtSubmit = workspaceEpoch();
     try {
       // request() attaches authorization + the explicit x-tenant-id workspace.
       const result = await accountingApi.chat({
@@ -83,7 +84,10 @@ export function Copilot({
         model,
         session_id: sessionId.current,
       });
-      if (result.session_id) sessionId.current = result.session_id;
+      // A response finishing after a workspace switch belongs to the old
+      // thread — never restore its session id onto the new workspace.
+      if (result.session_id && workspaceEpoch() === epochAtSubmit)
+        sessionId.current = result.session_id;
       answer = result.turn?.assistant_answer?.trim() || "Copilot returned no answer.";
       plannedTools =
         result.planned_tools
