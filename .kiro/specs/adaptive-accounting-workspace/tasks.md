@@ -512,3 +512,12 @@ Acceptance:
   session-vs-switch cache isolation. Full suite: 27/27 copilot_runs, lib
   114, 38/38 evals + perf bench on the stack, 275 web tests, clippy x2,
   eslint/tsc/prettier/vite build green.
+- 2026-09-29 — Live OpenRouter pass (hosted provider, openrouter/free): runs
+  path verified end-to-end (read tool call, staged write proposal,
+  approve→executed→exactly-once ledger write, 409 on re-approve, reject→no
+  write, honest domain declines). Found+fixed: legacy /chat hard-failed on
+  transient provider flakes (free-tier upstreams + malformed signature
+  markup Parse errors) — engine now does bounded retry_transient (5
+  attempts, is_retryable-gated, warn-logged) on chat/suggest/reconcile;
+  copilot.tsx send became single-flight (ref guard + disabled chips).
+  Live result: 10/10 chat calls pass.
