@@ -18,6 +18,8 @@ use rig::completion::AssistantContent;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::json;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 struct Fixture {
     _container: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -489,10 +491,11 @@ async fn cancelled_run_stales_pending_proposals() {
         .unwrap()
         .unwrap();
 
-    let (cancelled, cancel_event) = store::cancel_run(&fx.registry, &ctx, run.id)
-        .await
-        .unwrap()
-        .expect("cancel landed");
+    let (cancelled, cancel_event) =
+        match store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap() {
+            store::CancelOutcome::Cancelled(run, event) => (run, event),
+            other => panic!("expected Cancelled, got {other:?}"),
+        };
     assert_eq!(cancelled.status, RunStatus::Cancelled);
     // The terminal event lands in the same commit — SSE subscribers can
     // close even though no worker was running.
@@ -527,7 +530,7 @@ async fn cancelled_run_is_terminal() {
     assert!(run.status.is_terminal());
     // a second cancel is a no-op (terminal rows are immutable)
     let again = store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
-    assert!(again.is_none());
+    assert!(matches!(again, store::CancelOutcome::NotFound));
 }
 
 // Validates: a conversation is invisible to a different owner.
@@ -679,11 +682,12 @@ async fn non_array_refs_are_rejected() {
     ));
 }
 
-// Validates: the expiry-mark on a stale resolve is owner-scoped — another
-// user's resolve attempt on an expired proposal must NOT transition it; the
-// owning user's attempt does.
+// Validates: a different owner's resolve attempt can never transition an
+// expired proposal — their CAS is owner-scoped and loses. Expiry itself is
+// a property of the row + clock, not the owner: the schema-wide sweep
+// marks the row expired regardless of whose request triggers it.
 #[tokio::test]
-async fn expired_proposal_marks_only_for_owner() {
+async fn expired_proposal_never_resolves_for_other_owner() {
     let fx = setup("cpr_xexpire").await;
     let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
     let other = fx.other_ctx(&["copilot:write", "tax:write", "tax:read"]);
@@ -731,19 +735,20 @@ async fn expired_proposal_marks_only_for_owner() {
         .await
         .unwrap();
 
-    // A different owner's resolve must not mark the proposal expired.
+    // A different owner's resolve errors and can never RESOLVE the row —
+    // the sweep's expiry marking is time-driven, not owner action.
     let outcome = engine.resolve_proposal(&other, proposal.id, true).await;
     assert!(outcome.is_err());
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
         .await
         .unwrap();
-    assert_eq!(
+    assert_ne!(
         proposal.status,
-        ProposalStatus::Pending,
-        "cross-owner expiry never mutates the row"
+        ProposalStatus::Executed,
+        "cross-owner resolve can never execute the write"
     );
 
-    // The actual owner's resolve marks it expired.
+    // The actual owner's late resolve resolves Stale — the row is expired.
     let outcome = engine.resolve_proposal(&ctx, proposal.id, true).await;
     assert!(matches!(outcome, Err(ResolveError::Stale)));
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
@@ -874,12 +879,13 @@ async fn recovery_resumes_stranded_work_under_its_owner() {
     );
     assert_eq!(queued.status, RunStatus::Completed);
 
-    // The stranded approval is failed (never re-dispatched) and the run saw
-    // an interrupted tool_result — not a hung approval.
+    // The stranded approval is marked stale (provably never dispatched —
+    // a receipt row only exists inside the claim tx) and the run saw an
+    // interrupted tool_result — not a hung approval.
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
         .await
         .unwrap();
-    assert_eq!(proposal.status, ProposalStatus::Failed);
+    assert_eq!(proposal.status, ProposalStatus::Stale);
     let messages = store::list_messages(&fx.registry, &ctx, convo.id, 100)
         .await
         .unwrap();
@@ -959,9 +965,7 @@ async fn cancelled_run_keeps_no_late_answer() {
     let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
         .await
         .unwrap();
-    assert!(events
-        .iter()
-        .all(|e| e.event_type != event::RUN_COMPLETED));
+    assert!(events.iter().all(|e| e.event_type != event::RUN_COMPLETED));
 }
 
 // Validates: the rolling-summary fold commits only against the observed
@@ -1028,4 +1032,758 @@ async fn summary_fold_is_cas_guarded() {
         .unwrap();
     assert_eq!(convo.summary.as_deref(), Some("summary v2"));
     assert_eq!(convo.summary_through_message_id, Some(wm2));
+}
+
+// ===========================================================================
+// Wave-3 P0 safety matrix — execution claims, receipts, cancel contract.
+// Barriers here are deterministic: every ordering resolves through SQL CAS /
+// the run-scoped advisory lock, and the one timing race (cancel landing
+// while a provider call is in flight) uses a stub OpenAI endpoint whose
+// response the test holds open until the cancel has committed.
+// ===========================================================================
+
+/// Park a `create_tax_code` write on a fresh act-mode run; returns the
+/// pending proposal.
+async fn parked_write(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    engine: &RunnerEngine,
+) -> (Run, WriteProposal) {
+    let convo = store::create_conversation(&fx.registry, ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    (run, proposal)
+}
+
+// Validates: F/G — once the claim CAS lands, cancel can never claim it
+// prevented the side effect; it records `cancellation_requested` (409
+// `write_in_progress` at the API) and the SETTLE honors the request — the
+// run ends cancelled, the proposal reports what the write actually did.
+#[tokio::test]
+async fn claim_then_cancel_is_write_in_progress_and_settles_cancelled() {
+    let fx = setup("cpr_claimcan").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G9", "name": "GST", "jurisdiction": "IN", "inclusive": false,
+                "components": [{"name": "GST", "rate": "9", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal) = parked_write(&fx, &ctx, &engine).await;
+
+    store::resolve_proposal(&fx.registry, &ctx, proposal.id, true)
+        .await
+        .unwrap()
+        .expect("approve CAS wins");
+    let (proposal, execution) = store::claim_execution(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap()
+        .expect("claim wins while awaiting_approval");
+    assert_eq!(proposal.status, ProposalStatus::Executing);
+    assert_eq!(proposal.execution_id, Some(execution.id));
+    assert_eq!(execution.state, "dispatched");
+    let run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Executing);
+
+    // Cancel post-claim: NEVER a plain cancelled — the in-flight write
+    // owns the outcome.
+    let outcome = store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    let (flagged, event) = match outcome {
+        store::CancelOutcome::WriteInProgress(run, event) => (run, event),
+        other => panic!("expected WriteInProgress, got {other:?}"),
+    };
+    assert_eq!(event.event_type, event::CANCELLATION_REQUESTED);
+    assert!(flagged.cancellation_requested_at.is_some());
+
+    // The write lands; the settle honors the recorded request in the SAME
+    // commit — run ends cancelled with exactly one terminal event.
+    let settle = store::record_execution(
+        &fx.registry,
+        &ctx,
+        execution.id,
+        "committed",
+        Some(json!({"ok": true})),
+        Some(uuid::Uuid::new_v4()),
+        None,
+        "completed",
+    )
+    .await
+    .unwrap()
+    .expect("settle applies");
+    assert_eq!(settle.run.status, RunStatus::Cancelled);
+    assert_eq!(settle.proposal.status, ProposalStatus::Executed);
+    let terminal = settle.terminal_event.expect("cancel honored on settle");
+    assert_eq!(terminal.event_type, event::RUN_CANCELLED);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.event_type == event::RUN_CANCELLED)
+            .count(),
+        1,
+        "exactly one terminal event"
+    );
+    // Terminal now — a second cancel reports not-found, never a double.
+    assert!(matches!(
+        store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap(),
+        store::CancelOutcome::NotFound
+    ));
+}
+
+// Validates: F — the opposite ordering: cancel commits first, the claim
+// CAS then loses and resolve reports Stale. The serialized order is
+// deterministic (same-key advisory lock + awaiting_approval CAS).
+#[tokio::test]
+async fn cancel_before_claim_wins() {
+    let fx = setup("cpr_canfirst").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G7", "name": "GST", "jurisdiction": "IN", "inclusive": false,
+                "components": [{"name": "GST", "rate": "7", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal) = parked_write(&fx, &ctx, &engine).await;
+
+    let outcome = store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert!(matches!(outcome, store::CancelOutcome::Cancelled(..)));
+    // No dispatched receipt exists → the claim CAS rejects.
+    assert!(store::claim_execution(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        engine.resolve_proposal(&ctx, proposal.id, true).await,
+        Err(ResolveError::Stale)
+    ));
+}
+
+// Validates: I — a cancelled queued run is never executed, and no
+// run.failed/run.completed can land on top of the committed cancel.
+#[tokio::test]
+async fn cancelled_queued_run_never_executes() {
+    let fx = setup("cpr_qcancel").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, _m) = scripted_engine(&fx.registry, vec![AssistantContent::text("late")]).await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (run, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "queued"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap(),
+        store::CancelOutcome::Cancelled(..)
+    ));
+    // A stale execute handle wakes later — the queued→running CAS loses.
+    engine.execute(&ctx, run.id).await;
+    let run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.steps_used, 0);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|e| e.event_type != event::RUN_FAILED && e.event_type != event::RUN_COMPLETED));
+}
+
+/// Minimal blocking OpenAI-compatible endpoint: accepts one request, holds
+/// the response until `release` fires — the barrier for cancel-during-
+/// inference proofs.
+fn blocking_lm(
+    registry: &Arc<core_lib::db::DbRegistry>,
+    completion_body: String,
+) -> tokio::task::JoinHandle<(RunnerEngine, Arc<Notify>, Arc<Notify>)> {
+    let registry = Arc::clone(registry);
+    tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        {
+            let (seen, release) = (seen.clone(), release.clone());
+            tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let clen = head
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|t| t.split("\r\n").next())
+                        .and_then(|t| t.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let start = head.find("\r\n\r\n").map(|i| i + 4).unwrap_or(n);
+                    let mut body = n.saturating_sub(start);
+                    while body < clen {
+                        let m = sock.read(&mut buf).await.unwrap_or(0);
+                        if m == 0 {
+                            break;
+                        }
+                        body += m;
+                    }
+                    seen.notify_one();
+                    release.notified().await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n                         content-length: {}\r\nconnection: close\r\n\r\n{}",
+                        completion_body.len(),
+                        completion_body
+                    );
+                    let _ = sock.write_all(response.as_bytes()).await;
+                }
+            });
+        }
+        let lm = dsir::LM::builder()
+            .base_url(format!("http://127.0.0.1:{port}"))
+            .api_key("unused".to_string())
+            .build()
+            .await
+            .unwrap();
+        (
+            RunnerEngine::new(registry, None, Fanout::default()).with_lm(lm),
+            seen,
+            release,
+        )
+    })
+}
+
+// Validates: H — a cancel committed WHILE the provider call is in flight
+// aborts the run before any tool processing: no tool_call row, no
+// proposal, no approval event — the post-inference re-check is the gate.
+#[tokio::test]
+async fn cancel_during_inference_stages_no_write() {
+    let fx = setup("cpr_inflight").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let arguments = serde_json::json!({
+        "code": "G11", "name": "GST", "jurisdiction": "IN", "inclusive": false,
+        "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+    })
+    .to_string();
+    let body = serde_json::json!({
+        "id": "c1", "object": "chat.completion", "created": 1, "model": "stub",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "create_tax_code", "arguments": arguments}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    })
+    .to_string();
+    let (engine, seen, release) = blocking_lm(&fx.registry, body).await.unwrap();
+
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    // Barrier: the provider request is IN FLIGHT (server saw it), then the
+    // cancel commits before the response is released.
+    seen.notified().await;
+    let outcome = store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert!(matches!(outcome, store::CancelOutcome::Cancelled(..)));
+    release.notify_one();
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(fx.count("ai_write_proposals").await, 0);
+    assert_eq!(fx.count("ai_tool_calls").await, 0);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|e| e.event_type != event::APPROVAL_REQUIRED
+            && e.event_type != event::RUN_COMPLETED
+            && e.event_type != event::RUN_FAILED));
+}
+
+// Validates: J/K — the park transaction is atomic: a failure ANYWHERE in
+// it (here an over-long message role hits VARCHAR(15)) leaves the run
+// exactly as it was — running, same sequence, no partial transcript.
+#[tokio::test]
+async fn park_failure_rolls_back_atomically() {
+    let fx = setup("cpr_parkatomic").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (run, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            mode: RunMode::Act,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "go"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let run = store::transition_run(
+        &fx.registry,
+        &ctx,
+        run.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let tool_call = store::create_tool_call(
+        &fx.registry,
+        &ctx,
+        run.id,
+        "create_tax_code",
+        Some("call-1".to_string()),
+        json!({"code": "G1"}),
+    )
+    .await
+    .unwrap();
+
+    // One bad row inside the park tx — role exceeds VARCHAR(15).
+    let stage = store::StageProposal {
+        tool_call_id: tool_call.id,
+        tool: "create_tax_code".to_string(),
+        payload: json!({"code": "G1"}),
+        assistant_message: store::NewMessage {
+            run_id: Some(run.id),
+            role: "assistant-but-far-too-long",
+            content: json!({"type": "tool_call"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+        target: None,
+        expires_at: chrono::Utc::now() + chrono::Duration::hours(24),
+        skipped: vec![],
+    };
+    assert!(
+        store::park_run_with_proposal(&fx.registry, &ctx, run.id, convo.id, stage)
+            .await
+            .is_err()
+    );
+
+    // Nothing leaked: run still running at its pre-park sequence, no
+    // proposal, no staged transition, no transcript rows.
+    let run_after = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(run_after.status, RunStatus::Running);
+    assert_eq!(run_after.last_sequence, run.last_sequence);
+    assert_eq!(fx.count("ai_write_proposals").await, 0);
+    let tool_call = store::get_tool_call(&fx.registry, &ctx, tool_call.id)
+        .await
+        .unwrap();
+    assert_eq!(tool_call.status, "running");
+}
+
+/// Seed a claimed 'gate' execution directly — the claim committed, then the
+/// process died before settle. Returns the proposal + execution ids.
+async fn stranded_gate_execution(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    engine: &RunnerEngine,
+) -> (Run, WriteProposal, uuid::Uuid) {
+    let convo = store::create_conversation(&fx.registry, ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(ctx, convo.id, act_request("post entry"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    // Approve + claim through the real path, then age the rows so a fresh
+    // engine's recovery owns them (crash between claim and settle).
+    store::resolve_proposal(&fx.registry, ctx, proposal.id, true)
+        .await
+        .unwrap()
+        .expect("approve CAS wins");
+    let (proposal, execution) = store::claim_execution(&fx.registry, ctx, proposal.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    for sql in [
+        format!(
+            "UPDATE \"{}\".ai_executions SET updated_at = NOW() - INTERVAL '1 hour'              WHERE id = '{}'",
+            fx.schema, execution.id
+        ),
+        format!(
+            "UPDATE \"{}\".ai_runs SET updated_at = NOW() - INTERVAL '1 hour'              WHERE id = '{}'",
+            fx.schema, run.id
+        ),
+    ] {
+        dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+    }
+    (run, proposal, execution.id)
+}
+
+// Validates: G/U — a stranded 'dispatched' gate execution retries with the
+// SAME execution id; event-store dedupe makes the replay a provable
+// no-op-or-single-effect. The journal writes exactly once.
+#[tokio::test]
+async fn stranded_gate_effect_retries_exactly_once() {
+    let fx = setup("cpr_gateretry").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
+    for spec in [
+        AccountSpec {
+            account_number: "1000".to_string(),
+            account_name: "Cash".to_string(),
+            account_type: "ASSET".to_string(),
+            is_active: None,
+        },
+        AccountSpec {
+            account_number: "4000".to_string(),
+            account_name: "Revenue".to_string(),
+            account_type: "REVENUE".to_string(),
+            is_active: None,
+        },
+    ] {
+        accounting::upsert_account(&fx.registry, &ctx, &spec)
+            .await
+            .unwrap();
+    }
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "submit_journal_entry",
+            json!({
+                "description": "retry-proof entry", "value_date": "2026-01-15",
+                "lines": [
+                    {"account_number": "1000", "debit_amount": "100.00", "credit_amount": "0"},
+                    {"account_number": "4000", "debit_amount": "0", "credit_amount": "100.00"}
+                ]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal, execution_id) = stranded_gate_execution(&fx, &ctx, &engine).await;
+
+    // A different trigger user + fresh engine recover the stranded dispatch.
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine2, _model2) =
+        scripted_engine(&fx.registry, vec![AssistantContent::text("posted")]).await;
+    engine2.recover_once(&other);
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    // The journal wrote exactly once (2 projection rows = one pair).
+    assert_eq!(fx.count("projected_ledger_entries").await, 2);
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Executed);
+    let execution = store::get_execution(&fx.registry, &ctx, execution_id)
+        .await
+        .unwrap()
+        .expect("execution row");
+    assert_eq!(execution.state, "committed");
+
+    // A second same-id dispatch is a dedupe, never a second write.
+    let inv = core_lib::copilot::tools::invoke(
+        &fx.registry,
+        &ctx,
+        "submit_journal_entry",
+        json!({
+            "description": "retry-proof entry", "value_date": "2026-01-15",
+            "lines": [
+                {"account_number": "1000", "debit_amount": "100.00", "credit_amount": "0"},
+                {"account_number": "4000", "debit_amount": "0", "credit_amount": "100.00"}
+            ]
+        }),
+        None,
+        Some(execution_id),
+    )
+    .await
+    .unwrap();
+    assert!(inv.invoked);
+    assert!(inv.deduplicated, "same execution_id must dedupe");
+    assert_eq!(fx.count("projected_ledger_entries").await, 2);
+}
+
+// Validates: G5/U — a stranded 'internal' (non-gate) dispatched execution
+// can neither prove nor disprove its commit → ambiguous +
+// execution_unknown + run.failed, NEVER a blind retry.
+#[tokio::test]
+async fn stranded_internal_effect_recovers_ambiguous() {
+    let fx = setup("cpr_amb").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G21", "name": "GST", "jurisdiction": "IN", "inclusive": false,
+                "components": [{"name": "GST", "rate": "21", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal, execution_id) = stranded_gate_execution(&fx, &ctx, &engine).await;
+    // Reclassify: pretend the tool was an internal (non-deduped) effect.
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_executions SET effect_kind = 'internal' WHERE id = '{}'",
+                fx.schema, execution_id
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine2, _m2) = scripted_engine(&fx.registry, vec![]).await;
+    engine2.recover_once(&other);
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Failed);
+    let execution = store::get_execution(&fx.registry, &ctx, execution_id)
+        .await
+        .unwrap()
+        .expect("execution row");
+    assert_eq!(execution.state, "ambiguous");
+    assert_eq!(execution.recovery_disposition.as_deref(), Some("ambiguous"));
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::ExecutionUnknown);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|e| {
+        e.event_type == event::RUN_FAILED
+            && e.data.get("code").and_then(|c| c.as_str()) == Some(error_code::EXECUTION_UNKNOWN)
+    }));
+    // Never retried — the write is absent.
+    assert_eq!(fx.count("tax_codes").await, 0);
+}
+
+// Validates: U — a receipt whose STATE committed but whose settle was lost
+// replays the recorded outcome (no re-dispatch): proposal settles, the run
+// resumes, and the result message carries the stored receipt payload.
+#[tokio::test]
+async fn committed_receipt_replays_lost_settle() {
+    let fx = setup("cpr_replay").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
+    for spec in [
+        AccountSpec {
+            account_number: "1000".to_string(),
+            account_name: "Cash".to_string(),
+            account_type: "ASSET".to_string(),
+            is_active: None,
+        },
+        AccountSpec {
+            account_number: "4000".to_string(),
+            account_name: "Revenue".to_string(),
+            account_type: "REVENUE".to_string(),
+            is_active: None,
+        },
+    ] {
+        accounting::upsert_account(&fx.registry, &ctx, &spec)
+            .await
+            .unwrap();
+    }
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "submit_journal_entry",
+            json!({
+                "description": "replay entry", "value_date": "2026-01-16",
+                "lines": [
+                    {"account_number": "1000", "debit_amount": "50.00", "credit_amount": "0"},
+                    {"account_number": "4000", "debit_amount": "0", "credit_amount": "50.00"}
+                ]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal, execution_id) = stranded_gate_execution(&fx, &ctx, &engine).await;
+    // The write committed; only the settle row updates were lost — mark the
+    // receipt committed with its stored result, proposal still executing.
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_executions SET state = 'committed',                  result = '{{\"ok\":true}}'::jsonb, completed_at = NOW() - INTERVAL '1 hour'                  WHERE id = '{}'",
+                fx.schema, execution_id
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine2, _m2) = scripted_engine(&fx.registry, vec![AssistantContent::text("done")]).await;
+    engine2.recover_once(&other);
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Executed);
+    // The replay settles the RECEIPT — it never re-invokes the tool.
+    assert_eq!(fx.count("projected_ledger_entries").await, 0);
+}
+
+// Validates: L — an expired proposal is swept atomically: proposal →
+// expired, the run leaves awaiting_approval with its events, a durable
+// expiry tool_result exists for replay, and the run resumes to completion.
+#[tokio::test]
+async fn expired_proposal_sweep_resumes_run() {
+    let fx = setup("cpr_sweep").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G5", "name": "GST", "jurisdiction": "IN", "inclusive": false,
+                "components": [{"name": "GST", "rate": "5", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal) = parked_write(&fx, &ctx, &engine).await;
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_write_proposals SET expires_at = NOW() - INTERVAL '1 hour'                  WHERE id = '{}'",
+                fx.schema, proposal.id
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let work = store::sweep_expired_proposals(&fx.registry, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(work.len(), 1);
+    let item = &work[0];
+    assert_eq!(item.proposal.status, ProposalStatus::Expired);
+    let types: Vec<&str> = item.events.iter().map(|e| e.event_type.as_str()).collect();
+    assert!(types.contains(&event::PROPOSAL_EXPIRED));
+    assert!(types.contains(&event::RUN_RESUMED));
+    let run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Running);
+
+    // The durable expiry tool_result exists before the model resumes.
+    let messages = store::list_messages(&fx.registry, &ctx, item.conversation_id, 50)
+        .await
+        .unwrap();
+    assert!(messages.iter().any(|m| {
+        m.role == "tool"
+            && m.content
+                .get("result")
+                .and_then(|r| r.get("error"))
+                .and_then(|e| e.as_str())
+                == Some(error_code::PROPOSAL_EXPIRED)
+    }));
+
+    // The engine resumes the run under the model — it completes.
+    model.push_response(AssistantContent::text("proposal expired, skipping."));
+    engine.execute(&ctx, run.id).await;
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
 }
