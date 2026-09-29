@@ -887,6 +887,181 @@ pub async fn ledger_page(
     .await
 }
 
+/// Default page size for the per-account ledger page API.
+pub const ACCOUNT_LEDGER_PAGE_DEFAULT_LIMIT: u32 = 50;
+/// Hard ceiling — same bound class as the tenant-wide page.
+pub const ACCOUNT_LEDGER_PAGE_MAX_LIMIT: u32 = 500;
+
+/// Keyset page over ONE account's ledger — the newest window first, rows
+/// chronological inside the page. Unlike `general_ledger` (which keeps the
+/// OLDEST `limit` rows under `posted_at ASC`), every page is reachable:
+/// `next_cursor` walks `(posted_at, id)` backward with no OFFSET.
+///
+/// `opening_balance` is one aggregate over all entries strictly before the
+/// page's first chronological row, so `running_balance` on each returned row
+/// stays exact even when older history is not materialized.
+pub async fn account_ledger_page(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    account_number: &str,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<AccountLedgerPage, AccountingError> {
+    let limit = limit
+        .unwrap_or(ACCOUNT_LEDGER_PAGE_DEFAULT_LIMIT)
+        .clamp(1, ACCOUNT_LEDGER_PAGE_MAX_LIMIT);
+    let number = account_number.trim().to_string();
+    let position = match cursor {
+        Some(raw) if !raw.trim().is_empty() => Some(decode_ledger_cursor(raw).map_err(|m| {
+            AccountingError::Validation(JournalValidationError {
+                field: "cursor".to_string(),
+                message: m,
+            })
+        })?),
+        _ => None,
+    };
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let account_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id, account_number, account_name, \
+                     account_type, current_balance::text AS current_balance, is_active \
+                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    [number.clone().into()],
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let account = account_row
+                .map(|r| map_account_row(&r))
+                .transpose()?
+                .ok_or(AccountingError::NotFound(number))?;
+
+            let mut values: Vec<sea_orm::Value> = vec![account.id.clone().into()];
+            let mut keyset = String::new();
+            if let Some((posted_at, id)) = &position {
+                values.push((*posted_at).into());
+                values.push(id.to_string().into());
+                keyset = format!(
+                    " AND (e.posted_at, e.id) < (${}, ${}::uuid)",
+                    values.len() - 1,
+                    values.len()
+                );
+            }
+            values.push(i64::from(limit).into());
+            // DESC window fetch over idx_ledger_account_posted_id — newest
+            // `limit` rows, then reversed to chronological for display.
+            let sql = format!(
+                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
+                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                 e.credit_amount::text AS credit_amount \
+                 FROM projected_ledger_entries e \
+                 WHERE e.account_id = $1::uuid{keyset} \
+                 ORDER BY e.posted_at DESC, e.id DESC LIMIT ${}",
+                values.len()
+            );
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(DbBackend::Postgres, &sql, values),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+
+            // `next_cursor` resumes at the OLDEST row in this page; when the
+            // page is short the walk is exhausted. The opening bound is that
+            // same row — or, for an empty page, the cursor the caller sent.
+            let full = rows.len() as u64 == u64::from(limit);
+            let oldest = match rows.last() {
+                Some(r) => Some((
+                    r.try_get::<chrono::DateTime<chrono::Utc>>("", "posted_at")
+                        .map_err(AccountingError::storage)?,
+                    r.try_get::<String>("", "id")
+                        .map_err(AccountingError::storage)?,
+                )),
+                None => None,
+            };
+            let bound = oldest
+                .clone()
+                .or_else(|| position.map(|(p, i)| (p, i.to_string())));
+            let opening = if let Some((posted_at, id)) = &bound {
+                let row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                         FROM projected_ledger_entries \
+                         WHERE account_id = $1::uuid AND (posted_at, id) < ($2, $3::uuid)",
+                        [
+                            account.id.clone().into(),
+                            (*posted_at).into(),
+                            id.clone().into(),
+                        ],
+                    ),
+                )
+                .await
+                .map_err(AccountingError::storage)?;
+                reports::decimal_from_text(
+                    &row.and_then(|r| r.try_get::<String>("", "bal").ok())
+                        .unwrap_or_else(|| "0".to_string()),
+                )
+            } else {
+                Decimal::ZERO
+            };
+
+            let next_cursor = match (full, &oldest) {
+                (true, Some((posted_at, id))) => Uuid::parse_str(id)
+                    .ok()
+                    .map(|uuid| db::cursor::encode_keyset(*posted_at, &uuid)),
+                _ => None,
+            };
+
+            let mut lines: Vec<reports::LedgerLine> = Vec::with_capacity(rows.len());
+            for row in rows.iter().rev() {
+                let posted_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("", "posted_at")
+                    .map_err(AccountingError::storage)?;
+                lines.push(reports::LedgerLine {
+                    id: row.try_get("", "id").map_err(AccountingError::storage)?,
+                    journal_entry_id: row
+                        .try_get("", "journal_entry_id")
+                        .map_err(AccountingError::storage)?,
+                    posted_at: render::format_utc_isoformat(posted_at),
+                    description: row
+                        .try_get::<Option<String>>("", "description")
+                        .map_err(AccountingError::storage)?
+                        .unwrap_or_default(),
+                    debit_amount: reports::decimal_from_text(
+                        &row.try_get::<String>("", "debit_amount")
+                            .map_err(AccountingError::storage)?,
+                    ),
+                    credit_amount: reports::decimal_from_text(
+                        &row.try_get::<String>("", "credit_amount")
+                            .map_err(AccountingError::storage)?,
+                    ),
+                });
+            }
+            let rendered = reports::general_ledger(
+                &account.account_number,
+                &account.account_name,
+                &account.account_type,
+                opening,
+                &lines,
+            );
+            Ok(AccountLedgerPage {
+                account_number: rendered.account_number,
+                account_name: rendered.account_name,
+                account_type: rendered.account_type,
+                opening_balance: rendered.opening_balance,
+                rows: rendered.rows,
+                next_cursor,
+            })
+        })
+    })
+    .await
+}
+
 /// Number of trailing days the overview chart covers.
 const OVERVIEW_WINDOW_DAYS: i64 = 29;
 /// Buckets into that window (each `OVERVIEW_BUCKET_DAYS` wide).

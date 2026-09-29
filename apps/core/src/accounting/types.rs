@@ -206,6 +206,26 @@ pub struct LedgerPage {
     pub total_count: Option<i64>,
 }
 
+/// One bounded page of a single account's ledger. The FIRST page covers the
+/// newest window; `next_cursor` resumes toward OLDER history. Rows are
+/// chronological inside the page so `running_balance` displays top-down;
+/// `opening_balance` is the exact net of every entry before the page's first
+/// row, so balances stay correct across page boundaries — unlike the legacy
+/// report, no history is unreachable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountLedgerPage {
+    pub account_number: String,
+    pub account_name: String,
+    pub account_type: String,
+    /// Net (debit − credit) of all entries before the page's first row —
+    /// Monetary_String.
+    pub opening_balance: String,
+    pub rows: Vec<GeneralLedgerRow>,
+    /// Opaque `(posted_at, id)` cursor for the next-OLDER page; null when
+    /// history is exhausted.
+    pub next_cursor: Option<String>,
+}
+
 /// One activity line for the overview feed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OverviewActivity {

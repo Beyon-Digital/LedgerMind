@@ -308,6 +308,22 @@ Acceptance:
   scoped request, aborts in-flight calls on switch, and reloads keyed views;
   overview replaced per-account fan-out with one aggregate call; financial
   .catch(()=>[]) removed. Task 7's durable runtime lands separately as Task 7A.
+- 2026-09-29 — Review-hardening wave 1 (deep-history ledger + Vite data
+  layer): per-account keyset page `GET /api/v1/ledger/{number}/page` —
+  newest window first, chronological rows, `next_cursor` walks
+  (posted_at,id) backward, `opening_balance` aggregated over all omitted
+  older entries so running balances stay exact; forward-only
+  m20260929_000112 adds idx_ledger_account_posted_id (account_id, posted_at,
+  id) — EXPLAIN-proven bounded Index Scan Backward with the keyset
+  predicate as Index Cond (container test: 610 rows, 4-page walk,
+  no-sort/no-OFFSET plan, selective second account). Legacy report preserved
+  for report/caller compat. Web: accountLedgerPage + mediaPage single-page
+  calls replace the media() 10k-row walk; Documents uses
+  @tanstack/react-query useInfiniteQuery under a tenant-scoped key + a
+  QueryClientProvider (the approved data-layer foundation — NOT Relay);
+  AccountDetailPage loads older pages on demand; x-query-count semantics
+  documented accurately (counted-helper statements inside track, a lower
+  bound — not a full request profile).
 - 2026-09-21 — Approved product plan translated into EARS requirements, architecture,
   typed interfaces, vertical tasks, and dependency waves. Implementation branch:
   `codex/adaptive-accounting-workspace`.

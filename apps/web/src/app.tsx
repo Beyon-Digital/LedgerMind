@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   beginSignIn,
@@ -1248,6 +1249,8 @@ function AccountRow({ account }: { account: Account }): React.JSX.Element {
 function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
   const [account, setAccount] = useState<Account | null>(null);
   const [lines, setLines] = useState<LedgerRow[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [epoch, setEpoch] = useState(workspaceEpoch());
   useEffect(() => onWorkspaceChange(() => setEpoch(workspaceEpoch())), []);
@@ -1255,12 +1258,19 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
     let cancelled = false;
     setAccount(null);
     setLines([]);
+    setNextCursor(null);
     setError("");
-    void Promise.all([accountingApi.account(number), accountingApi.ledger(number)])
-      .then(([detail, ledger]) => {
+    void Promise.all([
+      accountingApi.account(number),
+      // Keyset page: the NEWEST history first — the legacy report's
+      // ASC+LIMIT truncation could not reach recent rows on deep accounts.
+      accountingApi.accountLedgerPage(number, { limit: 100 }),
+    ])
+      .then(([detail, page]) => {
         if (!cancelled) {
           setAccount(detail.account);
-          setLines(ledger.rows ?? []);
+          setLines(page.rows ?? []);
+          setNextCursor(page.next_cursor ?? null);
         }
       })
       .catch(
@@ -1273,6 +1283,21 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
       cancelled = true;
     };
   }, [number, epoch]);
+  const loadOlder = () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    void accountingApi
+      .accountLedgerPage(number, { cursor: nextCursor, limit: 100 })
+      .then((page) => {
+        // Older rows sort ABOVE the newest window — chronological display.
+        setLines((current) => [...(page.rows ?? []), ...current]);
+        setNextCursor(page.next_cursor ?? null);
+      })
+      .catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : "Could not load older entries."),
+      )
+      .finally(() => setLoadingMore(false));
+  };
   if (error)
     return (
       <div className="page">
@@ -1325,6 +1350,17 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
           </div>
         ) : (
           <div className="data-table">
+            {nextCursor && (
+              <div className="data-row">
+                <button className="text-link" onClick={loadOlder} disabled={loadingMore}>
+                  {loadingMore ? "Loading…" : "Load older entries"}
+                </button>
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+            )}
             {lines.map((line) => (
               <div className="data-row" key={line.id}>
                 <strong>{line.description}</strong>
@@ -1863,7 +1899,25 @@ export function AccountingPage(): React.JSX.Element {
 
 function DocumentsPage(): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
-  const { data, error, loading, reload } = useLiveData(() => accountingApi.media());
+  const queryClient = useQueryClient();
+  const tenantId = activeTenantId() ?? "default";
+  const [epoch, setEpoch] = useState(workspaceEpoch());
+  useEffect(() => onWorkspaceChange(() => setEpoch(workspaceEpoch())), []);
+  const mediaKey = ["media", tenantId, epoch] as const;
+  const media = useInfiniteQuery({
+    queryKey: mediaKey,
+    queryFn: ({ pageParam }) => accountingApi.mediaPage({ cursor: pageParam, limit: 100 }),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  useEffect(() => {
+    const onChanged = () => void queryClient.invalidateQueries({ queryKey: mediaKey });
+    window.addEventListener("ledgermind:data-changed", onChanged);
+    return () => window.removeEventListener("ledgermind:data-changed", onChanged);
+  }, [queryClient, mediaKey]);
+  const objects = media.data?.pages.flatMap((page) => page.objects) ?? [];
+  const loading = media.isLoading;
+  const error = media.error instanceof Error ? media.error.message : "";
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const upload = async (file: File | undefined) => {
@@ -1872,7 +1926,8 @@ function DocumentsPage(): React.JSX.Element {
     setNotice("");
     try {
       await accountingApi.uploadMedia(file);
-      reload();
+      // Targeted invalidation — refetch the vault list only.
+      await queryClient.invalidateQueries({ queryKey: mediaKey });
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Upload failed.");
     } finally {
@@ -1933,7 +1988,7 @@ function DocumentsPage(): React.JSX.Element {
             <strong>Documents could not be loaded</strong>
             <span>{error}</span>
           </div>
-        ) : data && data.objects.length === 0 ? (
+        ) : objects.length === 0 ? (
           <div className="empty-state">
             <strong>The vault is empty</strong>
             <span>Upload a document to keep it attached to this workspace.</span>
@@ -1947,7 +2002,7 @@ function DocumentsPage(): React.JSX.Element {
               <span>Type</span>
               <span />
             </div>
-            {data?.objects.map((object) => {
+            {objects.map((object) => {
               const name =
                 object.original_filename ?? object.object_key.split("/").at(-1) ?? object.id;
               return (
@@ -1969,6 +2024,21 @@ function DocumentsPage(): React.JSX.Element {
                 </div>
               );
             })}
+            {media.hasNextPage && (
+              <div className="data-row">
+                <button
+                  className="text-link"
+                  onClick={() => void media.fetchNextPage()}
+                  disabled={media.isFetchingNextPage}
+                >
+                  {media.isFetchingNextPage ? "Loading…" : "Load more documents"}
+                </button>
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+            )}
           </div>
         )}
       </section>

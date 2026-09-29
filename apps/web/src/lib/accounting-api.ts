@@ -216,6 +216,19 @@ export interface MediaPage {
   total_count?: number | null;
 }
 
+/** One bounded page of a single account's ledger — newest window first,
+ * rows chronological, `next_cursor` resumes toward OLDER history.
+ * `opening_balance` already includes all omitted older entries so
+ * `running_balance` stays exact across page boundaries. */
+export interface AccountLedgerPage {
+  account_number: string;
+  account_name: string;
+  account_type: string;
+  opening_balance: string;
+  rows: LedgerRow[];
+  next_cursor: string | null;
+}
+
 /** Aggregate vault stats — no object rows materialized. */
 export interface MediaStats {
   total_objects: number;
@@ -283,6 +296,17 @@ export const accountingApi = {
     request<{ account: Account }>(`/api/v1/accounts/${encodeURIComponent(number)}`),
   ledger: (number: string) =>
     request<GeneralLedger>(`/api/v1/ledger/${encodeURIComponent(number)}`),
+  /** Per-account keyset page — newest window first, `cursor` resumes toward
+   * older history. Every page stays reachable (no ASC+LIMIT truncation). */
+  accountLedgerPage: (number: string, params?: { cursor?: string; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set("cursor", params.cursor);
+    if (params?.limit) query.set("limit", String(params.limit));
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return request<AccountLedgerPage>(
+      `/api/v1/ledger/${encodeURIComponent(number)}/page${suffix}`,
+    );
+  },
   trialBalance: () => request<TrialBalance>("/api/v1/reports/trial-balance"),
   incomeStatement: () => request<IncomeStatement>("/api/v1/reports/income-statement"),
   balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),
@@ -315,24 +339,16 @@ export const accountingApi = {
     }),
   /** Aggregate media stats — one statement, no row materialization. */
   mediaStats: () => request<MediaStats>("/api/v1/media/stats"),
-  media: async () => {
-    // Keyset pages (created_at,id) — `include_count` selects the cursor code
-    // path server-side; OFFSET is never used, so the walk cannot drift under
-    // concurrent uploads.
-    const objects: MediaObject[] = [];
-    let cursor: string | null = null;
-    for (let page = 0; page < 50; page += 1) {
-      const query = new URLSearchParams({ limit: "200", include_count: "true" });
-      if (cursor) {
-        query.set("cursor", cursor);
-        query.delete("include_count");
-      }
-      const res = await request<MediaPage>(`/api/v1/media?${query.toString()}`);
-      objects.push(...res.objects);
-      if (!res.next_cursor) break;
-      cursor = res.next_cursor;
-    }
-    return { objects };
+  /** One keyset page of vault objects (created_at,id DESC) — `cursor`
+   * resumes; no OFFSET and no client-side walk, so paging stays bounded
+   * and cannot drift under concurrent uploads. */
+  mediaPage: (params?: { cursor?: string; limit?: number; includeCount?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set("cursor", params.cursor);
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.includeCount) query.set("include_count", "true");
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return request<MediaPage>(`/api/v1/media${suffix}`);
   },
   taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
   taxPacks: () => request<{ packs: TaxPack[] }>("/api/v1/tax/packs"),

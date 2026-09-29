@@ -536,6 +536,27 @@ async fn ledger_page(
     .await
 }
 
+/// `GET /api/v1/ledger/{number}/page` — per-account keyset page. The first
+/// page is the NEWEST window of the account's history; `next_cursor` walks
+/// toward older entries (same `{unix-micros}~{uuid}` token as the tenant-wide
+/// page). `opening_balance` includes every omitted older entry, so running
+/// balances stay exact across pages. Replaces the legacy report's
+/// `ASC + LIMIT` truncation for interactive use.
+async fn account_ledger_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(number): Path<String>,
+    ContractQuery(q): ContractQuery<LedgerPageQuery>,
+) -> Response {
+    let cursor = q.cursor;
+    report(state, headers, "ledger:read", |registry, ctx| async move {
+        accounting::account_ledger_page(&registry, &ctx, &number, cursor.as_deref(), q.limit)
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
+    })
+    .await
+}
+
 /// `GET /api/v1/overview` — one round of aggregates (O(1) per account):
 /// replaces the web client's per-account ledger fan-out.
 async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -585,8 +606,14 @@ where
     response
 }
 
-/// Attach the measured statement count + DB time as response headers — the
-/// per-route evidence for the query fan-out fixes.
+/// Attach measured statement stats as response headers. Semantics are
+/// deliberately narrow: `x-query-count` is the number of statements executed
+/// through the `db::observe::query_*`/`execute` helpers INSIDE the handler's
+/// `track` scope, and `x-db-ms` is their summed wall time (ms). Statements
+/// outside the scope — auth/tenant resolution, connection checkout, catalog
+/// lookups done before `track` opens, and any call site that has not adopted
+/// the counted helpers — are NOT counted, so the value is a lower bound used
+/// to prove a route's fan-out is bounded, not a full request profile.
 fn attach_query_stats(response: &mut Response, stats: crate::db::observe::QueryStats) {
     let headers = response.headers_mut();
     if let Ok(v) = stats.statements.to_string().parse() {
@@ -1779,6 +1806,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/reports/income-statement", get(income_statement))
         .route("/api/v1/reports/balance-sheet", get(balance_sheet))
         .route("/api/v1/ledger/{number}", get(general_ledger))
+        .route("/api/v1/ledger/{number}/page", get(account_ledger_page))
         .route("/api/v1/ledger", get(ledger_page))
         .route("/api/v1/overview", get(overview))
         .route(
