@@ -406,11 +406,12 @@ fn unauthorized(detail: &'static str) -> AuthError {
     AuthError::Unauthorized(detail)
 }
 
-/// Verify a raw bearer JWT string and resolve the tenant context.
+/// Verify a raw bearer JWT string and return its claim payload.
 ///
-/// Pure function of `(token, secret)` — exercised directly by property and
-/// unit tests (Property 3).
-pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext, AuthError> {
+/// Dev/test fallback only — the HS256 claims path is the trust root when no
+/// canonical verifier exists (the same posture as the GraphQL dev branch).
+/// Canonical deployments must never consume membership from client claims.
+pub fn resolve_claims_payload(token: &str, secret: &str) -> Result<Value, AuthError> {
     if secret.trim().is_empty() {
         // Server misconfiguration surfaces distinctly from client failures.
         return Err(AuthError::ServerMisconfiguration(
@@ -422,17 +423,24 @@ pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext
     validation.required_spec_claims.insert("exp".to_string());
     validation.validate_exp = true;
 
-    let token_data = decode::<Value>(
+    decode::<Value>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
         &validation,
     )
+    .map(|data| data.claims)
     .map_err(|e| match e.kind() {
         jsonwebtoken::errors::ErrorKind::ExpiredSignature => unauthorized("Token has expired"),
         _ => unauthorized("Invalid token signature"),
-    })?;
+    })
+}
 
-    let payload = token_data.claims;
+/// Verify a raw bearer JWT string and resolve the tenant context.
+///
+/// Pure function of `(token, secret)` — exercised directly by property and
+/// unit tests (Property 3).
+pub fn resolve_tenant_context(token: &str, secret: &str) -> Result<TenantContext, AuthError> {
+    let payload = resolve_claims_payload(token, secret)?;
 
     // Step 2: extract claims required for BOLA resolution.
     let user_id = payload.get("sub").and_then(Value::as_str);

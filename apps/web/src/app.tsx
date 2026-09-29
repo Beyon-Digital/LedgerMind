@@ -645,8 +645,11 @@ const nameMatches = (account: Account, ...keywords: string[]): boolean =>
 async function loadOverview(): Promise<OverviewData> {
   // Resolve the active workspace FIRST so the aggregate + suggestion calls
   // carry an explicit x-tenant-id — the fan-out of per-account ledger calls
-  // is gone: one /overview request replaces 4 + N requests.
-  const tenants = await accountingApi.tenants();
+  // is gone: one /overview request replaces 4 + N requests. Workspace
+  // resolution is best-effort: when the tenant directory is unavailable the
+  // financial calls still run on the token's active context rather than
+  // blanking the page.
+  const tenants = await accountingApi.tenants().catch(() => null);
   const [overview, suggestions] = await Promise.all([
     accountingApi.overview(),
     accountingApi.pendingSuggestions(),
@@ -660,9 +663,9 @@ async function loadOverview(): Promise<OverviewData> {
   }));
   return {
     tenantLabel:
-      tenants.workspace?.label ??
-      tenants.tenant_mappings[0]?.label ??
-      tenants.tenant_mappings[0]?.name ??
+      tenants?.workspace?.label ??
+      tenants?.tenant_mappings[0]?.label ??
+      tenants?.tenant_mappings[0]?.name ??
       (isLocalRuntime() ? "Local workspace" : "Workspace"),
     totalAssets: overview.total_assets,
     receivables: overview.receivables,
