@@ -2080,7 +2080,12 @@ async fn run_scope(
     headers: &HeaderMap,
 ) -> Result<(TenantContext, std::sync::Arc<RunnerEngine>), Response> {
     let ctx = tenant_context(state, headers).await.map_err(auth_error)?;
-    Ok((ctx, runner_engine(state)?))
+    let engine = runner_engine(state)?;
+    // Lazy per-schema restart recovery — a sweep needs a TenantContext, so it
+    // can't run at bare startup; the first copilot request per schema sweeps
+    // rows stranded by the last process (once, then no-ops).
+    engine.recover_once(&ctx);
+    Ok((ctx, engine))
 }
 
 #[allow(clippy::result_large_err)]
@@ -2284,9 +2289,12 @@ struct EventsParams {
 /// `GET /api/v1/copilot/runs/{id}/events`
 ///
 /// Default: one bounded JSON page `{events, next_sequence}` — poll-capable.
-/// `?stream=sse` (or `Accept: text/event-stream`): replay events strictly
-/// after `Last-Event-ID`/`after_sequence` from durable SQL, then merge the
-/// live per-process fanout, deduped by sequence.
+/// `?stream=sse` (or `Accept: text/event-stream`): subscribe to the live
+/// fanout FIRST, then replay events strictly after
+/// `Last-Event-ID`/`after_sequence` from durable SQL in pages (no gap
+/// between the replay query and the subscription; no truncation at the page
+/// size). Broadcast lag/close resyncs from SQL rather than ending the
+/// stream, and the stream ends after a terminal event has been emitted.
 async fn runs_events(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2301,6 +2309,10 @@ async fn runs_events(
         Ok(r) => r,
         Err(r) => return r,
     };
+    // Unknown (or cross-owner) run: 404 before any upgrade — no empty stream.
+    if let Err(e) = conv_store::get_run(&registry, &ctx, id).await {
+        return copilot_store_error(e);
+    }
     // Last-Event-ID wins over the query param (SSE reconnect contract).
     let after = headers
         .get("last-event-id")
@@ -2313,45 +2325,102 @@ async fn runs_events(
             .get(axum::http::header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|a| a.contains("text/event-stream"));
-    match conv_store::events_after(&registry, &ctx, id, after, params.limit.unwrap_or(500)).await {
-        Ok(events) if wants_sse => {
-            use axum::response::sse::{Event, KeepAlive, Sse};
-            use std::convert::Infallible;
-            let last = events.last().map(|e| e.sequence).unwrap_or(after);
-            let replay = events;
-            let rx = engine.fanout().subscribe(id);
-            let stream = futures::stream::iter(replay)
-                .chain(futures::stream::unfold(
-                    (rx, last),
-                    |(mut rx, mut last)| async move {
-                        loop {
-                            match rx.recv().await {
-                                Ok(e) if e.sequence > last => {
+    if wants_sse {
+        use axum::response::sse::{Event, KeepAlive, Sse};
+        use std::convert::Infallible;
+
+        const PAGE: i64 = 500;
+        // Subscribe BEFORE the first replay read: events committed while the
+        // first page is in flight land in this receiver instead of falling
+        // between the two.
+        let fanout = engine.fanout();
+        let rx = fanout.subscribe(id);
+        let registry2 = registry.clone();
+        let ctx2 = ctx.clone();
+        let stream =
+            futures::stream::unfold((rx, after, false), move |(mut rx, mut last, mut done)| {
+                let registry = registry2.clone();
+                let ctx = ctx2.clone();
+                let fanout = fanout.clone();
+                async move {
+                    if done {
+                        return None;
+                    }
+                    // Drain durable backlog strictly after `last` in pages —
+                    // an event received while paging is held by `rx` and
+                    // deduped on sequence below.
+                    loop {
+                        match conv_store::events_after(&registry, &ctx, id, last, PAGE).await {
+                            Ok(events) => {
+                                let mut batch = Vec::with_capacity(events.len());
+                                for e in events {
                                     last = e.sequence;
-                                    return Some((e, (rx, last)));
+                                    if crate::copilot::conversations::types::event::is_terminal(
+                                        &e.event_type,
+                                    ) {
+                                        done = true;
+                                    }
+                                    batch.push(Ok::<_, Infallible>(
+                                        Event::default()
+                                            .id(e.sequence.to_string())
+                                            .event(e.event_type)
+                                            .data(e.data.to_string()),
+                                    ));
                                 }
-                                Ok(_) => continue,
-                                Err(_) => return None,
+                                if !batch.is_empty() {
+                                    // done ⇒ terminal event already in this
+                                    // batch; the next tick returns None.
+                                    return Some((
+                                        futures::stream::iter(batch).boxed(),
+                                        (rx, last, done),
+                                    ));
+                                }
+                                // Backlog drained — wait on the live fanout.
+                                match rx.recv().await {
+                                    Ok(e) if e.sequence > last => {
+                                        last = e.sequence;
+                                        if crate::copilot::conversations::types::event::is_terminal(
+                                            &e.event_type,
+                                        ) {
+                                            done = true;
+                                        }
+                                        return Some((
+                                            futures::stream::iter([Ok::<_, Infallible>(
+                                                Event::default()
+                                                    .id(e.sequence.to_string())
+                                                    .event(e.event_type)
+                                                    .data(e.data.to_string()),
+                                            )])
+                                            .boxed(),
+                                            (rx, last, done),
+                                        ));
+                                    }
+                                    Ok(_) => continue, // dedupe: already replayed
+                                    Err(_) => {
+                                        // Channel closed or lagged: resync
+                                        // from durable SQL instead of ending
+                                        // the stream — the next loop tick
+                                        // re-reads `events_after(last)`.
+                                        rx = fanout.clone().subscribe(id);
+                                        continue;
+                                    }
+                                }
                             }
+                            Err(_) => return None, // transient store error ends the stream
                         }
-                    },
-                ))
-                .map(|e| {
-                    Ok::<_, Infallible>(
-                        Event::default()
-                            .id(e.sequence.to_string())
-                            .event(e.event_type)
-                            .data(e.data.to_string()),
-                    )
-                });
-            Sse::new(stream)
-                .keep_alive(
-                    KeepAlive::new()
-                        .interval(std::time::Duration::from_secs(15))
-                        .text("ping"),
-                )
-                .into_response()
-        }
+                    }
+                }
+            })
+            .flatten();
+        return Sse::new(stream)
+            .keep_alive(
+                KeepAlive::new()
+                    .interval(std::time::Duration::from_secs(15))
+                    .text("ping"),
+            )
+            .into_response();
+    }
+    match conv_store::events_after(&registry, &ctx, id, after, params.limit.unwrap_or(500)).await {
         Ok(events) => {
             let next = events.last().map(|e| e.sequence).unwrap_or(after);
             Json(serde_json::json!({

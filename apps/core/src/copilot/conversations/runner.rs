@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -45,6 +45,11 @@ const CONTEXT_MESSAGES: i64 = 20;
 const SUMMARY_THRESHOLD: i64 = 40;
 /// Default wall-clock budget for one run (seconds).
 const DEFAULT_DEADLINE_SECS: i64 = 300;
+/// Hard input bounds — a run row and its model context are sized by these,
+/// so they must be bounded before storage (SEC: unbounded run input).
+const MAX_MESSAGE_CHARS: usize = 8_000;
+const MAX_REF_ITEMS: usize = 32;
+const MAX_REF_BYTES: usize = 32 * 1024;
 
 /// A structured, client-safe run failure. `code` is stable vocabulary.
 #[derive(Debug)]
@@ -80,6 +85,10 @@ pub struct RunnerEngine {
     /// Test/mock seam: a scripted LM. `None` resolves the provider from env
     /// per run (provider-neutral — no process-global LM).
     lm_override: Option<dsir::LM>,
+    /// Process boot instant — recovery only sweeps rows older than this.
+    booted_at: DateTime<Utc>,
+    /// Tenant schemas already swept by restart recovery this process.
+    recovered: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl RunnerEngine {
@@ -93,6 +102,8 @@ impl RunnerEngine {
             media_backend,
             fanout,
             lm_override: None,
+            booted_at: Utc::now(),
+            recovered: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -119,26 +130,36 @@ impl RunnerEngine {
         if text.is_empty() {
             return Err(StartError::Invalid("message must not be empty".into()));
         }
+        if text.chars().count() > MAX_MESSAGE_CHARS {
+            return Err(StartError::Invalid(format!(
+                "message exceeds {MAX_MESSAGE_CHARS} characters"
+            )));
+        }
+        let context_refs = request.context_refs.unwrap_or_else(|| json!([]));
+        let attachment_ids = request.attachment_ids.unwrap_or_else(|| json!([]));
+        for (field, value) in [
+            ("context_refs", &context_refs),
+            ("attachment_ids", &attachment_ids),
+        ] {
+            if value.as_array().is_some_and(|a| a.len() > MAX_REF_ITEMS) {
+                return Err(StartError::Invalid(format!(
+                    "{field} exceeds {MAX_REF_ITEMS} items"
+                )));
+            }
+            if serde_json::to_string(value)
+                .map(|s| s.len() > MAX_REF_BYTES)
+                .unwrap_or(false)
+            {
+                return Err(StartError::Invalid(format!(
+                    "{field} exceeds {MAX_REF_BYTES} bytes"
+                )));
+            }
+        }
 
-        // Same commit point for identity + intent: message first (run_id
-        // null — the run doesn't exist yet), then the run carrying it.
-        let message = store::append_message(
-            &self.registry,
-            ctx,
-            conversation_id,
-            store::NewMessage {
-                run_id: None,
-                role: "user",
-                content: json!({"type": "text", "text": text}),
-                context_refs: request.context_refs.unwrap_or_else(|| json!([])),
-                attachment_ids: request.attachment_ids.unwrap_or_else(|| json!([])),
-                model_id: None,
-            },
-        )
-        .await
-        .map_err(StartError::Store)?;
-
-        let run = store::create_run(
+        // Run + initiating message share one commit point: the message only
+        // lands when the run insert wins its idempotency key, so a retry can
+        // never duplicate the user's turn in conversation history.
+        let (run, created) = store::create_run_and_message(
             &self.registry,
             ctx,
             conversation_id,
@@ -152,19 +173,44 @@ impl RunnerEngine {
                 deadline: Some(Utc::now() + chrono::Duration::seconds(DEFAULT_DEADLINE_SECS)),
                 idempotency_key: request.idempotency_key,
             },
+            store::NewMessage {
+                run_id: None,
+                role: "user",
+                content: json!({"type": "text", "text": text}),
+                context_refs,
+                attachment_ids,
+                model_id: None,
+            },
         )
         .await
         .map_err(StartError::Store)?;
 
         // Idempotent retry → the run may already be past queued.
-        if run.status == RunStatus::Queued {
+        if created && run.status == RunStatus::Queued {
             let engine = self.spawnable(ctx.clone());
             tokio::spawn(async move {
                 engine.execute(run.id).await;
             });
         }
-        let _ = message;
         Ok(run)
+    }
+
+    /// Restart recovery, once per tenant schema per process: queued runs
+    /// never started re-execute; `running` rows are already marked
+    /// `interrupted`/`failed` by the sweep; approved-but-unsettled proposals
+    /// are failed and their runs resumed with an interrupted tool_result so
+    /// the model sees the write never happened — nothing is re-dispatched.
+    pub fn recover_once(&self, ctx: &TenantContext) {
+        {
+            let mut done = self.recovered.lock().unwrap_or_else(|p| p.into_inner());
+            if !done.insert(ctx.schema_name.clone()) {
+                return;
+            }
+        }
+        let spawned = self.spawnable(ctx.clone());
+        tokio::spawn(async move {
+            spawned.recover().await;
+        });
     }
 
     /// Execute a run to a stable state in the caller's task (test + resume
@@ -242,8 +288,16 @@ impl RunnerEngine {
             .map(|s| Arc::new(SpecTool { spec: s.clone() }) as Arc<dyn rig::tool::ToolDyn>)
             .collect();
 
-        let mut steps = 0i32;
-        let mut tool_calls_used = 0i32;
+        // Counters derive from durable rows, not this process's memory — a
+        // resumed run keeps its spent budget instead of resetting it.
+        let mut steps = store::count_run_steps(registry, ctx, run_id)
+            .await
+            .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?
+            as i32;
+        let mut tool_calls_used = store::count_run_tool_calls(registry, ctx, run_id)
+            .await
+            .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?
+            as i32;
         loop {
             steps += 1;
             if steps > run.step_budget {
@@ -275,23 +329,50 @@ impl RunnerEngine {
                 return Ok(());
             }
 
-            let response = lm
-                .call_with_tool_loop_mode(
-                    chat.clone(),
-                    adapters.clone(),
-                    dsir::ToolLoopMode::CallerManaged,
+            // The deadline bounds EACH provider call, not just the pre-loop
+            // check — a hung or slow call can't outlive it.
+            let call = lm.call_with_tool_loop_mode(
+                chat.clone(),
+                adapters.clone(),
+                dsir::ToolLoopMode::CallerManaged,
+            );
+            let response = match run.deadline {
+                Some(deadline) => {
+                    let remaining = (deadline - Utc::now())
+                        .to_std()
+                        .unwrap_or(std::time::Duration::ZERO);
+                    match tokio::time::timeout(remaining, call).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            return fail_run(
+                                registry,
+                                ctx,
+                                fanout,
+                                run_id,
+                                error_code::DEADLINE_EXCEEDED,
+                                "run deadline exceeded",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                None => call.await,
+            }
+            .map_err(|e| {
+                RunError::new(
+                    error_code::PROVIDER_UNAVAILABLE,
+                    format!("provider completion failed: {e}"),
                 )
-                .await
-                .map_err(|e| {
-                    RunError::new(
-                        error_code::PROVIDER_UNAVAILABLE,
-                        format!("provider completion failed: {e}"),
-                    )
-                })?;
+            })?;
             chat = response.chat.clone();
 
+            // Budget covers the run's CUMULATIVE usage, persisted per call.
+            let tokens_used =
+                store::add_tokens_used(registry, ctx, run_id, response.usage.total_tokens as i64)
+                    .await
+                    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
             if let Some(budget) = run.token_budget {
-                if response.usage.total_tokens as i64 > budget {
+                if tokens_used > budget {
                     return fail_run(
                         registry,
                         ctx,
@@ -332,7 +413,7 @@ impl RunnerEngine {
                     json!({"message_id": message.id, "run_id": run_id}),
                 )
                 .await?;
-                store::transition_run(
+                let finished = store::transition_run(
                     registry,
                     ctx,
                     run_id,
@@ -342,16 +423,30 @@ impl RunnerEngine {
                 )
                 .await
                 .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
-                emit(
-                    registry,
-                    ctx,
-                    fanout,
-                    run_id,
-                    event::RUN_COMPLETED,
-                    json!({}),
-                )
-                .await?;
-                maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
+                if finished.is_some() {
+                    emit(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        event::RUN_COMPLETED,
+                        json!({}),
+                    )
+                    .await?;
+                    maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
+                } else {
+                    // Cancelled between the check and the CAS — the terminal
+                    // state is cancelled, so the emitted event must be too.
+                    emit(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        event::RUN_CANCELLED,
+                        json!({"reason": "cancelled"}),
+                    )
+                    .await?;
+                }
                 return Ok(());
             }
 
@@ -371,9 +466,17 @@ impl RunnerEngine {
                 let name = call.function.name.clone();
                 let arguments = call.function.arguments.clone();
 
-                let row = store::create_tool_call(registry, ctx, run_id, &name, arguments.clone())
-                    .await
-                    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+                let provider_call_id = call.call_id.clone().unwrap_or_else(|| call.id.clone());
+                let row = store::create_tool_call(
+                    registry,
+                    ctx,
+                    run_id,
+                    &name,
+                    Some(provider_call_id),
+                    arguments.clone(),
+                )
+                .await
+                .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
                 emit(
                     registry,
                     ctx,
@@ -410,7 +513,15 @@ impl RunnerEngine {
                 )
                 .await;
 
-                match tools::effect(&name) {
+                // Dispatch against the MODE-FILTERED spec list — a model can
+                // name any registry tool; only tools offered to this run's
+                // mode may execute or stage (a write tool in ask/analyze mode
+                // is denied like an unknown tool).
+                match specs
+                    .iter()
+                    .find(|s| s.name == name.as_str())
+                    .map(|s| s.effect)
+                {
                     Some(ToolEffect::ReadOnly) => {
                         let outcome =
                             tools::invoke(registry, ctx, &name, arguments.clone(), media_backend)
@@ -484,7 +595,7 @@ impl RunnerEngine {
                         ));
                     }
                     // A write/external tool: stage the proposal, halt.
-                    Some(effect) => {
+                    Some(effect @ (ToolEffect::Mutation | ToolEffect::ExternalEffect)) => {
                         let proposal = store::create_write_proposal(
                             registry,
                             ctx,
@@ -542,7 +653,9 @@ impl RunnerEngine {
                         return Ok(());
                     }
                     None => {
-                        // Unknown tool — deny visibly and let the model see it.
+                        // Not in this mode's capability set (unknown name,
+                        // scope-blocked, or a write tool in a read-only
+                        // mode) — deny visibly and let the model see it.
                         store::finish_tool_call(
                             registry,
                             ctx,
@@ -588,6 +701,7 @@ impl RunnerEngine {
             fanout: self.fanout.clone(),
             lm_override: self.lm_override.clone(),
             ctx,
+            booted_at: self.booted_at,
         }
     }
 
@@ -637,6 +751,10 @@ impl RunnerEngine {
                 .map_err(ResolveError::Store)?;
                 return Err(ResolveError::Denied(required.to_string()));
             }
+            let provider_call_id = store::get_tool_call(&self.registry, ctx, won.tool_call_id)
+                .await
+                .map_err(ResolveError::Store)?
+                .provider_call_id;
             let outcome = tools::invoke(
                 &self.registry,
                 ctx,
@@ -666,13 +784,14 @@ impl RunnerEngine {
                     )
                     .await
                     .map_err(ResolveError::Run)?;
-                    self.resume_with_tool_result(
-                        ctx,
-                        won.run_id,
-                        won.tool_call_id,
-                        inv.result.unwrap_or(Value::Null),
-                    )
-                    .await?;
+                    self.spawnable(ctx.clone())
+                        .resume_with_tool_result(
+                            won.run_id,
+                            won.tool_call_id,
+                            inv.result.unwrap_or(Value::Null),
+                            provider_call_id,
+                        )
+                        .await?;
                 }
                 Ok(inv) => {
                     store::settle_proposal(
@@ -684,13 +803,14 @@ impl RunnerEngine {
                     )
                     .await
                     .map_err(ResolveError::Store)?;
-                    self.resume_with_tool_result(
-                        ctx,
-                        won.run_id,
-                        won.tool_call_id,
-                        json!({"error": "denied", "scope": inv.denied_scope}),
-                    )
-                    .await?;
+                    self.spawnable(ctx.clone())
+                        .resume_with_tool_result(
+                            won.run_id,
+                            won.tool_call_id,
+                            json!({"error": "denied", "scope": inv.denied_scope}),
+                            provider_call_id,
+                        )
+                        .await?;
                 }
                 Err(e) => {
                     store::settle_proposal(
@@ -702,80 +822,31 @@ impl RunnerEngine {
                     )
                     .await
                     .map_err(ResolveError::Store)?;
-                    self.resume_with_tool_result(
-                        ctx,
-                        won.run_id,
-                        won.tool_call_id,
-                        json!({"error": e.to_string()}),
-                    )
-                    .await?;
+                    self.spawnable(ctx.clone())
+                        .resume_with_tool_result(
+                            won.run_id,
+                            won.tool_call_id,
+                            json!({"error": e.to_string()}),
+                            provider_call_id,
+                        )
+                        .await?;
                 }
             }
         } else {
-            self.resume_with_tool_result(
-                ctx,
-                won.run_id,
-                won.tool_call_id,
-                json!({"error": "rejected_by_user"}),
-            )
-            .await?;
+            let provider_call_id = store::get_tool_call(&self.registry, ctx, won.tool_call_id)
+                .await
+                .ok()
+                .and_then(|t| t.provider_call_id);
+            self.spawnable(ctx.clone())
+                .resume_with_tool_result(
+                    won.run_id,
+                    won.tool_call_id,
+                    json!({"error": "rejected_by_user"}),
+                    provider_call_id,
+                )
+                .await?;
         }
         Ok(ResolveOutcome { run_id: won.run_id })
-    }
-
-    /// Persist the tool result and resume the run loop for an
-    /// `awaiting_approval` run whose proposal resolved.
-    async fn resume_with_tool_result(
-        &self,
-        ctx: &TenantContext,
-        run_id: Uuid,
-        tool_call_id: Uuid,
-        result: Value,
-    ) -> Result<(), ResolveError> {
-        let run = store::get_run(&self.registry, ctx, run_id)
-            .await
-            .map_err(ResolveError::Store)?;
-        let _ = store::append_message(
-            &self.registry,
-            ctx,
-            run.conversation_id,
-            store::NewMessage {
-                run_id: Some(run_id),
-                role: "tool",
-                content: json!({"type": "tool_result", "tool_call_id": tool_call_id, "result": result}),
-                context_refs: json!([]),
-                attachment_ids: json!([]),
-                model_id: None,
-            },
-        )
-        .await;
-        let resumed = store::transition_run(
-            &self.registry,
-            ctx,
-            run_id,
-            &[RunStatus::AwaitingApproval],
-            RunStatus::Running,
-            None,
-        )
-        .await
-        .map_err(ResolveError::Store)?;
-        if resumed.is_some() {
-            emit(
-                &self.registry,
-                ctx,
-                &self.fanout,
-                run_id,
-                event::RUN_RESUMED,
-                json!({}),
-            )
-            .await
-            .map_err(ResolveError::Run)?;
-            let engine = self.spawnable(ctx.clone());
-            tokio::spawn(async move {
-                engine.execute(run_id).await;
-            });
-        }
-        Ok(())
     }
 }
 
@@ -797,12 +868,19 @@ async fn maybe_refresh_summary(
     let Ok(conversation) = store::get_conversation(registry, ctx, conversation_id).await else {
         return;
     };
-    let Ok(mut older) =
-        store::list_messages(registry, ctx, conversation_id, SUMMARY_THRESHOLD).await
+    // Fold the OLDEST unsummarized window (everything outside the verbatim
+    // tail), not the newest N — the tail stays in context as messages.
+    let Ok(older) = store::list_messages_before_window(
+        registry,
+        ctx,
+        conversation_id,
+        CONTEXT_MESSAGES,
+        SUMMARY_THRESHOLD,
+    )
+    .await
     else {
         return;
     };
-    older.reverse();
     let transcript = older
         .iter()
         .filter_map(|m| {
@@ -850,7 +928,13 @@ fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        format!("{}…", &s[..max])
+        // Char-boundary-safe: `&s[..max]` panics when `max` lands inside a
+        // multibyte character.
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &s[..end])
     }
 }
 
@@ -1019,21 +1103,120 @@ fn system_prompt(mode: RunMode) -> String {
 }
 
 /// A spawnable snapshot of the engine for background execution.
+#[derive(Clone)]
 struct Spawned {
     registry: Arc<DbRegistry>,
     media_backend: Option<Arc<MediaBackend>>,
     fanout: Fanout,
     lm_override: Option<dsir::LM>,
     ctx: TenantContext,
+    booted_at: DateTime<Utc>,
 }
 
 impl Spawned {
+    /// One restart-recovery sweep for THIS tenant schema (schema-wide — the
+    /// sweep is not owner-bound). Predated rows only (`< booted_at`).
+    async fn recover(self) {
+        let plan = match store::recover_after_boot(&self.registry, &self.ctx, self.booted_at).await
+        {
+            Ok(plan) => plan,
+            Err(_) => return, // recovery is best-effort; the next request retries
+        };
+        for proposal in plan.stranded_approvals {
+            // The claiming process died between CAS and dispatch — the write
+            // was NEVER executed; resume so the model sees an interrupted
+            // tool_result instead of a hung approval.
+            let _ = self
+                .resume_with_tool_result(
+                    proposal.run_id,
+                    proposal.tool_call_id,
+                    json!({"error": error_code::INTERRUPTED, "detail": "approved but not executed before restart"}),
+                    None,
+                )
+                .await;
+        }
+        for run_id in plan.queued {
+            let engine = self.clone();
+            tokio::spawn(async move {
+                engine.execute(run_id).await;
+            });
+        }
+    }
+
+    /// Persist the tool result and resume the run loop for an
+    /// `awaiting_approval` run whose proposal resolved.
+    async fn resume_with_tool_result(
+        &self,
+        run_id: Uuid,
+        tool_call_id: Uuid,
+        result: Value,
+        provider_call_id: Option<String>,
+    ) -> Result<(), ResolveError> {
+        let run = store::get_run(&self.registry, &self.ctx, run_id)
+            .await
+            .map_err(ResolveError::Store)?;
+        let _ = store::append_message(
+            &self.registry,
+            &self.ctx,
+            run.conversation_id,
+            store::NewMessage {
+                run_id: Some(run_id),
+                role: "tool",
+                content: json!({
+                    "type": "tool_result",
+                    "tool_call_id": tool_call_id,
+                    "provider_call_id": provider_call_id,
+                    "result": result,
+                }),
+                context_refs: json!([]),
+                attachment_ids: json!([]),
+                model_id: None,
+            },
+        )
+        .await;
+        let resumed = store::transition_run(
+            &self.registry,
+            &self.ctx,
+            run_id,
+            &[RunStatus::AwaitingApproval],
+            RunStatus::Running,
+            None,
+        )
+        .await
+        .map_err(ResolveError::Store)?;
+        if resumed.is_some() {
+            emit(
+                &self.registry,
+                &self.ctx,
+                &self.fanout,
+                run_id,
+                event::RUN_RESUMED,
+                json!({}),
+            )
+            .await
+            .map_err(ResolveError::Run)?;
+            let engine = self.clone();
+            tokio::spawn(async move {
+                engine.execute(run_id).await;
+            });
+        }
+        Ok(())
+    }
+
     async fn execute(self, run_id: Uuid) {
+        // The run's recorded model_id drives inference — a per-run override
+        // selects the deployment/model on providers that support it.
+        let model_id = store::get_run(&self.registry, &self.ctx, run_id)
+            .await
+            .ok()
+            .and_then(|r| r.model_id);
         // Resolve the LM per run (provider-neutral — no process-global).
         let lm = match self.lm_override.clone() {
             Some(lm) => Some(lm),
             None => match lm::load_lm_settings() {
-                Ok(settings) => lm::build_lm(&settings).await.ok(),
+                Ok(settings) => lm::build_lm_for_model(&settings, model_id.as_deref())
+                    .await
+                    .ok(),
                 Err(_) => None,
             },
         };
@@ -1059,18 +1242,10 @@ impl Spawned {
         )
         .await;
         if let Err(err) = result {
-            // execute_inner may already have emitted run.failed (fail_run);
-            // a raw Err here means an unexpected path — persist the event.
-            let _ = emit(
-                &self.registry,
-                &self.ctx,
-                &self.fanout,
-                run_id,
-                event::RUN_FAILED,
-                err.to_json(),
-            )
-            .await;
-            let _ = store::transition_run(
+            // fail_run already transitioned+emitted when it was the source —
+            // only emit a run.failed when the CAS still lands (i.e. this is
+            // a raw unexpected error, not a budget/deadline failure).
+            let marked = store::transition_run(
                 &self.registry,
                 &self.ctx,
                 run_id,
@@ -1079,6 +1254,17 @@ impl Spawned {
                 Some(err.to_json()),
             )
             .await;
+            if matches!(marked, Ok(Some(_))) {
+                let _ = emit(
+                    &self.registry,
+                    &self.ctx,
+                    &self.fanout,
+                    run_id,
+                    event::RUN_FAILED,
+                    err.to_json(),
+                )
+                .await;
+            }
         }
     }
 }

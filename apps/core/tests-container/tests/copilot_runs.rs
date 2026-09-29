@@ -142,6 +142,13 @@ fn request(message: &str) -> StartRunRequest {
     }
 }
 
+fn act_request(message: &str) -> StartRunRequest {
+    StartRunRequest {
+        mode: Some("act".to_string()),
+        ..request(message)
+    }
+}
+
 /// Poll the run row until it lands in a stable state (or a timeout trips).
 async fn settle(
     registry: &Arc<core_lib::db::DbRegistry>,
@@ -260,7 +267,7 @@ async fn mutation_tool_gates_through_proposal_and_resumes_on_approval() {
         .await
         .unwrap();
     let run = engine
-        .start_run(&ctx, convo.id, request("add GST 18%"))
+        .start_run(&ctx, convo.id, act_request("add GST 18%"))
         .await
         .unwrap();
 
@@ -320,7 +327,7 @@ async fn rejected_proposal_writes_nothing_and_completes() {
         .await
         .unwrap();
     let run = engine
-        .start_run(&ctx, convo.id, request("add tax"))
+        .start_run(&ctx, convo.id, act_request("add tax"))
         .await
         .unwrap();
     let run = settle(&fx.registry, &ctx, run.id).await;
@@ -398,6 +405,101 @@ async fn run_creation_is_idempotent_on_key() {
     retry.idempotency_key = Some("key-1".to_string());
     let second = engine.start_run(&ctx, convo.id, retry).await.unwrap();
     assert_eq!(first.id, second.id);
+    // An idempotent retry must not duplicate the initiating user message —
+    // run+message share one commit point.
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages.iter().filter(|m| m.role == "user").count(),
+        1,
+        "retry appended a duplicate user message"
+    );
+}
+
+// Validates: in a non-act mode a write tool is not even stageable — the
+// model gets a visible denial, no proposal is persisted, and the run can
+// still finish on the scripted text reply.
+#[tokio::test]
+async fn ask_mode_denies_write_tool_calls() {
+    let fx = setup("cpr_askdeny").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![
+            AssistantContent::tool_call(
+                "call-1",
+                "create_tax_code",
+                json!({
+                    "code": "G18", "name": "GST", "jurisdiction": "IN",
+                    "inclusive": false,
+                    "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+                }),
+            ),
+            AssistantContent::text("I can't stage writes in ask mode."),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("add GST 18%"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(fx.count("ai_write_proposals").await, 0, "no write staged");
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|e| e.event_type == event::TOOL_DENIED));
+}
+
+// Validates: cancel-vs-approve — once a run is cancelled its pending
+// proposals are stale in the same commit and can never be resolved.
+#[tokio::test]
+async fn cancelled_run_stales_pending_proposals() {
+    let fx = setup("cpr_canprop").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G18", "name": "GST", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let cancelled = store::cancel_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("cancel landed");
+    assert_eq!(cancelled.status, RunStatus::Cancelled);
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Stale);
+    let outcome = engine.resolve_proposal(&ctx, proposal.id, true).await;
+    assert!(matches!(outcome, Err(ResolveError::Stale)));
 }
 
 // Validates: cancellation lands a terminal state and blocks further work.
