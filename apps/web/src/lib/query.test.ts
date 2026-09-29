@@ -12,6 +12,7 @@ import {
   createAppQueryClient,
   invalidateLedgerWrites,
   invalidateMediaWrites,
+  invalidateTaxWrites,
   workspaceKeys,
 } from "./query";
 
@@ -120,6 +121,25 @@ describe("targeted invalidation", () => {
     for (const key of untouched) expect(dirty(key)).toBe(false);
   });
 
+  it("a tax write dirties tax/reports AND the accounts it can create", async () => {
+    const client = createAppQueryClient();
+    const dirty = (key: readonly unknown[]) =>
+      client.getQueryCache().find({ queryKey: key })?.state.isInvalidated ?? false;
+    const shouldDirty = [
+      workspaceKeys.tax("tenant-a"),
+      workspaceKeys.trialBalance("tenant-a"),
+      // ensure_role_accounts creates chart accounts on enable/upgrade.
+      workspaceKeys.accounts("tenant-a"),
+      workspaceKeys.account("2200", "tenant-a"),
+      workspaceKeys.overview("tenant-a"),
+    ];
+    const untouched = [workspaceKeys.media("tenant-a"), workspaceKeys.ledger("tenant-a")];
+    for (const key of [...shouldDirty, ...untouched]) client.setQueryData(key, { seeded: true });
+    await invalidateTaxWrites(client, "tenant-a");
+    for (const key of shouldDirty) expect(dirty(key)).toBe(true);
+    for (const key of untouched) expect(dirty(key)).toBe(false);
+  });
+
   it("a media upload dirties only the media prefix (list + stats)", async () => {
     const client = createAppQueryClient();
     client.setQueryData(workspaceKeys.accounts("tenant-a"), { seeded: true });
@@ -213,5 +233,23 @@ describe("request cancellation + error semantics", () => {
       expect((err as ApiError).kind).toBe(kind);
       expect((err as ApiError).status).toBe(status);
     }
+  });
+
+  it("a transport failure surfaces as ApiError 'network', not a raw reject", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    const err = await accountingApi.accounts().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).kind).toBe("network");
+    expect((err as ApiError).status).toBe(0);
+  });
+
+  it("aborts still propagate as rejections, not ApiError 'network'", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockRejectedValue(new DOMException("The user aborted a request.", "AbortError")),
+    );
+    const err = await accountingApi.accounts().catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(ApiError);
+    expect((err as DOMException).name).toBe("AbortError");
   });
 });

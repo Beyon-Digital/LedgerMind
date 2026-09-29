@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveActiveWorkspace } from "./active-workspace";
+import { ApiError } from "./accounting-api";
 import { copilotApi, isTerminalRunEvent } from "./copilot-api";
 import { SseFrameParser, subscribeRunEvents } from "./copilot-events";
 
@@ -187,17 +188,29 @@ describe("copilotApi wire surface", () => {
     const run = { id: "run-1", status: "executing" };
     vi.stubGlobal(
       "fetch",
-      vi
-        .fn()
-        .mockResolvedValue(
-          new Response(JSON.stringify({ error: "write_in_progress", run, detail: "dispatching" }), {
-            status: 409,
-          }),
-        ),
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "write_in_progress", run, detail: "dispatching" }), {
+          status: 409,
+        }),
+      ),
     );
     const result = await copilotApi.cancelRun("run-1");
     expect(result.writeInProgress).toBe(true);
     expect(result.run.status).toBe("executing");
+  });
+
+  it("cancelRun throws an ApiError on a 409 with no run payload", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ error: "run is already terminal" }), { status: 409 }),
+        ),
+    );
+    const err = await copilotApi.cancelRun("done-run").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).kind).toBe("conflict");
   });
 
   it("cancelRun returns writeInProgress=false on a clean cancel", async () => {

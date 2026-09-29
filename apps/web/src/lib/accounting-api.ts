@@ -268,7 +268,7 @@ export class ApiError extends Error {
   }
 }
 
-function errorKind(status: number): ApiErrorKind {
+export function errorKind(status: number): ApiErrorKind {
   switch (status) {
     case 400:
       return "validation";
@@ -350,6 +350,15 @@ async function readErrorDetail(response: Response): Promise<string> {
   return "";
 }
 
+/** Transport failures (DNS, refused, reset) surface as ApiError 'network' —
+ * callers can distinguish them from HTTP errors; aborts pass through so
+ * query cancellation still works. */
+function networkOrRethrow(e: unknown): never {
+  if (e instanceof DOMException && e.name === "AbortError") throw e;
+  if (e instanceof ApiError) throw e;
+  throw new ApiError(0, "network", e instanceof Error ? e.message : "Network request failed");
+}
+
 async function throwApiError(response: Response): Promise<never> {
   const detail = await readErrorDetail(response);
   throw new ApiError(
@@ -379,7 +388,7 @@ export async function requestJson<T>(
   // switch during decode must still abort, or the stale payload (e.g. a
   // copilot session id) could land on the new workspace.
   try {
-    const response = await fetch(wired.url, wired.init);
+    const response = await fetch(wired.url, wired.init).catch(networkOrRethrow);
     if (!response.ok) await throwApiError(response);
     return (await response.json()) as T;
   } finally {
@@ -404,7 +413,7 @@ export async function apiFetch(
 ): Promise<StreamedResponse> {
   const wired = wireRequest(path, init, options);
   try {
-    const response = await fetch(wired.url, wired.init);
+    const response = await fetch(wired.url, wired.init).catch(networkOrRethrow);
     if (!response.ok && !(options.allowStatuses ?? []).includes(response.status)) {
       await throwApiError(response);
     }

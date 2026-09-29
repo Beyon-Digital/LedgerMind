@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -7,7 +7,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 
-import { activeTenantId } from "./active-workspace";
+import { activeTenantId, onWorkspaceChange } from "./active-workspace";
 import {
   copilotApi,
   isTerminalRunEvent,
@@ -21,11 +21,18 @@ import { stale, workspaceKeys } from "./query";
 
 const tenant = () => activeTenantId() ?? "default";
 
+/** The active tenant as React state — re-renders consumers on a workspace
+ * switch (needed for hook-owned state that lives outside the query cache). */
+function useWorkspaceTenant(): string {
+  return useSyncExternalStore(onWorkspaceChange, tenant);
+}
+
 /** Paged conversation list — cursor is (updated_at, id), newest first. */
 export function useCopilotConversations(limit = 30) {
   const t = tenant();
   return useInfiniteQuery({
-    queryKey: workspaceKeys.copilotConversations(t),
+    // Page size is part of the key — a different limit must not reuse pages.
+    queryKey: [...workspaceKeys.copilotConversations(t), { limit }],
     staleTime: stale.feed,
     queryFn: ({ pageParam, signal }) =>
       copilotApi.conversationsPage({ cursor: pageParam, limit, signal }),
@@ -153,19 +160,22 @@ export interface RunStreamState {
  * caller's unmount OR a workspace switch — tenant-A frames never land in B
  * because the subscription lives under the tenant-scoped hook. */
 export function useRunEvents(runId: string | null, afterSequence = 0): RunStreamState {
+  const t = useWorkspaceTenant();
   const [state, setState] = useState<RunStreamState>({
     events: [],
     lastSequence: afterSequence,
     terminal: false,
     error: null,
   });
-  const seenRef = useRef(new Set<number>());
 
   useEffect(() => {
     if (!runId) return;
     const controller = new AbortController();
     const seen = new Set<number>();
-    seenRef.current = seen;
+    // The hook's event list lives OUTSIDE the tenant-scoped query cache —
+    // the workspace cache wipe can't clear it. Depend on `t` so a switch
+    // aborts the stream, resets this state, and resubscribes under the new
+    // tenant (the fetch picks up the fresh x-tenant-id at call time).
     setState({ events: [], lastSequence: afterSequence, terminal: false, error: null });
 
     void subscribeRunEvents(
@@ -181,14 +191,17 @@ export function useRunEvents(runId: string | null, afterSequence = 0): RunStream
             error: prev.error,
           }));
         },
-        onError: (error) => setState((prev) => (prev.error === null ? { ...prev, error } : prev)),
+        onError: (error) => {
+          if (controller.signal.aborted) return;
+          setState((prev) => (prev.error === null ? { ...prev, error } : prev));
+        },
       },
       controller.signal,
       afterSequence,
     );
 
     return () => controller.abort();
-  }, [runId, afterSequence]);
+  }, [t, runId, afterSequence]);
 
   return state;
 }

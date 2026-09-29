@@ -124,5 +124,9 @@ export async function invalidateTaxWrites(client: QueryClient, t: string): Promi
   await Promise.all([
     client.invalidateQueries({ queryKey: workspaceKeys.tax(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
+    // Registration enable/upgrade also creates role accounts in the chart
+    // (ensure_role_accounts) — account views and overview can't stay stale.
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
   ]);
 }

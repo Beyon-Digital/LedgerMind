@@ -1,4 +1,4 @@
-import { ApiError, apiFetch, requestJson, type CallOptions } from "./accounting-api";
+import { ApiError, apiFetch, errorKind, requestJson, type CallOptions } from "./accounting-api";
 
 /** Typed client for the durable Copilot REST surface
  * (`/api/v1/copilot/conversations|runs|proposals|models|capabilities`).
@@ -189,8 +189,19 @@ export const copilotApi = {
       { ...options, allowStatuses: [409] },
     );
     try {
-      const body = (await response.json()) as { run: CopilotRun; error?: string };
-      return { run: body.run, writeInProgress: response.status === 409 };
+      // 409 carries two different outcomes: `write_in_progress` (payload has
+      // the run — surfaced, not thrown) vs already-terminal (no run — a real
+      // conflict error). Discriminate on the body's error code.
+      const body = (await response.json()) as { run?: CopilotRun; error?: string };
+      if (response.status === 409 && body.error === "write_in_progress" && body.run) {
+        return { run: body.run, writeInProgress: true };
+      }
+      if (body.run) return { run: body.run, writeInProgress: false };
+      throw new ApiError(
+        response.status,
+        errorKind(response.status),
+        body.error ?? `cancel failed (${response.status})`,
+      );
     } finally {
       release();
     }

@@ -163,6 +163,18 @@ async fn paged_reads_flat_statements_at_depth() {
         "unbounded statement count on a single page: {}",
         first.statements
     );
+    // Bounded WORK at depth: the page's opening-balance aggregate can scan
+    // more history as depth grows (by design — exactness requires it), so
+    // statement counts alone don't prove flat work. A pathological
+    // per-row-fetch or unindexed scan regression blows past this bound even
+    // at 5k rows; the precise plan shape is asserted separately by the
+    // EXPLAIN checks in reads_integration.rs.
+    assert!(
+        deep.db_millis() <= first.db_millis().max(25) * 10 + 250,
+        "deep-page work exploded: first {} db_ms, depth-20 {} db_ms",
+        first.db_millis(),
+        deep.db_millis()
+    );
     eprintln!(
         "  account_ledger_page: depth-20 page uses SAME {} stmts (first {} db_ms, deep {} db_ms)",
         first.statements,

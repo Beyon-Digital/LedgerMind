@@ -1,9 +1,10 @@
-//! Deterministic Copilot eval suite (brief §R) — ~30 representative cases
+//! Deterministic Copilot eval suite (brief §R) — ~40 representative cases
 //! driven through the REAL run engine against ONE shared container fixture.
 //! `TestCompletionModel` scripts every provider turn (no network): each
 //! case asserts the ENGINE's behavior — tool dispatch/denial, proposal
 //! gating, exactly-once approval, budgets, cancellation, owner isolation,
-//! expiry sweep, and money-figure fidelity reaching the next model turn.
+//! expiry sweep, crash recovery, rolling summary, and money-figure
+//! fidelity reaching the next model turn.
 //!
 //! Every case runs in its own task so one failure doesn't mask the rest;
 //! the report at the end lists all failures by name.
@@ -11,7 +12,11 @@
 //! Validates: R — correct tool execution, write refusal in read-only
 //! modes, Act-mode proposal generation, unsupported-capability honesty,
 //! exact-money fidelity, stale/expired/cancelled handling, idempotent
-//! start, budgets, malformed provider output, multi-tool turns.
+//! start, step/tool budgets, malformed tool output, multi-tool turns,
+//! crash recovery, rolling summary. (Token-budget can't be driven by a
+//! scripted model — `TestCompletionModel` reports zero usage; that path
+//! needs a usage-reporting provider stub. Reconciliation no-match lives
+//! in the advisory-engine proptests in `copilot/modules.rs`.)
 
 mod common;
 
@@ -874,6 +879,116 @@ fn cases() -> Vec<Case> {
             ensure(
                 wire.contains("objects"),
                 format!("result missing from next turn: {wire}"),
+            )
+        }),
+        // ── Malformed tool arguments fail visibly, not a crash ─────────
+        case!("malformed_tool_args_fail_visibly", |fx| {
+            let (run, _e, _m, _ctx) = drive(
+                &fx,
+                READS,
+                vec![
+                    AssistantContent::tool_call(
+                        "c1",
+                        "general_ledger",
+                        json!({"account_number": "1000", "limit": {"bad": 1}}),
+                    ),
+                    AssistantContent::text("the arguments were malformed"),
+                ],
+                req("ledger"),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            ensure(
+                fx.count_where(
+                    "ai_tool_calls",
+                    &format!("run_id = '{}' AND status = 'failed'", run.id),
+                )
+                .await
+                    == 1,
+                "malformed args did not mark the tool call failed".to_string(),
+            )
+        }),
+        // ── Crash recovery: a stranded running run is failed + terminal ─
+        case!("crash_recovery_fails_stranded_run", |fx| {
+            let ctx = fx.ctx(RW);
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run_id = uuid::Uuid::new_v4();
+            fx.exec(format!(
+                "INSERT INTO \"{}\".ai_runs (id, conversation_id, status, mode, provider_id, \
+                 step_budget, tool_call_budget, proposed_by_user_id, updated_at) \
+                 VALUES ('{run_id}', '{}', 'running', 'ask', 'mock', 16, 8, '{}', \
+                 NOW() - INTERVAL '1 hour')",
+                fx.schema, convo.id, ctx.user_id
+            ))
+            .await;
+            let plan = store::recover_after_boot(&fx.registry, &ctx, chrono::Utc::now())
+                .await
+                .unwrap();
+            ensure(
+                plan.interrupted.contains(&run_id),
+                "stranded run missing from recovery plan".to_string(),
+            )?;
+            let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+            ensure(run.status == RunStatus::Failed, format!("{:?}", run.status))?;
+            ensure(
+                run_events(&fx, &ctx, run_id)
+                    .await
+                    .iter()
+                    .any(|t| t == event::RUN_FAILED),
+                "no terminal run.failed on recovered run".to_string(),
+            )
+        }),
+        // ── Rolling summary: >40-message conversation folds oldest turns ─
+        case!("rolling_summary_after_threshold", |fx| {
+            let ctx = fx.ctx(RW);
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            fx.exec(format!(
+                "INSERT INTO \"{}\".ai_messages \
+                 (id, conversation_id, role, content, context_refs, attachment_ids) \
+                 SELECT uuid_generate_v4(), '{}', 'user', \
+                        jsonb_build_object('type', 'text', 'text', 'history-' || g.i), \
+                        '[]'::jsonb, '[]'::jsonb \
+                 FROM generate_series(1, 45) AS g(i)",
+                fx.schema, convo.id
+            ))
+            .await;
+            // Turn 1 = the run's answer; turn 2 is consumed by the summary
+            // fold after the run completes.
+            let (engine, _m) = scripted_engine(
+                &fx,
+                vec![
+                    AssistantContent::text("fresh answer"),
+                    AssistantContent::text("folded summary text"),
+                ],
+            )
+            .await;
+            let run = engine.start_run(&ctx, convo.id, req("next")).await.unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            let mut summary: Option<String> = None;
+            for _ in 0..400 {
+                let c = store::get_conversation(&fx.registry, &ctx, convo.id)
+                    .await
+                    .unwrap();
+                if c.summary.is_some() {
+                    summary = c.summary;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            ensure(
+                summary.as_deref() == Some("folded summary text"),
+                format!("summary never folded: {summary:?}"),
             )
         }),
     ]
