@@ -64,6 +64,11 @@ toolchain:
 
 - The container suite uses testcontainers-rs and skips cleanly without Docker
   (a bare green run may have silently skipped DB-backed proofs).
+- `tests-container/tests/copilot_evals.rs` is the deterministic copilot eval
+  matrix (scripted `dsir::TestCompletionModel`, one shared fixture, spawned
+  cases print a PASS/FAIL report) — extend `cases()` when adding tools or
+  engine behavior. `perf_bench.rs` holds the statement-count/depth perf
+  invariants for the paged reads.
 - Shared target dir: `apps/core/.cargo/config.toml` → `target-dir="../../target"`
   and `tests-container/.cargo/config.toml` → `"../../../target"` (repo-root
   `target/`). NEVER remove these — without them two ~4GB dep trees appear.

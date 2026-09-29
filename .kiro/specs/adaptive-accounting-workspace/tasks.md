@@ -477,3 +477,16 @@ Acceptance:
   post-switch); copilot-hooks.ts tenant-scoped queries + mutations +
   useRunEvents. accounting-api request layers exported (requestJson +
   apiFetch streaming). 11 new tests; 266 web total green.
+
+- 2026-09-29 — Wave 6 (brief §R): deterministic eval suite + perf bench —
+  copilot_evals.rs runs a 35-case matrix over a scripted
+  dsir::TestCompletionModel in ONE shared container fixture (spawned cases,
+  non-cascading failures): tool selection/argument fidelity, read-only
+  refusal of writes, Act-mode proposal staging (journal + tax_code),
+  proposal expiry sweep + resume, cancellation, budgets, provider
+  malformed/empty outputs, multi-tool turns, wrong-account reconciliation
+  honesty (no fabricated figures — wire-level check that tool results reach
+  the next provider turn verbatim via last_request). perf_bench.rs proves
+  constant statement counts per ledger page at depth (first == depth-20
+  page, <=6 stmts; overview <=8) with db_ms timings printed. 35/35 cases
+  green in ~5s; full container suite green; clippy -D warnings.
