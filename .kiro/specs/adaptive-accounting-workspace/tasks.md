@@ -290,6 +290,37 @@ Acceptance:
 
 ## Progress Log
 
+- 2026-09-29 — Task 7A durable Copilot runtime foundation (handoff Phase 2):
+  tenant-template migration m20260929_000111 adds ai_conversations,
+  ai_messages, ai_runs, ai_run_events (run_id,sequence PK — ordered replay
+  source of truth), ai_tool_calls, ai_write_proposals; owner ACL enforced
+  in every store statement. RunnerEngine drives a dsir CallerManaged loop:
+  READ tools execute inline with TOOL_INVOKED audit; Mutation/ExternalEffect
+  tools (explicit ToolSpec.effect, never inferred) create WriteProposals,
+  park the run awaiting_approval, and stop — no ledger write before
+  approval; resolve is CAS pending->approved|rejected (exactly-once under
+  concurrent approvals, proven by a tokio::join! double-approve), then
+  scope re-check, dispatch through the tool gate, settle, resume.
+  Budgets (deadline/step/tool/token), cancellation to terminal state,
+  rolling summary above SUMMARY_THRESHOLD with recent CONTEXT_MESSAGES
+  verbatim. Additive REST: conversations CRUD+list, runs
+  start/get/cancel, proposals approve/reject, GET run events as JSON or
+  SSE (Last-Event-ID over after_sequence; SQL replay canonical, chained
+  into in-process Fanout deduped by sequence — Redis Streams is the
+  documented swap point), provider-aware model catalog, capability
+  registry (no false capability claims). EXPLAIN ANALYZE evidence:
+  owner keyset, runs list, events_after tail, pending-proposal lookup,
+  messages page, and idempotent run lookup all resolve to index-only or
+  index scans (idx_ai_conversations_owner_updated,
+  idx_ai_runs_conversation aligned to ORDER BY, pk_ai_run_events,
+  idx_ai_write_proposals_pending, idx_ai_messages_conversation,
+  idx_ai_runs_idempotency). Proofs: 7 new container tests over a
+  scripted dsir::TestCompletionModel (ordered gap-free events, gate +
+  exactly-once approve + resume, reject writes nothing, read-tool audit
+  count, idempotency-key dedup, terminal cancel, owner scoping);
+  full container suite 16/16, lib 111, clippy -D warnings both crates.
+  Remaining for 7B+: Redis Streams fanout for multi-process scale,
+  eval-suite expansion, OpenRouter live provider wiring.
 - 2026-09-29 — Copilot performance/correctness hardening (handoff Phases 0–1):
   session-owner enforcement with server-assigned turn indexes under a
   FOR UPDATE session lock; advisory-only chat (no client-triggered writes);
