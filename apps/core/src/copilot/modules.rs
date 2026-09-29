@@ -22,12 +22,14 @@ use crate::copilot::prompts::{AnswerWithGrounding, CategorizeTransaction, RankCa
 
 /// Bounded retries for interactive module calls: hosted/OpenAI-compatible
 /// providers (`openrouter`-class routers especially) fan a request out to
-/// upstream providers that flake individually, and a terminal "LLM call
-/// failed" on the first transient error makes the copilot unusable. `dsir`'s
-/// own [`dsir::PredictError::is_retryable`] marks Lm (provider/transport)
-/// and Parse (bad upstream answer) as retryable; Conversion is a code/schema
-/// bug and returns at once.
-pub const LM_MAX_ATTEMPTS: u32 = 3;
+/// upstream providers that flake individually — free-tier models also emit
+/// slightly-malformed signature markup (`[[ ## thought ]]` without the
+/// closing `##`), so Parse failures dominate on cheap tiers. A terminal
+/// "LLM call failed" on the first transient error makes the copilot
+/// unusable. `dsir`'s own [`dsir::PredictError::is_retryable`] marks Lm
+/// (provider/transport) and Parse (bad upstream answer) as retryable;
+/// Conversion is a code/schema bug and returns at once.
+pub const LM_MAX_ATTEMPTS: u32 = 5;
 
 /// Call `call` until it succeeds, returns a non-retryable error, or exhausts
 /// `LM_MAX_ATTEMPTS`, with a short linear backoff between tries.
