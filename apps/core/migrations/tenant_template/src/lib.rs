@@ -18,6 +18,7 @@ mod m20260922_000107_commercial_documents;
 mod m20260927_000108_tax_registrations;
 mod m20260928_000109_tax_code_windows;
 mod m20260929_000110_perf_indexes;
+mod m20260929_000111_ai_run_tables;
 mod m20260929_000112_account_ledger_index;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
@@ -42,6 +43,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260927_000108_tax_registrations::Migration),
             Box::new(m20260928_000109_tax_code_windows::Migration),
             Box::new(m20260929_000110_perf_indexes::Migration),
+            Box::new(m20260929_000111_ai_run_tables::Migration),
             Box::new(m20260929_000112_account_ledger_index::Migration),
         ]
     }
