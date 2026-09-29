@@ -521,3 +521,5 @@ Acceptance:
   attempts, is_retryable-gated, warn-logged) on chat/suggest/reconcile;
   copilot.tsx send became single-flight (ref guard + disabled chips).
   Live result: 10/10 chat calls pass.
+
+2026-09-29 — Missing-UI fill + merge prep: sidebar gains a real workspace-switcher dropdown and an account menu (settings/sign-out); Customers + Vendors surfaces now run live CRUD over the new tenant-scoped /api/v1/contacts REST (kind-filtered list, create/edit modal, soft deactivate); copilot panel fetches + renders the persisted session thread per-tenant with a New-conversation reset. Verified: container test (contacts CRUD + isolation), tsc, eslint, prettier, 277 web tests, vite build, live curl CRUD walk.
