@@ -19,13 +19,14 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
 
 use crate::accounting::{self, AccountSpec, AccountingError, JournalEntrySpec, ReportRange};
 use crate::auth::{self, TenantContext};
+use crate::contacts::{self, ContactPatch, ContactSpec};
 use crate::copilot::{
     self,
     tools::{self, ToolError},
@@ -377,6 +378,127 @@ async fn get_account(
             StatusCode::NOT_FOUND,
             format!("account {number:?} not found"),
         ),
+        Err(e) => accounting_error(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Contacts (customer/vendor reference data)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct ContactsQuery {
+    kind: Option<String>,
+}
+
+async fn list_contacts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ContactsQuery>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:read") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match contacts::list_contacts(registry, &ctx, query.kind).await {
+        Ok(list) => Json(serde_json::json!({"contacts": list})).into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+async fn create_contact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractJson(spec): ContractJson<ContactSpec>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:write") {
+        return r;
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match contacts::create_contact(registry, &ctx, &spec).await {
+        Ok(contact) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({"contact": contact})),
+        )
+            .into_response(),
+        Err(e) => accounting_error(e),
+    }
+}
+
+async fn update_contact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    ContractJson(patch): ContractJson<ContactPatch>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:write") {
+        return r;
+    }
+    let id = match Uuid::parse_str(id.trim()) {
+        Ok(id) => id,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "contact id must be a UUID"),
+    };
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    match contacts::update_contact(registry, &ctx, id, &patch).await {
+        Ok(Some(contact)) => Json(serde_json::json!({"contact": contact})).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "contact not found"),
+        Err(e) => accounting_error(e),
+    }
+}
+
+/// Deactivate = the soft delete: `commercial_documents.contact_id` FKs keep
+/// history attached, so removal is `is_active = false`, not a row delete.
+async fn deactivate_contact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "ledger:write") {
+        return r;
+    }
+    let id = match Uuid::parse_str(id.trim()) {
+        Ok(id) => id,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "contact id must be a UUID"),
+    };
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let patch = ContactPatch {
+        name: None,
+        email: None,
+        phone: None,
+        notes: None,
+        is_active: Some(false),
+    };
+    match contacts::update_contact(registry, &ctx, id, &patch).await {
+        Ok(Some(contact)) => Json(serde_json::json!({"contact": contact})).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "contact not found"),
         Err(e) => accounting_error(e),
     }
 }
@@ -1801,6 +1923,11 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
     let router = Router::new()
         .route("/api/v1/accounts", get(list_accounts).post(upsert_account))
         .route("/api/v1/accounts/{number}", get(get_account))
+        .route("/api/v1/contacts", get(list_contacts).post(create_contact))
+        .route(
+            "/api/v1/contacts/{id}",
+            patch(update_contact).delete(deactivate_contact),
+        )
         .route("/api/v1/journal-entries", post(post_journal_entry))
         .route("/api/v1/reports/trial-balance", get(trial_balance))
         .route("/api/v1/reports/income-statement", get(income_statement))

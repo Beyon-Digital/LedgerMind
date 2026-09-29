@@ -57,7 +57,7 @@ pub enum AccountingError {
 }
 
 impl AccountingError {
-    fn storage(e: sea_orm::DbErr) -> Self {
+    pub(crate) fn storage(e: sea_orm::DbErr) -> Self {
         AccountingError::Persistence(db::routing::db_err(e))
     }
 }
@@ -98,7 +98,7 @@ pub struct AccountSpec {
     pub is_active: Option<bool>,
 }
 
-async fn scoped<T, F>(
+pub(crate) async fn scoped<T, F>(
     registry: &DbRegistry,
     ctx: &TenantContext,
     f: F,

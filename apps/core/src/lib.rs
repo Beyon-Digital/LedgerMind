@@ -7,6 +7,7 @@ pub mod accounting;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod contacts;
 pub mod copilot;
 pub mod db;
 pub mod errors;
