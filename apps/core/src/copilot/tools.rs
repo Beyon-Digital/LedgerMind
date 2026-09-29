@@ -263,9 +263,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: {
                 let mut p = range_params();
-                p["properties"]["registration_id"] =
-                    serde_json::json!({"type": "string", "format": "uuid"});
-                p
+                p["registration_id"] = serde_json::json!({"type": "string", "format": "uuid"});
+                params(p, &[])
             },
         },
         ToolSpec {
