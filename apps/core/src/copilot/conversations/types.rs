@@ -1,0 +1,274 @@
+//! Durable Copilot conversation/run domain types (Task 7A).
+//!
+//! Every type mirrors one `ai_*` row 1:1 — wire shape is the row shape.
+//! Status/mode vocabularies serialize lowercase, matching the VARCHAR
+//! check-free conventions the migration DDL uses.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+/// Run intent — which capabilities the model may reach for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunMode {
+    /// Conversational answer; read-only tools only.
+    Ask,
+    /// Deeper multi-tool investigation; read-only tools, larger budgets.
+    Analyze,
+    /// Analysis plus structured write proposals (approval-gated).
+    Act,
+}
+
+impl RunMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunMode::Ask => "ask",
+            RunMode::Analyze => "analyze",
+            RunMode::Act => "act",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "ask" => Some(RunMode::Ask),
+            "analyze" => Some(RunMode::Analyze),
+            "act" => Some(RunMode::Act),
+            _ => None,
+        }
+    }
+}
+
+/// Durable run lifecycle. A run is terminal iff `finished_at` is set;
+/// `status` mirrors that rule (terminal vocab below).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Queued,
+    Running,
+    AwaitingApproval,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl RunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunStatus::Queued => "queued",
+            RunStatus::Running => "running",
+            RunStatus::AwaitingApproval => "awaiting_approval",
+            RunStatus::Completed => "completed",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "queued" => Some(RunStatus::Queued),
+            "running" => Some(RunStatus::Running),
+            "awaiting_approval" => Some(RunStatus::AwaitingApproval),
+            "completed" => Some(RunStatus::Completed),
+            "failed" => Some(RunStatus::Failed),
+            "cancelled" => Some(RunStatus::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled
+        )
+    }
+
+    /// Statuses a live run may still transition FROM.
+    pub fn live() -> &'static [RunStatus] {
+        &[
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::AwaitingApproval,
+        ]
+    }
+}
+
+/// Write-proposal lifecycle — `pending` is the only resolvable state; every
+/// resolve is a compare-and-set on exactly that status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Executed,
+    Stale,
+    Expired,
+    Failed,
+}
+
+impl ProposalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProposalStatus::Pending => "pending",
+            ProposalStatus::Approved => "approved",
+            ProposalStatus::Rejected => "rejected",
+            ProposalStatus::Executed => "executed",
+            ProposalStatus::Stale => "stale",
+            ProposalStatus::Expired => "expired",
+            ProposalStatus::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(ProposalStatus::Pending),
+            "approved" => Some(ProposalStatus::Approved),
+            "rejected" => Some(ProposalStatus::Rejected),
+            "executed" => Some(ProposalStatus::Executed),
+            "stale" => Some(ProposalStatus::Stale),
+            "expired" => Some(ProposalStatus::Expired),
+            "failed" => Some(ProposalStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// What a tool call may touch — drives whether a run may execute it inline
+/// or must stage a write proposal instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ToolEffect {
+    /// No mutation — safe to execute inside a run in any mode.
+    ReadOnly,
+    /// Touches tenant state — requires a write proposal + human approval.
+    Mutation,
+    /// Reaches an external side effect — same approval posture as Mutation.
+    ExternalEffect,
+}
+
+/// `ai_conversations` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub owner_user_id: Uuid,
+    pub title: Option<String>,
+    pub status: String,
+    pub summary: Option<String>,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `ai_messages` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Message {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub run_id: Option<Uuid>,
+    pub role: String,
+    pub content: Value,
+    pub context_refs: Value,
+    pub attachment_ids: Value,
+    pub model_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `ai_runs` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct Run {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub status: RunStatus,
+    pub mode: RunMode,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub last_sequence: i64,
+    pub step_budget: i32,
+    pub tool_call_budget: i32,
+    pub token_budget: Option<i64>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub error: Option<Value>,
+    pub idempotency_key: Option<String>,
+    pub proposed_by_user_id: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `ai_run_events` row — replay unit for SSE/resume.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunEvent {
+    pub run_id: Uuid,
+    pub sequence: i64,
+    pub event_type: String,
+    pub data: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+/// `ai_tool_calls` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolCallRow {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub name: String,
+    pub arguments: Value,
+    pub status: String,
+    pub result: Option<Value>,
+    pub audit_id: Option<Uuid>,
+    pub error_code: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// `ai_write_proposals` row.
+#[derive(Debug, Clone, Serialize)]
+pub struct WriteProposal {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub tool_call_id: Uuid,
+    pub tool: String,
+    pub payload: Value,
+    pub target: Option<Value>,
+    pub status: ProposalStatus,
+    pub proposed_by_user_id: Uuid,
+    pub resolved_by_user_id: Option<Uuid>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub execution_audit_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Run event type vocabulary (durable wire contract — never rename).
+pub mod event {
+    pub const RUN_STARTED: &str = "run.started";
+    pub const MESSAGE_DELTA: &str = "message.delta";
+    pub const MESSAGE_COMPLETED: &str = "message.completed";
+    pub const TOOL_STARTED: &str = "tool.started";
+    pub const TOOL_COMPLETED: &str = "tool.completed";
+    pub const TOOL_DENIED: &str = "tool.denied";
+    pub const APPROVAL_REQUIRED: &str = "tool.approval_required";
+    pub const RUN_AWAITING: &str = "run.awaiting_approval";
+    pub const RUN_RESUMED: &str = "run.resumed";
+    pub const PROPOSAL_APPROVED: &str = "proposal.approved";
+    pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
+    pub const PROPOSAL_EXECUTED: &str = "proposal.executed";
+    pub const RUN_COMPLETED: &str = "run.completed";
+    pub const RUN_FAILED: &str = "run.failed";
+    pub const RUN_CANCELLED: &str = "run.cancelled";
+}
+
+/// Structured run-error code vocabulary (durable wire contract).
+pub mod error_code {
+    pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+    pub const PROVIDER_TIMEOUT: &str = "provider_timeout";
+    pub const INVALID_MODEL_RESPONSE: &str = "invalid_model_response";
+    pub const MODEL_NOT_CONFIGURED: &str = "model_not_configured";
+    pub const TOOL_DENIED: &str = "tool_denied";
+    pub const BUDGET_EXCEEDED: &str = "budget_exceeded";
+    pub const DEADLINE_EXCEEDED: &str = "deadline_exceeded";
+    pub const STALE_PROPOSAL: &str = "stale_proposal";
+    pub const INTERNAL: &str = "internal";
+}
