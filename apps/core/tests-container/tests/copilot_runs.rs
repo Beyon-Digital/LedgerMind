@@ -1,0 +1,449 @@
+//! Durable Copilot run engine integration (Task 7A properties) against a
+//! live container: ordered+gap-free run events, tool-effect gating to
+//! write proposals, approval exactly-once + resume, rejection, cancel,
+//! idempotent run creation, read-tool audit, and owner scoping.
+//!
+//! Scripted `TestCompletionModel`s drive the provider seam — no network.
+
+mod common;
+
+use common::{create_database, settings_for, start_postgres};
+use core_lib::accounting::{self, AccountSpec};
+use core_lib::auth::TenantContext;
+use core_lib::copilot::conversations::fanout::Fanout;
+use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
+use core_lib::copilot::conversations::store;
+use core_lib::copilot::conversations::types::*;
+use rig::completion::AssistantContent;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use serde_json::json;
+use std::sync::Arc;
+
+struct Fixture {
+    _container: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    registry: Arc<core_lib::db::DbRegistry>,
+    tenant: uuid::Uuid,
+    schema: String,
+}
+
+async fn setup(name: &'static str) -> Fixture {
+    let (_container, base_url, host, port_raw) = start_postgres().await;
+    let port: u16 = port_raw.parse().unwrap();
+    let catalog_db = format!("{name}_global_catalog");
+    let pool_db = format!("{name}_tenant_pool");
+    create_database(&base_url, &catalog_db).await;
+    create_database(&base_url, &pool_db).await;
+    let settings = settings_for(&host, port, &catalog_db, &pool_db);
+    let registry = Arc::new(
+        core_lib::db::DbRegistry::from_settings(&settings)
+            .await
+            .expect("registry"),
+    );
+    let bootstrap = core_lib::db::bootstrap(&registry).await.expect("bootstrap");
+    assert!(bootstrap.success);
+
+    let tenant = uuid::Uuid::new_v4();
+    ConnectionTrait::execute_unprepared(
+        &registry.catalog,
+        &format!(
+            "INSERT INTO global_catalog.tenants (id, name, tier, target_schema_name) \
+             VALUES ('{tenant}', 'Runs Tenant', 'STARTUP_POOL', '{name}_tenant')"
+        ),
+    )
+    .await
+    .unwrap();
+    let provisioned =
+        core_lib::db::provision_startup_pool_tenant(&registry, tenant, &format!("{name}_tenant"))
+            .await
+            .unwrap();
+    assert!(provisioned.success);
+
+    Fixture {
+        _container,
+        registry,
+        tenant,
+        schema: format!("{name}_tenant"),
+    }
+}
+
+impl Fixture {
+    fn ctx(&self, scopes: &[&str]) -> TenantContext {
+        TenantContext {
+            user_id: "11111111-1111-1111-1111-111111111111".to_string(),
+            tenant_id: self.tenant.to_string(),
+            schema_name: self.schema.clone(),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// A different user in the same tenant — owner-ACL negative probe.
+    fn other_ctx(&self, scopes: &[&str]) -> TenantContext {
+        TenantContext {
+            user_id: "22222222-2222-2222-2222-222222222222".to_string(),
+            ..self.ctx(scopes)
+        }
+    }
+
+    async fn count(&self, table: &str) -> i64 {
+        let dedicated = self
+            .registry
+            .dedicated_tenant_pool_connection()
+            .await
+            .unwrap();
+        let row = dedicated
+            .query_one(Statement::from_string(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT count(*)::text AS n FROM \"{}\".{table}",
+                    self.schema
+                ),
+            ))
+            .await
+            .unwrap()
+            .expect("count row");
+        row.try_get::<String>("", "n").unwrap().parse().unwrap()
+    }
+}
+
+/// Scripted LM → engine. `responses` are replayed in order; more can be
+/// pushed while a run awaits approval (the model handle stays live).
+async fn scripted_engine(
+    registry: &Arc<core_lib::db::DbRegistry>,
+    responses: Vec<AssistantContent>,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
+    let model = dsir::TestCompletionModel::new(responses);
+    let model_handle = model.clone();
+    let lm = dsir::LM::builder()
+        .base_url("http://127.0.0.1:9".to_string())
+        .api_key("unused".to_string())
+        .build()
+        .await
+        .expect("base lm")
+        .with_client(dsir::LMClient::Test(model))
+        .await
+        .expect("scripted lm");
+    (
+        RunnerEngine::new(Arc::clone(registry), None, Fanout::default()).with_lm(lm),
+        model_handle,
+    )
+}
+
+fn request(message: &str) -> StartRunRequest {
+    StartRunRequest {
+        message: message.to_string(),
+        mode: None,
+        model_id: None,
+        context_refs: None,
+        attachment_ids: None,
+        idempotency_key: None,
+        step_budget: None,
+        tool_call_budget: None,
+        token_budget: None,
+    }
+}
+
+/// Poll the run row until it lands in a stable state (or a timeout trips).
+async fn settle(
+    registry: &Arc<core_lib::db::DbRegistry>,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+) -> Run {
+    for _ in 0..200 {
+        let run = store::get_run(registry, ctx, run_id).await.unwrap();
+        if matches!(
+            run.status,
+            RunStatus::Completed
+                | RunStatus::Failed
+                | RunStatus::Cancelled
+                | RunStatus::AwaitingApproval
+        ) {
+            return run;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("run {run_id} never settled")
+}
+
+// Validates: ordered, gap-free events; completion persists the assistant
+// message; replay honors after_sequence.
+#[tokio::test]
+async fn text_run_completes_with_ordered_events() {
+    let fx = setup("cpr_text").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, _model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::text("The trial balance balances.")],
+    )
+    .await;
+
+    let convo = store::create_conversation(&fx.registry, &ctx, Some("t"))
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("check my books"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 100)
+        .await
+        .unwrap();
+    // strictly 1..=n ascending — no gaps, no dupes
+    for (i, e) in events.iter().enumerate() {
+        assert_eq!(e.sequence, (i + 1) as i64, "gap at event {i}");
+    }
+    assert_eq!(events[0].event_type, event::RUN_STARTED);
+    assert_eq!(events.last().unwrap().event_type, event::RUN_COMPLETED);
+    assert!(events
+        .iter()
+        .any(|e| e.event_type == event::MESSAGE_COMPLETED));
+
+    // after_sequence replay picks up only the tail
+    let tail = store::events_after(&fx.registry, &ctx, run.id, 2, 100)
+        .await
+        .unwrap();
+    assert_eq!(tail.len(), events.len() - 2);
+    assert_eq!(tail[0].sequence, 3);
+
+    // assistant text persisted as a durable message
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    let assistant = messages
+        .iter()
+        .find(|m| m.role == "assistant")
+        .expect("assistant message persisted");
+    assert_eq!(
+        assistant.content.get("text").unwrap(),
+        "The trial balance balances."
+    );
+}
+
+// Validates: mutation tools never execute mid-run — they persist a pending
+// WriteProposal and park the run; approval re-checks scope, executes
+// exactly once under concurrency, then resumes to completion.
+#[tokio::test]
+async fn mutation_tool_gates_through_proposal_and_resumes_on_approval() {
+    let fx = setup("cpr_mut").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+
+    // A real account exists for the tax code component's FK check.
+    accounting::upsert_account(
+        &fx.registry,
+        &ctx,
+        &AccountSpec {
+            account_number: "2200".to_string(),
+            account_name: "Tax Payable".to_string(),
+            account_type: "LIABILITY".to_string(),
+            is_active: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (engine, model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "GST18", "name": "GST 18%", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("add GST 18%"))
+        .await
+        .unwrap();
+
+    // Parked: awaiting approval, mutation NOT applied yet.
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    assert_eq!(fx.count("tax_codes").await, 0, "no write before approval");
+
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal exists");
+    assert_eq!(proposal.status, ProposalStatus::Pending);
+    assert_eq!(proposal.tool, "create_tax_code");
+
+    // Script the post-approval continuation, then approve twice
+    // concurrently — exactly one wins.
+    model.push_response(AssistantContent::text("GST 18% created."));
+    let (a, b) = tokio::join!(
+        engine.resolve_proposal(&ctx, proposal.id, true),
+        engine.resolve_proposal(&ctx, proposal.id, true),
+    );
+    let wins = [a.is_ok(), b.is_ok()].iter().filter(|w| **w).count();
+    assert_eq!(wins, 1, "exactly one approval succeeds");
+    let loser = if a.is_err() { a } else { b };
+    assert!(matches!(loser.unwrap_err(), ResolveError::Stale));
+
+    // Run resumes and completes; the write applied exactly once.
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(fx.count("tax_codes").await, 1);
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Executed);
+}
+
+// Validates: rejection resolves the proposal, writes nothing, and resumes
+// the run so the model can respond.
+#[tokio::test]
+async fn rejected_proposal_writes_nothing_and_completes() {
+    let fx = setup("cpr_rej").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write"]);
+    let (engine, model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "X1", "name": "X", "jurisdiction": "IN", "inclusive": false,
+                "components": [{"name": "X", "rate": "5", "account_number": "9999"}]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("add tax"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    model.push_response(AssistantContent::text("Understood — skipped."));
+    engine
+        .resolve_proposal(&ctx, proposal.id, false)
+        .await
+        .unwrap();
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(fx.count("tax_codes").await, 0);
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Rejected);
+}
+
+// Validates: read tools execute inline, write TOOL_INVOKED audit rows, and
+// return results into the durable transcript.
+#[tokio::test]
+async fn read_tool_executes_inline_and_audits() {
+    let fx = setup("cpr_read").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, _model) = scripted_engine(
+        &fx.registry,
+        vec![
+            AssistantContent::tool_call(
+                "call-1",
+                "trial_balance",
+                json!({"start": "2026-01-01", "end": "2026-12-31"}),
+            ),
+            AssistantContent::text("Trial balance is empty."),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("trial balance?"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(fx.count("ai_action_audit").await, 1, "TOOL_INVOKED audited");
+    // the tool result is a persisted message for durable resume context
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert!(messages
+        .iter()
+        .any(|m| { m.content.get("type").and_then(|t| t.as_str()) == Some("tool_result") }));
+}
+
+// Validates: same idempotency key returns the original run (no dup rows).
+#[tokio::test]
+async fn run_creation_is_idempotent_on_key() {
+    let fx = setup("cpr_idem").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, _m) = scripted_engine(&fx.registry, vec![AssistantContent::text("ok")]).await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut req = request("hi");
+    req.idempotency_key = Some("key-1".to_string());
+    let first = engine.start_run(&ctx, convo.id, req).await.unwrap();
+    let mut retry = request("hi");
+    retry.idempotency_key = Some("key-1".to_string());
+    let second = engine.start_run(&ctx, convo.id, retry).await.unwrap();
+    assert_eq!(first.id, second.id);
+}
+
+// Validates: cancellation lands a terminal state and blocks further work.
+#[tokio::test]
+async fn cancelled_run_is_terminal() {
+    let fx = setup("cpr_cancel").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    // Empty script: provider fails → run fails — but we cancel BEFORE
+    // executing so the run never starts.
+    let (engine, _m) = scripted_engine(&fx.registry, vec![]).await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("later"))
+        .await
+        .unwrap();
+    // start_run spawns execution — cancel immediately; whichever lands
+    // last, the run must end terminal.
+    let _ = store::cancel_run(&fx.registry, &ctx, run.id).await;
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert!(run.status.is_terminal());
+    // a second cancel is a no-op (terminal rows are immutable)
+    let again = store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert!(again.is_none());
+}
+
+// Validates: a conversation is invisible to a different owner.
+#[tokio::test]
+async fn conversations_are_owner_scoped() {
+    let fx = setup("cpr_owner").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let other = fx.other_ctx(&["copilot:write"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, Some("mine"))
+        .await
+        .unwrap();
+    assert!(store::get_conversation(&fx.registry, &other, convo.id)
+        .await
+        .is_err());
+    assert!(store::list_conversations(&fx.registry, &other, 10, None)
+        .await
+        .unwrap()
+        .is_empty());
+    // runs + events enforce the same boundary through the conversation join
+    assert!(store::events_after(&fx.registry, &other, convo.id, 0, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
