@@ -7,7 +7,9 @@
 //! no signature/module/capability definition.
 
 pub mod automation;
+pub mod capabilities;
 pub mod command_gate;
+pub mod conversations;
 pub mod engine;
 pub mod errors;
 pub mod eval;

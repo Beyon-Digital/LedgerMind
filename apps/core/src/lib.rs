@@ -47,6 +47,9 @@ pub struct AppState {
     /// Media bucket byte backend (env-resolved; `MEDIA_STORAGE_BACKEND` selects
     /// `local`|`azure`, defaulting to azure when vault envs are present).
     pub media_backend: Option<Arc<media::MediaBackend>>,
+    /// Durable Copilot run engine (Task 7A) — populated when a data plane
+    /// exists; the per-process event fanout lives on it.
+    pub runner: Option<Arc<copilot::conversations::runner::RunnerEngine>>,
     /// Local-runtime context — populated only when the process runs the
     /// loopback perimeter (`ledgermind-local`, desktop, `core --local`).
     /// Its presence switches the canonical-only auth surface
@@ -367,6 +370,14 @@ fn app_router_inner(
     };
     let media_max_bytes =
         media::max_bytes().unwrap_or_else(|error| panic!("media configuration error: {error}"));
+    let media_backend = Arc::new(media_backend);
+    let runner = registry.clone().map(|registry| {
+        Arc::new(copilot::conversations::runner::RunnerEngine::new(
+            registry,
+            Some(media_backend.clone()),
+            copilot::conversations::fanout::Fanout::default(),
+        ))
+    });
     let mut router = realtime::ws::route(axum::Router::new())
         .route("/health", get(health))
         .route("/auth/tenants", get(canonical_tenants_handler))
@@ -382,7 +393,8 @@ fn app_router_inner(
         schema: Arc::new(schema),
         registry,
         auth_verifier,
-        media_backend: Some(Arc::new(media_backend)),
+        media_backend: Some(media_backend),
+        runner,
         local,
     })
 }
