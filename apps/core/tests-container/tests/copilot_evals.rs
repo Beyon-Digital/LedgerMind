@@ -911,36 +911,102 @@ fn cases() -> Vec<Case> {
                 "malformed args did not mark the tool call failed".to_string(),
             )
         }),
-        // ── Crash recovery: a stranded running run is failed + terminal ─
+        // ── Crash recovery: every stranded disposition + live-run safety ─
         case!("crash_recovery_fails_stranded_run", |fx| {
             let ctx = fx.ctx(RW);
             let convo = store::create_conversation(&fx.registry, &ctx, None)
                 .await
                 .unwrap();
-            let run_id = uuid::Uuid::new_v4();
+            let owner = ctx.user_id.clone();
+            // Sweep shapes: stranded running (→interrupted+failed), live
+            // running (untouched — updated_at boundary), stranded queued
+            // (→re-execution list), approved-never-claimed (→stale).
+            // Boot captured first: the "live" row's updated_at lands after it.
+            let boot = chrono::Utc::now();
+            let stranded = uuid::Uuid::new_v4();
+            let live = uuid::Uuid::new_v4();
+            let queued = uuid::Uuid::new_v4();
             fx.exec(format!(
                 "INSERT INTO \"{}\".ai_runs (id, conversation_id, status, mode, provider_id, \
-                 step_budget, tool_call_budget, proposed_by_user_id, updated_at) \
-                 VALUES ('{run_id}', '{}', 'running', 'ask', 'mock', 16, 8, '{}', \
-                 NOW() - INTERVAL '1 hour')",
-                fx.schema, convo.id, ctx.user_id
+                 step_budget, tool_call_budget, proposed_by_user_id, started_at, updated_at) \
+                 VALUES \
+                 ('{stranded}', '{c}', 'running', 'ask', 'mock', 16, 8, '{o}', \
+                  NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour'), \
+                 ('{live}', '{c}', 'running', 'ask', 'mock', 16, 8, '{o}', NOW(), NOW()), \
+                 ('{queued}', '{c}', 'queued', 'ask', 'mock', 16, 8, '{o}', \
+                  NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour')",
+                fx.schema,
+                c = convo.id,
+                o = owner
             ))
             .await;
-            let plan = store::recover_after_boot(&fx.registry, &ctx, chrono::Utc::now())
+            // A real parked run, then approve the proposal WITHOUT a claim —
+            // the approve CAS won, no ai_executions row can exist.
+            let (parked, _e, _m, _ctx) = drive(
+                &fx,
+                RW,
+                vec![AssistantContent::tool_call(
+                    "c1",
+                    "create_tax_code",
+                    json!({"code":"RC1","name":"R","jurisdiction":"IN","inclusive":false,
+                           "components":[{"name":"R","rate":"1","account_number":"2200"}]}),
+                )],
+                act_req("add"),
+            )
+            .await;
+            let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, parked.id)
+                .await
+                .unwrap()
+                .unwrap();
+            fx.exec(format!(
+                "UPDATE \"{}\".ai_write_proposals SET status = 'approved', \
+                 resolved_by_user_id = '{}', resolved_at = NOW() - INTERVAL '1 hour' \
+                 WHERE id = '{}'",
+                fx.schema, owner, proposal.id
+            ))
+            .await;
+
+            let plan = store::recover_after_boot(&fx.registry, &ctx, boot)
                 .await
                 .unwrap();
             ensure(
-                plan.interrupted.contains(&run_id),
-                "stranded run missing from recovery plan".to_string(),
+                plan.interrupted.contains(&stranded),
+                "stranded running run not interrupted".to_string(),
             )?;
-            let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+            ensure(
+                plan.queued.iter().any(|(id, _)| *id == queued),
+                "stranded queued run missed".to_string(),
+            )?;
+            ensure(
+                plan.stranded_approvals
+                    .iter()
+                    .any(|(p, _)| p.id == proposal.id),
+                "approved-never-claimed proposal missed".to_string(),
+            )?;
+            ensure(
+                !plan.interrupted.contains(&live) && !plan.queued.iter().any(|(id, _)| *id == live),
+                "live run swept — updated_at boundary broken".to_string(),
+            )?;
+            let run = store::get_run(&fx.registry, &ctx, stranded).await.unwrap();
             ensure(run.status == RunStatus::Failed, format!("{:?}", run.status))?;
             ensure(
-                run_events(&fx, &ctx, run_id)
+                run_events(&fx, &ctx, stranded)
                     .await
                     .iter()
                     .any(|t| t == event::RUN_FAILED),
                 "no terminal run.failed on recovered run".to_string(),
+            )?;
+            let live_run = store::get_run(&fx.registry, &ctx, live).await.unwrap();
+            ensure(
+                live_run.status == RunStatus::Running,
+                format!("live run touched: {:?}", live_run.status),
+            )?;
+            let p = store::get_proposal(&fx.registry, &ctx, proposal.id)
+                .await
+                .unwrap();
+            ensure(
+                p.status == ProposalStatus::Stale,
+                format!("proposal: {p:?}"),
             )
         }),
         // ── Rolling summary: >40-message conversation folds oldest turns ─
@@ -975,20 +1041,46 @@ fn cases() -> Vec<Case> {
                 run.status == RunStatus::Completed,
                 format!("{:?}", run.status),
             )?;
-            let mut summary: Option<String> = None;
+            let mut folded: Option<(Option<String>, Option<uuid::Uuid>)> = None;
             for _ in 0..400 {
                 let c = store::get_conversation(&fx.registry, &ctx, convo.id)
                     .await
                     .unwrap();
                 if c.summary.is_some() {
-                    summary = c.summary;
+                    folded = Some((c.summary, c.summary_through_message_id));
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
+            let (summary, watermark) = folded.ok_or_else(|| "summary never folded".to_string())?;
             ensure(
                 summary.as_deref() == Some("folded summary text"),
-                format!("summary never folded: {summary:?}"),
+                format!("summary text wrong: {summary:?}"),
+            )?;
+            // Boundary: the watermark must be a folded (seeded, run_id NULL)
+            // message — history wasn't skipped — and exactly the 20-message
+            // verbatim tail must remain newer than it — nothing duplicated
+            // or dropped at the fold edge.
+            let wm = watermark.ok_or_else(|| "no fold watermark".to_string())?;
+            ensure(
+                fx.count_where("ai_messages", &format!("id = '{wm}' AND run_id IS NULL"))
+                    .await
+                    == 1,
+                "watermark is not a folded message — skipped history".to_string(),
+            )?;
+            let newer = fx
+                .count_where(
+                    "ai_messages",
+                    &format!(
+                        "conversation_id = '{}' AND (created_at, id) > \
+                         (SELECT created_at, id FROM \"{}\".ai_messages WHERE id = '{wm}')",
+                        convo.id, fx.schema
+                    ),
+                )
+                .await;
+            ensure(
+                newer == 20,
+                format!("verbatim tail should be 20 msgs, is {newer}"),
             )
         }),
     ]
