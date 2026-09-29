@@ -83,6 +83,32 @@ export interface TenantMapping {
   scopes?: string[];
 }
 
+export interface Contact {
+  id: string;
+  kind: "CUSTOMER" | "VENDOR";
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  notes: string;
+  is_active: boolean;
+}
+
+export interface ContactSpec {
+  kind: "CUSTOMER" | "VENDOR";
+  name: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+}
+
+export interface ContactPatch {
+  name?: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+  is_active?: boolean;
+}
+
 export interface MediaObject {
   id: string;
   bucket: string;
@@ -243,6 +269,20 @@ export interface ChatResponse {
   mode?: string;
   model?: string;
   planned_tools?: Array<{ name?: string }>;
+}
+
+export interface CopilotTurn {
+  turn_index: number;
+  user_message: string;
+  assistant_answer: string;
+  proposed_action?: string | null;
+  action_outcome?: string | null;
+}
+
+export interface CopilotSession {
+  id: string;
+  title?: string | null;
+  turns: CopilotTurn[];
 }
 
 export type ApiErrorKind =
@@ -548,6 +588,33 @@ export const accountingApi = {
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return request<{ suggestions: TaxResolveSuggestion[] }>(`/api/v1/tax/resolve${suffix}`);
   },
+  contacts: (params: { kind?: string } & CallOptions = {}) => {
+    const query = new URLSearchParams();
+    if (params.kind) query.set("kind", params.kind);
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return request<{ contacts: Contact[] }>(
+      `/api/v1/contacts${suffix}`,
+      {},
+      { signal: params.signal },
+    );
+  },
+  createContact: (spec: ContactSpec) =>
+    request<{ contact: Contact }>("/api/v1/contacts", {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
+  updateContact: (id: string, patch: ContactPatch) =>
+    request<{ contact: Contact }>(`/api/v1/contacts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deactivateContact: (id: string) =>
+    request<{ contact: Contact }>(`/api/v1/contacts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  /** Owner-scoped persisted thread — the same session id `chat` echoes. */
+  copilotSession: (id: string, options: CallOptions = {}) =>
+    request<CopilotSession>(`/api/v1/copilot/sessions/${encodeURIComponent(id)}`, {}, options),
   upsertAccount: (spec: { account_number: string; account_name: string; account_type: string }) =>
     request<unknown>("/api/v1/accounts", { method: "POST", body: JSON.stringify(spec) }),
   postJournalEntry: (spec: {

@@ -33,6 +33,7 @@ import {
 import { Link, navigate, usePathname } from "./lib/router";
 import { isLocalRuntime, runtimeConfig } from "./lib/runtime-config";
 import { Badge, Button, ResponsiveModal, Stat } from "./components/primitives";
+import { ContactsPage } from "./components/contacts-page";
 import { Copilot } from "./components/copilot";
 import {
   accountingApi,
@@ -436,36 +437,77 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
   const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
   const workspaceLabel = workspace?.label ?? tenants[0]?.label ?? tenants[0]?.name;
   const tenantLabel = workspaceLabel ?? (isLocalRuntime() ? "Local workspace" : "Workspace");
-  // Cycles the membership list — an explicit switch (persisted + aborts
-  // in-flight requests), only meaningful with more than one workspace.
-  const switchWorkspace = () => {
-    if (tenants.length < 2) return;
-    const current = activeTenantId();
-    const index = tenants.findIndex((t) => t.tenant_id === current);
-    const next = tenants[(index + 1) % tenants.length];
-    if (!next) return;
-    // The switch listener wipes tenant-scoped cache + refetches tenants —
-    // the label follows the query data, no manual set.
-    selectWorkspace(next.tenant_id);
+  // Which sidebar popover is open — workspace switcher or the account menu.
+  const [menu, setMenu] = useState<"workspace" | "account" | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (sidebarRef.current && !sidebarRef.current.contains(event.target as Node)) setMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  // An explicit switch (persisted + aborts in-flight requests); the cache
+  // wipe + label resolution ride the workspace-change listener, so the row
+  // only has to call selectWorkspace.
+  const chooseWorkspace = (tenantId: string) => {
+    setMenu(null);
+    if (tenantId !== activeTenantId()) selectWorkspace(tenantId);
   };
+  const currentTenantId = activeTenantId();
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" ref={sidebarRef}>
       <div className="brand">
         <span className="brand-mark small">L</span>
         <span className="brand-word">LedgerMind</span>
       </div>
-      <button
-        className="workspace-switcher"
-        onClick={switchWorkspace}
-        title={tenants.length > 1 ? "Switch workspace" : undefined}
-      >
-        <span className="workspace-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
-        <span>
-          <strong>{tenantLabel}</strong>
-          <small>{isLocalRuntime() ? "Local · works offline" : "Active workspace"}</small>
-        </span>
-        <span className="chevron">⌄</span>
-      </button>
+      <div className="sidebar-popover-wrap">
+        <button
+          className="workspace-switcher"
+          onClick={() => setMenu(menu === "workspace" ? null : "workspace")}
+          title="Switch workspace"
+          aria-expanded={menu === "workspace"}
+        >
+          <span className="workspace-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
+          <span>
+            <strong>{tenantLabel}</strong>
+            <small>{isLocalRuntime() ? "Local · works offline" : "Active workspace"}</small>
+          </span>
+          <span className="chevron">⌄</span>
+        </button>
+        {menu === "workspace" && (
+          <div className="sidebar-popover below" role="menu" aria-label="Workspaces">
+            {tenants.length === 0 && <button disabled>Loading workspaces…</button>}
+            {tenants.map((mapping) => {
+              const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
+              const current = mapping.tenant_id === currentTenantId;
+              return (
+                <button
+                  key={mapping.tenant_id}
+                  role="menuitem"
+                  onClick={() => chooseWorkspace(mapping.tenant_id)}
+                >
+                  <span className="workspace-avatar popover-avatar">
+                    {label.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="popover-label">
+                    <strong>{label}</strong>
+                    {current && <Badge tone="positive">Current</Badge>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
       <nav>
         {navGroups.map((group) => (
           <div className="nav-group" key={group.label}>
@@ -496,24 +538,48 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
           <NavIcon name="⚙" />
           <span>Settings</span>
         </Link>
-        <button
-          className="user-row"
-          onClick={() => {
-            // Local mode has no external identity — the session token is
-            // re-minted on every launch, so signing out is a no-op.
-            if (isLocalRuntime()) return;
-            signOut();
-            clearWorkspace();
-            navigate("/");
-          }}
-        >
-          <span className="user-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
-          <span>
-            <strong>{isLocalRuntime() ? "Local user" : tenantLabel}</strong>
-            <small>{isLocalRuntime() ? "This device" : "Signed in"}</small>
-          </span>
-          <span className="chevron">⋯</span>
-        </button>
+        <div className="sidebar-popover-wrap">
+          <button
+            className="user-row"
+            onClick={() => setMenu(menu === "account" ? null : "account")}
+            aria-expanded={menu === "account"}
+            aria-label="Account menu"
+          >
+            <span className="user-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
+            <span>
+              <strong>{isLocalRuntime() ? "Local user" : tenantLabel}</strong>
+              <small>{isLocalRuntime() ? "This device" : "Signed in"}</small>
+            </span>
+            <span className="chevron">⋯</span>
+          </button>
+          {menu === "account" && (
+            <div className="sidebar-popover above" role="menu" aria-label="Account">
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  navigate("/app/settings");
+                }}
+              >
+                Workspace settings
+              </button>
+              <button
+                role="menuitem"
+                // Local mode has no external identity — the session token is
+                // re-minted on every launch, so signing out is a no-op.
+                disabled={isLocalRuntime()}
+                onClick={() => {
+                  setMenu(null);
+                  signOut();
+                  clearWorkspace();
+                  navigate("/");
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -2806,6 +2872,7 @@ function RoutePage({
   onImport: () => void;
   onCopilot: () => void;
 }): React.JSX.Element {
+  const tenant = useActiveTenant();
   if (path === "/app/overview" || path === "/app" || path === "/app/")
     return <Overview onCopilot={() => window.dispatchEvent(new Event("open-copilot"))} />;
   if (path.startsWith("/app/accounting/accounts/"))
@@ -2823,11 +2890,13 @@ function RoutePage({
     );
   if (path.includes("sales/customers"))
     return (
-      <ListPage
+      <ContactsPage
+        tenant={tenant}
+        kind="CUSTOMER"
         eyebrow="Sales"
         title="Customers"
         description="Know who is buying, paying, and ready for the next conversation."
-        rows={[]}
+        singular="Customer"
       />
     );
   if (path.includes("purchases/bills"))
@@ -2841,11 +2910,13 @@ function RoutePage({
     );
   if (path.includes("purchases/vendors"))
     return (
-      <ListPage
+      <ContactsPage
+        tenant={tenant}
+        kind="VENDOR"
         eyebrow="Purchases"
         title="Vendors"
         description="Keep suppliers, terms, and outgoing cash easy to understand."
-        rows={[]}
+        singular="Vendor"
       />
     );
   if (path.includes("banking")) return <BankingPage onImport={onImport} />;

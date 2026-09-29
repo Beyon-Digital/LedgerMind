@@ -42,6 +42,7 @@ export const workspaceKeys = {
   incomeStatement: (t: string = tenant()) =>
     [...workspaceKeys.reports(t), "income-statement"] as const,
   balanceSheet: (t: string = tenant()) => [...workspaceKeys.reports(t), "balance-sheet"] as const,
+  contacts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "contacts"] as const,
   media: (t: string = tenant()) => [...workspaceKeys.tenant(t), "media"] as const,
   mediaStats: (t: string = tenant()) => [...workspaceKeys.media(t), "stats"] as const,
   tax: (t: string = tenant()) => [...workspaceKeys.tenant(t), "tax"] as const,
