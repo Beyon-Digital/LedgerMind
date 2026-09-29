@@ -48,6 +48,10 @@ pub enum RunStatus {
     Queued,
     Running,
     AwaitingApproval,
+    /// An approved write is dispatching — cancellation cannot claim the run
+    /// is cancelled; it records `cancellation_requested_at` instead and the
+    /// settle path honors it once the write's receipt is durable.
+    Executing,
     Completed,
     Failed,
     Cancelled,
@@ -59,6 +63,7 @@ impl RunStatus {
             RunStatus::Queued => "queued",
             RunStatus::Running => "running",
             RunStatus::AwaitingApproval => "awaiting_approval",
+            RunStatus::Executing => "executing",
             RunStatus::Completed => "completed",
             RunStatus::Failed => "failed",
             RunStatus::Cancelled => "cancelled",
@@ -70,6 +75,7 @@ impl RunStatus {
             "queued" => Some(RunStatus::Queued),
             "running" => Some(RunStatus::Running),
             "awaiting_approval" => Some(RunStatus::AwaitingApproval),
+            "executing" => Some(RunStatus::Executing),
             "completed" => Some(RunStatus::Completed),
             "failed" => Some(RunStatus::Failed),
             "cancelled" => Some(RunStatus::Cancelled),
@@ -84,8 +90,20 @@ impl RunStatus {
         )
     }
 
-    /// Statuses a live run may still transition FROM.
+    /// Statuses a live run may still transition FROM. `Executing` is live
+    /// but never a plain-cancel source — `cancel_run` handles it before
+    /// consulting this set.
     pub fn live() -> &'static [RunStatus] {
+        &[
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::AwaitingApproval,
+            RunStatus::Executing,
+        ]
+    }
+
+    /// Statuses cancel may convert directly to `cancelled`.
+    pub fn cancellable() -> &'static [RunStatus] {
         &[
             RunStatus::Queued,
             RunStatus::Running,
@@ -102,10 +120,17 @@ pub enum ProposalStatus {
     Pending,
     Approved,
     Rejected,
+    /// Execution was claimed — a dispatch (and its receipt row) exists;
+    /// only `record_execution` may move it from here.
+    Executing,
     Executed,
     Stale,
     Expired,
     Failed,
+    /// The process lost the race between effect and receipt — the write
+    /// MAY have committed and cannot be proven either way; requires
+    /// operator reconciliation, never a blind retry.
+    ExecutionUnknown,
 }
 
 impl ProposalStatus {
@@ -114,10 +139,12 @@ impl ProposalStatus {
             ProposalStatus::Pending => "pending",
             ProposalStatus::Approved => "approved",
             ProposalStatus::Rejected => "rejected",
+            ProposalStatus::Executing => "executing",
             ProposalStatus::Executed => "executed",
             ProposalStatus::Stale => "stale",
             ProposalStatus::Expired => "expired",
             ProposalStatus::Failed => "failed",
+            ProposalStatus::ExecutionUnknown => "execution_unknown",
         }
     }
 
@@ -126,10 +153,12 @@ impl ProposalStatus {
             "pending" => Some(ProposalStatus::Pending),
             "approved" => Some(ProposalStatus::Approved),
             "rejected" => Some(ProposalStatus::Rejected),
+            "executing" => Some(ProposalStatus::Executing),
             "executed" => Some(ProposalStatus::Executed),
             "stale" => Some(ProposalStatus::Stale),
             "expired" => Some(ProposalStatus::Expired),
             "failed" => Some(ProposalStatus::Failed),
+            "execution_unknown" => Some(ProposalStatus::ExecutionUnknown),
             _ => None,
         }
     }
@@ -202,6 +231,9 @@ pub struct Run {
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
     pub proposed_by_user_id: Uuid,
+    /// Set when a cancel arrived while an approved write was dispatching —
+    /// the run stays `executing` until the write settles, then honours it.
+    pub cancellation_requested_at: Option<DateTime<Utc>>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
@@ -250,6 +282,35 @@ pub struct WriteProposal {
     pub resolved_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
     pub execution_audit_id: Option<Uuid>,
+    /// `ai_executions.id` once execution is claimed (= proposal id).
+    pub execution_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `ai_executions` row — the durable receipt of one effect dispatch.
+#[derive(Debug, Clone, Serialize)]
+pub struct Execution {
+    /// Stable execution identity — always equal to `proposal_id`.
+    pub id: Uuid,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub tool_call_id: Uuid,
+    pub tool: String,
+    /// 'gate' | 'internal' | 'external' — drives the recovery disposition.
+    pub effect_kind: String,
+    /// 'dispatched' | 'committed' | 'failed' | 'ambiguous'.
+    pub state: String,
+    pub idempotency_key: String,
+    pub attempt_count: i32,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub result: Option<Value>,
+    pub audit_id: Option<Uuid>,
+    pub provider_reference: Option<String>,
+    pub error: Option<Value>,
+    /// 'retry_safe' | 'ambiguous' for a stranded dispatched row.
+    pub recovery_disposition: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -268,6 +329,11 @@ pub mod event {
     pub const PROPOSAL_APPROVED: &str = "proposal.approved";
     pub const PROPOSAL_REJECTED: &str = "proposal.rejected";
     pub const PROPOSAL_EXECUTED: &str = "proposal.executed";
+    /// Cancel requested while a write was in flight — not terminal; the
+    /// run cancels after the write's receipt lands.
+    pub const CANCELLATION_REQUESTED: &str = "run.cancellation_requested";
+    /// A pending/approved proposal outlived `expires_at`.
+    pub const PROPOSAL_EXPIRED: &str = "proposal.expired";
     pub const RUN_COMPLETED: &str = "run.completed";
     pub const RUN_FAILED: &str = "run.failed";
     pub const RUN_CANCELLED: &str = "run.cancelled";
@@ -290,5 +356,12 @@ pub mod error_code {
     pub const STALE_PROPOSAL: &str = "stale_proposal";
     /// A process restart stranded the run/proposal — the write never ran.
     pub const INTERRUPTED: &str = "interrupted";
+    /// Execution claimed but the receipt is unprovable — needs operator
+    /// reconciliation; no blind retry and no false "did not run" claim.
+    pub const EXECUTION_UNKNOWN: &str = "execution_unknown";
+    /// The approval window elapsed before resolution.
+    pub const PROPOSAL_EXPIRED: &str = "proposal_expired";
+    /// Cancel arrived while an approved write was dispatching.
+    pub const WRITE_IN_PROGRESS: &str = "write_in_progress";
     pub const INTERNAL: &str = "internal";
 }
