@@ -311,6 +311,11 @@ Acceptance:
   call/result pairs so resumed transcripts stay balanced; SSE closes when
   the run is terminal with nothing left to replay (reconnect-at-terminal)
   and the fanout drops a run's channel once its terminal event is out.
+  E2E pass on the result (hosted provider → live LM): conversation,
+  atomic cancel (stale proposal + run.cancelled in one tx), CAS 409 on
+  stale resolve, SSE backlog-drain close, SIGKILL recovery, SPA turn —
+  all green; also fixed tax_report's tool schema missing the
+  type:object envelope (strict providers rejected the tools array).
 - 2026-09-29 — Task 7A review-hardening pass (PR #54 findings, all 18
   addressed): proposal resolution CAS now requires run status
   awaiting_approval and cancel_run stales pending proposals in the same
