@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  activeTenantId,
+  clearWorkspace,
+  resolveActiveWorkspace,
+  selectWorkspace,
+} from "./active-workspace";
+import { accountingApi, ApiError } from "./accounting-api";
+import {
+  bindWorkspaceCache,
+  createAppQueryClient,
+  invalidateLedgerWrites,
+  invalidateMediaWrites,
+  workspaceKeys,
+} from "./query";
+
+const TWO = {
+  tenant_mappings: [
+    { tenant_id: "tenant-a", label: "Alpha" },
+    { tenant_id: "tenant-b", label: "Beta" },
+  ],
+};
+
+function resolve(tenantId: string): void {
+  resolveActiveWorkspace({ ...TWO, active_tenant_context: tenantId });
+}
+
+describe("workspace query keys", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearWorkspace();
+  });
+  afterEach(() => clearWorkspace());
+
+  it("scopes every tenant key by tenant id — no cross-tenant key collision", () => {
+    resolve("tenant-a");
+    const a = workspaceKeys.overview();
+    selectWorkspace("tenant-b");
+    const b = workspaceKeys.overview();
+    expect(a).not.toEqual(b);
+    // Account detail + ledger live under the accounts prefix.
+    expect(workspaceKeys.accountLedger("1000", "tenant-a")).toEqual([
+      "lm",
+      "tenant-a",
+      "accounts",
+      "1000",
+      "ledger",
+    ]);
+  });
+
+  it("never serves tenant-A cache entries under tenant-B keys", () => {
+    const client = createAppQueryClient();
+    resolve("tenant-a");
+    client.setQueryData(workspaceKeys.accounts("tenant-a"), {
+      accounts: [{ account_number: "SECRET-A" }],
+    });
+    expect(client.getQueryData(workspaceKeys.accounts("tenant-b"))).toBeUndefined();
+  });
+
+  it("wipes all tenant-scoped cache on workspace switch", async () => {
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    resolve("tenant-a");
+    client.setQueryData(workspaceKeys.accounts("tenant-a"), { accounts: ["a"] });
+    client.setQueryData(workspaceKeys.media("tenant-a"), { pages: [] });
+    client.setQueryData(workspaceKeys.copilotRun("run-1", "tenant-a"), { status: "queued" });
+    expect(client.getQueryData(workspaceKeys.accounts("tenant-a"))).toBeDefined();
+
+    selectWorkspace("tenant-b");
+    // macrotask flush — cancelQueries is async.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(client.getQueryData(workspaceKeys.accounts("tenant-a"))).toBeUndefined();
+    expect(client.getQueryData(workspaceKeys.media("tenant-a"))).toBeUndefined();
+    expect(client.getQueryData(workspaceKeys.copilotRun("run-1", "tenant-a"))).toBeUndefined();
+    unbind();
+  });
+
+  it("wipes cache on sign-out (clearWorkspace)", async () => {
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    resolve("tenant-a");
+    client.setQueryData(workspaceKeys.overview("tenant-a"), { total_assets: "1.0000" });
+    clearWorkspace();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(client.getQueryData(workspaceKeys.overview("tenant-a"))).toBeUndefined();
+    expect(activeTenantId()).toBeNull();
+    unbind();
+  });
+});
+
+describe("targeted invalidation", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearWorkspace();
+    resolve("tenant-a");
+  });
+  afterEach(() => clearWorkspace());
+
+  it("a journal post dirties ledger domains but never media or tax packs", async () => {
+    const client = createAppQueryClient();
+    const untouched = [
+      workspaceKeys.media("tenant-a"),
+      workspaceKeys.taxPacks("tenant-a"),
+      workspaceKeys.automations("tenant-a"),
+    ];
+    const affected = [
+      workspaceKeys.overview("tenant-a"),
+      workspaceKeys.accounts("tenant-a"),
+      workspaceKeys.account("1000", "tenant-a"),
+      workspaceKeys.accountLedger("1000", "tenant-a"),
+      workspaceKeys.ledger("tenant-a"),
+      workspaceKeys.trialBalance("tenant-a"),
+    ];
+    for (const key of [...untouched, ...affected]) client.setQueryData(key, { seeded: true });
+    await invalidateLedgerWrites(client, "tenant-a");
+    const dirty = (key: readonly unknown[]) =>
+      client.getQueryCache().find({ queryKey: key })?.state.isInvalidated ?? false;
+    for (const key of affected) expect(dirty(key)).toBe(true);
+    for (const key of untouched) expect(dirty(key)).toBe(false);
+  });
+
+  it("a media upload dirties only the media prefix (list + stats)", async () => {
+    const client = createAppQueryClient();
+    client.setQueryData(workspaceKeys.accounts("tenant-a"), { seeded: true });
+    client.setQueryData(workspaceKeys.mediaStats("tenant-a"), { seeded: true });
+    await invalidateMediaWrites(client, "tenant-a");
+    const dirty = (key: readonly unknown[]) =>
+      client.getQueryCache().find({ queryKey: key })?.state.isInvalidated ?? false;
+    expect(dirty(workspaceKeys.mediaStats("tenant-a"))).toBe(true);
+    // accounts are not media — untouched.
+    expect(dirty(workspaceKeys.accounts("tenant-a"))).toBe(false);
+  });
+});
+
+describe("request cancellation + error semantics", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearWorkspace();
+    resolve("tenant-a");
+  });
+  afterEach(() => {
+    clearWorkspace();
+    vi.unstubAllGlobals();
+  });
+
+  it("forwards the query-manager signal into fetch", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ accounts: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    await accountingApi.accounts({ signal: controller.signal });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const passedSignal = (fetchMock.mock.calls[0]?.[1] as RequestInit).signal as AbortSignal;
+    controller.abort();
+    expect(passedSignal.aborted).toBe(true);
+  });
+
+  it("an abort during the switch prevents an A-response from resolving into a query", async () => {
+    // fetch that hangs until its signal aborts — the response "resolving
+    // during the switch" can never land, so nothing commits to the cache.
+    const fetchMock = vi.fn().mockImplementation(
+      (_url: unknown, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    const key = workspaceKeys.accounts("tenant-a");
+    void client.prefetchQuery({
+      queryKey: key,
+      queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    });
+    selectWorkspace("tenant-b");
+    await new Promise((r) => setTimeout(r, 10));
+    // The aborted fetch neither errored the query nor committed A's data.
+    expect(client.getQueryData(workspaceKeys.accounts("tenant-b"))).toBeUndefined();
+    expect(client.getQueryData(key)).toBeUndefined();
+    unbind();
+  });
+
+  it("maps statuses to structured ApiError kinds", async () => {
+    const cases: Array<[number, string]> = [
+      [400, "validation"],
+      [401, "unauthenticated"],
+      [403, "forbidden"],
+      [404, "not_found"],
+      [409, "conflict"],
+      [429, "throttled"],
+      [503, "server"],
+    ];
+    for (const [status, kind] of cases) {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(
+            new Response(JSON.stringify({ error: { message: `err ${status}` } }), { status }),
+          ),
+      );
+      const err = await accountingApi.accounts().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).kind).toBe(kind);
+      expect((err as ApiError).status).toBe(status);
+    }
+  });
+});

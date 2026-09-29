@@ -17,7 +17,10 @@
     "src/components/primitives.tsx",
     "src/lib/auth.ts",
     "src/lib/router.tsx",
-    "src/lib/runtime-config.ts"
+    "src/lib/runtime-config.ts",
+    "src/lib/active-workspace.ts",
+    "src/lib/accounting-api.ts",
+    "src/lib/query.ts"
   ],
   "exclude": ["node_modules"]
 }

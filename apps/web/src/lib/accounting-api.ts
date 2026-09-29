@@ -245,7 +245,59 @@ export interface ChatResponse {
   planned_tools?: Array<{ name?: string }>;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export type ApiErrorKind =
+  | "validation" // 400
+  | "unauthenticated" // 401
+  | "forbidden" // 403
+  | "not_found" // 404 — stale/missing entity
+  | "conflict" // 409 — optimistic/version/idempotency conflict
+  | "throttled" // 429
+  | "server" // 5xx
+  | "network";
+
+/** Structured REST error — `kind` preserves the status semantics callers
+ * must distinguish (e.g. a 409 keeps the draft instead of clearing it). */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly kind: ApiErrorKind,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function errorKind(status: number): ApiErrorKind {
+  switch (status) {
+    case 400:
+      return "validation";
+    case 401:
+      return "unauthenticated";
+    case 403:
+      return "forbidden";
+    case 404:
+      return "not_found";
+    case 409:
+      return "conflict";
+    case 429:
+      return "throttled";
+    default:
+      return status >= 500 ? "server" : "network";
+  }
+}
+
+export interface CallOptions {
+  /** Query-manager cancellation signal — forwarded to fetch. The internal
+   * workspace-abort controller always applies in addition. */
+  signal?: AbortSignal;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  options: CallOptions = {},
+): Promise<T> {
   const token = readAccessToken();
   const headers = new Headers(init.headers);
   if (init.body) headers.set("content-type", "application/json");
@@ -257,6 +309,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const tenantId = activeTenantId();
   if (tenantId) headers.set("x-tenant-id", tenantId);
   const controller = new AbortController();
+  // Two abort sources funnel into one controller: the workspace-switch
+  // registry (below) AND the caller's signal (TanStack Query cancellation).
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort(options.signal.reason);
+    else
+      options.signal.addEventListener("abort", () => controller.abort(options.signal?.reason), {
+        once: true,
+      });
+  }
   registerRequestController(controller);
   // The controller stays registered until the BODY is consumed — a workspace
   // switch during decode must still abort, or the stale payload (e.g. a
@@ -278,7 +339,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       } catch {
         // non-JSON error body — fall through to the status-only message
       }
-      throw new Error(
+      throw new ApiError(
+        response.status,
+        errorKind(response.status),
         detail
           ? `${detail} (${response.status})`
           : `Could not load live data (${response.status}).`,
@@ -291,70 +354,88 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const accountingApi = {
-  accounts: () => request<{ accounts: Account[] }>("/api/v1/accounts"),
-  account: (number: string) =>
-    request<{ account: Account }>(`/api/v1/accounts/${encodeURIComponent(number)}`),
-  ledger: (number: string) =>
-    request<GeneralLedger>(`/api/v1/ledger/${encodeURIComponent(number)}`),
+  accounts: (options: CallOptions = {}) =>
+    request<{ accounts: Account[] }>("/api/v1/accounts", {}, options),
+  account: (number: string, options: CallOptions = {}) =>
+    request<{ account: Account }>(`/api/v1/accounts/${encodeURIComponent(number)}`, {}, options),
+  ledger: (number: string, options: CallOptions = {}) =>
+    request<GeneralLedger>(`/api/v1/ledger/${encodeURIComponent(number)}`, {}, options),
   /** Per-account keyset page — newest window first, `cursor` resumes toward
    * older history. Every page stays reachable (no ASC+LIMIT truncation). */
-  accountLedgerPage: (number: string, params?: { cursor?: string; limit?: number }) => {
+  accountLedgerPage: (
+    number: string,
+    params: { cursor?: string; limit?: number } & CallOptions = {},
+  ) => {
     const query = new URLSearchParams();
-    if (params?.cursor) query.set("cursor", params.cursor);
-    if (params?.limit) query.set("limit", String(params.limit));
+    if (params.cursor) query.set("cursor", params.cursor);
+    if (params.limit) query.set("limit", String(params.limit));
     const suffix = query.size ? `?${query.toString()}` : "";
     return request<AccountLedgerPage>(
       `/api/v1/ledger/${encodeURIComponent(number)}/page${suffix}`,
+      {},
+      { signal: params.signal },
     );
   },
-  trialBalance: () => request<TrialBalance>("/api/v1/reports/trial-balance"),
-  incomeStatement: () => request<IncomeStatement>("/api/v1/reports/income-statement"),
-  balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),
-  tenants: async () => {
+  trialBalance: (options: CallOptions = {}) =>
+    request<TrialBalance>("/api/v1/reports/trial-balance", {}, options),
+  incomeStatement: (options: CallOptions = {}) =>
+    request<IncomeStatement>("/api/v1/reports/income-statement", {}, options),
+  balanceSheet: (options: CallOptions = {}) =>
+    request<BalanceSheet>("/api/v1/reports/balance-sheet", {}, options),
+  tenants: async (options: CallOptions = {}) => {
     const payload = await request<{
       tenant_mappings: TenantMapping[];
       active_tenant_context?: string;
-    }>("/auth/tenants");
+    }>("/auth/tenants", {}, options);
     const workspace = resolveActiveWorkspace(payload);
     return { ...payload, workspace };
   },
   /** Server-computed dashboard aggregate — one request, no per-account fan-out. */
-  overview: () => request<Overview>("/api/v1/overview"),
+  overview: (options: CallOptions = {}) => request<Overview>("/api/v1/overview", {}, options),
   /** Tenant-wide keyset ledger page — newest first, `cursor` resumes. */
-  ledgerPage: (params?: { cursor?: string; limit?: number; includeCount?: boolean }) => {
+  ledgerPage: (
+    params: { cursor?: string; limit?: number; includeCount?: boolean } & CallOptions = {},
+  ) => {
     const query = new URLSearchParams();
-    if (params?.cursor) query.set("cursor", params.cursor);
-    if (params?.limit) query.set("limit", String(params.limit));
-    if (params?.includeCount) query.set("include_count", "true");
+    if (params.cursor) query.set("cursor", params.cursor);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.includeCount) query.set("include_count", "true");
     const suffix = query.size ? `?${query.toString()}` : "";
-    return request<LedgerPage>(`/api/v1/ledger${suffix}`);
+    return request<LedgerPage>(`/api/v1/ledger${suffix}`, {}, { signal: params.signal });
   },
   /** Bounded pending copilot suggestions — fails loudly, never an empty-list lie. */
-  pendingSuggestions: (limit = 50) =>
-    request<Suggestion[]>(`/api/v1/copilot/suggestions/pending?limit=${limit}`),
+  pendingSuggestions: (limit = 50, options: CallOptions = {}) =>
+    request<Suggestion[]>(`/api/v1/copilot/suggestions/pending?limit=${limit}`, {}, options),
   chat: (body: { message: string; session_id?: string; mode?: string; model?: string }) =>
     request<ChatResponse>("/api/v1/copilot/chat", {
       method: "POST",
       body: JSON.stringify(body),
     }),
   /** Aggregate media stats — one statement, no row materialization. */
-  mediaStats: () => request<MediaStats>("/api/v1/media/stats"),
+  mediaStats: (options: CallOptions = {}) =>
+    request<MediaStats>("/api/v1/media/stats", {}, options),
   /** One keyset page of vault objects (created_at,id DESC) — `cursor`
    * resumes; no OFFSET and no client-side walk, so paging stays bounded
    * and cannot drift under concurrent uploads. */
-  mediaPage: (params?: { cursor?: string; limit?: number; includeCount?: boolean }) => {
+  mediaPage: (
+    params: { cursor?: string; limit?: number; includeCount?: boolean } & CallOptions = {},
+  ) => {
     const query = new URLSearchParams();
-    if (params?.cursor) query.set("cursor", params.cursor);
-    if (params?.limit) query.set("limit", String(params.limit));
-    if (params?.includeCount) query.set("include_count", "true");
+    if (params.cursor) query.set("cursor", params.cursor);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.includeCount) query.set("include_count", "true");
     const suffix = query.size ? `?${query.toString()}` : "";
-    return request<MediaPage>(`/api/v1/media${suffix}`);
+    return request<MediaPage>(`/api/v1/media${suffix}`, {}, { signal: params.signal });
   },
-  taxCodes: () => request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes"),
-  taxPacks: () => request<{ packs: TaxPack[] }>("/api/v1/tax/packs"),
-  taxRegistrations: () =>
+  taxCodes: (options: CallOptions = {}) =>
+    request<{ tax_codes: TaxCode[] }>("/api/v1/tax/codes", {}, options),
+  taxPacks: (options: CallOptions = {}) =>
+    request<{ packs: TaxPack[] }>("/api/v1/tax/packs", {}, options),
+  taxRegistrations: (options: CallOptions = {}) =>
     request<{ registrations: TaxRegistration[] }>(
       "/api/v1/tax/registrations?include_inactive=true",
+      {},
+      options,
     ),
   enableTaxPack: (spec: {
     pack_id: string;
@@ -438,8 +519,10 @@ export const accountingApi = {
     const match = /filename="?([^";]+)"?/.exec(disposition);
     return { blob: await response.blob(), name: match?.[1] ?? "download" };
   },
-  suggestions: () => request<Suggestion[]>("/api/v1/copilot/suggestions"),
-  automations: () => request<Automation[]>("/api/v1/copilot/automations"),
+  suggestions: (options: CallOptions = {}) =>
+    request<Suggestion[]>("/api/v1/copilot/suggestions", {}, options),
+  automations: (options: CallOptions = {}) =>
+    request<Automation[]>("/api/v1/copilot/automations", {}, options),
 };
 
 /** Parse a Monetary_String into a fixed-point bigint (scale 4) without float drift. */
