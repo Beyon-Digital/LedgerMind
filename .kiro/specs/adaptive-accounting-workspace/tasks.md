@@ -409,6 +409,27 @@ Acceptance:
   scoped request, aborts in-flight calls on switch, and reloads keyed views;
   overview replaced per-account fan-out with one aggregate call; financial
   .catch(()=>[]) removed. Task 7's durable runtime lands separately as Task 7A.
+- 2026-09-29 — Task 7B P0 execution safety (hardening brief F–L, PR #54):
+  ai_executions receipt persisted before any effect dispatch (effect_kind,
+  idempotency_key, state, provider_reference, recovery_disposition);
+  claim_execution CASes proposal+run into execution-owned state under
+  pg_advisory_xact_lock shared with cancel — whichever commits first wins,
+  so cancel after claim is 409 write_in_progress, never a false
+  prevention claim; record_execution is idempotent (replay returns
+  fresh=false, no event re-emit/re-resume); fail_run emits run.failed only
+  on a winning CAS; post-inference run re-check before any tool staging;
+  recovery dispositions honor receipts — gate-dispatched retries via the
+  ledger's execution_id dedupe (exactly-once), unproven
+  internal/external effects go execution_unknown for operator resolution,
+  committed receipts replay lost settles; expired proposals resume their
+  run with an expiry tool_result (no forever-parked runs); retry/replay
+  spawns use gate_owner_ctx (write scopes justified by the receipt).
+  ai_write_proposals.status widened VARCHAR(15)->24 for
+  'execution_unknown'. Proofs: 9 new failpoint/concurrency tests —
+  blocking OpenAI-stub barrier for cancel-during-inference, VARCHAR
+  failpoint for park atomicity, advisory-lock orderings for
+  claim-vs-cancel — 25/25 copilot_runs, full container suite, lib 113,
+  clippy -D warnings both crates, schema_diff updated.
 - 2026-09-29 — Review-hardening wave 1 (deep-history ledger + Vite data
   layer): per-account keyset page `GET /api/v1/ledger/{number}/page` —
   newest window first, chronological rows, `next_cursor` walks
