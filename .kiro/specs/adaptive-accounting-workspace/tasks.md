@@ -468,3 +468,12 @@ Acceptance:
   including responses aborting mid-switch). useLiveData + the global
   "ledgermind:data-changed" broadcast removed; 9 new isolation/invalidation
   tests; AGENTS.md documents the retained legacy contract-test trees (B10).
+
+- 2026-09-29 — Wave 5 (brief §S): typed Copilot client + hooks — copilot-api.ts
+  (conversations list/get/create, run start/get/cancel with 409
+  write_in_progress mapping, proposal approve/reject, model + capability
+  catalogs); copilot-events.ts fetch-SSE subscriber (sequence dedupe,
+  after_sequence/Last-Event-ID reconnect, verified-terminal exit, abort-safe
+  post-switch); copilot-hooks.ts tenant-scoped queries + mutations +
+  useRunEvents. accounting-api request layers exported (requestJson +
+  apiFetch streaming). 11 new tests; 266 web total green.
