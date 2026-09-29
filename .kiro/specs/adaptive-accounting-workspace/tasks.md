@@ -290,6 +290,26 @@ Acceptance:
 
 ## Progress Log
 
+- 2026-09-29 — Task 7A review-hardening pass (PR #54 findings, all 18
+  addressed): proposal resolution CAS now requires run status
+  awaiting_approval and cancel_run stales pending proposals in the same
+  commit; run+message share one commit point (idempotent retries cannot
+  duplicate the user turn); SSE subscribes before replay, pages the durable
+  backlog unbounded, resyncs from SQL on broadcast lag/close, 404s unknown
+  runs, and ends on terminal events; rolling summary folds the oldest
+  window outside the 20-message tail; tool dispatch matches the
+  mode-filtered capability list so non-act runs can never stage writes
+  (TOOL_DENIED); step/tool-call budgets derive from durable counts and
+  token usage accumulates on ai_runs.tokens_used; each provider call is
+  bounded by the run deadline; cancelled runs emit run.cancelled not
+  run.completed; run.failed emits exactly once; ai_tool_calls persists the
+  provider call id so post-approval resumes emit a legal tool_result;
+  model_id drives build_lm_for_model (azure deployment / hosted model);
+  lazy per-schema restart recovery sweeps queued→re-execute,
+  running→failed interrupted, approved-unsettled→failed+resume (never
+  re-dispatches). New container proofs: ask-mode write denial,
+  cancel-stales-proposals, retry message dedup (9/9 copilot_runs, 18/18
+  suite, lib 113, clippy ×2 clean).
 - 2026-09-29 — Task 7A durable Copilot runtime foundation (handoff Phase 2):
   tenant-template migration m20260929_000111 adds ai_conversations,
   ai_messages, ai_runs, ai_run_events (run_id,sequence PK — ordered replay
