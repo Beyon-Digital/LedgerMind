@@ -6,6 +6,8 @@
 //! tenant scoping (see `design.md` §5.1).
 
 pub mod bootstrap;
+pub mod cursor;
+pub mod observe;
 pub mod provision;
 pub mod provisioner;
 pub mod registry;

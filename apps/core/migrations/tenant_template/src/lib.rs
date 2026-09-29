@@ -17,6 +17,7 @@ mod m20260921_000106_preferences;
 mod m20260922_000107_commercial_documents;
 mod m20260927_000108_tax_registrations;
 mod m20260928_000109_tax_code_windows;
+mod m20260929_000110_perf_indexes;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260922_000107_commercial_documents::Migration),
             Box::new(m20260927_000108_tax_registrations::Migration),
             Box::new(m20260928_000109_tax_code_windows::Migration),
+            Box::new(m20260929_000110_perf_indexes::Migration),
         ]
     }
 }

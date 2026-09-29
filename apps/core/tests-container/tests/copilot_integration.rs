@@ -145,6 +145,11 @@ impl Fixture {
             }
         };
 
+        // dsir's process-wide binding gates the engine's capability entry
+        // points (`lm_bound()`); each module still consumes its own one-shot
+        // scripted LM, so a throwaway global is never invoked.
+        dsir::configure(make_lm(&[]).await, dsir::ChatAdapter);
+
         let sug_slot = Mutex::new(Some(make_lm(suggestion).await));
         let rec_slot = Mutex::new(Some(make_lm(reconciliation).await));
         // Chat turns would consume two responses each (action + extract);
@@ -179,9 +184,10 @@ fn suggest_script() -> Vec<String> {
     )]
 }
 
-fn recon_script() -> Vec<String> {
+fn recon_script(candidate_id: uuid::Uuid) -> Vec<String> {
     vec![format!(
-        "{}{}[[ ## completed ## ]]",
+        "{}{}{}[[ ## completed ## ]]",
+        field_section("candidate_id", &candidate_id.to_string()),
         field_section("match_confidence", "0.8125"),
         field_section("rationale", "amount and vendor align"),
     )]
@@ -312,9 +318,14 @@ async fn advisory_output_leaves_ledger_tables_byte_identical() {
 
     let before = fx.ledger_fingerprint().await;
 
-    let engine =
-        Fixture::engine_with_scripts(&fx.registry, &suggest_script(), &recon_script(), vec![])
-            .await;
+    let matched_entity = uuid::Uuid::new_v4();
+    let engine = Fixture::engine_with_scripts(
+        &fx.registry,
+        &suggest_script(),
+        &recon_script(matched_entity),
+        vec![],
+    )
+    .await;
 
     let _suggestion = engine
         .suggest(
@@ -328,22 +339,21 @@ async fn advisory_output_leaves_ledger_tables_byte_identical() {
         .await
         .expect("scripted suggestion");
 
-    let _proposal = engine
+    let proposal = engine
         .propose_reconciliation(
             &ctx,
             &ProposeReconciliationRequest {
                 bank_transaction_id: uuid::Uuid::new_v4(),
                 bank_transaction: "ACME 120.00".to_string(),
-                candidates: vec![(
-                    uuid::Uuid::new_v4(),
-                    "Office supplies invoice".to_string(),
-                )],
+                candidates: vec![(matched_entity, "Office supplies invoice".to_string())],
                 proposed_amount: Some("120.0000".to_string()),
             },
             None,
         )
         .await
         .expect("scripted proposal");
+    // The ranked candidate resolves by id — never positionally.
+    assert_eq!(proposal.matched_system_entity_id, matched_entity);
 
     let after = fx.ledger_fingerprint().await;
     assert_eq!(before, after, "ledger tables must be byte-identical");

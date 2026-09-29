@@ -1,3 +1,9 @@
+import {
+  activeTenantId,
+  registerRequestController,
+  releaseRequestController,
+  resolveActiveWorkspace,
+} from "./active-workspace";
 import { readAccessToken } from "./auth";
 import { runtimeConfig } from "./runtime-config";
 
@@ -166,12 +172,89 @@ export interface Automation {
   created_at?: string | null;
 }
 
+/** One activity line from GET /api/v1/overview (or the tenant ledger page). */
+export interface OverviewActivity {
+  id: string;
+  journal_entry_id: string;
+  posted_at: string;
+  description: string;
+  account_name: string;
+  debit_amount: string;
+  credit_amount: string;
+}
+
+/** Server-computed dashboard aggregate — Monetary_Strings throughout. */
+export interface Overview {
+  total_assets: string;
+  receivables: string;
+  receivable_count: number;
+  payables: string;
+  payable_count: number;
+  net_income: string;
+  chart: string[];
+  money_in: string;
+  money_out: string;
+  activity: OverviewActivity[];
+}
+
+/** A keyset page of tenant-wide ledger rows joined to their account. */
+export interface LedgerPage {
+  entries: LedgerPageEntry[];
+  next_cursor: string | null;
+  total_count: number | null;
+}
+
+export type LedgerPageEntry = Omit<LedgerRow, "running_balance"> & {
+  account_number: string;
+  account_name: string;
+};
+
+/** Keyset media page — `next_cursor` is null at the end. */
+export interface MediaPage {
+  objects: MediaObject[];
+  next_cursor?: string | null;
+  total_count?: number | null;
+}
+
+/** Aggregate vault stats — no object rows materialized. */
+export interface MediaStats {
+  total_objects: number;
+  total_bytes: number;
+  latest_created_at: string | null;
+}
+
+/** POST /api/v1/copilot/chat response. */
+export interface ChatResponse {
+  turn?: { assistant_answer?: string };
+  session_id?: string;
+  mode?: string;
+  model?: string;
+  planned_tools?: Array<{ name?: string }>;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = readAccessToken();
   const headers = new Headers(init.headers);
   if (init.body) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
-  const response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, { ...init, headers });
+  // Every tenant-scoped call carries the EXPLICITLY active workspace id —
+  // never a first-membership accident. Headers are set at send time, so a
+  // request fired before workspace resolution omits it (the server then
+  // applies its canonical default) — it is never sent to the WRONG tenant.
+  const tenantId = activeTenantId();
+  if (tenantId) headers.set("x-tenant-id", tenantId);
+  const controller = new AbortController();
+  registerRequestController(controller);
+  let response: Response;
+  try {
+    response = await fetch(`${runtimeConfig().apiBaseUrl}${path}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } finally {
+    releaseRequestController(controller);
+  }
   if (!response.ok) {
     let detail = "";
     try {
@@ -199,18 +282,51 @@ export const accountingApi = {
   trialBalance: () => request<TrialBalance>("/api/v1/reports/trial-balance"),
   incomeStatement: () => request<IncomeStatement>("/api/v1/reports/income-statement"),
   balanceSheet: () => request<BalanceSheet>("/api/v1/reports/balance-sheet"),
-  tenants: () =>
-    request<{ tenant_mappings: TenantMapping[]; active_tenant_context?: string }>("/auth/tenants"),
+  tenants: async () => {
+    const payload = await request<{
+      tenant_mappings: TenantMapping[];
+      active_tenant_context?: string;
+    }>("/auth/tenants");
+    const workspace = resolveActiveWorkspace(payload);
+    return { ...payload, workspace };
+  },
+  /** Server-computed dashboard aggregate — one request, no per-account fan-out. */
+  overview: () => request<Overview>("/api/v1/overview"),
+  /** Tenant-wide keyset ledger page — newest first, `cursor` resumes. */
+  ledgerPage: (params?: { cursor?: string; limit?: number; includeCount?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set("cursor", params.cursor);
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.includeCount) query.set("include_count", "true");
+    const suffix = query.size ? `?${query.toString()}` : "";
+    return request<LedgerPage>(`/api/v1/ledger${suffix}`);
+  },
+  /** Bounded pending copilot suggestions — fails loudly, never an empty-list lie. */
+  pendingSuggestions: (limit = 50) =>
+    request<Suggestion[]>(`/api/v1/copilot/suggestions/pending?limit=${limit}`),
+  chat: (body: { message: string; session_id?: string; mode?: string; model?: string }) =>
+    request<ChatResponse>("/api/v1/copilot/chat", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** Aggregate media stats — one statement, no row materialization. */
+  mediaStats: () => request<MediaStats>("/api/v1/media/stats"),
   media: async () => {
-    // The service caps a page at 200 objects — walk pages until a short one.
-    const limit = 200;
+    // Keyset pages (created_at,id) — `include_count` selects the cursor code
+    // path server-side; OFFSET is never used, so the walk cannot drift under
+    // concurrent uploads.
     const objects: MediaObject[] = [];
-    for (let offset = 0; offset < limit * 50; offset += limit) {
-      const page = await request<{ objects: MediaObject[] }>(
-        `/api/v1/media?limit=${limit}&offset=${offset}`,
-      );
-      objects.push(...page.objects);
-      if (page.objects.length < limit) break;
+    let cursor: string | null = null;
+    for (let page = 0; page < 50; page += 1) {
+      const query = new URLSearchParams({ limit: "200", include_count: "true" });
+      if (cursor) {
+        query.set("cursor", cursor);
+        query.delete("include_count");
+      }
+      const res = await request<MediaPage>(`/api/v1/media?${query.toString()}`);
+      objects.push(...res.objects);
+      if (!res.next_cursor) break;
+      cursor = res.next_cursor;
     }
     return { objects };
   },
@@ -269,10 +385,12 @@ export const accountingApi = {
     }),
   uploadMedia: async (file: File): Promise<MediaObject> => {
     const token = readAccessToken();
+    const tenantId = activeTenantId();
     const response = await fetch(`${runtimeConfig().apiBaseUrl}/api/v1/media`, {
       method: "POST",
       headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(tenantId ? { "x-tenant-id": tenantId } : {}),
         "content-type": file.type || "application/octet-stream",
         "x-filename": file.name,
       },
@@ -285,9 +403,15 @@ export const accountingApi = {
   },
   downloadMedia: async (id: string): Promise<{ blob: Blob; name: string }> => {
     const token = readAccessToken();
+    const tenantId = activeTenantId();
     const response = await fetch(
       `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(id)}/download`,
-      { headers: token ? { authorization: `Bearer ${token}` } : {} },
+      {
+        headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { "x-tenant-id": tenantId } : {}),
+        },
+      },
     );
     if (!response.ok) throw new Error(`Download failed (${response.status}).`);
     const disposition = response.headers.get("content-disposition") ?? "";

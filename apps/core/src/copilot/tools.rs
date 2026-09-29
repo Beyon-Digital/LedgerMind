@@ -465,6 +465,19 @@ fn arg_bool(args: &Value, key: &str, default: bool) -> Result<bool, ToolError> {
     }
 }
 
+/// Optional u32: absent/null → `None`; a present malformed value errors.
+fn arg_u32_opt(args: &Value, key: &str) -> Result<Option<u32>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| ToolError::Arguments(format!("argument {key:?} must be a u32"))),
+    }
+}
+
 fn range_from(args: &Value) -> Result<accounting::ReportRange, ToolError> {
     Ok(accounting::ReportRange {
         start: arg_str_opt(args, "start")?.map(|s| s.to_string()),
@@ -615,7 +628,8 @@ async fn dispatch(
         "general_ledger" => {
             let number = arg_str(args, "account_number")?;
             let range = range_from(args)?;
-            accounting::general_ledger(registry, ctx, number, &range)
+            let limit = arg_u32_opt(args, "limit")?;
+            accounting::general_ledger(registry, ctx, number, &range, limit)
                 .await
                 .map_err(|e| ToolError::Service(e.to_string()))
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
@@ -729,8 +743,7 @@ async fn dispatch(
                 jurisdiction: arg_str_opt(args, "jurisdiction")?.map(str::to_string),
                 counterparty_country: arg_str_opt(args, "counterparty_country")?
                     .map(str::to_string),
-                counterparty_region: arg_str_opt(args, "counterparty_region")?
-                    .map(str::to_string),
+                counterparty_region: arg_str_opt(args, "counterparty_region")?.map(str::to_string),
                 home_region: arg_str_opt(args, "home_region")?.map(str::to_string),
                 document_date: arg_str_opt(args, "document_date")?.map(str::to_string),
                 direction: arg_str_opt(args, "direction")?.map(str::to_string),

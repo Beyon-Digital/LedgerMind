@@ -141,11 +141,19 @@ pub async fn evaluate_reconciliation(
     let mut results = Vec::with_capacity(examples.len());
     let mut passed = 0usize;
     for (index, example) in examples.iter().enumerate() {
+        // Deterministic candidate ids (position-derived) so a scripted model
+        // can name a candidate_id reproducibly across runs.
+        let candidates: Vec<(uuid::Uuid, String)> = example
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(i, description)| (uuid::Uuid::from_u128(i as u128 + 1), description.clone()))
+            .collect();
         let outcome = module
             .forward(
                 &example.grounding,
                 example.bank_transaction.as_deref().unwrap_or_default(),
-                &example.candidates,
+                &candidates,
             )
             .await;
         let label = example.label(index);

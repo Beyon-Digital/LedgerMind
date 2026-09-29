@@ -17,4 +17,7 @@ pub use backend::{
     MEDIA_STORAGE_ROOT_ENV, UPLOAD_SAS_TTL_MINUTES,
 };
 pub use model::MediaObject;
-pub use service::{delete, download, get_object, list, register, upload, upload_url, MediaError};
+pub use service::{
+    delete, download, get_object, list, list_page, register, stats, upload, upload_url, MediaError,
+    MediaPage, MediaStats,
+};

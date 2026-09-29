@@ -480,22 +480,66 @@ async fn balance_sheet(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct GeneralLedgerQuery {
+    start: Option<String>,
+    end: Option<String>,
+    limit: Option<u32>,
+}
+
 async fn general_ledger(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(number): Path<String>,
-    ContractQuery(q): ContractQuery<RangeQuery>,
+    ContractQuery(q): ContractQuery<GeneralLedgerQuery>,
 ) -> Response {
     report(state, headers, "ledger:read", |registry, ctx| {
         let range = ReportRange {
             start: q.start,
             end: q.end,
         };
+        let limit = q.limit;
         async move {
-            accounting::general_ledger(&registry, &ctx, &number, &range)
+            accounting::general_ledger(&registry, &ctx, &number, &range, limit)
                 .await
                 .map(|r| serde_json::to_value(r).unwrap_or_default())
         }
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+struct LedgerPageQuery {
+    cursor: Option<String>,
+    limit: Option<u32>,
+    include_count: Option<bool>,
+}
+
+/// `GET /api/v1/ledger` — tenant-wide keyset page, newest first. The
+/// `cursor` token is the shared `{unix-micros}~{uuid}` format; `include_count`
+/// opts into the aggregate scan.
+async fn ledger_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractQuery(q): ContractQuery<LedgerPageQuery>,
+) -> Response {
+    let cursor = q.cursor;
+    let include_count = q.include_count.unwrap_or(false);
+    report(state, headers, "ledger:read", |registry, ctx| async move {
+        accounting::ledger_page(&registry, &ctx, cursor.as_deref(), q.limit, include_count)
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
+    })
+    .await
+}
+
+/// `GET /api/v1/overview` — one round of aggregates (O(1) per account):
+/// replaces the web client's per-account ledger fan-out.
+async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    report(state, headers, "ledger:read", |registry, ctx| async move {
+        accounting::overview(&registry, &ctx)
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or_default())
     })
     .await
 }
@@ -529,9 +573,24 @@ where
             )
         }
     };
-    match produce(registry, ctx).await {
+    let (stats, outcome) = crate::db::observe::track(produce(registry, ctx)).await;
+    let mut response = match outcome {
         Ok(v) => Json(v).into_response(),
         Err(e) => accounting_error(e),
+    };
+    attach_query_stats(&mut response, stats);
+    response
+}
+
+/// Attach the measured statement count + DB time as response headers — the
+/// per-route evidence for the query fan-out fixes.
+fn attach_query_stats(response: &mut Response, stats: crate::db::observe::QueryStats) {
+    let headers = response.headers_mut();
+    if let Ok(v) = stats.statements.to_string().parse() {
+        headers.insert("x-query-count", v);
+    }
+    if let Ok(v) = stats.db_millis().to_string().parse() {
+        headers.insert("x-db-ms", v);
     }
 }
 
@@ -755,10 +814,7 @@ async fn tax_report(
 
 /// `GET /tax/packs` — the bundled pack catalog (static; no DB needed beyond
 /// the tenant gate).
-async fn list_tax_packs(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+async fn list_tax_packs(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
         Ok(c) => c,
         Err(r) => return r,
@@ -808,7 +864,11 @@ async fn enable_tax_registration(
         Err(r) => return r,
     };
     match tax::enable_registration(registry, &ctx, &req).await {
-        Ok(reg) => (StatusCode::CREATED, Json(serde_json::json!({"registration": reg}))).into_response(),
+        Ok(reg) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({"registration": reg})),
+        )
+            .into_response(),
         Err(e) => tax_error(e),
     }
 }
@@ -1001,7 +1061,10 @@ async fn copilot_chat(
     } else {
         body.message
     };
-    match engine.chat(&ctx, body.session_id, &message, None).await {
+    // The handler mints the session id when absent so the response can echo
+    // it — the client reuses it for subsequent turns in the same thread.
+    let session_id = body.session_id.unwrap_or_else(Uuid::new_v4);
+    match engine.chat(&ctx, Some(session_id), &message, None).await {
         Ok(turn) => {
             let tools = if mode == "agent" {
                 copilot::tools::tool_specs()
@@ -1012,7 +1075,7 @@ async fn copilot_chat(
             } else {
                 Vec::new()
             };
-            Json(serde_json::json!({"turn": turn, "mode": mode, "model": model, "planned_tools": tools})).into_response()
+            Json(serde_json::json!({"turn": turn, "session_id": session_id, "mode": mode, "model": model, "planned_tools": tools})).into_response()
         }
         Err(e) => copilot_failure(e),
     }
@@ -1085,6 +1148,34 @@ async fn copilot_suggestions(State(state): State<AppState>, headers: HeaderMap) 
         Ok(list) => Json(serde_json::to_value(list).unwrap_or_default()).into_response(),
         Err(e) => copilot_store_error(e),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingSuggestionsQuery {
+    limit: Option<u32>,
+}
+
+/// `GET /api/v1/copilot/suggestions/pending` — bounded PENDING review feed
+/// (SQL-filtered, never a load-all-then-filter).
+async fn copilot_pending_suggestions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ContractQuery(q): ContractQuery<PendingSuggestionsQuery>,
+) -> Response {
+    let (ctx, engine) = match copilot_scope(&state, &headers).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let (stats, outcome) = crate::db::observe::track(async move {
+        match engine.pending_suggestions(&ctx, q.limit).await {
+            Ok(list) => Json(serde_json::to_value(list).unwrap_or_default()).into_response(),
+            Err(e) => copilot_store_error(e),
+        }
+    })
+    .await;
+    let mut response = outcome;
+    attach_query_stats(&mut response, stats);
+    response
 }
 
 async fn copilot_accept_suggestion(
@@ -1298,6 +1389,8 @@ async fn invoke_tool(
 struct MediaListQuery {
     limit: Option<i64>,
     offset: Option<i64>,
+    cursor: Option<String>,
+    include_count: Option<bool>,
 }
 
 async fn list_media(
@@ -1316,10 +1409,73 @@ async fn list_media(
         Ok(r) => r,
         Err(r) => return r,
     };
-    match media::list(registry, &ctx, q.limit.unwrap_or(50), q.offset.unwrap_or(0)).await {
-        Ok(objects) => Json(serde_json::json!({"objects": objects})).into_response(),
-        Err(e) => media_error(e),
+    // Keyset path (cursor or count requested) — O(1) per page; the legacy
+    // offset path stays for existing callers.
+    let (stats, outcome) = if q.cursor.is_some() || q.include_count.unwrap_or(false) {
+        let cursor = q.cursor.clone();
+        crate::db::observe::track(async move {
+            match media::list_page(
+                registry,
+                &ctx,
+                cursor.as_deref(),
+                q.limit.unwrap_or(50),
+                q.include_count.unwrap_or(false),
+            )
+            .await
+            {
+                Ok(page) => Json(serde_json::json!({
+                    "objects": page.objects,
+                    "next_cursor": page.next_cursor,
+                    "total_count": page.total_count,
+                }))
+                .into_response(),
+                Err(e) => media_error(e),
+            }
+        })
+        .await
+    } else {
+        crate::db::observe::track(async move {
+            match media::list(registry, &ctx, q.limit.unwrap_or(50), q.offset.unwrap_or(0)).await {
+                Ok(objects) => Json(serde_json::json!({"objects": objects})).into_response(),
+                Err(e) => media_error(e),
+            }
+        })
+        .await
+    };
+    let mut response = outcome;
+    attach_query_stats(&mut response, stats);
+    response
+}
+
+/// `GET /api/v1/media/stats` — aggregates only; the header strip never
+/// load-alls the bucket.
+async fn media_stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if let Err(r) = require_scope(&ctx, "media:read") {
+        return r;
     }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let (stats, outcome) = crate::db::observe::track(async move {
+        match media::stats(registry, &ctx).await {
+            Ok(s) => Json(serde_json::json!({
+                "total_objects": s.total_objects,
+                "total_bytes": s.total_bytes,
+                "latest_created_at": s.latest_created_at,
+            }))
+            .into_response(),
+            Err(e) => media_error(e),
+        }
+    })
+    .await;
+    let mut response = outcome;
+    attach_query_stats(&mut response, stats);
+    response
 }
 
 const X_FILENAME: &str = "x-filename";
@@ -1583,10 +1739,7 @@ async fn extract_media_text(
         Ok(b) => b,
         Err(r) => return r,
     };
-    let data_dir = state
-        .local
-        .as_ref()
-        .map(|local| local.data_dir.clone());
+    let data_dir = state.local.as_ref().map(|local| local.data_dir.clone());
     match crate::ocr::extract_media_text(registry, &ctx, backend, &id, data_dir.as_deref()).await {
         Ok(extraction) => Json(serde_json::json!({"extraction": extraction})).into_response(),
         Err(crate::ocr::OcrError::ModelsUnavailable(m)) => error_with_field(
@@ -1595,9 +1748,12 @@ async fn extract_media_text(
             format!("{m}; rebuild with bundled models or set LEDGERMIND_OCR_MODELS_DIR"),
             None,
         ),
-        Err(crate::ocr::OcrError::Unsupported(m)) => {
-            error_with_field(StatusCode::UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE", m, None)
-        }
+        Err(crate::ocr::OcrError::Unsupported(m)) => error_with_field(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA_TYPE",
+            m,
+            None,
+        ),
         Err(crate::ocr::OcrError::Media(e)) => media_error(e),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -1620,6 +1776,8 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/reports/income-statement", get(income_statement))
         .route("/api/v1/reports/balance-sheet", get(balance_sheet))
         .route("/api/v1/ledger/{number}", get(general_ledger))
+        .route("/api/v1/ledger", get(ledger_page))
+        .route("/api/v1/overview", get(overview))
         .route(
             "/api/v1/tax/codes",
             get(list_tax_codes).post(create_tax_code),
@@ -1650,6 +1808,10 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/copilot/suggest", post(copilot_suggest))
         .route("/api/v1/copilot/suggestions", get(copilot_suggestions))
         .route(
+            "/api/v1/copilot/suggestions/pending",
+            get(copilot_pending_suggestions),
+        )
+        .route(
             "/api/v1/copilot/suggestions/{id}/accept",
             post(copilot_accept_suggestion),
         )
@@ -1679,6 +1841,7 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
                     media_max_bytes as usize,
                 )),
         )
+        .route("/api/v1/media/stats", get(media_stats))
         .route("/api/v1/media/upload-url", post(media_upload_url))
         .route("/api/v1/media/{id}", get(get_media).delete(delete_media))
         .route("/api/v1/media/{id}/download", get(download_media));

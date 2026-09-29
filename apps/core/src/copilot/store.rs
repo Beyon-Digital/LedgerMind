@@ -15,7 +15,7 @@
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{DbBackend, Statement};
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -97,21 +97,24 @@ pub async fn save_suggestion(
 
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_suggestions \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_suggestions \
                  (id, capability, suggestion_type, created_by_user_id, payload, \
                   proposed_amount, status) \
                  VALUES ($1::uuid, 'SUGGESTION', $2, $3::uuid, $4::jsonb, $5::numeric, $6)",
-                [
-                    suggestion_id.to_string().into(),
-                    suggestion_type.into(),
-                    created_by.to_string().into(),
-                    payload.into(),
-                    proposed_amount.map(|d| d.to_string()).into(),
-                    status.into(),
-                ],
-            ))
+                    [
+                        suggestion_id.to_string().into(),
+                        suggestion_type.into(),
+                        created_by.to_string().into(),
+                        payload.into(),
+                        proposed_amount.map(|d| d.to_string()).into(),
+                        status.into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -133,17 +136,81 @@ pub async fn read_suggestions(
 ) -> Result<Vec<Suggestion>> {
     scoped(registry, ctx, |tx| {
         Box::pin(async move {
-            let rows = tx
-                .query_all(Statement::from_string(
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_string(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, suggestion_type, payload::text AS payload, \
                      proposed_amount::text AS proposed_amount, status, \
                      created_by_user_id::text AS created_by_user_id, created_at \
                      FROM ai_suggestions ORDER BY created_at ASC"
                         .to_string(),
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                out.push(Suggestion {
+                    id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
+                    suggestion_type: row.try_get("", "suggestion_type").map_err(db_err)?,
+                    payload: serde_json::from_str(
+                        &row.try_get::<String>("", "payload").map_err(db_err)?,
+                    )
+                    .map_err(|e| storage_err(format!("payload decode: {e}")))?,
+                    proposed_amount: money_to_string(
+                        row.try_get::<Option<String>>("", "proposed_amount")
+                            .map_err(db_err)?,
+                    )?,
+                    status: row.try_get("", "status").map_err(db_err)?,
+                    created_by_user_id: row
+                        .try_get::<Option<String>>("", "created_by_user_id")
+                        .map_err(db_err)?
+                        .map(parse_uuid)
+                        .transpose()?,
+                    created_at: row
+                        .try_get::<Option<DateTime<Utc>>>("", "created_at")
+                        .map_err(db_err)?,
+                });
+            }
+            Ok(out)
+        })
+    })
+    .await
+}
+
+/// Default bound on the pending-suggestions feed.
+pub const PENDING_SUGGESTIONS_DEFAULT_LIMIT: u32 = 50;
+/// Hard ceiling — the endpoint never materializes more than this.
+pub const PENDING_SUGGESTIONS_MAX_LIMIT: u32 = 500;
+
+/// Newest PENDING suggestions only, bounded — the filter/limit live in SQL,
+/// never as a fetch-all + client-side trim.
+pub async fn read_pending_suggestions(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    limit: Option<u32>,
+) -> Result<Vec<Suggestion>> {
+    let limit = limit
+        .unwrap_or(PENDING_SUGGESTIONS_DEFAULT_LIMIT)
+        .clamp(1, PENDING_SUGGESTIONS_MAX_LIMIT);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id, suggestion_type, payload::text AS payload, \
+                     proposed_amount::text AS proposed_amount, status, \
+                     created_by_user_id::text AS created_by_user_id, created_at \
+                     FROM ai_suggestions WHERE status = 'PENDING' \
+                     ORDER BY created_at DESC, id DESC LIMIT $1"
+                        .to_string(),
+                    [i64::from(limit).into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 out.push(Suggestion {
@@ -191,22 +258,25 @@ pub async fn save_proposal(
 
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_reconciliation_proposals \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_reconciliation_proposals \
                  (id, bank_transaction_id, matched_system_entity_id, match_confidence, \
                   proposed_amount, created_by_user_id, outcome) \
                  VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::uuid, $7)",
-                [
-                    proposal_id.to_string().into(),
-                    proposal.bank_transaction_id.to_string().into(),
-                    proposal.matched_system_entity_id.to_string().into(),
-                    proposal.match_confidence.to_string().into(),
-                    proposed_amount.map(|d| d.to_string()).into(),
-                    created_by.to_string().into(),
-                    outcome.into(),
-                ],
-            ))
+                    [
+                        proposal_id.to_string().into(),
+                        proposal.bank_transaction_id.to_string().into(),
+                        proposal.matched_system_entity_id.to_string().into(),
+                        proposal.match_confidence.to_string().into(),
+                        proposed_amount.map(|d| d.to_string()).into(),
+                        created_by.to_string().into(),
+                        outcome.into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -266,14 +336,16 @@ pub async fn read_proposal(
 ) -> Result<ReconciliationProposal> {
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{PROPOSAL_SELECT} WHERE id = $1::uuid"),
                     [proposal_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             match row {
                 Some(row) => row_to_proposal(row),
                 None => Err(CopilotStoreError::NotFound(proposal_id.to_string())),
@@ -293,21 +365,26 @@ pub async fn set_proposal_outcome(
     let outcome = outcome.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE ai_reconciliation_proposals SET outcome = $1 WHERE id = $2::uuid",
-                [outcome.into(), proposal_id.to_string().into()],
-            ))
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_reconciliation_proposals SET outcome = $1 WHERE id = $2::uuid",
+                    [outcome.into(), proposal_id.to_string().into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{PROPOSAL_SELECT} WHERE id = $1::uuid"),
                     [proposal_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             match row {
                 Some(row) => row_to_proposal(row),
                 None => Err(CopilotStoreError::NotFound(proposal_id.to_string())),
@@ -323,6 +400,14 @@ pub async fn set_proposal_outcome(
 
 /// Persist a chat turn; the owning session is created on first use
 /// (ON CONFLICT DO NOTHING), owner derived from `ctx`.
+///
+/// Concurrency/ownership hardening:
+/// * The session row is claimed (or verified) under `SELECT ... FOR UPDATE`,
+///   serializing concurrent turns for one session — `turn_index` is then
+///   assigned server-side as `MAX(turn_index)+1` inside that lock, so a
+///   caller-supplied index can't collide or be trusted.
+/// * An existing session owned by a different user surfaces as NotFound —
+///   ownership is never inferred from "knows the UUID".
 pub async fn save_chat_turn(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -331,15 +416,15 @@ pub async fn save_chat_turn(
 ) -> Result<ChatTurn> {
     let turn_id = turn.id.unwrap_or_else(Uuid::new_v4);
     let owner = parse_user_uuid(&ctx.user_id)?;
-    let turn_index = turn.turn_index;
     let user_message = turn.user_message.clone();
     let assistant_answer = turn.assistant_answer.clone();
     let proposed_action = turn.proposed_action.clone();
     let action_outcome = turn.action_outcome.clone();
 
-    scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
+    let turn_index =
+        scoped(registry, ctx, move |tx| {
+            Box::pin(async move {
+                crate::db::observe::execute(tx, Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "INSERT INTO ai_chat_sessions (id, owner_user_id) VALUES ($1::uuid, $2::uuid) \
                  ON CONFLICT (id) DO NOTHING",
@@ -347,52 +432,100 @@ pub async fn save_chat_turn(
             ))
             .await
             .map_err(db_err)?;
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_chat_turns \
+                // Lock the session row: serializes concurrent writers AND pins
+                // the owner check to the row that exists (not the insert's
+                // ON CONFLICT ambiguity).
+                let session_row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT owner_user_id::text AS owner_user_id \
+                     FROM ai_chat_sessions WHERE id = $1::uuid FOR UPDATE",
+                        [session_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                let row_owner: String = session_row
+                    .and_then(|r| r.try_get("", "owner_user_id").ok())
+                    .ok_or_else(|| CopilotStoreError::NotFound(session_id.to_string()))?;
+                if row_owner != owner.to_string() {
+                    // Foreign session — indistinguishable from absent.
+                    return Err(CopilotStoreError::NotFound(session_id.to_string()));
+                }
+
+                // Server-assigned sequence under the row lock — the UNIQUE
+                // (session_id, turn_index) constraint can't be raced.
+                let next_row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT COALESCE(MAX(turn_index) + 1, 0) AS next_index \
+                     FROM ai_chat_turns WHERE session_id = $1::uuid",
+                        [session_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                let turn_index: i32 = next_row
+                    .and_then(|r| r.try_get("", "next_index").ok())
+                    .ok_or_else(|| storage_err("turn index row missing"))?;
+
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "INSERT INTO ai_chat_turns \
                  (id, session_id, turn_index, user_message, assistant_answer, \
                   proposed_action, action_outcome) \
                  VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)",
-                [
-                    turn_id.to_string().into(),
-                    session_id.to_string().into(),
-                    turn_index.into(),
-                    user_message.into(),
-                    assistant_answer.into(),
-                    proposed_action.into(),
-                    action_outcome.into(),
-                ],
-            ))
-            .await
-            .map_err(db_err)?;
-            Ok(())
+                        [
+                            turn_id.to_string().into(),
+                            session_id.to_string().into(),
+                            turn_index.into(),
+                            user_message.into(),
+                            assistant_answer.into(),
+                            proposed_action.into(),
+                            action_outcome.into(),
+                        ],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+                Ok(turn_index)
+            })
         })
-    })
-    .await?;
+        .await?;
 
     Ok(ChatTurn {
         id: Some(turn_id),
+        turn_index,
         ..turn
     })
 }
 
-/// Read one session with turns ordered by turn_index; NotFound when absent.
+/// Read one session with turns ordered by turn_index; NotFound when absent
+/// OR owned by a different user (cross-owner reads never leak existence).
 pub async fn read_session(
     registry: &DbRegistry,
     ctx: &TenantContext,
     session_id: Uuid,
 ) -> Result<ChatSession> {
+    let owner = parse_user_uuid(&ctx.user_id)?;
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let session_row = tx
-                .query_one(Statement::from_sql_and_values(
+            let session_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, owner_user_id::text AS owner_user_id, title, \
-                     created_at FROM ai_chat_sessions WHERE id = $1::uuid",
-                    [session_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                     created_at FROM ai_chat_sessions \
+                     WHERE id = $1::uuid AND owner_user_id = $2::uuid",
+                    [session_id.to_string().into(), owner.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             let Some(session_row) = session_row else {
                 return Err(CopilotStoreError::NotFound(session_id.to_string()));
             };
@@ -412,16 +545,18 @@ pub async fn read_session(
                     .map_err(db_err)?,
             };
 
-            let turn_rows = tx
-                .query_all(Statement::from_sql_and_values(
+            let turn_rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, turn_index, user_message, assistant_answer, \
                      proposed_action, action_outcome, created_at \
                      FROM ai_chat_turns WHERE session_id = $1::uuid ORDER BY turn_index ASC",
                     [session_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             for row in turn_rows {
                 session.turns.push(ChatTurn {
                     id: Some(parse_uuid(row.try_get("", "id").map_err(db_err)?)?),
@@ -496,21 +631,24 @@ pub async fn save_automation(
 
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_automation_definitions \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_automation_definitions \
                  (id, owner_user_id, name, trigger, steps, action, required_scope) \
                  VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7)",
-                [
-                    definition_id.to_string().into(),
-                    owner.to_string().into(),
-                    name.into(),
-                    trigger.into(),
-                    steps.into(),
-                    action.into(),
-                    required_scope.into(),
-                ],
-            ))
+                    [
+                        definition_id.to_string().into(),
+                        owner.to_string().into(),
+                        name.into(),
+                        trigger.into(),
+                        steps.into(),
+                        action.into(),
+                        required_scope.into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -533,14 +671,16 @@ pub async fn read_automation(
 ) -> Result<AutomationDefinition> {
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{DEFINITION_SELECT} WHERE id = $1::uuid"),
                     [definition_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             match row {
                 Some(row) => row_to_definition(row),
                 None => Err(CopilotStoreError::NotFound(definition_id.to_string())),
@@ -557,13 +697,15 @@ pub async fn list_automations(
 ) -> Result<Vec<AutomationDefinition>> {
     scoped(registry, ctx, |tx| {
         Box::pin(async move {
-            let rows = tx
-                .query_all(Statement::from_string(
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_string(
                     DbBackend::Postgres,
                     format!("{DEFINITION_SELECT} ORDER BY created_at ASC"),
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 out.push(row_to_definition(row)?);
@@ -606,22 +748,27 @@ pub async fn create_run(
     let run_id = Uuid::new_v4();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_automation_runs (id, definition_id, status) \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_automation_runs (id, definition_id, status) \
                  VALUES ($1::uuid, $2::uuid, 'RUNNING')",
-                [run_id.to_string().into(), definition_id.to_string().into()],
-            ))
+                    [run_id.to_string().into(), definition_id.to_string().into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{RUN_SELECT} WHERE id = $1::uuid"),
                     [run_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             row.map(row_to_run)
                 .ok_or_else(|| CopilotStoreError::NotFound(run_id.to_string()))?
         })
@@ -640,26 +787,31 @@ pub async fn finalize_run(
     let status = status.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE ai_automation_runs SET status = $1, \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_automation_runs SET status = $1, \
                  submitted_action_ref = $2::uuid, finished_at = NOW() WHERE id = $3::uuid",
-                [
-                    status.into(),
-                    submitted_action_ref.map(|u| u.to_string()).into(),
-                    run_id.to_string().into(),
-                ],
-            ))
+                    [
+                        status.into(),
+                        submitted_action_ref.map(|u| u.to_string()).into(),
+                        run_id.to_string().into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{RUN_SELECT} WHERE id = $1::uuid"),
                     [run_id.to_string().into()],
-                ))
-                .await
-                .map_err(db_err)?;
+                ),
+            )
+            .await
+            .map_err(db_err)?;
             row.map(row_to_run)
                 .ok_or_else(|| CopilotStoreError::NotFound(run_id.to_string()))?
         })
@@ -692,22 +844,25 @@ pub async fn append_audit(
     let target = db::routing::resolve_target(registry, ctx).await?;
     db::with_tenant_connection::<(), crate::errors::PersistenceError, _>(registry, target, |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO ai_action_audit \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_action_audit \
                  (id, tenant_id, user_id, capability, action_kind, operation_ref, \
                   lm_invocation_ref) \
                  VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)",
-                [
-                    record_id.to_string().into(),
-                    tenant_id.to_string().into(),
-                    user_id.to_string().into(),
-                    capability.into(),
-                    action_kind.into(),
-                    operation_ref.into(),
-                    lm_invocation_ref.into(),
-                ],
-            ))
+                    [
+                        record_id.to_string().into(),
+                        tenant_id.to_string().into(),
+                        user_id.to_string().into(),
+                        capability.into(),
+                        action_kind.into(),
+                        operation_ref.into(),
+                        lm_invocation_ref.into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db::routing::db_err)?;
             Ok(())

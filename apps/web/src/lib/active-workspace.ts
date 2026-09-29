@@ -1,0 +1,138 @@
+/**
+ * Active-workspace context.
+ *
+ * Every tenant-scoped REST call carries the EXPLICITLY active workspace as
+ * `x-tenant-id` — never an implicit first-membership guess. The choice is a
+ * localStorage-persisted tenant_id validated against the member list on each
+ * refresh; a stale/missing choice falls back to the server's active context
+ * (which defaults to the first mapping) and is then re-persisted.
+ */
+
+export interface WorkspaceRef {
+  tenant_id: string;
+  label: string;
+}
+
+const CHOICE_KEY = "ledgermind.active_tenant_id";
+
+interface TenantMappingLike {
+  tenant_id: string;
+  label?: string;
+  name?: string;
+}
+
+interface TenantsResponseLike {
+  tenant_mappings: TenantMappingLike[];
+  active_tenant_context?: string;
+}
+
+let current: WorkspaceRef | null = null;
+let epoch = 0;
+const listeners = new Set<() => void>();
+const inFlight = new Set<AbortController>();
+
+function readChoice(): string | null {
+  try {
+    return localStorage.getItem(CHOICE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function persistChoice(tenantId: string): void {
+  try {
+    localStorage.setItem(CHOICE_KEY, tenantId);
+  } catch {
+    /* private mode — the in-memory ref still holds */
+  }
+}
+
+function labelOf(mapping: TenantMappingLike | undefined): string {
+  return mapping?.label ?? mapping?.name ?? "Workspace";
+}
+
+/** The tenant_id currently attached to scoped requests (null until resolved). */
+export function activeTenantId(): string | null {
+  return current?.tenant_id ?? null;
+}
+
+/** The workspace epoch — bumps on every switch (cache keys / abort triggers). */
+export function workspaceEpoch(): number {
+  return epoch;
+}
+
+/**
+ * Register an in-flight request controller — aborted on workspace switch so
+ * no request resolved under tenant A can land in tenant B's UI.
+ */
+export function registerRequestController(controller: AbortController): void {
+  inFlight.add(controller);
+}
+
+export function releaseRequestController(controller: AbortController): void {
+  inFlight.delete(controller);
+}
+
+/** Subscribe to workspace switches; returns the unsubscribe. */
+export function onWorkspaceChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/**
+ * Resolve the active workspace from a tenants payload: the persisted choice
+ * wins when it's still a member; otherwise the server's active context (or
+ * the first mapping) becomes the choice — and is persisted so subsequent
+ * requests carry an EXPLICIT id, not a first-membership accident.
+ */
+export function resolveActiveWorkspace(payload: TenantsResponseLike): WorkspaceRef | null {
+  const mappings = payload.tenant_mappings ?? [];
+  if (mappings.length === 0) {
+    current = null;
+    return null;
+  }
+  const chosen = readChoice();
+  const serverActive = payload.active_tenant_context;
+  const selected =
+    mappings.find((m) => m.tenant_id === chosen) ??
+    mappings.find((m) => m.tenant_id === serverActive) ??
+    mappings[0];
+  if (!selected) return null;
+  if (selected.tenant_id !== chosen) persistChoice(selected.tenant_id);
+  // A SWITCH (a previously resolved tenant changes) aborts in-flight scoped
+  // requests; the first-ever resolution only bumps the epoch so listeners
+  // reload with the header now available.
+  const switched = current !== null && current.tenant_id !== selected.tenant_id;
+  const firstResolve = current === null;
+  current = { tenant_id: selected.tenant_id, label: labelOf(selected) };
+  if (switched || firstResolve) bump(switched);
+  return current;
+}
+
+/** Switch the active workspace; a no-op on the same id. */
+export function selectWorkspace(tenantId: string): void {
+  if (current?.tenant_id === tenantId) return;
+  persistChoice(tenantId);
+  current = { tenant_id: tenantId, label: current?.label ?? "Workspace" };
+  bump(true);
+}
+
+/** Forget the active workspace entirely (sign-out). */
+export function clearWorkspace(): void {
+  current = null;
+  try {
+    localStorage.removeItem(CHOICE_KEY);
+  } catch {
+    /* ignore */
+  }
+  bump(true);
+}
+
+function bump(abort: boolean): void {
+  epoch += 1;
+  if (abort) {
+    for (const controller of inFlight) controller.abort();
+    inFlight.clear();
+  }
+  for (const listener of listeners) listener();
+}

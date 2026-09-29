@@ -12,7 +12,7 @@
 //! back the whole command exactly like any other projection failure.
 
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+use sea_orm::{DatabaseTransaction, Statement};
 use uuid::Uuid;
 
 /// Command type carrying balanced journal lines (reference contract name).
@@ -74,54 +74,50 @@ pub async fn apply_journal_entry(
             .unwrap_or_else(|| "ASSET".to_string());
 
         // Upsert account: create on first sight seeded with the net effect,
-        // else accumulate onto the current balance.
-        tx.execute(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "INSERT INTO chart_of_accounts (account_number, account_name, account_type, current_balance) \
-             VALUES ($1::varchar, $4::varchar, $5::varchar, ($2::numeric - $3::numeric)) \
-             ON CONFLICT (account_number) DO UPDATE \
-             SET current_balance = chart_of_accounts.current_balance \
-                  + ($2::numeric - $3::numeric) \
-               RETURNING id::text AS id",
-            [
-                account_number.into(),
-                debit.into(),
-                credit.into(),
-                account_name.into(),
-                account_type.into(),
-            ],
-        ))
-        .await?;
-
-        let account_row = tx
-            .query_one(Statement::from_sql_and_values(
+        // else accumulate onto the current balance. The upsert's RETURNING id
+        // is consumed directly — no follow-up lookup round trip.
+        let account_row = crate::db::observe::query_one(tx,Statement::from_sql_and_values(
                 sea_orm::DatabaseBackend::Postgres,
-                "SELECT id::text AS id FROM chart_of_accounts WHERE account_number = $1::varchar",
-                [account_number.into()],
+                "INSERT INTO chart_of_accounts (account_number, account_name, account_type, current_balance) \
+                 VALUES ($1::varchar, $4::varchar, $5::varchar, ($2::numeric - $3::numeric)) \
+                 ON CONFLICT (account_number) DO UPDATE \
+                 SET current_balance = chart_of_accounts.current_balance \
+                      + ($2::numeric - $3::numeric) \
+                   RETURNING id::text AS id",
+                [
+                    account_number.into(),
+                    debit.into(),
+                    credit.into(),
+                    account_name.into(),
+                    account_type.into(),
+                ],
             ))
             .await?
             .ok_or_else(|| sea_orm::DbErr::RecordNotFound(account_number.to_string()))?;
         let account_id: String = account_row.try_get("", "id")?;
 
-        tx.execute(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "INSERT INTO projected_ledger_entries \
+        crate::db::observe::execute(
+            tx,
+            Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "INSERT INTO projected_ledger_entries \
              (source_event_id, journal_entry_id, account_id, \
               debit_amount, credit_amount, description, posted_at) \
              VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::text, NOW())",
-            [
-                source_event_id.into(),
-                journal_entry_id.into(),
-                account_id.clone().into(),
-                debit.into(),
-                credit.into(),
-                payload
-                    .get("description")
-                    .and_then(|d| d.as_str())
-                    .unwrap_or_default()
-                    .into(),
-            ],
-        ))
+                [
+                    source_event_id.into(),
+                    journal_entry_id.into(),
+                    account_id.clone().into(),
+                    debit.into(),
+                    credit.into(),
+                    payload
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .into(),
+                ],
+            ),
+        )
         .await?;
 
         // Tax attribution: a line carrying `tax` metadata writes one
@@ -164,29 +160,32 @@ pub async fn apply_journal_entry(
                     .get("jurisdiction")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
-                tx.execute(Statement::from_sql_and_values(
-                    sea_orm::DatabaseBackend::Postgres,
-                    "INSERT INTO tax_postings \
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        sea_orm::DatabaseBackend::Postgres,
+                        "INSERT INTO tax_postings \
                      (source_event_id, journal_entry_id, account_id, tax_code, \
                       component_name, direction, taxed_line_seq, base_amount, tax_amount, \
                       registration_id, jurisdiction, posted_at) \
                      VALUES ($1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, \
                              $6::varchar, $7, $8::numeric, $9::numeric, \
                              $10::uuid, $11::varchar, NOW())",
-                    [
-                        source_event_id.into(),
-                        journal_entry_id.into(),
-                        account_id.into(),
-                        tax_code.into(),
-                        component.into(),
-                        direction.into(),
-                        line_seq.into(),
-                        base_amount.into(),
-                        tax_amount.into(),
-                        registration_id.into(),
-                        jurisdiction.into(),
-                    ],
-                ))
+                        [
+                            source_event_id.into(),
+                            journal_entry_id.into(),
+                            account_id.into(),
+                            tax_code.into(),
+                            component.into(),
+                            direction.into(),
+                            line_seq.into(),
+                            base_amount.into(),
+                            tax_amount.into(),
+                            registration_id.into(),
+                            jurisdiction.into(),
+                        ],
+                    ),
+                )
                 .await?;
             }
         }
@@ -230,9 +229,11 @@ pub async fn apply_account_upsert(
         });
     let is_active: Option<bool> = payload.get("is_active").and_then(|v| v.as_bool());
 
-    tx.execute(Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        "INSERT INTO chart_of_accounts \
+    crate::db::observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "INSERT INTO chart_of_accounts \
          (id, account_number, account_name, account_type, current_balance, is_active) \
          VALUES ($1::uuid, $2::varchar, COALESCE($3::varchar, $2::varchar), \
                  COALESCE($4::varchar, 'ASSET'), 0.0000, COALESCE($5::boolean, TRUE)) \
@@ -240,14 +241,15 @@ pub async fn apply_account_upsert(
          SET account_name = COALESCE($3::varchar, chart_of_accounts.account_name), \
              account_type = COALESCE($4::varchar, chart_of_accounts.account_type), \
              is_active = COALESCE($5::boolean, chart_of_accounts.is_active)",
-        [
-            aggregate_id.to_string().into(),
-            account_number.into(),
-            account_name.into(),
-            account_type.into(),
-            is_active.into(),
-        ],
-    ))
+            [
+                aggregate_id.to_string().into(),
+                account_number.into(),
+                account_name.into(),
+                account_type.into(),
+                is_active.into(),
+            ],
+        ),
+    )
     .await?;
     Ok(())
 }

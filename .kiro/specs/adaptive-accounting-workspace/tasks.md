@@ -290,6 +290,24 @@ Acceptance:
 
 ## Progress Log
 
+- 2026-09-29 — Copilot performance/correctness hardening (handoff Phases 0–1):
+  session-owner enforcement with server-assigned turn indexes under a
+  FOR UPDATE session lock; advisory-only chat (no client-triggered writes);
+  reconciliation ranking by explicit candidate id — unknown/malformed output
+  resolves to no-match, never the first candidate; bounded pending-suggestions
+  SQL; journal-projection upsert consumes RETURNING id (one fewer round trip);
+  balance-sheet current_balance fast path when as_of is unset; single-transaction
+  general ledger with a bounded page; tenant-wide keyset ledger + overview
+  aggregates + media (created_at,id) keyset/stats + RETURNING inserts; tax-pack
+  bulk role-account fetch, bulk conflict preflight, preloaded code-owner map,
+  and relevant-codes-only resolve; ResolvedTenant catalog rows cached 30s with
+  explicit provisioning invalidation; request-scoped query-count/timing
+  instrumentation surfacing as x-query-count/x-db-ms headers; forward-only
+  m20260929_000110 adds keyset composites and drops two UNIQUE-duplicate
+  indexes. Web: explicit active-workspace module persists x-tenant-id on every
+  scoped request, aborts in-flight calls on switch, and reloads keyed views;
+  overview replaced per-account fan-out with one aggregate call; financial
+  .catch(()=>[]) removed. Task 7's durable runtime lands separately as Task 7A.
 - 2026-09-21 — Approved product plan translated into EARS requirements, architecture,
   typed interfaces, vertical tasks, and dependency waves. Implementation branch:
   `codex/adaptive-accounting-workspace`.

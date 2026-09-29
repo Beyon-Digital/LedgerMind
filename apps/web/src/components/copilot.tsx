@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 
-import { readAccessToken } from "../lib/auth";
-import { runtimeConfig } from "../lib/runtime-config";
+import { accountingApi } from "../lib/accounting-api";
 
 interface Message {
   id: number;
@@ -31,6 +30,9 @@ export function Copilot({
   ]);
   const [working, setWorking] = useState(false);
   const nextId = useRef(10);
+  // Server-owned conversation thread: first turn mints the session id, the
+  // server echoes it, and every later turn reuses it (owner-scoped).
+  const sessionId = useRef<string | undefined>(undefined);
   const submit = async (text = prompt) => {
     if (!text.trim()) return;
     const userId = nextId.current++;
@@ -57,26 +59,19 @@ export function Copilot({
     let answer = "";
     let plannedTools: string[] = [];
     try {
-      const token = readAccessToken();
-      if (token) {
-        const response = await fetch(`${runtimeConfig().apiBaseUrl}/api/v1/copilot/chat`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-          body: JSON.stringify({ message: text, mode: mode.toLowerCase(), model }),
-        });
-        if (!response.ok) throw new Error(`Copilot request failed (${response.status}).`);
-        const result = (await response.json()) as {
-          turn?: { assistant_answer?: string };
-          planned_tools?: Array<{ name?: string }>;
-        };
-        answer = result.turn?.assistant_answer?.trim() || "Copilot returned no answer.";
-        plannedTools =
-          result.planned_tools
-            ?.map((tool) => tool.name)
-            .filter((name): name is string => Boolean(name)) ?? [];
-      } else {
-        throw new Error("Sign in to use workspace Copilot.");
-      }
+      // request() attaches authorization + the explicit x-tenant-id workspace.
+      const result = await accountingApi.chat({
+        message: text,
+        mode: mode.toLowerCase(),
+        model,
+        session_id: sessionId.current,
+      });
+      if (result.session_id) sessionId.current = result.session_id;
+      answer = result.turn?.assistant_answer?.trim() || "Copilot returned no answer.";
+      plannedTools =
+        result.planned_tools
+          ?.map((tool) => tool.name)
+          .filter((name): name is string => Boolean(name)) ?? [];
     } catch (reason) {
       answer =
         reason instanceof Error ? reason.message : "Copilot could not complete this request.";
@@ -153,8 +148,8 @@ export function Copilot({
           <button onClick={() => void submit("Explain this month’s cash movement")}>
             Explain cash movement
           </button>
-          <button onClick={() => void submit("Find overdue invoices")}>
-            Find overdue invoices
+          <button onClick={() => void submit("Summarize recent journal activity")}>
+            Summarize journal activity
           </button>
         </div>
       </div>

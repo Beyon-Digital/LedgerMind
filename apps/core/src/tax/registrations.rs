@@ -15,14 +15,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{DbBackend, Statement};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
-use crate::tax::pack::{
-    into_code_with_provenance, materialize, PackDescriptor,
-};
+use crate::tax::pack::{into_code_with_provenance, materialize, PackDescriptor};
 use crate::tax::provider::{self, ResolveContext, ResolvedCode};
 use crate::tax::service::{db_err, scoped, validate_tax_code};
 use crate::tax::types::TaxDirection;
@@ -207,10 +205,10 @@ pub async fn list_registrations(
             } else {
                 format!("{REGISTRATION_SELECT} WHERE is_active ORDER BY pack_id, jurisdiction")
             };
-            let rows = tx
-                .query_all(Statement::from_string(DbBackend::Postgres, sql))
-                .await
-                .map_err(db_err)?;
+            let rows =
+                crate::db::observe::query_all(tx, Statement::from_string(DbBackend::Postgres, sql))
+                    .await
+                    .map_err(db_err)?;
             rows.iter().map(row_to_registration).collect()
         })
     })
@@ -222,20 +220,21 @@ async fn get_registration(
     ctx: &TenantContext,
     id: &str,
 ) -> Result<TaxRegistration, TaxError> {
-    uuid::Uuid::parse_str(id.trim())
-        .map_err(|_| TaxError::validation("id", "not a uuid"))?;
+    uuid::Uuid::parse_str(id.trim()).map_err(|_| TaxError::validation("id", "not a uuid"))?;
     let id = id.trim().to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{REGISTRATION_SELECT} WHERE id = $1::uuid"),
                     [id.clone().into()],
-                ))
-                .await
-                .map_err(db_err)?
-                .ok_or_else(|| TaxError::NotFound(format!("registration '{id}' not found")))?;
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| TaxError::NotFound(format!("registration '{id}' not found")))?;
             row_to_registration(&row)
         })
     })
@@ -266,30 +265,37 @@ fn resolve_account_map(
 /// `ACCOUNT_UPSERT` path. An existing account keeps the tenant's name, type,
 /// and activity — the enable merely references it, after checking its
 /// `account_type` is compatible with the role's declared type.
+///
+/// All resolved numbers are fetched in ONE bulk query — not per role.
 async fn ensure_role_accounts(
     registry: &DbRegistry,
     ctx: &TenantContext,
     pack: &PackDescriptor,
     resolved: &HashMap<String, String>,
 ) -> Result<(), TaxError> {
+    let numbers: Vec<String> = pack
+        .account_roles
+        .iter()
+        .map(|role| resolved[&role.role].clone())
+        .collect();
+    let existing = crate::accounting::list_accounts_by_numbers(registry, ctx, &numbers)
+        .await
+        .map_err(|e| TaxError::validation("account_map", e.to_string()))?;
     for role in &pack.account_roles {
         let number = resolved[&role.role].clone();
-        match crate::accounting::get_account(registry, ctx, &number).await {
-            Err(e) => {
-                return Err(TaxError::validation(
-                    "account_map",
-                    format!("role {} → account '{number}': {e}", role.role),
-                ));
-            }
-            Ok(Some(existing)) => {
-                if !existing.account_type.eq_ignore_ascii_case(&role.account_type) {
+        match existing.get(&number) {
+            Some(existing) => {
+                if !existing
+                    .account_type
+                    .eq_ignore_ascii_case(&role.account_type)
+                {
                     return Err(TaxError::Conflict(format!(
                         "role {} → account '{number}' exists as {}, expected {}",
                         role.role, existing.account_type, role.account_type
                     )));
                 }
             }
-            Ok(None) => {
+            None => {
                 crate::accounting::upsert_account(
                     registry,
                     ctx,
@@ -334,8 +340,9 @@ async fn preflight_code_conflicts(
         Box::pin(async move {
             // A prior (disabled) registration for this pack+jurisdiction owns
             // its codes; codes owned by ANY row of this pack refresh in place.
-            let reg_id: Option<String> = tx
-                .query_one(Statement::from_sql_and_values(
+            let reg_id: Option<String> = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id FROM tenant_tax_registrations \
                      WHERE pack_id=$1::varchar AND jurisdiction=$2::varchar",
@@ -343,25 +350,20 @@ async fn preflight_code_conflicts(
                         pack_id_owned.clone().into(),
                         jurisdiction_owned.clone().into(),
                     ],
-                ))
-                .await
-                .map_err(db_err)?
-                .and_then(|r| r.try_get("", "id").ok());
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .and_then(|r| r.try_get("", "id").ok());
+            // One bulk ownership read for every candidate code — no
+            // per-code round trips during preflight.
+            let codes_json = serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
+            let owners = load_code_owners_in(tx, &codes_json).await?;
             for code in &codes {
-                let row = tx
-                    .query_one(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT pack_id, registration_id::text AS registration_id \
-                         FROM tax_codes WHERE code = $1::varchar",
-                        [code.clone().into()],
-                    ))
-                    .await
-                    .map_err(db_err)?;
-                let Some(row) = row else { continue };
-                let row_pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
-                let row_reg: Option<String> =
-                    row.try_get("", "registration_id").map_err(db_err)?;
-                let owned = (reg_id.is_some() && row_reg == reg_id)
+                let Some((row_pack, row_reg)) = owners.get(code) else {
+                    continue;
+                };
+                let owned = (reg_id.is_some() && row_reg.as_ref() == reg_id.as_ref())
                     || row_pack.as_deref() == Some(pack_id_owned.as_str());
                 if !owned {
                     return Err(TaxError::Conflict(format!(
@@ -375,85 +377,110 @@ async fn preflight_code_conflicts(
     .await
 }
 
-/// Insert-or-refresh one materialized code inside the registration txn.
-/// Conflicts: a row for the same code owned by ANOTHER registration or
-/// hand-authored aborts the enable (409).
+/// Fetch code → (pack_id, registration_id) ownership for a code set in ONE
+/// query — `codes_json` is a JSON array of code strings.
+async fn load_code_owners_in(
+    tx: &sea_orm::DatabaseTransaction,
+    codes_json: &str,
+) -> Result<HashMap<String, (Option<String>, Option<String>)>, TaxError> {
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT code, pack_id, registration_id::text AS registration_id \
+             FROM tax_codes WHERE code IN \
+               (SELECT jsonb_array_elements_text($1::jsonb))",
+            [codes_json.to_string().into()],
+        ),
+    )
+    .await
+    .map_err(db_err)?;
+    let mut owners = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let code: String = row.try_get("", "code").map_err(db_err)?;
+        let pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
+        let reg: Option<String> = row.try_get("", "registration_id").map_err(db_err)?;
+        owners.insert(code, (pack, reg));
+    }
+    Ok(owners)
+}
+
+/// Insert-or-refresh one materialized code inside the registration txn,
+/// against the ownership map preloaded by the caller (one query for the
+/// whole spec set — no per-code SELECT). Conflicts: a row for the same
+/// code owned by ANOTHER registration or hand-authored aborts the
+/// enable (409).
 async fn upsert_materialized_code(
     tx: &sea_orm::DatabaseTransaction,
     code: &crate::tax::TaxCode,
+    owners: &HashMap<String, (Option<String>, Option<String>)>,
 ) -> Result<(), TaxError> {
-    let existing = tx
-        .query_one(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT pack_id, registration_id::text AS registration_id \
-             FROM tax_codes WHERE code = $1::varchar",
-            [code.code.clone().into()],
-        ))
-        .await
-        .map_err(db_err)?;
     let components_json = serde_json::to_string(&code.components).map_err(|e| {
         TaxError::Persistence(crate::errors::PersistenceError::Storage(format!(
             "components: {e}"
         )))
     })?;
-    match existing {
+    match owners.get(&code.code) {
         None => {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO tax_codes \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO tax_codes \
                  (code, name, jurisdiction, inclusive, components, is_active, \
                   pack_id, pack_version, registration_id, effective_from, effective_to) \
                  VALUES ($1::varchar, $2::varchar, $3::varchar, $4, $5::jsonb, TRUE, \
                          $6::varchar, $7::varchar, $8::uuid, $9::varchar, $10::varchar)",
-                [
-                    code.code.clone().into(),
-                    code.name.clone().into(),
-                    code.jurisdiction.clone().into(),
-                    code.inclusive.into(),
-                    components_json.into(),
-                    code.pack_id.clone().into(),
-                    code.pack_version.clone().into(),
-                    code.registration_id.clone().into(),
-                    code.effective_from.clone().into(),
-                    code.effective_to.clone().into(),
-                ],
-            ))
+                    [
+                        code.code.clone().into(),
+                        code.name.clone().into(),
+                        code.jurisdiction.clone().into(),
+                        code.inclusive.into(),
+                        components_json.into(),
+                        code.pack_id.clone().into(),
+                        code.pack_version.clone().into(),
+                        code.registration_id.clone().into(),
+                        code.effective_from.clone().into(),
+                        code.effective_to.clone().into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
         }
-        Some(row) => {
-            let row_pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
-            let row_reg: Option<String> =
-                row.try_get("", "registration_id").map_err(db_err)?;
+        Some((row_pack, row_reg)) => {
             let owned = row_reg.as_deref() == code.registration_id.as_deref()
-                || (row_pack.is_some() && row_pack == code.pack_id);
+                || (row_pack.is_some() && row_pack.as_ref() == code.pack_id.as_ref());
             if !owned {
                 return Err(TaxError::Conflict(format!(
                     "tax code '{}' already exists and is not owned by this pack",
                     code.code
                 )));
             }
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tax_codes SET name=$2::varchar, jurisdiction=$3::varchar, \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tax_codes SET name=$2::varchar, jurisdiction=$3::varchar, \
                     inclusive=$4, components=$5::jsonb, is_active=TRUE, \
                     pack_id=$6::varchar, pack_version=$7::varchar, \
                     registration_id=$8::uuid, effective_from=$9::varchar, \
                     effective_to=$10::varchar, updated_at=NOW() \
                  WHERE code=$1::varchar",
-                [
-                    code.code.clone().into(),
-                    code.name.clone().into(),
-                    code.jurisdiction.clone().into(),
-                    code.inclusive.into(),
-                    components_json.into(),
-                    code.pack_id.clone().into(),
-                    code.pack_version.clone().into(),
-                    code.registration_id.clone().into(),
-                    code.effective_from.clone().into(),
-                    code.effective_to.clone().into(),
-                ],
-            ))
+                    [
+                        code.code.clone().into(),
+                        code.name.clone().into(),
+                        code.jurisdiction.clone().into(),
+                        code.inclusive.into(),
+                        components_json.into(),
+                        code.pack_id.clone().into(),
+                        code.pack_version.clone().into(),
+                        code.registration_id.clone().into(),
+                        code.effective_from.clone().into(),
+                        code.effective_to.clone().into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
         }
@@ -521,8 +548,7 @@ pub async fn enable_registration(
     let reg_id = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             // Existing registration for the same (pack, jurisdiction)?
-            let existing = tx
-                .query_one(Statement::from_sql_and_values(
+            let existing = crate::db::observe::query_one(tx,Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, is_active FROM tenant_tax_registrations \
                      WHERE pack_id=$1::varchar AND jurisdiction=$2::varchar FOR UPDATE",
@@ -539,7 +565,7 @@ pub async fn enable_registration(
                             "pack '{pack_id}' is already enabled for '{jurisdiction}'"
                         )));
                     }
-                    tx.execute(Statement::from_sql_and_values(
+                    crate::db::observe::execute(tx, Statement::from_sql_and_values(
                         DbBackend::Postgres,
                         "UPDATE tenant_tax_registrations SET is_active=TRUE, \
                             disabled_at=NULL, pack_version=$2::varchar, \
@@ -557,8 +583,7 @@ pub async fn enable_registration(
                     id
                 }
                 None => {
-                    let row = tx
-                        .query_one(Statement::from_sql_and_values(
+                    let row = crate::db::observe::query_one(tx,Statement::from_sql_and_values(
                             DbBackend::Postgres,
                             "INSERT INTO tenant_tax_registrations \
                              (pack_id, pack_version, jurisdiction, registration_number, account_map) \
@@ -582,6 +607,16 @@ pub async fn enable_registration(
                     row.try_get("", "id").map_err(db_err)?
                 }
             };
+            // One ownership read for the whole spec set inside the txn —
+            // re-checks the preflight under concurrent writers without a
+            // per-code SELECT.
+            let codes: Vec<String> = specs
+                .iter()
+                .map(|s| s.code.replace("{j}", &jurisdiction))
+                .collect();
+            let codes_json =
+                serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
+            let owners = load_code_owners_in(tx, &codes_json).await?;
             for spec in &specs {
                 let code = into_code_with_provenance(
                     spec.clone(),
@@ -590,7 +625,7 @@ pub async fn enable_registration(
                     Some(reg_id.clone()),
                 );
                 validate_tax_code(&code)?;
-                upsert_materialized_code(tx, &code).await?;
+                upsert_materialized_code(tx, &code, &owners).await?;
             }
             Ok(reg_id)
         })
@@ -615,34 +650,42 @@ pub async fn disable_registration(
         Box::pin(async move {
             // Serialize against a concurrent upgrade/re-enable: the row lock
             // makes the is_active decision and the writes atomic.
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT is_active FROM tenant_tax_registrations \
                      WHERE id=$1::uuid FOR UPDATE",
                     [reg_id.clone().into()],
-                ))
-                .await
-                .map_err(db_err)?
-                .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
             let active: bool = row.try_get("", "is_active").map_err(db_err)?;
             if !active {
                 return Ok(());
             }
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tenant_tax_registrations SET is_active=FALSE, \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tenant_tax_registrations SET is_active=FALSE, \
                     disabled_at=NOW(), updated_at=NOW() WHERE id=$1::uuid",
-                [reg_id.clone().into()],
-            ))
+                    [reg_id.clone().into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tax_codes SET is_active=FALSE, updated_at=NOW() \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tax_codes SET is_active=FALSE, updated_at=NOW() \
                  WHERE registration_id=$1::uuid",
-                [reg_id.clone().into()],
-            ))
+                    [reg_id.clone().into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -689,9 +732,10 @@ pub async fn upgrade_registration(
             "account_map: {e}"
         )))
     })?;
-    let keep: Vec<String> = specs.iter().map(|s| {
-        s.code.replace("{j}", &reg.jurisdiction)
-    }).collect();
+    let keep: Vec<String> = specs
+        .iter()
+        .map(|s| s.code.replace("{j}", &reg.jurisdiction))
+        .collect();
     let keep_json = serde_json::to_string(&keep).unwrap_or_else(|_| "[]".to_string());
     let old_version = reg.pack_version.clone();
     scoped(registry, ctx, move |tx| {
@@ -700,16 +744,18 @@ pub async fn upgrade_registration(
         Box::pin(async move {
             // Re-check activity under the row lock: a concurrent disable
             // must not be followed by this txn reactivating its codes.
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT is_active FROM tenant_tax_registrations \
                      WHERE id=$1::uuid FOR UPDATE",
                     [reg_id.clone().into()],
-                ))
-                .await
-                .map_err(db_err)?
-                .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| TaxError::NotFound(format!("registration '{reg_id}'")))?;
             let active: bool = row.try_get("", "is_active").map_err(db_err)?;
             if !active {
                 return Err(TaxError::validation(
@@ -717,6 +763,12 @@ pub async fn upgrade_registration(
                     "registration is disabled — re-enable it instead",
                 ));
             }
+            let codes: Vec<String> = specs
+                .iter()
+                .map(|s| s.code.replace("{j}", &reg.jurisdiction))
+                .collect();
+            let codes_json = serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
+            let owners = load_code_owners_in(tx, &codes_json).await?;
             for spec in &specs {
                 let code = into_code_with_provenance(
                     spec.clone(),
@@ -725,25 +777,36 @@ pub async fn upgrade_registration(
                     Some(reg_id.clone()),
                 );
                 validate_tax_code(&code)?;
-                upsert_materialized_code(tx, &code).await?;
+                upsert_materialized_code(tx, &code, &owners).await?;
             }
             // Retire codes the new descriptor no longer ships.
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tax_codes SET is_active=FALSE, updated_at=NOW() \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tax_codes SET is_active=FALSE, updated_at=NOW() \
                  WHERE registration_id=$1::uuid \
                    AND NOT (code = ANY(SELECT jsonb_array_elements_text($2::jsonb)))",
-                [reg_id.clone().into(), keep_json.into()],
-            ))
+                    [reg_id.clone().into(), keep_json.into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tenant_tax_registrations SET pack_version=$2::varchar, \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tenant_tax_registrations SET pack_version=$2::varchar, \
                     upgraded_from_version=$3::varchar, account_map=$4::jsonb, \
                     updated_at=NOW() WHERE id=$1::uuid",
-                [reg_id.clone().into(), new_version.clone().into(), old_version.clone().into(), map_json.into()],
-            ))
+                    [
+                        reg_id.clone().into(),
+                        new_version.clone().into(),
+                        old_version.clone().into(),
+                        map_json.into(),
+                    ],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -775,11 +838,9 @@ pub async fn resolve_tax(
 ) -> Result<Vec<ResolveRow>, TaxError> {
     let direction = match &req.direction {
         None => None,
-        Some(d) => Some(
-            TaxDirection::parse(d).ok_or_else(|| {
-                TaxError::validation("direction", format!("'{d}' is not OUTPUT|INPUT"))
-            })?,
-        ),
+        Some(d) => Some(TaxDirection::parse(d).ok_or_else(|| {
+            TaxError::validation("direction", format!("'{d}' is not OUTPUT|INPUT"))
+        })?),
     };
     if let Some(d) = &req.document_date {
         crate::accounting::reports::parse_date_bound(d, false)
@@ -801,20 +862,51 @@ pub async fn resolve_tax(
         })
         .collect();
     if let (Some(id), true) = (&req.registration_id, selected.is_empty()) {
-        return Err(TaxError::NotFound(format!(
-            "no active registration '{id}'"
-        )));
+        return Err(TaxError::NotFound(format!("no active registration '{id}'")));
     }
 
-    // Active materialized codes — a suggestion is available only when the
-    // active row is owned by this registration (or its pack), so a shared
-    // code name can't point a posting at another registration's ledger.
+    // Active materialized codes RELEVANT to the selected registrations —
+    // scoped to the selected packs/registrations (never a full-tenant scan).
+    // A suggestion is available only when the active row is owned by this
+    // registration (or its pack), so a shared code name can't point a
+    // posting at another registration's ledger.
     let code_owners: HashMap<String, (Option<String>, Option<String>)> = {
-        let codes = crate::tax::list_tax_codes(registry, ctx, false).await?;
-        codes
-            .into_iter()
-            .map(|c| (c.code, (c.pack_id, c.registration_id)))
-            .collect()
+        let reg_ids: Vec<String> = selected.iter().map(|r| r.id.clone()).collect();
+        let pack_ids: Vec<String> = selected.iter().map(|r| r.pack_id.clone()).collect();
+        if reg_ids.is_empty() {
+            HashMap::new()
+        } else {
+            let regs_json = serde_json::to_string(&reg_ids).unwrap_or_else(|_| "[]".to_string());
+            let packs_json = serde_json::to_string(&pack_ids).unwrap_or_else(|_| "[]".to_string());
+            scoped(registry, ctx, move |tx| {
+                Box::pin(async move {
+                    let rows = crate::db::observe::query_all(
+                        tx,
+                        Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            "SELECT code, pack_id, registration_id::text AS registration_id \
+                             FROM tax_codes WHERE is_active AND ( \
+                               pack_id IN (SELECT jsonb_array_elements_text($1::jsonb)) OR \
+                               registration_id::text IN \
+                                 (SELECT jsonb_array_elements_text($2::jsonb)))",
+                            [packs_json.into(), regs_json.into()],
+                        ),
+                    )
+                    .await
+                    .map_err(db_err)?;
+                    let mut owners = HashMap::with_capacity(rows.len());
+                    for row in &rows {
+                        let code: String = row.try_get("", "code").map_err(db_err)?;
+                        let pack: Option<String> = row.try_get("", "pack_id").map_err(db_err)?;
+                        let reg: Option<String> =
+                            row.try_get("", "registration_id").map_err(db_err)?;
+                        owners.insert(code, (pack, reg));
+                    }
+                    Ok(owners)
+                })
+            })
+            .await?
+        }
     };
 
     let mut out = Vec::new();
@@ -824,9 +916,10 @@ pub async fn resolve_tax(
         };
         let rctx = ResolveContext {
             home_country: Some(registration_country(&reg.jurisdiction)),
-            home_region: req.home_region.clone().or_else(|| {
-                prov.home_region_from_registration(&reg.registration_number)
-            }),
+            home_region: req
+                .home_region
+                .clone()
+                .or_else(|| prov.home_region_from_registration(&reg.registration_number)),
             counterparty_country: req.counterparty_country.clone(),
             counterparty_region: req.counterparty_region.clone(),
             direction,
@@ -836,8 +929,7 @@ pub async fn resolve_tax(
             code.available = match code_owners.get(&code.code) {
                 Some((row_pack, row_reg)) => {
                     row_reg.as_deref() == Some(reg.id.as_str())
-                        || (row_pack.is_some()
-                            && row_pack.as_deref() == Some(reg.pack_id.as_str()))
+                        || (row_pack.is_some() && row_pack.as_deref() == Some(reg.pack_id.as_str()))
                 }
                 None => false,
             };
