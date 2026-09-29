@@ -31,6 +31,9 @@ export function Copilot({
   ]);
   const [working, setWorking] = useState(false);
   const nextId = useRef(10);
+  // Synchronous in-flight guard: `working` state settles a render later, so
+  // rapid re-entry (chips, Enter, double submit) must be blocked on a ref.
+  const inFlight = useRef(false);
   // Server-owned conversation thread: first turn mints the session id, the
   // server echoes it, and every later turn reuses it (owner-scoped).
   const sessionId = useRef<string | undefined>(undefined);
@@ -51,7 +54,8 @@ export function Copilot({
     });
   }, []);
   const submit = async (text = prompt) => {
-    if (!text.trim()) return;
+    if (inFlight.current || !text.trim()) return;
+    inFlight.current = true;
     const userId = nextId.current++;
     const answerId = nextId.current++;
     const initialAnswer =
@@ -110,6 +114,7 @@ export function Copilot({
         ),
       );
       setWorking(false);
+      inFlight.current = false;
     }
   };
   return (
@@ -163,13 +168,19 @@ export function Copilot({
         ))}
 
         <div className="prompt-grid">
-          <button onClick={() => void submit("What needs attention today?")}>
+          <button disabled={working} onClick={() => void submit("What needs attention today?")}>
             What needs attention?
           </button>
-          <button onClick={() => void submit("Explain this month’s cash movement")}>
+          <button
+            disabled={working}
+            onClick={() => void submit("Explain this month’s cash movement")}
+          >
             Explain cash movement
           </button>
-          <button onClick={() => void submit("Summarize recent journal activity")}>
+          <button
+            disabled={working}
+            onClick={() => void submit("Summarize recent journal activity")}
+          >
             Summarize journal activity
           </button>
         </div>
