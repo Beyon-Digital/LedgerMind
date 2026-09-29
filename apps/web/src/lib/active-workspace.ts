@@ -28,7 +28,7 @@ interface TenantsResponseLike {
 
 let current: WorkspaceRef | null = null;
 let epoch = 0;
-const listeners = new Set<() => void>();
+const listeners = new Set<(sessionEnded: boolean) => void>();
 const inFlight = new Set<AbortController>();
 
 function readChoice(): string | null {
@@ -73,8 +73,10 @@ export function releaseRequestController(controller: AbortController): void {
   inFlight.delete(controller);
 }
 
-/** Subscribe to workspace switches; returns the unsubscribe. */
-export function onWorkspaceChange(listener: () => void): () => void {
+/** Subscribe to workspace changes; returns the unsubscribe. The callback
+ * receives `sessionEnded` — true only for sign-out (clearWorkspace), which
+ * clears membership/session caches in addition to tenant data. */
+export function onWorkspaceChange(listener: (sessionEnded: boolean) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -117,7 +119,8 @@ export function selectWorkspace(tenantId: string): void {
   bump(true);
 }
 
-/** Forget the active workspace entirely (sign-out). */
+/** Forget the active workspace entirely (sign-out) — ends the session scope
+ * so membership data can never leak into the next login's caches. */
 export function clearWorkspace(): void {
   current = null;
   try {
@@ -125,14 +128,14 @@ export function clearWorkspace(): void {
   } catch {
     /* ignore */
   }
-  bump(true);
+  bump(true, /* sessionEnded */ true);
 }
 
-function bump(abort: boolean): void {
+function bump(abort: boolean, sessionEnded = false): void {
   epoch += 1;
   if (abort) {
     for (const controller of inFlight) controller.abort();
     inFlight.clear();
   }
-  for (const listener of listeners) listener();
+  for (const listener of listeners) listener(sessionEnded);
 }

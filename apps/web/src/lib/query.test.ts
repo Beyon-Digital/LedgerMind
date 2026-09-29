@@ -77,6 +77,28 @@ describe("workspace query keys", () => {
     unbind();
   });
 
+  it("membership is session-scoped — switch keeps it, sign-out clears it", async () => {
+    expect(workspaceKeys.tenants()).toEqual(["session", "tenants"]);
+    const client = createAppQueryClient();
+    const unbind = bindWorkspaceCache(client);
+    resolve("tenant-a");
+    client.setQueryData(workspaceKeys.tenants(), { tenant_mappings: [] });
+    client.setQueryData(workspaceKeys.accounts("tenant-a"), { accounts: ["a"] });
+
+    // Workspace switch: tenant caches wiped, session membership survives —
+    // the same login's tenant list doesn't change.
+    selectWorkspace("tenant-b");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(client.getQueryData(workspaceKeys.accounts("tenant-a"))).toBeUndefined();
+    expect(client.getQueryData(workspaceKeys.tenants())).toBeDefined();
+
+    // Sign-out: BOTH scopes cleared — membership can't leak into a new login.
+    clearWorkspace();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(client.getQueryData(workspaceKeys.tenants())).toBeUndefined();
+    unbind();
+  });
+
   it("wipes cache on sign-out (clearWorkspace)", async () => {
     const client = createAppQueryClient();
     const unbind = bindWorkspaceCache(client);

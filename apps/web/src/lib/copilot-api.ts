@@ -126,12 +126,20 @@ export interface ConversationDetail {
   messages: CopilotMessage[];
 }
 
+/** A grounding reference — validated and persisted for audit; NOT yet
+ * resolved into model context (server-side follow-up). */
+export interface ContextRef {
+  kind: string;
+  id: string;
+  label?: string;
+}
+
 export interface StartRunBody {
   message: string;
   mode?: RunMode;
   model_id?: string;
-  context_refs?: unknown;
-  attachment_ids?: unknown;
+  context_refs?: ContextRef[];
+  attachment_ids?: string[];
   /** Client-generated — retries of the same submission dedupe server-side. */
   idempotency_key?: string;
   step_budget?: number;
@@ -190,17 +198,26 @@ export const copilotApi = {
     );
     try {
       // 409 carries two different outcomes: `write_in_progress` (payload has
-      // the run — surfaced, not thrown) vs already-terminal (no run — a real
-      // conflict error). Discriminate on the body's error code.
-      const body = (await response.json()) as { run?: CopilotRun; error?: string };
-      if (response.status === 409 && body.error === "write_in_progress" && body.run) {
-        return { run: body.run, writeInProgress: true };
+      // a VALID run — surfaced, not thrown) vs already-terminal (a real
+      // conflict error). Discriminate on the body's error code, and never
+      // fabricate a CopilotRun from a missing/malformed payload.
+      const body = (await response.json().catch(() => null)) as {
+        run?: unknown;
+        error?: string;
+      } | null;
+      const run =
+        body && typeof body.run === "object" && body.run !== null
+          ? (body.run as Partial<CopilotRun>)
+          : null;
+      const runValid = run !== null && typeof run.id === "string" && typeof run.status === "string";
+      if (response.status === 409 && body?.error === "write_in_progress" && runValid) {
+        return { run: run as CopilotRun, writeInProgress: true };
       }
-      if (body.run) return { run: body.run, writeInProgress: false };
+      if (response.ok && runValid) return { run: run as CopilotRun, writeInProgress: false };
       throw new ApiError(
         response.status,
         errorKind(response.status),
-        body.error ?? `cancel failed (${response.status})`,
+        typeof body?.error === "string" ? body.error : `cancel failed (${response.status})`,
       );
     } finally {
       release();

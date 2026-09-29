@@ -23,8 +23,12 @@ const tenant = (): string => activeTenantId() ?? "default";
 export const workspaceKeys = {
   /** Root of every tenant-scoped entry — wiped on workspace switch/sign-out. */
   all: () => ["lm"] as const,
-  /** User-scoped membership list (not tenant-scoped — kept across switches). */
-  tenants: () => ["lm", "tenants"] as const,
+  /** Root of session-scoped entries — wiped ONLY on sign-out. */
+  sessionAll: () => ["session"] as const,
+  /** Membership list — session-scoped: survives workspace switches (the
+   * same login's tenants don't change), cleared on sign-out so membership
+   * never leaks across authentication sessions. */
+  tenants: () => [...workspaceKeys.sessionAll(), "tenants"] as const,
   tenant: (t: string = tenant()) => ["lm", t] as const,
   overview: (t: string = tenant()) => [...workspaceKeys.tenant(t), "overview"] as const,
   accounts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "accounts"] as const,
@@ -94,14 +98,17 @@ export function createAppQueryClient(): QueryClient {
 /**
  * Workspace isolation: any workspace change (switch OR sign-out — both fire
  * the listener) cancels in-flight queries and removes every cached tenant
- * entry. Key identity is the primary separation; this wipe is the explicit
+ * entry under `["lm"]`. Sign-out additionally removes `["session"]` entries
+ * (membership) so a new login can't read another session's tenant list.
+ * Key identity is the primary separation; this wipe is the explicit
  * "expire tenant-A data from the active client" step — multi-workspace
  * caches are NOT retained.
  */
 export function bindWorkspaceCache(client: QueryClient): () => void {
-  return onWorkspaceChange(() => {
+  return onWorkspaceChange((sessionEnded) => {
     void client.cancelQueries();
     client.removeQueries({ queryKey: workspaceKeys.all() });
+    if (sessionEnded) client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
   });
 }
 

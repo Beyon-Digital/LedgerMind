@@ -1,4 +1,4 @@
-import { apiFetch } from "./accounting-api";
+import { ApiError, apiFetch } from "./accounting-api";
 import { isTerminalRunEvent, type CopilotRunEvent } from "./copilot-api";
 
 /** Parsed SSE frame from `GET /api/v1/copilot/runs/{id}/events?stream=sse`.
@@ -82,6 +82,24 @@ export interface RunEventHandlers {
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 5_000;
 
+/** Failure classes that mean "try again": transient network drops, dead
+ * stream reads, and the proxy/server overload statuses. Everything else —
+ * 401/403 (auth), 404 (unknown run), 4xx contract errors, other 5xx — is
+ * terminal for this subscription and surfaces via `onError`. */
+function isRetryableStreamFailure(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return (
+      error.kind === "network" ||
+      error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504
+    );
+  }
+  // Raw fetch() TypeError, ReadableStream read failures, missing body —
+  // all transient transport faults.
+  return true;
+}
+
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
@@ -105,6 +123,9 @@ const sleep = (ms: number, signal: AbortSignal) =>
  *   the server replays strictly after it, so no event is lost or applied
  *   twice;
  * - a verified terminal event ends the subscription (never a proxy close);
+ * - transient failures — dropped stream, fetch()/reader exceptions, and
+ *   502/503/504 — reconnect with bounded exponential backoff; permanent
+ *   failures (401/403/404/other statuses) surface via `onError` and end it;
  * - aborting `signal` (hook cleanup AND workspace switch — the internal
  *   controller joins both) stops everything; frames arriving after an abort
  *   are dropped, so a tenant-A event can never land on tenant-B.
@@ -142,6 +163,7 @@ export async function subscribeRunEvents(
 
   while (!signal.aborted) {
     const query = lastSequence > 0 ? `&after_sequence=${lastSequence}` : "";
+    const sequenceAtOpen = lastSequence;
     let release = () => {};
     try {
       const stream = await apiFetch(
@@ -184,15 +206,27 @@ export async function subscribeRunEvents(
       if (terminal || signal.aborted) return;
       // Stream closed without a terminal event — proxy drop or server
       // restart. Reconnect from lastSequence; events keep flowing.
+      if (lastSequence > sequenceAtOpen) attempt = 0; // healthy link — reset backoff
       attempt += 1;
-      await sleep(Math.min(RECONNECT_BASE_MS * attempt, RECONNECT_MAX_MS), signal);
+      await sleep(Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS), signal);
     } catch (e) {
       release();
       if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
-      // A hard API error (404 unknown run, 401, 5xx) must not spin forever —
-      // surface it and end the subscription.
-      handlers.onError?.(e);
-      return;
+      if (!isRetryableStreamFailure(e)) {
+        // Permanent failure (auth, unknown run, contract error) — surface
+        // it once and end the subscription instead of spinning.
+        handlers.onError?.(e);
+        return;
+      }
+      // Transient drop (network exception, dead reader, 502/503/504) —
+      // resume from the last durable sequence with bounded backoff.
+      if (lastSequence > sequenceAtOpen) attempt = 0;
+      attempt += 1;
+      try {
+        await sleep(Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS), signal);
+      } catch {
+        return; // aborted mid-backoff
+      }
     }
   }
 }

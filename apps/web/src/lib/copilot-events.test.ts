@@ -153,6 +153,99 @@ describe("subscribeRunEvents", () => {
     expect(events).toEqual([]);
   });
 
+  it("reconnects with after_sequence + Last-Event-ID when the reader throws mid-stream", async () => {
+    // connection 1: events 1,2,3 then the transport dies (reader throws)
+    const dying = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            enc(
+              sseFrame(1, "run.started", {}) +
+                sseFrame(2, "message.delta", {}) +
+                sseFrame(3, "tool.started", {}),
+            ),
+          );
+          // error AFTER the queued chunk is consumed — reader.read() throws
+          setTimeout(() => controller.error(new Error("connection reset")), 0);
+        },
+      }),
+      { status: 200 },
+    );
+    // connection 2: replays seq 3 (deduped), then 4,5,terminal 6
+    const resumed = sseResponse([
+      sseFrame(3, "tool.started", {}) +
+        sseFrame(4, "tool.completed", {}) +
+        sseFrame(5, "message.delta", {}) +
+        sseFrame(6, "run.completed", {}),
+    ]);
+    const fetchMock = vi.fn().mockResolvedValueOnce(dying).mockResolvedValueOnce(resumed);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const events: Array<[number, string]> = [];
+    await subscribeRunEvents(
+      "run-1",
+      { onEvent: (e) => events.push([e.sequence, e.event_type]) },
+      new AbortController().signal,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const url = String(fetchMock.mock.calls[1]?.[0]);
+    const headers = new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers);
+    expect(url).toContain("after_sequence=3");
+    expect(headers.get("last-event-id")).toBe("3");
+    // every event exactly once across the reconnect boundary
+    expect(events).toEqual([
+      [1, "run.started"],
+      [2, "message.delta"],
+      [3, "tool.started"],
+      [4, "tool.completed"],
+      [5, "message.delta"],
+      [6, "run.completed"],
+    ]);
+  });
+
+  it("retries a transient 503 and a fetch() network exception, then recovers", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed")) // network drop
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "unavailable" }), { status: 503 }),
+      )
+      .mockResolvedValueOnce(sseResponse([sseFrame(1, "run.completed", {})]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const events: number[] = [];
+    const errors: unknown[] = [];
+    await subscribeRunEvents(
+      "run-1",
+      { onEvent: (e) => events.push(e.sequence), onError: (e) => errors.push(e) },
+      new AbortController().signal,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(events).toEqual([1]);
+    expect(errors).toEqual([]); // transient failures never reach onError
+  });
+
+  it("terminates on 401/403 without retrying", async () => {
+    for (const status of [401, 403]) {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ error: "denied" }), { status }));
+      vi.stubGlobal("fetch", fetchMock);
+      const errors: unknown[] = [];
+      await subscribeRunEvents(
+        "run-1",
+        { onEvent: () => {}, onError: (e) => errors.push(e) },
+        new AbortController().signal,
+      );
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(errors).toHaveLength(1);
+      expect((errors[0] as ApiError).status).toBe(status);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("ends the subscription on an API error instead of spinning", async () => {
     const fetchMock = vi
       .fn()
@@ -211,6 +304,24 @@ describe("copilotApi wire surface", () => {
     const err = await copilotApi.cancelRun("done-run").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).kind).toBe("conflict");
+  });
+
+  it("cancelRun never fabricates a run from a malformed 409 payload", async () => {
+    const malformed = [
+      // write_in_progress error but `run` is not an object
+      JSON.stringify({ error: "write_in_progress", run: "run-1" }),
+      // run object missing required fields
+      JSON.stringify({ error: "write_in_progress", run: { id: 42 } }),
+      // not JSON at all
+      "upstream proxy error",
+    ];
+    for (const body of malformed) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 409 })));
+      const err = await copilotApi.cancelRun("run-1").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).kind).toBe("conflict");
+      vi.unstubAllGlobals();
+    }
   });
 
   it("cancelRun returns writeInProgress=false on a clean cancel", async () => {
