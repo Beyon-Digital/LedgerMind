@@ -31,7 +31,7 @@ CREATE TABLE ai_conversations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_ai_conversations_owner_updated
-    ON ai_conversations(owner_user_id, updated_at DESC);
+    ON ai_conversations(owner_user_id, updated_at DESC, id DESC);
 
 -- ai_messages — one row per conversation message (user/assistant/tool).
 CREATE TABLE ai_messages (
@@ -71,7 +71,7 @@ CREATE TABLE ai_runs (
 -- Idempotent run creation: a retry with the same key returns the same run.
 CREATE UNIQUE INDEX idx_ai_runs_idempotency
     ON ai_runs(conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
-CREATE INDEX idx_ai_runs_conversation ON ai_runs(conversation_id, updated_at DESC);
+CREATE INDEX idx_ai_runs_conversation ON ai_runs(conversation_id, started_at DESC, id DESC);
 CREATE INDEX idx_ai_runs_status ON ai_runs(status) WHERE finished_at IS NULL;
 
 -- ai_run_events — the replay source of truth for streaming/resume.
