@@ -457,3 +457,14 @@ Acceptance:
   invitation acceptance, preferences concurrency guard, REST perimeter routes,
   and anonymous-auth regression tests implemented. Targeted workspace tests:
   3 passed.
+
+- 2026-09-29 — Wave 4 (brief B): Vite data layer on @tanstack/react-query —
+  tenant-scoped workspaceKeys hierarchy, per-domain stale times, useMutation
+  writes with targeted domain invalidation (journal post dirties
+  overview/accounts/ledger/reports only), useInfiniteQuery for account-ledger
+  and media cursors, structured ApiError kinds, CallOptions.signal propagated
+  from the query manager into fetch, bindWorkspaceCache wiping all
+  tenant-scoped cache on workspace switch/sign-out (A never renders in B,
+  including responses aborting mid-switch). useLiveData + the global
+  "ledgermind:data-changed" broadcast removed; 9 new isolation/invalidation
+  tests; AGENTS.md documents the retained legacy contract-test trees (B10).
