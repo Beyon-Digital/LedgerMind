@@ -31,7 +31,7 @@ pub const LM_MAX_ATTEMPTS: u32 = 3;
 
 /// Call `call` until it succeeds, returns a non-retryable error, or exhausts
 /// `LM_MAX_ATTEMPTS`, with a short linear backoff between tries.
-pub async fn retry_transient<T, E, Fut>(
+pub async fn retry_transient<T, E: std::fmt::Debug, Fut>(
     is_retryable: impl Fn(&E) -> bool,
     mut call: impl FnMut() -> Fut,
 ) -> Result<T, E>
@@ -43,6 +43,10 @@ where
         match call().await {
             Err(e) if is_retryable(&e) && attempt + 1 < LM_MAX_ATTEMPTS => {
                 attempt += 1;
+                tracing::warn!(
+                    target: "copilot::lm",
+                    "copilot LM call failed transiently (attempt {attempt}/{LM_MAX_ATTEMPTS}): {e:?}"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(attempt)))
                     .await;
             }
