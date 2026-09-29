@@ -357,8 +357,7 @@ async fn preflight_code_conflicts(
             .and_then(|r| r.try_get("", "id").ok());
             // One bulk ownership read for every candidate code — no
             // per-code round trips during preflight.
-            let codes_json = serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
-            let owners = load_code_owners_in(tx, &codes_json).await?;
+            let owners = load_code_owners_in(tx, &codes).await?;
             for code in &codes {
                 let Some((row_pack, row_reg)) = owners.get(code) else {
                     continue;
@@ -378,19 +377,18 @@ async fn preflight_code_conflicts(
 }
 
 /// Fetch code → (pack_id, registration_id) ownership for a code set in ONE
-/// query — `codes_json` is a JSON array of code strings.
+/// query.
 async fn load_code_owners_in(
     tx: &sea_orm::DatabaseTransaction,
-    codes_json: &str,
+    codes: &[String],
 ) -> Result<HashMap<String, (Option<String>, Option<String>)>, TaxError> {
     let rows = crate::db::observe::query_all(
         tx,
         Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT code, pack_id, registration_id::text AS registration_id \
-             FROM tax_codes WHERE code IN \
-               (SELECT jsonb_array_elements_text($1::jsonb))",
-            [codes_json.to_string().into()],
+             FROM tax_codes WHERE code = ANY($1::varchar[])",
+            [codes.to_vec().into()],
         ),
     )
     .await
@@ -614,9 +612,7 @@ pub async fn enable_registration(
                 .iter()
                 .map(|s| s.code.replace("{j}", &jurisdiction))
                 .collect();
-            let codes_json =
-                serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
-            let owners = load_code_owners_in(tx, &codes_json).await?;
+            let owners = load_code_owners_in(tx, &codes).await?;
             for spec in &specs {
                 let code = into_code_with_provenance(
                     spec.clone(),
@@ -736,7 +732,7 @@ pub async fn upgrade_registration(
         .iter()
         .map(|s| s.code.replace("{j}", &reg.jurisdiction))
         .collect();
-    let keep_json = serde_json::to_string(&keep).unwrap_or_else(|_| "[]".to_string());
+
     let old_version = reg.pack_version.clone();
     scoped(registry, ctx, move |tx| {
         let reg_id = reg.id.clone();
@@ -767,8 +763,7 @@ pub async fn upgrade_registration(
                 .iter()
                 .map(|s| s.code.replace("{j}", &reg.jurisdiction))
                 .collect();
-            let codes_json = serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string());
-            let owners = load_code_owners_in(tx, &codes_json).await?;
+            let owners = load_code_owners_in(tx, &codes).await?;
             for spec in &specs {
                 let code = into_code_with_provenance(
                     spec.clone(),
@@ -786,8 +781,8 @@ pub async fn upgrade_registration(
                     DbBackend::Postgres,
                     "UPDATE tax_codes SET is_active=FALSE, updated_at=NOW() \
                  WHERE registration_id=$1::uuid \
-                   AND NOT (code = ANY(SELECT jsonb_array_elements_text($2::jsonb)))",
-                    [reg_id.clone().into(), keep_json.into()],
+                   AND NOT (code = ANY($2::varchar[]))",
+                    [reg_id.clone().into(), keep.into()],
                 ),
             )
             .await
@@ -876,8 +871,6 @@ pub async fn resolve_tax(
         if reg_ids.is_empty() {
             HashMap::new()
         } else {
-            let regs_json = serde_json::to_string(&reg_ids).unwrap_or_else(|_| "[]".to_string());
-            let packs_json = serde_json::to_string(&pack_ids).unwrap_or_else(|_| "[]".to_string());
             scoped(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let rows = crate::db::observe::query_all(
@@ -886,10 +879,9 @@ pub async fn resolve_tax(
                             DbBackend::Postgres,
                             "SELECT code, pack_id, registration_id::text AS registration_id \
                              FROM tax_codes WHERE is_active AND ( \
-                               pack_id IN (SELECT jsonb_array_elements_text($1::jsonb)) OR \
-                               registration_id::text IN \
-                                 (SELECT jsonb_array_elements_text($2::jsonb)))",
-                            [packs_json.into(), regs_json.into()],
+                               pack_id = ANY($1::varchar[]) OR \
+                               registration_id::text = ANY($2::varchar[]))",
+                            [pack_ids.into(), reg_ids.into()],
                         ),
                     )
                     .await

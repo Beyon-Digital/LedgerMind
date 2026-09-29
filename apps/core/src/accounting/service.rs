@@ -214,9 +214,6 @@ pub async fn list_accounts_by_numbers(
     if unique.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let numbers_json = serde_json::to_string(&unique).map_err(|e| {
-        AccountingError::Persistence(PersistenceError::Storage(format!("json: {e}")))
-    })?;
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let rows = crate::db::observe::query_all(
@@ -226,9 +223,8 @@ pub async fn list_accounts_by_numbers(
                     "SELECT id::text AS id, account_number, account_name, \
                      account_type, current_balance::text AS current_balance, is_active \
                      FROM chart_of_accounts \
-                     WHERE account_number IN \
-                       (SELECT jsonb_array_elements_text($1::jsonb))",
-                    [numbers_json.into()],
+                     WHERE account_number = ANY($1::varchar[])",
+                    [unique.into()],
                 ),
             )
             .await

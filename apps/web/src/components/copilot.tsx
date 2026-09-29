@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { accountingApi } from "../lib/accounting-api";
+import { onWorkspaceChange } from "../lib/active-workspace";
 
 interface Message {
   id: number;
@@ -33,6 +34,22 @@ export function Copilot({
   // Server-owned conversation thread: first turn mints the session id, the
   // server echoes it, and every later turn reuses it (owner-scoped).
   const sessionId = useRef<string | undefined>(undefined);
+  // A workspace switch must never carry the previous tenant's thread: the
+  // session id is owner-scoped, and the visible transcript belongs to the
+  // tenant that produced it. Reset both when the workspace changes.
+  useEffect(() => {
+    return onWorkspaceChange(() => {
+      sessionId.current = undefined;
+      nextId.current = 10;
+      setMessages([
+        {
+          id: 1,
+          role: "assistant",
+          text: "Good morning. I can explain your numbers, find what needs attention, or prepare a change for your review.",
+        },
+      ]);
+    });
+  }, []);
   const submit = async (text = prompt) => {
     if (!text.trim()) return;
     const userId = nextId.current++;
