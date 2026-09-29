@@ -164,13 +164,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "general_ledger",
-            description: "Chronological ledger lines with running balance for one account.",
+            description: "Latest ledger lines for an account (newest window first; pass the returned next_cursor to walk older). With start/end set, returns the chronological report for that date range.",
             required_scope: "ledger:read",
             parameters: params(
                 serde_json::json!({
                     "account_number": {"type": "string"},
                     "start": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
                     "end": {"type": "string", "description": "YYYY-MM-DD (inclusive)"},
+                    "cursor": {"type": "string", "description": "Opaque keyset cursor — pass next_cursor to fetch the next-older page"},
+                    "limit": {"type": "integer", "description": "Page size, 1-500 (default 50)"},
                 }),
                 &["account_number"],
             ),
@@ -465,6 +467,19 @@ fn arg_bool(args: &Value, key: &str, default: bool) -> Result<bool, ToolError> {
     }
 }
 
+/// Optional u32: absent/null → `None`; a present malformed value errors.
+fn arg_u32_opt(args: &Value, key: &str) -> Result<Option<u32>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| ToolError::Arguments(format!("argument {key:?} must be a u32"))),
+    }
+}
+
 fn range_from(args: &Value) -> Result<accounting::ReportRange, ToolError> {
     Ok(accounting::ReportRange {
         start: arg_str_opt(args, "start")?.map(|s| s.to_string()),
@@ -615,10 +630,23 @@ async fn dispatch(
         "general_ledger" => {
             let number = arg_str(args, "account_number")?;
             let range = range_from(args)?;
-            accounting::general_ledger(registry, ctx, number, &range)
-                .await
-                .map_err(|e| ToolError::Service(e.to_string()))
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            let limit = arg_u32_opt(args, "limit")?;
+            let cursor = arg_str_opt(args, "cursor")?;
+            // Unbounded/cursor calls use the newest-first page API — the legacy
+            // report path returns the OLDEST rows under `LIMIT`, so recent
+            // history would be unreachable on accounts deeper than `limit`.
+            // A start/end range keeps the chronological report semantics.
+            if range.start.is_none() && range.end.is_none() {
+                accounting::account_ledger_page(registry, ctx, number, cursor, limit)
+                    .await
+                    .map_err(|e| ToolError::Service(e.to_string()))
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            } else {
+                accounting::general_ledger(registry, ctx, number, &range, limit)
+                    .await
+                    .map_err(|e| ToolError::Service(e.to_string()))
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            }
         }
 
         "list_tax_codes" => {
@@ -729,8 +757,7 @@ async fn dispatch(
                 jurisdiction: arg_str_opt(args, "jurisdiction")?.map(str::to_string),
                 counterparty_country: arg_str_opt(args, "counterparty_country")?
                     .map(str::to_string),
-                counterparty_region: arg_str_opt(args, "counterparty_region")?
-                    .map(str::to_string),
+                counterparty_region: arg_str_opt(args, "counterparty_region")?.map(str::to_string),
                 home_region: arg_str_opt(args, "home_region")?.map(str::to_string),
                 document_date: arg_str_opt(args, "document_date")?.map(str::to_string),
                 direction: arg_str_opt(args, "direction")?.map(str::to_string),

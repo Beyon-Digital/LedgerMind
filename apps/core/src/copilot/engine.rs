@@ -19,7 +19,9 @@ use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
-use crate::copilot::modules::{ChatModule, ReconciliationModule, SuggestionModule};
+use crate::copilot::modules::{
+    self, ChatModule, ReconciliationModule, SuggestionModule,
+};
 use crate::copilot::store;
 use crate::db::DbRegistry;
 
@@ -131,10 +133,14 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.suggestion_factory)()
-            .forward(&grounding.render(), &request.transaction_text)
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.suggestion_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, &request.transaction_text),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
         // 3. Advisory record (PENDING). Money NEVER comes from the model.
         let mut payload = serde_json::json!({
@@ -198,6 +204,16 @@ impl CopilotEngine {
         store::read_suggestions(&self.registry, ctx).await
     }
 
+    /// PENDING suggestions only, newest first, bounded by `limit` —
+    /// the review-feed shape (never a load-all).
+    pub async fn pending_suggestions(
+        &self,
+        ctx: &TenantContext,
+        limit: Option<u32>,
+    ) -> Result<Vec<Suggestion>, CopilotStoreError> {
+        store::read_pending_suggestions(&self.registry, ctx, limit).await
+    }
+
     // -- Reconciliation -----------------------------------------------------
 
     /// Produce and persist an advisory RECONCILIATION proposal (PENDING).
@@ -222,27 +238,29 @@ impl CopilotEngine {
             .await
             .map_err(CopilotFailure::GroundingUnavailable)?;
 
-        let descriptions: Vec<String> = request
-            .candidates
-            .iter()
-            .map(|(_, description)| description.clone())
-            .collect();
         if !crate::copilot::lm::lm_bound() {
             return Err(CopilotFailure::ModelOutput(
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.reconciliation_factory)()
-            .forward(
-                &grounding.render(),
-                &request.bank_transaction,
-                &descriptions,
-            )
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.reconciliation_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, &request.bank_transaction, &request.candidates),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
-        let matched_entity_id =
-            resolve_matched_entity(&request.candidates, prediction.matched_candidate.as_deref());
+        // The model returns a candidate_id over the deterministic list;
+        // an unknown/malformed id means NO match — never a first-candidate
+        // fallback. The nil UUID marks "no valid match" in the NOT NULL
+        // column.
+        let matched_entity_id = resolve_matched_entity(
+            &request.candidates,
+            prediction.matched_candidate_id.as_deref(),
+        )
+        .unwrap_or_else(Uuid::nil);
 
         let proposal = ReconciliationProposal {
             id: None,
@@ -271,6 +289,12 @@ impl CopilotEngine {
         let proposal = store::read_proposal(&self.registry, ctx, proposal_id)
             .await
             .map_err(CopilotFailure::Store)?;
+
+        if proposal.matched_system_entity_id == Uuid::nil() {
+            return Err(CopilotFailure::Validation(
+                "proposal has no valid matched entity to accept".to_string(),
+            ));
+        }
 
         let action = ScopeGatedAction {
             name: OVERRIDE_AI_RECONCILIATION.to_string(),
@@ -334,51 +358,37 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.chat_factory)()
-            .forward(&grounding.render(), message)
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.chat_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, message),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
         let session_id = match session_id {
             Some(id) => id,
             None => Uuid::new_v4(),
         };
-        let turn_index = match store::read_session(&self.registry, ctx, session_id).await {
-            Ok(session) => session.turns.len() as i32,
-            Err(_) => 0,
-        };
 
         // Audit PRODUCED BEFORE persisting the turn.
         audit_blocking(&self.registry, ctx, CAPABILITY_CHAT).await?;
 
-        // Route a real state-changing proposal through the single gate.
-        let mut proposed_action: Option<String> = None;
-        let mut action_outcome: Option<String> = Some(ACTION_OUTCOME_NONE.to_string());
-        if let Some(name) = actionable_chat_action(&prediction.proposed_action) {
-            proposed_action = Some(name.to_string());
-            let action = ScopeGatedAction {
-                name: name.to_string(),
-                payload: serde_json::json!({}),
-                aggregate_id: session_id.to_string(),
-                expected_version: 0,
-            };
-            let result = command_gate::submit(&self.registry, ctx, action, CAPABILITY_CHAT, None)
-                .await
-                .map_err(CopilotFailure::from_gate_error)?;
-            if result.submitted {
-                action_outcome = Some(ACTION_OUTCOME_SUBMITTED.to_string());
-            } else if result.authorization_denied {
-                action_outcome = Some(ACTION_OUTCOME_DENIED.to_string());
-            }
-        }
+        // Chat never submits a command: a named action stays an ADVISORY
+        // proposal — execution only ever happens through an explicit human
+        // approval path (the write-proposal flow), never as a chat
+        // side effect. `turn_index` is server-assigned inside the session
+        // lock in `save_chat_turn`.
+        let proposed_action = parse_proposed_action(&prediction.proposed_action);
 
         let turn = ChatTurn {
             id: None,
-            turn_index,
+            turn_index: 0, // placeholder — the store assigns under the lock
             user_message: message.to_string(),
             assistant_answer: prediction.answer,
             proposed_action,
-            action_outcome,
+            action_outcome: Some(ACTION_OUTCOME_NONE.to_string()),
             created_at: None,
         };
         Ok(store::save_chat_turn(&self.registry, ctx, session_id, turn).await?)
@@ -509,21 +519,32 @@ async fn audit_blocking(
     .map_err(|_| CopilotFailure::AuditUnavailable(AuditUnavailableError::new(&ctx.tenant_id)))
 }
 
-/// Map the module's ranked candidate description back to its entity id;
-/// ambiguous descriptions keep the FIRST pair, an unrecognized/absent ranking
-/// pairs the first supplied candidate so the proposal stays concrete.
-fn resolve_matched_entity(candidates: &[(Uuid, String)], matched_candidate: Option<&str>) -> Uuid {
-    if let Some(description) = matched_candidate {
-        for (entity_id, candidate_description) in candidates {
-            if candidate_description == description {
-                return *entity_id;
-            }
-        }
+/// Resolve the model's returned candidate_id back to its entity id. Only an
+/// id that appears in the deterministic candidate list resolves — an absent
+/// or unrecognized id is NO match (never a positional fallback).
+fn resolve_matched_entity(
+    candidates: &[(Uuid, String)],
+    matched_candidate_id: Option<&str>,
+) -> Option<Uuid> {
+    matched_candidate_id.and_then(|candidate_id| {
+        candidates
+            .iter()
+            .find(|(entity_id, _)| entity_id.to_string() == candidate_id)
+            .map(|(entity_id, _)| *entity_id)
+    })
+}
+
+/// A chat proposal is recorded iff it names a real gate command (never the
+/// NONE sentinel) — advisory bookkeeping only, no submission.
+fn parse_proposed_action(proposed: &str) -> Option<String> {
+    let name = proposed.trim();
+    if name.is_empty() || name == CHAT_NO_ACTION {
+        return None;
     }
-    candidates
-        .first()
-        .map(|(entity_id, _)| *entity_id)
-        .unwrap_or_else(Uuid::nil)
+    ACTION_SCOPES
+        .iter()
+        .find(|(action, _)| *action == name)
+        .map(|(action, _)| (*action).to_string())
 }
 
 /// Build the bookManualJournalEntry action for an accepted suggestion;
@@ -553,20 +574,6 @@ fn build_journal_entry_action(suggestion: &Suggestion) -> ScopeGatedAction {
         aggregate_id,
         expected_version: i32::try_from(expected_version).unwrap_or(0),
     }
-}
-
-/// A chat proposal is actionable iff it names a real gate command (never the
-/// NONE sentinel); payloads stay empty — no fabricated monetary fields.
-fn actionable_chat_action(proposed: &str) -> Option<&'static str> {
-    let name = proposed.trim();
-    if name.is_empty() || name == CHAT_NO_ACTION {
-        return None;
-    }
-    command_gate::required_scope(name)?;
-    ACTION_SCOPES
-        .iter()
-        .find(|(action, _)| *action == name)
-        .map(|(action, _)| *action)
 }
 
 /// Derive the scope an automation action requires (None ⇒ maps to no command).

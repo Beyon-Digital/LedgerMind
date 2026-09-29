@@ -16,8 +16,46 @@
 
 use rust_decimal::Decimal;
 use std::str::FromStr;
+use uuid::Uuid;
 
-use crate::copilot::prompts::{AnswerWithGrounding, CategorizeTransaction, ScoreMatch};
+use crate::copilot::prompts::{AnswerWithGrounding, CategorizeTransaction, RankCandidates};
+
+/// Bounded retries for interactive module calls: hosted/OpenAI-compatible
+/// providers (`openrouter`-class routers especially) fan a request out to
+/// upstream providers that flake individually — free-tier models also emit
+/// slightly-malformed signature markup (`[[ ## thought ]]` without the
+/// closing `##`), so Parse failures dominate on cheap tiers. A terminal
+/// "LLM call failed" on the first transient error makes the copilot
+/// unusable. `dsir`'s own [`dsir::PredictError::is_retryable`] marks Lm
+/// (provider/transport) and Parse (bad upstream answer) as retryable;
+/// Conversion is a code/schema bug and returns at once.
+pub const LM_MAX_ATTEMPTS: u32 = 5;
+
+/// Call `call` until it succeeds, returns a non-retryable error, or exhausts
+/// `LM_MAX_ATTEMPTS`, with a short linear backoff between tries.
+pub async fn retry_transient<T, E: std::fmt::Debug, Fut>(
+    is_retryable: impl Fn(&E) -> bool,
+    mut call: impl FnMut() -> Fut,
+) -> Result<T, E>
+where
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut attempt = 0u32;
+    loop {
+        match call().await {
+            Err(e) if is_retryable(&e) && attempt + 1 < LM_MAX_ATTEMPTS => {
+                attempt += 1;
+                tracing::warn!(
+                    target: "copilot::lm",
+                    "copilot LM call failed transiently (attempt {attempt}/{LM_MAX_ATTEMPTS}): {e:?}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(attempt)))
+                    .await;
+            }
+            out => return out,
+        }
+    }
+}
 
 /// A suggestion module's prediction (every declared output + CoT reasoning).
 #[derive(Debug, Clone, PartialEq)]
@@ -30,10 +68,13 @@ pub struct SuggestionPrediction {
 /// The reconciliation ranking outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReconciliationPrediction {
-    /// Advisory confidence in [0,1] of the BEST-ranked candidate — never money.
+    /// Advisory confidence in [0,1] of the ranked candidate — never money.
     pub match_confidence: Decimal,
     pub rationale: String,
-    /// The chosen candidate description verbatim (None when no candidates).
+    /// The winning candidate_id ONLY when it appears verbatim in the supplied
+    /// list — an unknown/malformed id yields None (no positional fallback).
+    pub matched_candidate_id: Option<String>,
+    /// The matched candidate's description verbatim (None when no match).
     pub matched_candidate: Option<String>,
 }
 
@@ -118,11 +159,17 @@ impl SuggestionModule {
 }
 
 use crate::copilot::prompts::{
-    AnswerWithGroundingInput, CategorizeTransactionInput, ScoreMatchInput,
+    AnswerWithGroundingInput, CategorizeTransactionInput, RankCandidatesInput,
 };
 use dsir::PredictError;
 
-/// Bank↔system match capability (Predict over ScoreMatch, ranked per candidate).
+/// Hard bound on the candidates sent to one ranking call — the list is
+/// generated deterministically upstream, then truncated here so the prompt
+/// stays bounded.
+pub const MAX_RANKED_CANDIDATES: usize = 50;
+
+/// Bank↔system match capability: ONE bounded ranking call over a
+/// deterministic candidate list, addressed by stable candidate ids.
 pub struct ReconciliationModule {
     lm: Option<dsir::LM>,
 }
@@ -146,49 +193,49 @@ impl ReconciliationModule {
         &self,
         grounding: &str,
         bank_transaction: &str,
-        candidates: &[String],
+        candidates: &[(Uuid, String)],
     ) -> Result<ReconciliationPrediction, PredictError> {
-        // First strict-maximum wins (Python `>` comparison parity): ties keep
-        // the earliest candidate.
-        let mut best: Option<(usize, Decimal, String)> = None;
-        for (index, candidate) in candidates.iter().enumerate() {
-            let input = ScoreMatchInput {
-                grounding: grounding.to_string(),
-                bank_transaction: bank_transaction.to_string(),
-                candidate_entity: candidate.to_string(),
-            };
-            let prediction = match &self.lm {
-                Some(lm) => {
-                    dsir::Predict::<ScoreMatch>::builder()
-                        .lm(lm.clone())
-                        .build()
-                        .call(input)
-                        .await?
-                }
-                None => dsir::Predict::<ScoreMatch>::new().call(input).await?,
-            };
-            let confidence = confidence_or_floor(&prediction.match_confidence);
-            let rationale = prediction.rationale.clone();
-            let better = match &best {
-                None => true,
-                Some((_, best_confidence, _)) => confidence > *best_confidence,
-            };
-            if better {
-                best = Some((index, confidence, rationale));
-            }
-        }
-
-        Ok(match best {
-            Some((index, confidence, rationale)) => ReconciliationPrediction {
-                match_confidence: confidence,
-                rationale,
-                matched_candidate: Some(candidates[index].clone()),
-            },
-            None => ReconciliationPrediction {
+        if candidates.is_empty() {
+            return Ok(ReconciliationPrediction {
                 match_confidence: Decimal::ZERO,
                 rationale: "No candidate entity was available to match.".to_string(),
+                matched_candidate_id: None,
                 matched_candidate: None,
-            },
+            });
+        }
+        let bounded: Vec<&(Uuid, String)> = candidates.iter().take(MAX_RANKED_CANDIDATES).collect();
+        // Deterministic rendering: "<uuid> :: <description>", one per line.
+        let rendered = bounded
+            .iter()
+            .map(|(id, description)| format!("{id} :: {}", description.replace('\n', " ").trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let input = RankCandidatesInput {
+            grounding: grounding.to_string(),
+            bank_transaction: bank_transaction.to_string(),
+            candidates: rendered,
+        };
+        let prediction = match &self.lm {
+            Some(lm) => {
+                dsir::Predict::<RankCandidates>::builder()
+                    .lm(lm.clone())
+                    .build()
+                    .call(input)
+                    .await?
+            }
+            None => dsir::Predict::<RankCandidates>::new().call(input).await?,
+        };
+        let candidate_id = prediction.candidate_id.trim();
+        // Id-based resolution only: the returned id must appear verbatim in
+        // the candidate list; anything else is no match (never candidate 0).
+        let matched = bounded
+            .iter()
+            .find(|(id, _)| id.to_string() == candidate_id);
+        Ok(ReconciliationPrediction {
+            match_confidence: confidence_or_floor(&prediction.match_confidence),
+            rationale: prediction.rationale.clone(),
+            matched_candidate_id: matched.map(|(id, _)| id.to_string()),
+            matched_candidate: matched.map(|(_, description)| description.clone()),
         })
     }
 }
@@ -246,6 +293,58 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use rig::completion::AssistantContent;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn retry_transient_retries_until_success() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |_| true,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async {
+                    if calls.load(Ordering::SeqCst) < 3 {
+                        Err(9)
+                    } else {
+                        Ok(7)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(out, Ok(7));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn retry_transient_stops_at_max_attempts() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |_| true,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err(1) }
+            },
+        )
+        .await;
+        assert_eq!(out, Err(1));
+        assert_eq!(calls.load(Ordering::SeqCst), LM_MAX_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn retry_transient_never_retries_non_retryable() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |e: &u32| *e != 42,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err(42) }
+            },
+        )
+        .await;
+        assert_eq!(out, Err(42));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 
     fn config() -> ProptestConfig {
         ProptestConfig::with_cases(128)
@@ -315,23 +414,21 @@ mod tests {
         }
 
         #[test]
-        fn reconciliation_module_ranks_candidates(
+        fn reconciliation_module_ranks_by_candidate_id(
             grounding in "[a-z0-9 ,:-]{6,60}",
             bank_line in "[a-z0-9 ,:$-]{6,60}",
             c1 in "[a-z0-9 -]{3,30}",
             c2 in "[a-z0-9 -]{3,30}",
         ) {
             prop_assume!(c1 != c2);
-            // First candidate scores 0.2000, second 0.9000 → second wins.
-            let candidates = vec![c1.clone(), c2.clone()];
+            let id1 = Uuid::new_v4();
+            let id2 = Uuid::new_v4();
+            let candidates = vec![(id1, c1.clone()), (id2, c2.clone())];
+            // The model names the SECOND candidate's id → it wins.
             let lm = futures_block_on(scripted_lm(&[
                 &format!(
-                    "{}{}[[ ## completed ## ]]",
-                    field_section("match_confidence", "0.2"),
-                    field_section("rationale", "weak"),
-                ),
-                &format!(
-                    "{}{}[[ ## completed ## ]]",
+                    "{}{}{}[[ ## completed ## ]]",
+                    field_section("candidate_id", &id2.to_string()),
                     field_section("match_confidence", "0.9"),
                     field_section("rationale", "strong"),
                 ),
@@ -341,28 +438,40 @@ mod tests {
                     .forward(&grounding, &bank_line, &candidates),
             )
             .expect("parses");
+            let expected_id = id2.to_string();
+            prop_assert_eq!(out.matched_candidate_id.as_deref(), Some(expected_id.as_str()));
             prop_assert_eq!(out.matched_candidate.as_deref(), Some(c2.as_str()));
             prop_assert_eq!(out.match_confidence, Decimal::from_str("0.9").unwrap());
+        }
 
-            // Tie keeps the EARLIEST candidate (Python `>` parity).
-            let lm_tie = futures_block_on(scripted_lm(&[
-                &format!(
-                    "{}{}[[ ## completed ## ]]",
-                    field_section("match_confidence", "0.5"),
-                    field_section("rationale", "a"),
-                ),
-                &format!(
-                    "{}{}[[ ## completed ## ]]",
-                    field_section("match_confidence", "0.5"),
-                    field_section("rationale", "b"),
-                ),
-            ]));
-            let out_tie = futures_block_on(
-                ReconciliationModule::with_lm(lm_tie)
-                    .forward(&grounding, &bank_line, &candidates),
-            )
-            .expect("parses");
-            prop_assert_eq!(out_tie.matched_candidate.as_deref(), Some(c1.as_str()));
+        #[test]
+        fn reconciliation_module_unknown_id_is_no_match(
+            grounding in "[a-z0-9 ,:-]{6,60}",
+            bank_line in "[a-z0-9 ,:$-]{6,60}",
+            c1 in "[a-z0-9 -]{3,30}",
+            bogus in "[a-f0-9-]{3,30}",
+        ) {
+            let id1 = Uuid::new_v4();
+            let candidates = vec![(id1, c1.clone())];
+            // An id not on the candidate list (or malformed junk) resolves
+            // to NO match — never the first candidate.
+            for returned in [bogus.as_str(), "not-a-uuid", ""] {
+                let lm = futures_block_on(scripted_lm(&[
+                    &format!(
+                        "{}{}{}[[ ## completed ## ]]",
+                        field_section("candidate_id", returned),
+                        field_section("match_confidence", "0.9"),
+                        field_section("rationale", "guessing"),
+                    ),
+                ]));
+                let out = futures_block_on(
+                    ReconciliationModule::with_lm(lm)
+                        .forward(&grounding, &bank_line, &candidates),
+                )
+                .expect("parses");
+                prop_assert!(out.matched_candidate_id.is_none());
+                prop_assert!(out.matched_candidate.is_none());
+            }
         }
 
         #[test]
@@ -421,13 +530,16 @@ mod tests {
             let s_module = SuggestionModule::with_lm(s_lm);
             let s = s_module.forward("g", "t");
 
+            // Fixed id: both runs must produce byte-identical predictions.
+            let r_id = Uuid::parse_str("000b770f-c351-ba41-dd96-400ba778e2d9").expect("valid uuid");
             let r_resp = format!(
-                "{}{}[[ ## completed ## ]]",
+                "{}{}{}[[ ## completed ## ]]",
+                field_section("candidate_id", &r_id.to_string()),
                 field_section("match_confidence", "0.75"),
                 field_section("rationale", "close"),
             );
             let r_lm = scripted_lm(&[r_resp.as_str()]).await;
-            let r_candidates = vec!["invoice 42".to_string()];
+            let r_candidates = vec![(r_id, "invoice 42".to_string())];
             let r_module = ReconciliationModule::with_lm(r_lm);
             let r = r_module.forward("g", "b", &r_candidates);
 

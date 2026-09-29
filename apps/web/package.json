@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@finops/ui": "*",
+    "@tanstack/react-query": "5.102.8",
     "@tanstack/react-table": "8.20.5",
     "decimal.js": "10.6.0",
     "graphql": "16.14.2",

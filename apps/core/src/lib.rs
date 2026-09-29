@@ -7,6 +7,7 @@ pub mod accounting;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod contacts;
 pub mod copilot;
 pub mod db;
 pub mod errors;
@@ -123,8 +124,11 @@ async fn graphql_handler(
         (Some(_), None) => None,
         (None, _) => {
             let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+            let requested_tenant = headers
+                .get(auth::TENANT_CONTEXT_HEADER)
+                .and_then(|value| value.to_str().ok());
             bearer_token(&headers)
-                .map(|token| auth::resolve_tenant_context(&token, &secret).ok())
+                .map(|token| auth::resolve_tenant_context(&token, &secret, requested_tenant).ok())
                 .unwrap_or(None)
         }
     };
@@ -162,7 +166,80 @@ async fn canonical_tenants_handler(
         return local::http::local_tenants(local, &headers);
     }
     let Some(verifier) = state.auth_verifier.as_ref() else {
-        return (axum::http::StatusCode::NOT_FOUND, "not found").into_response();
+        // Dev/test mode: no canonical verifier — the HS256 claims path is the
+        // trust root (the same posture the GraphQL fallback uses), so the
+        // verified token's own mapping list answers the workspace switcher.
+        // Membership still cannot be forged: the token itself is verified.
+        let Some(token) = bearer_token(&headers) else {
+            return (axum::http::StatusCode::UNAUTHORIZED, "missing bearer token").into_response();
+        };
+        let secret = std::env::var(auth::JWT_SIGNING_SECRET_ENV).unwrap_or_default();
+        let payload = match auth::resolve_claims_payload(&token, &secret) {
+            Ok(payload) => payload,
+            Err(_) => {
+                return (axum::http::StatusCode::UNAUTHORIZED, "invalid bearer token")
+                    .into_response()
+            }
+        };
+        let mappings = payload
+            .get("tenant_mappings")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let active = payload
+            .get("active_tenant_context")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        // Claim entries carry tenant_id/schema_name/scopes; enrich with the
+        // catalog's display names when a data plane is attached (labels are
+        // cosmetic — a lookup failure degrades to the id, never a 500).
+        let mut labels = std::collections::HashMap::new();
+        if let Some(registry) = state.registry.as_ref() {
+            let ids: Vec<String> = mappings
+                .iter()
+                .filter_map(|m| m.get("tenant_id").and_then(|t| t.as_str()))
+                .map(str::to_string)
+                .collect();
+            if let Ok(rows) = registry
+                .catalog
+                .query_all(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT id::text AS id, name FROM global_catalog.tenants \
+                     WHERE id::text = ANY($1::varchar[])",
+                    [ids.into()],
+                ))
+                .await
+            {
+                for row in rows {
+                    if let (Ok(id), Ok(name)) = (
+                        row.try_get::<String>("", "id"),
+                        row.try_get::<String>("", "name"),
+                    ) {
+                        labels.insert(id, name);
+                    }
+                }
+            }
+        }
+        let mappings: Vec<serde_json::Value> = mappings
+            .iter()
+            .map(|entry| {
+                let tenant_id = entry
+                    .get("tenant_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "tenant_id": tenant_id,
+                    "label": labels.get(tenant_id).cloned().unwrap_or_else(|| tenant_id.to_string()),
+                    "scopes": entry.get("scopes").cloned().unwrap_or(serde_json::json!([])),
+                })
+            })
+            .collect();
+        return axum::Json(serde_json::json!({
+            "tenant_mappings": mappings,
+            "active_tenant_context": active,
+        }))
+        .into_response();
     };
     let Some(registry) = state.registry.as_ref() else {
         return (

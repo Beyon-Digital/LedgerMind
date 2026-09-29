@@ -63,6 +63,10 @@ pub async fn provision_startup_pool_tenant(
         .await
         .map_err(|e| PersistenceError::Storage(format!("catalog provisioning mark failed: {e}")))?;
 
+    // The routing cache may hold a row from BEFORE provisioning marked the
+    // schema — drop it so the next resolve re-reads the catalog.
+    registry.invalidate_resolved_row(&tenant_id);
+
     Ok(ProvisionResult {
         success: true,
         tenant_id,

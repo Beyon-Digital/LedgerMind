@@ -15,7 +15,7 @@ use crate::errors::PersistenceError;
 use crate::tax::compute::{compute_tax_str, TaxComputeError};
 use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComputation, TaxDirection, TaxMode};
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{DbBackend, Statement};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -261,10 +261,10 @@ pub async fn list_tax_codes(
             } else {
                 format!("{TAX_CODE_SELECT} WHERE is_active ORDER BY code")
             };
-            let rows = tx
-                .query_all(Statement::from_string(DbBackend::Postgres, sql))
-                .await
-                .map_err(db_err)?;
+            let rows =
+                crate::db::observe::query_all(tx, Statement::from_string(DbBackend::Postgres, sql))
+                    .await
+                    .map_err(db_err)?;
             rows.iter().map(row_to_tax_code).collect()
         })
     })
@@ -280,15 +280,17 @@ pub async fn get_tax_code(
     let code = code.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     format!("{TAX_CODE_SELECT} WHERE code = $1::varchar"),
                     [code.clone().into()],
-                ))
-                .await
-                .map_err(db_err)?
-                .ok_or_else(|| TaxError::NotFound(format!("tax code '{code}' not found")))?;
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| TaxError::NotFound(format!("tax code '{code}' not found")))?;
             row_to_tax_code(&row)
         })
     })
@@ -311,7 +313,7 @@ pub async fn create_tax_code(
             let components_json = serde_json::to_string(&code.components).map_err(|e| {
                 TaxError::Persistence(PersistenceError::Storage(format!("components: {e}")))
             })?;
-            tx.execute(Statement::from_sql_and_values(
+            crate::db::observe::execute(tx, Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active, \
              effective_from, effective_to) \
@@ -350,12 +352,15 @@ pub async fn deactivate_tax_code(
     let code_name = code.to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            tx.execute(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "UPDATE tax_codes SET is_active = FALSE, updated_at = NOW() \
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE tax_codes SET is_active = FALSE, updated_at = NOW() \
                  WHERE code = $1::varchar",
-                [code_name.clone().into()],
-            ))
+                    [code_name.clone().into()],
+                ),
+            )
             .await
             .map_err(db_err)?;
             Ok(())
@@ -597,9 +602,8 @@ pub async fn tax_report(
         clause.push_str(&format!(" AND posted_at <= ${}", values.len()));
     }
     if let Some(reg) = registration_id.filter(|r| !r.trim().is_empty()) {
-        uuid::Uuid::parse_str(reg.trim()).map_err(|_| {
-            TaxError::validation("registration_id", "not a uuid")
-        })?;
+        uuid::Uuid::parse_str(reg.trim())
+            .map_err(|_| TaxError::validation("registration_id", "not a uuid"))?;
         values.push(reg.trim().to_string().into());
         clause.push_str(&format!(" AND registration_id = ${}::uuid", values.len()));
     }
@@ -609,7 +613,7 @@ pub async fn tax_report(
             // Each taxed input line posts one row per component carrying the
             // same base — group by the line identity first so the base counts
             // once per (entry, line), then aggregate per code.
-            tx.query_all(Statement::from_sql_and_values(
+            crate::db::observe::query_all(tx, Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 format!(
                     "SELECT tax_code, \
@@ -716,15 +720,16 @@ mod tests {
     fn posting_rejects_a_document_date_outside_the_code_window() {
         let code = windowed_code(None, Some("2025-09-21"));
         let resolve = |_: &str| Ok(code.clone());
-        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &resolve)
-            .unwrap_err();
+        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &resolve).unwrap_err();
         assert!(matches!(err, TaxError::Validation { .. }));
         // A backdated document inside the closed window still posts.
         assert!(expand_taxed_entry(&spec_with_date(Some("2024-06-01")), &resolve).is_ok());
         // Before the window opens also fails.
         let future = windowed_code(Some("2027-01-01"), None);
-        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &|_: &str| Ok(future.clone()))
-            .unwrap_err();
+        let err = expand_taxed_entry(&spec_with_date(Some("2026-01-15")), &|_: &str| {
+            Ok(future.clone())
+        })
+        .unwrap_err();
         assert!(matches!(err, TaxError::Validation { .. }));
     }
 
@@ -732,18 +737,17 @@ mod tests {
     fn posting_without_value_date_uses_today() {
         let code = windowed_code(None, Some("2000-01-01"));
         let resolve = |_: &str| Ok(code.clone());
-        let err =
-            expand_taxed_entry(&spec_with_date(None), &resolve).unwrap_err();
+        let err = expand_taxed_entry(&spec_with_date(None), &resolve).unwrap_err();
         assert!(matches!(err, TaxError::Validation { .. }));
         let open = windowed_code(Some("2000-01-01"), None);
-        assert!(
-            expand_taxed_entry(&spec_with_date(None), &|_: &str| Ok(open.clone())).is_ok()
-        );
+        assert!(expand_taxed_entry(&spec_with_date(None), &|_: &str| Ok(open.clone())).is_ok());
         // Codes without a window are postable on any date.
         let unbounded = windowed_code(None, None);
         assert!(
-            expand_taxed_entry(&spec_with_date(Some("2030-12-31")), &|_: &str| Ok(unbounded.clone()))
-                .is_ok()
+            expand_taxed_entry(&spec_with_date(Some("2030-12-31")), &|_: &str| Ok(
+                unbounded.clone()
+            ))
+            .is_ok()
         );
     }
 

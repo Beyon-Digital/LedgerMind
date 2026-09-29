@@ -50,24 +50,42 @@ pub async fn resolve_target(
         PersistenceError::TenantResolution(TenantResolutionError::new(&ctx.tenant_id))
     })?;
 
-    let row = registry
-        .catalog
-        .query_one(Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT tier::text AS tier, db_connection_string, target_schema_name \
-             FROM global_catalog.tenants WHERE id = $1::uuid",
-            [tenant_uuid.to_string().into()],
-        ))
-        .await
-        .map_err(db_err)?
-        .ok_or_else(|| {
-            PersistenceError::TenantResolution(TenantResolutionError::new(&ctx.tenant_id))
-        })?;
+    // TTL-bounded cache on the trusted catalog row — repeated scoped() calls
+    // within a request (and across short request bursts) stop re-SELECTing
+    // the tenants table. The row itself is ALWAYS catalog-sourced.
+    let row = match registry.resolved_row(&tenant_uuid) {
+        Some(row) => row,
+        None => {
+            let fetch_started = std::time::Instant::now();
+            let fetched = crate::db::observe::query_one_on(
+                &registry.catalog,
+                Statement::from_sql_and_values(
+                    sea_orm::DatabaseBackend::Postgres,
+                    "SELECT tier::text AS tier, db_connection_string, target_schema_name \
+                     FROM global_catalog.tenants WHERE id = $1::uuid",
+                    [tenant_uuid.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                PersistenceError::TenantResolution(TenantResolutionError::new(&ctx.tenant_id))
+            })?;
+            let row = crate::db::registry::ResolvedRow {
+                tier: fetched.try_get("", "tier").map_err(db_err)?,
+                db_connection_string: fetched
+                    .try_get("", "db_connection_string")
+                    .map_err(db_err)?,
+                target_schema_name: fetched.try_get("", "target_schema_name").map_err(db_err)?,
+            };
+            registry.cache_resolved_row(tenant_uuid, row.clone(), fetch_started);
+            row
+        }
+    };
 
-    let tier: String = row.try_get("", "tier").map_err(db_err)?;
-    let db_connection_string: Option<String> =
-        row.try_get("", "db_connection_string").map_err(db_err)?;
-    let target_schema_name: String = row.try_get("", "target_schema_name").map_err(db_err)?;
+    let tier = row.tier;
+    let db_connection_string = row.db_connection_string;
+    let target_schema_name = row.target_schema_name;
 
     if tier == ENTERPRISE_SILO {
         // A misconfigured silo must refuse to fall back to the shared pool.

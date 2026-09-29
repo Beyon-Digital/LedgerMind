@@ -10,7 +10,7 @@
 //! * Money decodes text→`Decimal` and re-renders via `render::format_money`.
 
 use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{DbBackend, Statement};
 use uuid::Uuid;
 
 use crate::auth::TenantContext;
@@ -57,7 +57,7 @@ pub enum AccountingError {
 }
 
 impl AccountingError {
-    fn storage(e: sea_orm::DbErr) -> Self {
+    pub(crate) fn storage(e: sea_orm::DbErr) -> Self {
         AccountingError::Persistence(db::routing::db_err(e))
     }
 }
@@ -98,7 +98,7 @@ pub struct AccountSpec {
     pub is_active: Option<bool>,
 }
 
-async fn scoped<T, F>(
+pub(crate) async fn scoped<T, F>(
     registry: &DbRegistry,
     ctx: &TenantContext,
     f: F,
@@ -151,16 +151,18 @@ pub async fn list_accounts(
 ) -> Result<Vec<Account>, AccountingError> {
     scoped(registry, ctx, |tx| {
         Box::pin(async move {
-            let rows = tx
-                .query_all(Statement::from_string(
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_string(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, account_number, account_name, \
                      account_type, current_balance::text AS current_balance, is_active \
                      FROM chart_of_accounts ORDER BY account_number ASC, id ASC"
                         .to_string(),
-                ))
-                .await
-                .map_err(AccountingError::storage)?;
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
             rows.iter().map(map_account_row).collect()
         })
     })
@@ -176,17 +178,63 @@ pub async fn get_account(
     let number = account_number.trim().to_string();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id, account_number, account_name, \
                      account_type, current_balance::text AS current_balance, is_active \
                      FROM chart_of_accounts WHERE account_number = $1::varchar",
                     [number.into()],
-                ))
-                .await
-                .map_err(AccountingError::storage)?;
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
             row.map(|r| map_account_row(&r)).transpose()
+        })
+    })
+    .await
+}
+
+/// Accounts for a set of numbers in ONE round trip — the bulk lookup used by
+/// the tax-pack enable path instead of per-role `get_account` calls. Returns
+/// a number → account map for the rows present in the acting tenant's scope.
+pub async fn list_accounts_by_numbers(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    numbers: &[String],
+) -> Result<std::collections::HashMap<String, Account>, AccountingError> {
+    let mut unique: Vec<String> = Vec::new();
+    for number in numbers {
+        let number = number.trim().to_string();
+        if !number.is_empty() && !unique.contains(&number) {
+            unique.push(number);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id, account_number, account_name, \
+                     account_type, current_balance::text AS current_balance, is_active \
+                     FROM chart_of_accounts \
+                     WHERE account_number = ANY($1::varchar[])",
+                    [unique.into()],
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let mut map = std::collections::HashMap::with_capacity(rows.len());
+            for row in &rows {
+                let account = map_account_row(row)?;
+                map.insert(account.account_number.clone(), account);
+            }
+            Ok(map)
         })
     })
     .await
@@ -238,27 +286,31 @@ pub async fn upsert_account(
     let fresh_stream_id = account_stream_id(ctx, &spec.account_number).to_string();
     let stream = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let existing = tx
-                .query_one(Statement::from_sql_and_values(
+            let existing = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id FROM chart_of_accounts \
                      WHERE account_number = $1::varchar",
                     [number.clone().into()],
-                ))
-                .await
-                .map_err(AccountingError::storage)?;
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
             match existing {
                 Some(row) => {
                     let id: String = row.try_get("", "id").map_err(AccountingError::storage)?;
-                    let head_row = tx
-                        .query_one(Statement::from_sql_and_values(
+                    let head_row = crate::db::observe::query_one(
+                        tx,
+                        Statement::from_sql_and_values(
                             DbBackend::Postgres,
                             "SELECT COALESCE(MAX(version), 0)::text AS head \
                              FROM events WHERE aggregate_id = $1::uuid",
                             [id.clone().into()],
-                        ))
-                        .await
-                        .map_err(AccountingError::storage)?;
+                        ),
+                    )
+                    .await
+                    .map_err(AccountingError::storage)?;
                     let head: i64 = head_row
                         .and_then(|r| r.try_get::<String>("", "head").ok())
                         .and_then(|s| s.parse().ok())
@@ -428,14 +480,12 @@ async fn account_activity(
                           a.is_active, a.current_balance \
                  ORDER BY a.account_number ASC, a.id ASC"
             );
-            let rows = tx
-                .query_all(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    &sql,
-                    values.clone(),
-                ))
-                .await
-                .map_err(AccountingError::storage)?;
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(DbBackend::Postgres, &sql, values.clone()),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let debit = reports::decimal_from_text(
@@ -496,36 +546,131 @@ pub async fn income_statement(
     ))
 }
 
-/// Balance sheet: cumulative per-account net (d−c) at `as_of` (defaults to
-/// all history, equal to `current_balance`).
+/// Totals for the `as_of == None` balance sheet in ONE aggregate query:
+/// lifetime SUM(debit)/SUM(credit) per account grouped in SQL (no row
+/// materialization), joined to the chart for names and ordering. The net
+/// (d−c) equals the stored `current_balance` the projection maintains.
+async fn current_balances(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Result<Vec<reports::AccountTotals>, AccountingError> {
+    scoped(registry, ctx, |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_string(
+                    DbBackend::Postgres,
+                    "SELECT c.id::text AS id, c.account_number, c.account_name, c.account_type, \
+                     COALESCE(s.debit_total, 0)::text AS debit_total, \
+                     COALESCE(s.credit_total, 0)::text AS credit_total \
+                     FROM chart_of_accounts c \
+                     LEFT JOIN ( \
+                         SELECT account_id, SUM(debit_amount) AS debit_total, \
+                                SUM(credit_amount) AS credit_total \
+                         FROM projected_ledger_entries GROUP BY account_id \
+                     ) s ON s.account_id = c.id \
+                     WHERE c.is_active \
+                     ORDER BY c.account_number ASC, c.id ASC"
+                        .to_string(),
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let debit_total = reports::decimal_from_text(
+                    &row.try_get::<String>("", "debit_total")
+                        .map_err(AccountingError::storage)?,
+                );
+                let credit_total = reports::decimal_from_text(
+                    &row.try_get::<String>("", "credit_total")
+                        .map_err(AccountingError::storage)?,
+                );
+                out.push(reports::AccountTotals {
+                    account_id: row.try_get("", "id").map_err(AccountingError::storage)?,
+                    account_number: row
+                        .try_get("", "account_number")
+                        .map_err(AccountingError::storage)?,
+                    account_name: row
+                        .try_get("", "account_name")
+                        .map_err(AccountingError::storage)?,
+                    account_type: row
+                        .try_get("", "account_type")
+                        .map_err(AccountingError::storage)?,
+                    debit_total,
+                    credit_total,
+                    net_balance: debit_total - credit_total,
+                });
+            }
+            Ok(out)
+        })
+    })
+    .await
+}
+
+/// Balance sheet: cumulative per-account net (d−c) at `as_of`. With no bound
+/// one grouped aggregate reads lifetime sums (no row materialization); an
+/// explicit `as_of` aggregates entries up to the bound.
 pub async fn balance_sheet(
     registry: &DbRegistry,
     ctx: &TenantContext,
     as_of: Option<String>,
 ) -> Result<BalanceSheet, AccountingError> {
-    let range = ReportRange {
-        start: None,
-        end: as_of.clone(),
+    let accounts = match &as_of {
+        None => current_balances(registry, ctx).await?,
+        Some(_) => {
+            let range = ReportRange {
+                start: None,
+                end: as_of.clone(),
+            };
+            account_activity(registry, ctx, &range, None).await?
+        }
     };
-    let accounts = account_activity(registry, ctx, &range, None).await?;
     Ok(reports::balance_sheet(&accounts, as_of))
 }
 
+/// Default bound for a general-ledger read — keeps a single request from
+/// materializing an unbounded history. Callers may raise it via `limit`.
+pub const GENERAL_LEDGER_DEFAULT_LIMIT: u32 = 500;
+/// Hard ceiling on general-ledger rows per call.
+pub const GENERAL_LEDGER_MAX_LIMIT: u32 = 2000;
+
 /// General ledger for one account: opening balance (entries before `start`)
-/// plus in-range entries with running balance.
+/// plus in-range entries with running balance, newest history bounded by
+/// `limit` (clamped to `GENERAL_LEDGER_MAX_LIMIT`). Account lookup and the
+/// ledger read share ONE scoped transaction — one catalog resolve, one
+/// checkout.
 pub async fn general_ledger(
     registry: &DbRegistry,
     ctx: &TenantContext,
     account_number: &str,
     range: &ReportRange,
+    limit: Option<u32>,
 ) -> Result<GeneralLedger, AccountingError> {
-    let account = get_account(registry, ctx, account_number)
-        .await?
-        .ok_or_else(|| AccountingError::NotFound(account_number.to_string()))?;
-
+    let limit = limit
+        .unwrap_or(GENERAL_LEDGER_DEFAULT_LIMIT)
+        .clamp(1, GENERAL_LEDGER_MAX_LIMIT);
+    let number = account_number.trim().to_string();
     let range_owned = range.clone();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            let account_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id, account_number, account_name, \
+                     account_type, current_balance::text AS current_balance, is_active \
+                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    [number.clone().into()],
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let account = account_row
+                .map(|r| map_account_row(&r))
+                .transpose()?
+                .ok_or(AccountingError::NotFound(number))?;
+
             let mut opening = Decimal::ZERO;
             if let Some(start) = &range_owned.start {
                 let bound = reports::parse_date_bound(start, false).map_err(|m| {
@@ -534,16 +679,18 @@ pub async fn general_ledger(
                         message: m,
                     })
                 })?;
-                let row = tx
-                    .query_one(Statement::from_sql_and_values(
+                let row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
                         DbBackend::Postgres,
                         "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
                          FROM projected_ledger_entries \
                          WHERE account_id = $1::uuid AND posted_at < $2",
                         [account.id.clone().into(), bound.into()],
-                    ))
-                    .await
-                    .map_err(AccountingError::storage)?;
+                    ),
+                )
+                .await
+                .map_err(AccountingError::storage)?;
                 opening = reports::decimal_from_text(
                     &row.and_then(|r| r.try_get::<String>("", "bal").ok())
                         .unwrap_or_else(|| "0".to_string()),
@@ -552,22 +699,22 @@ pub async fn general_ledger(
 
             let mut values: Vec<sea_orm::Value> = vec![account.id.clone().into()];
             let bounds = bound_clauses(&range_owned, &mut values)?;
+            values.push(i64::from(limit).into());
             let sql = format!(
                 "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
                  e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
                  e.credit_amount::text AS credit_amount \
                  FROM projected_ledger_entries e \
                  WHERE e.account_id = $1::uuid {bounds} \
-                 ORDER BY e.posted_at ASC, e.id ASC"
+                 ORDER BY e.posted_at ASC, e.id ASC LIMIT ${}",
+                values.len()
             );
-            let rows = tx
-                .query_all(Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    &sql,
-                    values,
-                ))
-                .await
-                .map_err(AccountingError::storage)?;
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(DbBackend::Postgres, &sql, values),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
             let mut lines = Vec::with_capacity(rows.len());
             for row in rows {
                 let posted_at: chrono::DateTime<chrono::Utc> = row
@@ -600,6 +747,475 @@ pub async fn general_ledger(
                 opening,
                 &lines,
             ))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Tenant-wide ledger page (keyset) + overview aggregate
+// ---------------------------------------------------------------------------
+
+/// Default and ceiling for `/api/v1/ledger` page sizes.
+pub const LEDGER_PAGE_DEFAULT_LIMIT: u32 = 50;
+pub const LEDGER_PAGE_MAX_LIMIT: u32 = 500;
+
+/// Decode a ledger cursor token via the shared keyset codec.
+fn decode_ledger_cursor(raw: &str) -> Result<(chrono::DateTime<chrono::Utc>, Uuid), String> {
+    db::cursor::decode_keyset(raw)
+}
+
+/// Keyset page over the tenant's whole projected ledger — newest first,
+/// resumable via `cursor`, count only when requested. Replaces the
+/// per-account fan-out the UI used for activity feeds.
+pub async fn ledger_page(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+    include_count: bool,
+) -> Result<LedgerPage, AccountingError> {
+    let limit = limit
+        .unwrap_or(LEDGER_PAGE_DEFAULT_LIMIT)
+        .clamp(1, LEDGER_PAGE_MAX_LIMIT);
+    let position = match cursor {
+        Some(raw) if !raw.trim().is_empty() => Some(decode_ledger_cursor(raw).map_err(|m| {
+            AccountingError::Validation(JournalValidationError {
+                field: "cursor".to_string(),
+                message: m,
+            })
+        })?),
+        _ => None,
+    };
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let total_count = if include_count {
+                let row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_string(
+                        DbBackend::Postgres,
+                        "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string(),
+                    ),
+                )
+                .await
+                .map_err(AccountingError::storage)?;
+                Some(
+                    row.and_then(|r| r.try_get::<String>("", "n").ok())
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .unwrap_or(0),
+                )
+            } else {
+                None
+            };
+
+            let mut values: Vec<sea_orm::Value> = Vec::new();
+            let mut keyset = String::new();
+            if let Some((posted_at, id)) = &position {
+                values.push((*posted_at).into());
+                values.push(id.to_string().into());
+                keyset = format!(
+                    " AND (e.posted_at, e.id) < (${}, ${}::uuid)",
+                    values.len() - 1,
+                    values.len()
+                );
+            }
+            values.push(i64::from(limit).into());
+            let sql = format!(
+                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
+                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                 e.credit_amount::text AS credit_amount, \
+                 a.account_number, a.account_name \
+                 FROM projected_ledger_entries e \
+                 JOIN chart_of_accounts a ON a.id = e.account_id \
+                 WHERE TRUE{keyset} \
+                 ORDER BY e.posted_at DESC, e.id DESC LIMIT ${}",
+                values.len()
+            );
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(DbBackend::Postgres, &sql, values),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let mut entries = Vec::with_capacity(rows.len());
+            let mut last: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
+            for row in rows {
+                let posted_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("", "posted_at")
+                    .map_err(AccountingError::storage)?;
+                let id: String = row.try_get("", "id").map_err(AccountingError::storage)?;
+                last = Some((posted_at, id.clone()));
+                entries.push(LedgerPageEntry {
+                    id: id.clone(),
+                    journal_entry_id: row
+                        .try_get("", "journal_entry_id")
+                        .map_err(AccountingError::storage)?,
+                    posted_at: render::format_utc_isoformat(posted_at),
+                    description: row
+                        .try_get::<Option<String>>("", "description")
+                        .map_err(AccountingError::storage)?
+                        .unwrap_or_default(),
+                    account_number: row
+                        .try_get("", "account_number")
+                        .map_err(AccountingError::storage)?,
+                    account_name: row
+                        .try_get("", "account_name")
+                        .map_err(AccountingError::storage)?,
+                    debit_amount: render::format_money(&reports::decimal_from_text(
+                        &row.try_get::<String>("", "debit_amount")
+                            .map_err(AccountingError::storage)?,
+                    )),
+                    credit_amount: render::format_money(&reports::decimal_from_text(
+                        &row.try_get::<String>("", "credit_amount")
+                            .map_err(AccountingError::storage)?,
+                    )),
+                });
+            }
+            let next_cursor = match (&last, entries.len() as u64 == u64::from(limit)) {
+                (Some((posted_at, id)), true) => Uuid::parse_str(id)
+                    .ok()
+                    .map(|uuid| db::cursor::encode_keyset(*posted_at, &uuid)),
+                _ => None,
+            };
+            Ok(LedgerPage {
+                entries,
+                next_cursor,
+                total_count,
+            })
+        })
+    })
+    .await
+}
+
+/// Default page size for the per-account ledger page API.
+pub const ACCOUNT_LEDGER_PAGE_DEFAULT_LIMIT: u32 = 50;
+/// Hard ceiling — same bound class as the tenant-wide page.
+pub const ACCOUNT_LEDGER_PAGE_MAX_LIMIT: u32 = 500;
+
+/// Keyset page over ONE account's ledger — the newest window first, rows
+/// chronological inside the page. Unlike `general_ledger` (which keeps the
+/// OLDEST `limit` rows under `posted_at ASC`), every page is reachable:
+/// `next_cursor` walks `(posted_at, id)` backward with no OFFSET.
+///
+/// `opening_balance` is one aggregate over all entries strictly before the
+/// page's first chronological row, so `running_balance` on each returned row
+/// stays exact even when older history is not materialized.
+pub async fn account_ledger_page(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    account_number: &str,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<AccountLedgerPage, AccountingError> {
+    let limit = limit
+        .unwrap_or(ACCOUNT_LEDGER_PAGE_DEFAULT_LIMIT)
+        .clamp(1, ACCOUNT_LEDGER_PAGE_MAX_LIMIT);
+    let number = account_number.trim().to_string();
+    let position = match cursor {
+        Some(raw) if !raw.trim().is_empty() => Some(decode_ledger_cursor(raw).map_err(|m| {
+            AccountingError::Validation(JournalValidationError {
+                field: "cursor".to_string(),
+                message: m,
+            })
+        })?),
+        _ => None,
+    };
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let account_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT id::text AS id, account_number, account_name, \
+                     account_type, current_balance::text AS current_balance, is_active \
+                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    [number.clone().into()],
+                ),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+            let account = account_row
+                .map(|r| map_account_row(&r))
+                .transpose()?
+                .ok_or(AccountingError::NotFound(number))?;
+
+            let mut values: Vec<sea_orm::Value> = vec![account.id.clone().into()];
+            let mut keyset = String::new();
+            if let Some((posted_at, id)) = &position {
+                values.push((*posted_at).into());
+                values.push(id.to_string().into());
+                keyset = format!(
+                    " AND (e.posted_at, e.id) < (${}, ${}::uuid)",
+                    values.len() - 1,
+                    values.len()
+                );
+            }
+            values.push(i64::from(limit).into());
+            // DESC window fetch over idx_ledger_account_posted_id — newest
+            // `limit` rows, then reversed to chronological for display.
+            let sql = format!(
+                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
+                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                 e.credit_amount::text AS credit_amount \
+                 FROM projected_ledger_entries e \
+                 WHERE e.account_id = $1::uuid{keyset} \
+                 ORDER BY e.posted_at DESC, e.id DESC LIMIT ${}",
+                values.len()
+            );
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(DbBackend::Postgres, &sql, values),
+            )
+            .await
+            .map_err(AccountingError::storage)?;
+
+            // `next_cursor` resumes at the OLDEST row in this page; when the
+            // page is short the walk is exhausted. The opening bound is that
+            // same row — or, for an empty page, the cursor the caller sent.
+            let full = rows.len() as u64 == u64::from(limit);
+            let oldest = match rows.last() {
+                Some(r) => Some((
+                    r.try_get::<chrono::DateTime<chrono::Utc>>("", "posted_at")
+                        .map_err(AccountingError::storage)?,
+                    r.try_get::<String>("", "id")
+                        .map_err(AccountingError::storage)?,
+                )),
+                None => None,
+            };
+            let bound = oldest
+                .clone()
+                .or_else(|| position.map(|(p, i)| (p, i.to_string())));
+            let opening = if let Some((posted_at, id)) = &bound {
+                let row = crate::db::observe::query_one(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                         FROM projected_ledger_entries \
+                         WHERE account_id = $1::uuid AND (posted_at, id) < ($2, $3::uuid)",
+                        [
+                            account.id.clone().into(),
+                            (*posted_at).into(),
+                            id.clone().into(),
+                        ],
+                    ),
+                )
+                .await
+                .map_err(AccountingError::storage)?;
+                reports::decimal_from_text(
+                    &row.and_then(|r| r.try_get::<String>("", "bal").ok())
+                        .unwrap_or_else(|| "0".to_string()),
+                )
+            } else {
+                Decimal::ZERO
+            };
+
+            let next_cursor = match (full, &oldest) {
+                (true, Some((posted_at, id))) => Uuid::parse_str(id)
+                    .ok()
+                    .map(|uuid| db::cursor::encode_keyset(*posted_at, &uuid)),
+                _ => None,
+            };
+
+            let mut lines: Vec<reports::LedgerLine> = Vec::with_capacity(rows.len());
+            for row in rows.iter().rev() {
+                let posted_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("", "posted_at")
+                    .map_err(AccountingError::storage)?;
+                lines.push(reports::LedgerLine {
+                    id: row.try_get("", "id").map_err(AccountingError::storage)?,
+                    journal_entry_id: row
+                        .try_get("", "journal_entry_id")
+                        .map_err(AccountingError::storage)?,
+                    posted_at: render::format_utc_isoformat(posted_at),
+                    description: row
+                        .try_get::<Option<String>>("", "description")
+                        .map_err(AccountingError::storage)?
+                        .unwrap_or_default(),
+                    debit_amount: reports::decimal_from_text(
+                        &row.try_get::<String>("", "debit_amount")
+                            .map_err(AccountingError::storage)?,
+                    ),
+                    credit_amount: reports::decimal_from_text(
+                        &row.try_get::<String>("", "credit_amount")
+                            .map_err(AccountingError::storage)?,
+                    ),
+                });
+            }
+            let rendered = reports::general_ledger(
+                &account.account_number,
+                &account.account_name,
+                &account.account_type,
+                opening,
+                &lines,
+            );
+            Ok(AccountLedgerPage {
+                account_number: rendered.account_number,
+                account_name: rendered.account_name,
+                account_type: rendered.account_type,
+                opening_balance: rendered.opening_balance,
+                rows: rendered.rows,
+                next_cursor,
+            })
+        })
+    })
+    .await
+}
+
+/// Number of trailing days the overview chart covers.
+const OVERVIEW_WINDOW_DAYS: i64 = 29;
+/// Buckets into that window (each `OVERVIEW_BUCKET_DAYS` wide).
+const OVERVIEW_BUCKETS: usize = 10;
+
+fn decimal_cell(row: &sea_orm::QueryResult, column: &str) -> Result<Decimal, AccountingError> {
+    Ok(reports::decimal_from_text(
+        &row.try_get::<String>("", column)
+            .map_err(AccountingError::storage)?,
+    ))
+}
+
+/// Server-computed overview aggregate — the dashboard's numbers from a
+/// bounded set of statements in one scoped transaction.
+pub async fn overview(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Result<Overview, AccountingError> {
+    scoped(registry, ctx, |tx| {
+        Box::pin(async move {
+            // Position aggregates + income statement total from stored
+            // current_balance (full-history net, no entry scan).
+            let row = crate::db::observe::query_one(tx,
+                Statement::from_string(
+                    DbBackend::Postgres,
+                    "SELECT \
+                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'ASSET'), 0)::text AS total_assets, \
+                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%'), 0)::text AS receivables, \
+                     COUNT(*) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%')::text AS receivable_count, \
+                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%'), 0)::text AS payables, \
+                     COUNT(*) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%')::text AS payable_count, \
+                     COALESCE(-SUM(current_balance) FILTER (WHERE account_type IN ('REVENUE','EXPENSE')), 0)::text AS net_income \
+                     FROM chart_of_accounts WHERE is_active"
+                        .to_string(),
+                ))
+                .await
+                .map_err(AccountingError::storage)?
+                .ok_or_else(|| {
+                    AccountingError::Persistence(PersistenceError::Storage(
+                        "overview aggregate row missing".to_string(),
+                    ))
+                })?;
+            let total_assets = render::format_money(&decimal_cell(&row, "total_assets")?);
+            let receivables = render::format_money(&decimal_cell(&row, "receivables")?);
+            let payables = render::format_money(&decimal_cell(&row, "payables")?);
+            let net_income = render::format_money(&decimal_cell(&row, "net_income")?);
+            let receivable_count: i64 = row
+                .try_get::<String>("", "receivable_count")
+                .map_err(AccountingError::storage)?
+                .parse()
+                .unwrap_or(0);
+            let payable_count: i64 = row
+                .try_get::<String>("", "payable_count")
+                .map_err(AccountingError::storage)?
+                .parse()
+                .unwrap_or(0);
+
+            // Trailing-window money flow.
+            let flow = crate::db::observe::query_one(tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT COALESCE(SUM(debit_amount), 0)::text AS money_in, \
+                     COALESCE(SUM(credit_amount), 0)::text AS money_out \
+                     FROM projected_ledger_entries \
+                     WHERE posted_at >= NOW() - ($1 || ' days')::interval"
+                        .to_string(),
+                    [OVERVIEW_WINDOW_DAYS.to_string().into()],
+                ))
+                .await
+                .map_err(AccountingError::storage)?;
+            let (money_in, money_out) = match flow {
+                Some(row) => (
+                    render::format_money(&decimal_cell(&row, "money_in")?),
+                    render::format_money(&decimal_cell(&row, "money_out")?),
+                ),
+                None => ("0.0000".to_string(), "0.0000".to_string()),
+            };
+
+            // 3-day activity buckets across the window.
+            let bucket_rows = crate::db::observe::query_all(tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT LEAST($2::int - 1, GREATEST(0, FLOOR( \
+                        EXTRACT(EPOCH FROM (posted_at - (NOW() - ($1 || ' days')::interval))) \
+                        / (3.0 * 86400.0))::int))::bigint AS bucket, \
+                     COALESCE(SUM(debit_amount + credit_amount), 0)::text AS total \
+                     FROM projected_ledger_entries \
+                     WHERE posted_at >= NOW() - ($1 || ' days')::interval \
+                     GROUP BY bucket"
+                        .to_string(),
+                    [
+                        OVERVIEW_WINDOW_DAYS.to_string().into(),
+                        (OVERVIEW_BUCKETS as i64).to_string().into(),
+                    ],
+                ))
+                .await
+                .map_err(AccountingError::storage)?;
+            let mut chart = [Decimal::ZERO; OVERVIEW_BUCKETS];
+            for row in bucket_rows {
+                let bucket: i64 = row.try_get("", "bucket").map_err(AccountingError::storage)?;
+                if let Some(cell) = chart.get_mut(bucket as usize) {
+                    *cell += decimal_cell(&row, "total")?;
+                }
+            }
+
+            // Five most recent postings with account names.
+            let activity_rows = crate::db::observe::query_all(tx,
+                Statement::from_string(
+                    DbBackend::Postgres,
+                    "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
+                     e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                     e.credit_amount::text AS credit_amount, a.account_name \
+                     FROM projected_ledger_entries e \
+                     JOIN chart_of_accounts a ON a.id = e.account_id \
+                     ORDER BY e.posted_at DESC, e.id DESC LIMIT 5"
+                        .to_string(),
+                ))
+                .await
+                .map_err(AccountingError::storage)?;
+            let mut activity = Vec::with_capacity(activity_rows.len());
+            for row in activity_rows {
+                let posted_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("", "posted_at")
+                    .map_err(AccountingError::storage)?;
+                activity.push(OverviewActivity {
+                    id: row.try_get("", "id").map_err(AccountingError::storage)?,
+                    journal_entry_id: row
+                        .try_get("", "journal_entry_id")
+                        .map_err(AccountingError::storage)?,
+                    posted_at: render::format_utc_isoformat(posted_at),
+                    description: row
+                        .try_get::<Option<String>>("", "description")
+                        .map_err(AccountingError::storage)?
+                        .unwrap_or_default(),
+                    account_name: row
+                        .try_get("", "account_name")
+                        .map_err(AccountingError::storage)?,
+                    debit_amount: render::format_money(&decimal_cell(&row, "debit_amount")?),
+                    credit_amount: render::format_money(&decimal_cell(&row, "credit_amount")?),
+                });
+            }
+
+            Ok(Overview {
+                total_assets,
+                receivables,
+                receivable_count,
+                payables,
+                payable_count,
+                net_income,
+                chart: chart.iter().map(render::format_money).collect(),
+                money_in,
+                money_out,
+                activity,
+            })
         })
     })
     .await

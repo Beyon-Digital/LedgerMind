@@ -8,11 +8,27 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr};
 use tracing::debug;
+use uuid::Uuid;
 
 use crate::config::Settings;
+
+/// How long a resolved tenant-routing row stays cached. The cache only ever
+/// holds CATALOG-SOURCED rows (never a client-supplied schema name); the TTL
+/// bounds staleness for admin-driven routing changes while eliminating the
+/// one-catalog-SELECT-per-scoped-call fan-out.
+const RESOLVE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// The catalog row fields `resolve_target` needs — cached per tenant.
+#[derive(Debug, Clone)]
+pub struct ResolvedRow {
+    pub tier: String,
+    pub db_connection_string: Option<String>,
+    pub target_schema_name: String,
+}
 
 /// The two base pools plus the bounded silo cache.
 pub struct DbRegistry {
@@ -26,6 +42,12 @@ pub struct DbRegistry {
     catalog_url: String,
     tenant_pool_url: String,
     silos: Mutex<HashMap<String, DatabaseConnection>>,
+    /// tenant_id → catalog routing row (TTL-bounded; see RESOLVE_CACHE_TTL).
+    resolve_cache: Mutex<HashMap<Uuid, (Instant, ResolvedRow)>>,
+    /// tenant_id → last invalidation time. A catalog read that STARTED before
+    /// an invalidation must never write the cache — it would resurrect the
+    /// pre-invalidation row until the TTL expired.
+    resolve_invalidated_at: Mutex<HashMap<Uuid, Instant>>,
 }
 
 impl DbRegistry {
@@ -43,7 +65,48 @@ impl DbRegistry {
             catalog_url: settings.global_catalog.url(),
             tenant_pool_url: settings.tenant_pool.url(),
             silos: Mutex::new(HashMap::new()),
+            resolve_cache: Mutex::new(HashMap::new()),
+            resolve_invalidated_at: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The cached catalog routing row for a tenant (fresh entries only).
+    pub fn resolved_row(&self, tenant_id: &Uuid) -> Option<ResolvedRow> {
+        let guard = self.resolve_cache.lock().unwrap();
+        match guard.get(tenant_id) {
+            Some((at, row)) if at.elapsed() < RESOLVE_CACHE_TTL => Some(row.clone()),
+            _ => None,
+        }
+    }
+
+    /// Drop a cached routing row — call after any catalog write that changes
+    /// a tenant's routing fields (e.g. provisioning marks the schema).
+    pub fn invalidate_resolved_row(&self, tenant_id: &Uuid) {
+        self.resolve_cache.lock().unwrap().remove(tenant_id);
+        self.resolve_invalidated_at
+            .lock()
+            .unwrap()
+            .insert(*tenant_id, Instant::now());
+    }
+
+    /// Cache a catalog routing row read at `fetched_at`. Skipped when an
+    /// invalidation landed after the read began — the row predates it.
+    pub fn cache_resolved_row(&self, tenant_id: Uuid, row: ResolvedRow, fetched_at: Instant) {
+        if self
+            .resolve_invalidated_at
+            .lock()
+            .unwrap()
+            .get(&tenant_id)
+            .is_some_and(|invalidated_at| fetched_at < *invalidated_at)
+        {
+            return;
+        }
+        let mut guard = self.resolve_cache.lock().unwrap();
+        // Bound the map: drop expired entries when the cache grows.
+        if guard.len() > 1024 {
+            guard.retain(|_, (at, _)| at.elapsed() < RESOLVE_CACHE_TTL);
+        }
+        guard.insert(tenant_id, (Instant::now(), row));
     }
 
     /// Return the cached silo connection for a DSN, building it on first use.

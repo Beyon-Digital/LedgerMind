@@ -183,6 +183,78 @@ pub struct GeneralLedger {
     pub closing_balance: String,
 }
 
+/// One row of the tenant-wide ledger page (joined with its account).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LedgerPageEntry {
+    pub id: String,
+    pub journal_entry_id: String,
+    pub posted_at: String,
+    pub description: String,
+    pub account_number: String,
+    pub account_name: String,
+    pub debit_amount: String,
+    pub credit_amount: String,
+}
+
+/// A keyset page of `projected_ledger_entries` — newest first, cursor resume.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LedgerPage {
+    pub entries: Vec<LedgerPageEntry>,
+    /// Opaque `(posted_at, id)` cursor for the next page; null when exhausted.
+    pub next_cursor: Option<String>,
+    /// Total rows in scope — present only when `include_count` was requested.
+    pub total_count: Option<i64>,
+}
+
+/// One bounded page of a single account's ledger. The FIRST page covers the
+/// newest window; `next_cursor` resumes toward OLDER history. Rows are
+/// chronological inside the page so `running_balance` displays top-down;
+/// `opening_balance` is the exact net of every entry before the page's first
+/// row, so balances stay correct across page boundaries — unlike the legacy
+/// report, no history is unreachable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountLedgerPage {
+    pub account_number: String,
+    pub account_name: String,
+    pub account_type: String,
+    /// Net (debit − credit) of all entries before the page's first row —
+    /// Monetary_String.
+    pub opening_balance: String,
+    pub rows: Vec<GeneralLedgerRow>,
+    /// Opaque `(posted_at, id)` cursor for the next-OLDER page; null when
+    /// history is exhausted.
+    pub next_cursor: Option<String>,
+}
+
+/// One activity line for the overview feed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OverviewActivity {
+    pub id: String,
+    pub journal_entry_id: String,
+    pub posted_at: String,
+    pub description: String,
+    pub account_name: String,
+    pub debit_amount: String,
+    pub credit_amount: String,
+}
+
+/// Server-computed dashboard aggregate — one request, a handful of bounded
+/// statements, no per-account fan-out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overview {
+    pub total_assets: String,
+    pub receivables: String,
+    pub receivable_count: i64,
+    pub payables: String,
+    pub payable_count: i64,
+    pub net_income: String,
+    /// Ten 3-day buckets of (debit+credit) totals over the trailing 30 days.
+    pub chart: Vec<String>,
+    pub money_in: String,
+    pub money_out: String,
+    pub activity: Vec<OverviewActivity>,
+}
+
 /// Sum a list of exact decimals (pure Decimal math — no floats).
 pub fn sum_decimals<'a>(values: impl Iterator<Item = &'a Decimal>) -> Decimal {
     values.fold(Decimal::ZERO, |acc, v| acc + v)
