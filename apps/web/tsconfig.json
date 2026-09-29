@@ -20,7 +20,10 @@
     "src/lib/runtime-config.ts",
     "src/lib/active-workspace.ts",
     "src/lib/accounting-api.ts",
-    "src/lib/query.ts"
+    "src/lib/query.ts",
+    "src/lib/copilot-api.ts",
+    "src/lib/copilot-events.ts",
+    "src/lib/copilot-hooks.ts"
   ],
   "exclude": ["node_modules"]
 }
