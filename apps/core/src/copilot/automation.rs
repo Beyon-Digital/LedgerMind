@@ -155,6 +155,7 @@ async fn execute_run(
         action,
         CAPABILITY_AUTOMATION_STEP,
         None,
+        None,
     )
     .await
     {

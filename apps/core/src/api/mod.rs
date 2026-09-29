@@ -1515,6 +1515,7 @@ async fn invoke_tool(
         &body.tool,
         body.arguments,
         state.media_backend.as_deref(),
+        None,
     )
     .await
     {
@@ -2268,9 +2269,22 @@ async fn runs_cancel(
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    match engine.cancel_run(&ctx, id).await {
-        Ok(Some(run)) => Json(serde_json::json!({"run": run})).into_response(),
-        Ok(None) => error(StatusCode::CONFLICT, "run is already terminal"),
+    match engine.cancel_run_detail(&ctx, id).await {
+        Ok(crate::copilot::conversations::store::CancelOutcome::Cancelled(run, _)) => {
+            Json(serde_json::json!({"run": run})).into_response()
+        }
+        Ok(crate::copilot::conversations::store::CancelOutcome::WriteInProgress(run, _)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "write_in_progress",
+                "run": run,
+                "detail": "an approved write is dispatching — cancellation was recorded and will be honored when the effect settles",
+            })),
+        )
+            .into_response(),
+        Ok(crate::copilot::conversations::store::CancelOutcome::NotFound) => {
+            error(StatusCode::CONFLICT, "run is already terminal")
+        }
         Err(e) => copilot_store_error(e),
     }
 }
@@ -2313,6 +2327,9 @@ async fn runs_events(
     if let Err(e) = conv_store::get_run(&registry, &ctx, id).await {
         return copilot_store_error(e);
     }
+    // Lazy expiry sweep — a client (re)subscribing to a parked run is the
+    // natural moment to retire proposals past their TTL.
+    engine.sweep_expired_once(&ctx);
     // Last-Event-ID wins over the query param (SSE reconnect contract).
     let after = headers
         .get("last-event-id")
