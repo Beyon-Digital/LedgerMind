@@ -655,7 +655,7 @@ async function loadOverview(): Promise<OverviewData> {
     accountingApi.pendingSuggestions(),
   ]);
   const activity = overview.activity.map((line) => ({
-    id: line.journal_entry_id,
+    id: line.id,
     title: line.description || "Journal entry",
     detail: shortDate(line.posted_at),
     account: line.account_name,
