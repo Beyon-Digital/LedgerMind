@@ -222,6 +222,27 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
     }
 }
 
+/// The model ids this provider advertises — the same list `GET
+/// /api/v1/copilot/models` returns, and the allowlist a run's `model_id`
+/// must belong to (otherwise a caller could point inference at an arbitrary
+/// azure deployment / hosted model by name).
+pub fn catalog_model_ids(settings: &LMSettings) -> Vec<String> {
+    match settings.provider.as_str() {
+        PROVIDER_MOCK => vec!["openai:gpt-4o-mini".to_string()],
+        PROVIDER_AZURE_OPENAI => settings
+            .param(AZURE_OPENAI_DEPLOYMENT_ENV)
+            .map(|s| s.to_string())
+            .into_iter()
+            .collect(),
+        PROVIDER_HOSTED => settings
+            .param(HOSTED_MODEL)
+            .map(|s| s.to_string())
+            .into_iter()
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// Build the LM honoring a per-request model override: the run's recorded
 /// `model_id` selects the deployment/model on providers that accept one
 /// (azure_openai → deployment, hosted → model). `mock` ignores the override

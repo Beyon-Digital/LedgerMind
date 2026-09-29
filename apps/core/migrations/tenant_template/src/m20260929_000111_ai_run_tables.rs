@@ -26,6 +26,9 @@ CREATE TABLE ai_conversations (
     title VARCHAR(255),
     status VARCHAR(15) NOT NULL DEFAULT 'ACTIVE',
     summary TEXT,
+    -- Watermark: every ai_messages row at-or-before this one is already
+    -- folded into `summary`; the rolling fold resumes strictly after it.
+    summary_through_message_id UUID,
     archived_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -61,6 +64,7 @@ CREATE TABLE ai_runs (
     tool_call_budget INT NOT NULL DEFAULT 8,
     token_budget BIGINT,
     tokens_used BIGINT NOT NULL DEFAULT 0,
+    steps_used INT NOT NULL DEFAULT 0,
     deadline TIMESTAMPTZ,
     error JSONB,
     idempotency_key VARCHAR(255),

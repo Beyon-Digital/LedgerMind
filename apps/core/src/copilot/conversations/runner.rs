@@ -88,7 +88,9 @@ pub struct RunnerEngine {
     /// Process boot instant — recovery only sweeps rows older than this.
     booted_at: DateTime<Utc>,
     /// Tenant schemas already swept by restart recovery this process.
-    recovered: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Shared with `Spawned::recover`: a sweep that errors removes the
+    /// schema again so the next request retries recovery.
+    recovered: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl RunnerEngine {
@@ -103,7 +105,7 @@ impl RunnerEngine {
             fanout,
             lm_override: None,
             booted_at: Utc::now(),
-            recovered: std::sync::Mutex::new(std::collections::HashSet::new()),
+            recovered: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
     }
 
@@ -153,6 +155,28 @@ impl RunnerEngine {
                 return Err(StartError::Invalid(format!(
                     "{field} exceeds {MAX_REF_BYTES} bytes"
                 )));
+            }
+        }
+
+        // A caller-supplied model_id must be one the configured provider
+        // advertises — unchecked, the name doubles as an arbitrary azure
+        // deployment / hosted-model selector.
+        if let Some(model_id) = request
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            let settings = lm::load_lm_settings().map_err(|_| {
+                StartError::Invalid("model_id requires a configured LM provider".into())
+            })?;
+            if !lm::catalog_model_ids(&settings)
+                .iter()
+                .any(|m| m == model_id)
+            {
+                return Err(StartError::Invalid(
+                    "model_id is not in the configured model catalog".into(),
+                ));
             }
         }
 
@@ -208,8 +232,17 @@ impl RunnerEngine {
             }
         }
         let spawned = self.spawnable(ctx.clone());
+        let recovered = self.recovered.clone();
+        let schema = ctx.schema_name.clone();
         tokio::spawn(async move {
-            spawned.recover().await;
+            if !spawned.recover().await {
+                // Sweep failed — unmark so the next request retries rather
+                // than permanently skipping recovery for this schema.
+                recovered
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&schema);
+            }
         });
     }
 
@@ -290,16 +323,17 @@ impl RunnerEngine {
 
         // Counters derive from durable rows, not this process's memory — a
         // resumed run keeps its spent budget instead of resetting it.
-        let mut steps = store::count_run_steps(registry, ctx, run_id)
-            .await
-            .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?
-            as i32;
         let mut tool_calls_used = store::count_run_tool_calls(registry, ctx, run_id)
             .await
             .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?
             as i32;
         loop {
-            steps += 1;
+            // One durable bump per MODEL TURN — a turn can emit several
+            // tool-call messages, so counting messages would inflate the
+            // count on resume and burn budget incorrectly.
+            let steps = store::bump_steps_used(registry, ctx, run_id)
+                .await
+                .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
             if steps > run.step_budget {
                 return fail_run(
                     registry,
@@ -317,15 +351,9 @@ impl RunnerEngine {
                 .await
                 .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
             if live.status.is_terminal() {
-                emit(
-                    registry,
-                    ctx,
-                    fanout,
-                    run_id,
-                    event::RUN_CANCELLED,
-                    json!({"reason": "cancelled"}),
-                )
-                .await?;
+                // The transition that made it terminal already emitted its
+                // own event (cancel commits run.cancelled in the same tx) —
+                // emitting again would duplicate the terminal journal entry.
                 return Ok(());
             }
 
@@ -404,15 +432,12 @@ impl RunnerEngine {
                 )
                 .await
                 .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
-                emit(
-                    registry,
-                    ctx,
-                    fanout,
-                    run_id,
-                    event::MESSAGE_COMPLETED,
-                    json!({"message_id": message.id, "run_id": run_id}),
-                )
-                .await?;
+                // Transition FIRST, then emit: a cancel that won during
+                // inference leaves the run cancelled — emitting
+                // message.completed before the CAS would publish an answer
+                // for a cancelled run. The message row stays persisted either
+                // way (the transcript is durable truth), only its completion
+                // event is conditional on winning the terminal state.
                 let finished = store::transition_run(
                     registry,
                     ctx,
@@ -429,28 +454,27 @@ impl RunnerEngine {
                         ctx,
                         fanout,
                         run_id,
-                        event::RUN_COMPLETED,
-                        json!({}),
+                        event::MESSAGE_COMPLETED,
+                        json!({"message_id": message.id, "run_id": run_id}),
                     )
                     .await?;
-                    maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
-                } else {
-                    // Cancelled between the check and the CAS — the terminal
-                    // state is cancelled, so the emitted event must be too.
                     emit(
                         registry,
                         ctx,
                         fanout,
                         run_id,
-                        event::RUN_CANCELLED,
-                        json!({"reason": "cancelled"}),
+                        event::RUN_COMPLETED,
+                        json!({}),
                     )
                     .await?;
+                    maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
                 }
+                // CAS lost → a cancel won during inference; it already
+                // committed run.cancelled — nothing more to emit.
                 return Ok(());
             }
 
-            for call in &response.tool_calls {
+            for (index, call) in response.tool_calls.iter().enumerate() {
                 tool_calls_used += 1;
                 if tool_calls_used > run.tool_call_budget {
                     return fail_run(
@@ -650,6 +674,22 @@ impl RunnerEngine {
                             json!({"proposal_id": proposal.id}),
                         )
                         .await?;
+                        // Complete the rest of this turn as skipped: the
+                        // resumed provider-visible history must carry a
+                        // tool_result for EVERY call the turn emitted —
+                        // dropping them leaves an unbalanced transcript.
+                        for skipped in response.tool_calls.iter().skip(index + 1) {
+                            persist_skipped_call(
+                                registry,
+                                ctx,
+                                fanout,
+                                run.conversation_id,
+                                run_id,
+                                run.model_id.clone(),
+                                skipped,
+                            )
+                            .await?;
+                        }
                         return Ok(());
                     }
                     None => {
@@ -705,6 +745,22 @@ impl RunnerEngine {
         }
     }
 
+    /// `POST /runs/{id}/cancel`: `store::cancel_run` commits status +
+    /// proposal staling + the terminal `run.cancelled` event in one
+    /// transaction; the engine only has to publish it to live subscribers.
+    pub async fn cancel_run(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+    ) -> Result<Option<Run>, CopilotStoreError> {
+        let outcome = store::cancel_run(&self.registry, ctx, run_id).await?;
+        if let Some((run, event)) = &outcome {
+            self.fanout.publish(event);
+            return Ok(Some(run.clone()));
+        }
+        Ok(None)
+    }
+
     /// Resolve a pending write proposal — exactly-once CAS.
     /// `approve` dispatches through `tools::invoke` (ledger effects still
     /// reach `command_gate`); `reject` resumes the model with a denial.
@@ -750,6 +806,25 @@ impl RunnerEngine {
                 .await
                 .map_err(ResolveError::Store)?;
                 return Err(ResolveError::Denied(required.to_string()));
+            }
+            // Cancel can win between the proposal CAS and dispatch — a
+            // write must never execute for a run that is no longer parked
+            // on this approval. Re-check the durable run status right
+            // before invoking (cancel also stales unsettled proposals, so
+            // this path additionally reports as stale).
+            let run = store::get_run(&self.registry, ctx, won.run_id)
+                .await
+                .map_err(ResolveError::Store)?;
+            if run.status != RunStatus::AwaitingApproval {
+                let _ = store::settle_proposal(
+                    &self.registry,
+                    ctx,
+                    proposal_id,
+                    ProposalStatus::Failed,
+                    None,
+                )
+                .await;
+                return Err(ResolveError::Stale);
             }
             let provider_call_id = store::get_tool_call(&self.registry, ctx, won.tool_call_id)
                 .await
@@ -868,9 +943,11 @@ async fn maybe_refresh_summary(
     let Ok(conversation) = store::get_conversation(registry, ctx, conversation_id).await else {
         return;
     };
-    // Fold the OLDEST unsummarized window (everything outside the verbatim
-    // tail), not the newest N — the tail stays in context as messages.
-    let Ok(older) = store::list_messages_before_window(
+    // Fold the OLDEST unsummarized messages sitting outside the verbatim
+    // tail — the durable watermark in the query means a backlog larger than
+    // one page folds in order instead of re-folding (or skipping) the same
+    // window forever.
+    let Ok(older) = store::list_unsummarized_window(
         registry,
         ctx,
         conversation_id,
@@ -879,6 +956,9 @@ async fn maybe_refresh_summary(
     )
     .await
     else {
+        return;
+    };
+    let Some(last_folded) = older.last().map(|m| m.id) else {
         return;
     };
     let transcript = older
@@ -920,8 +1000,113 @@ async fn maybe_refresh_summary(
         let summary = resp.output.text_content().trim().to_string();
         if !summary.is_empty() {
             let _ = store::update_summary(registry, ctx, conversation_id, &summary).await;
+            // Advance the watermark only after the fold succeeded — a failed
+            // fold must leave the window eligible next refresh.
+            let _ = store::set_summary_watermark(registry, ctx, conversation_id, last_folded).await;
         }
     }
+}
+
+/// Persist a call that was never dispatched because an earlier write in the
+/// same model turn parked the run for approval: durable tool_call row +
+/// assistant call message + denied tool_result message + matching events, so
+/// a resume presents the provider a balanced call/result history.
+async fn persist_skipped_call(
+    registry: &Arc<DbRegistry>,
+    ctx: &TenantContext,
+    fanout: &Fanout,
+    conversation_id: Uuid,
+    run_id: Uuid,
+    model_id: Option<String>,
+    call: &rig::message::ToolCall,
+) -> Result<(), RunError> {
+    let name = call.function.name.clone();
+    let provider_call_id = call.call_id.clone().unwrap_or_else(|| call.id.clone());
+    let row = store::create_tool_call(
+        registry,
+        ctx,
+        run_id,
+        &name,
+        Some(provider_call_id.clone()),
+        call.function.arguments.clone(),
+    )
+    .await
+    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+    emit(
+        registry,
+        ctx,
+        fanout,
+        run_id,
+        event::TOOL_STARTED,
+        json!({"tool_call_id": row.id, "name": name}),
+    )
+    .await?;
+    let _ = store::append_message(
+        registry,
+        ctx,
+        conversation_id,
+        store::NewMessage {
+            run_id: Some(run_id),
+            role: "assistant",
+            content: json!({
+                "type": "tool_call",
+                "tool_call_id": row.id,
+                "provider_call_id": provider_call_id,
+                "name": name,
+                "arguments": call.function.arguments,
+            }),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: model_id.clone(),
+        },
+    )
+    .await;
+    let result = json!({
+        "error": "skipped_pending_approval",
+        "detail": "run parked for write approval before this call was dispatched",
+    });
+    store::finish_tool_call(
+        registry,
+        ctx,
+        row.id,
+        "denied",
+        Some(result.clone()),
+        Some(error_code::TOOL_DENIED),
+        None,
+    )
+    .await
+    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+    emit(
+        registry,
+        ctx,
+        fanout,
+        run_id,
+        event::TOOL_DENIED,
+        json!({"tool_call_id": row.id, "name": name,
+               "reason": "skipped_pending_approval"}),
+    )
+    .await?;
+    let _ = store::append_message(
+        registry,
+        ctx,
+        conversation_id,
+        store::NewMessage {
+            run_id: Some(run_id),
+            role: "tool",
+            content: json!({
+                "type": "tool_result",
+                "tool_call_id": row.id,
+                "provider_call_id": provider_call_id,
+                "name": name,
+                "result": result,
+            }),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await;
+    Ok(())
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1116,11 +1301,13 @@ struct Spawned {
 impl Spawned {
     /// One restart-recovery sweep for THIS tenant schema (schema-wide — the
     /// sweep is not owner-bound). Predated rows only (`< booted_at`).
-    async fn recover(self) {
+    /// Returns whether the sweep completed — `false` lets the caller unmark
+    /// the schema for retry.
+    async fn recover(self) -> bool {
         let plan = match store::recover_after_boot(&self.registry, &self.ctx, self.booted_at).await
         {
             Ok(plan) => plan,
-            Err(_) => return, // recovery is best-effort; the next request retries
+            Err(_) => return false,
         };
         for proposal in plan.stranded_approvals {
             // The claiming process died between CAS and dispatch — the write
@@ -1141,6 +1328,7 @@ impl Spawned {
                 engine.execute(run_id).await;
             });
         }
+        true
     }
 
     /// Persist the tool result and resume the run loop for an

@@ -2260,15 +2260,15 @@ async fn runs_cancel(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    let (ctx, _) = match run_write_scope(&state, &headers).await {
+    // Cancel goes through the engine: the store commits status + staled
+    // proposals + the terminal `run.cancelled` event in one tx, and the
+    // engine publishes it to live SSE subscribers (a queued or
+    // approval-parked run has no worker to emit it).
+    let (ctx, engine) = match run_write_scope(&state, &headers).await {
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    let registry = match conv_registry(&state) {
-        Ok(r) => r,
-        Err(r) => return r,
-    };
-    match conv_store::cancel_run(&registry, &ctx, id).await {
+    match engine.cancel_run(&ctx, id).await {
         Ok(Some(run)) => Json(serde_json::json!({"run": run})).into_response(),
         Ok(None) => error(StatusCode::CONFLICT, "run is already terminal"),
         Err(e) => copilot_store_error(e),
@@ -2375,7 +2375,23 @@ async fn runs_events(
                                         (rx, last, done),
                                     ));
                                 }
-                                // Backlog drained — wait on the live fanout.
+                                // Backlog drained — a run that is already
+                                // terminal with nothing left to replay has
+                                // nothing more to emit: close the stream
+                                // instead of hanging on the fanout (covers
+                                // reconnects whose cursor already sits at
+                                // the terminal event).
+                                match conv_store::get_run(&registry, &ctx, id).await {
+                                    Ok(run)
+                                        if run.status.is_terminal()
+                                            && run.last_sequence <= last =>
+                                    {
+                                        return None;
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => return None,
+                                }
+                                // Otherwise wait on the live fanout.
                                 match rx.recv().await {
                                     Ok(e) if e.sequence > last => {
                                         last = e.sequence;

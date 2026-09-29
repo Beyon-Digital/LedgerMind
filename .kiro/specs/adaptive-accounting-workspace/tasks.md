@@ -290,6 +290,27 @@ Acceptance:
 
 ## Progress Log
 
+- 2026-09-29 — Task 7A review hardening, round 2 (PR #54): cancel_run now
+  commits status + proposal staling (pending AND approved-unsettled) + the
+  terminal run.cancelled event in one transaction, published via the
+  engine's fanout so SSE subscribers close even for worker-less runs;
+  resolve_proposal CAS additionally requires expires_at > NOW() (expired
+  proposals mark `expired` and resolve Stale) and re-checks the run is
+  still awaiting_approval immediately before dispatch so a cancelled run
+  can never see its write execute; step budget counts model turns via
+  durable ai_runs.steps_used (a multi-call turn no longer over-counts);
+  rolling summary advances a durable watermark
+  (ai_conversations.summary_through_message_id) folding only unsummarized
+  messages outside the tail — middle history can no longer be skipped or
+  refolded; recover_once unmarks a schema when its sweep fails so recovery
+  retries on the next request; start_run validates model_id against the
+  provider's advertised catalog (lm::catalog_model_ids) instead of trusting
+  any name as a deployment selector; message.completed is emitted only when
+  the Completed CAS wins (a cancelled run never publishes an answer);
+  calls after a parked write in the same turn persist as denied
+  call/result pairs so resumed transcripts stay balanced; SSE closes when
+  the run is terminal with nothing left to replay (reconnect-at-terminal)
+  and the fanout drops a run's channel once its terminal event is out.
 - 2026-09-29 — Task 7A review-hardening pass (PR #54 findings, all 18
   addressed): proposal resolution CAS now requires run status
   awaiting_approval and cancel_run stales pending proposals in the same

@@ -39,7 +39,15 @@ impl Fanout {
         if let Some(tx) = channels.get(&event.run_id) {
             // Lagging receivers simply hit the SQL replay path on reconnect.
             let _ = tx.send(event.clone());
-            if tx.receiver_count() == 0 {
+            // Drop the channel when it can never be useful again: no live
+            // receivers, or a terminal event just went out (nothing more
+            // will ever be published for this run — leaving the entry would
+            // leak one channel per run for the process's lifetime).
+            // Receivers already got the terminal event via send; their next
+            // recv sees Closed and resyncs from SQL, which is covered.
+            if tx.receiver_count() == 0
+                || crate::copilot::conversations::types::event::is_terminal(&event.event_type)
+            {
                 channels.remove(&event.run_id);
             }
         }

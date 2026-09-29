@@ -489,11 +489,14 @@ async fn cancelled_run_stales_pending_proposals() {
         .unwrap()
         .unwrap();
 
-    let cancelled = store::cancel_run(&fx.registry, &ctx, run.id)
+    let (cancelled, cancel_event) = store::cancel_run(&fx.registry, &ctx, run.id)
         .await
         .unwrap()
         .expect("cancel landed");
     assert_eq!(cancelled.status, RunStatus::Cancelled);
+    // The terminal event lands in the same commit — SSE subscribers can
+    // close even though no worker was running.
+    assert_eq!(cancel_event.event_type, event::RUN_CANCELLED);
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
         .await
         .unwrap();
@@ -548,4 +551,104 @@ async fn conversations_are_owner_scoped() {
         .await
         .unwrap()
         .is_empty());
+}
+
+// Validates: the step budget counts MODEL TURNS, not messages — a turn that
+// emits tool-call and tool-result rows still consumes exactly one step.
+#[tokio::test]
+async fn steps_used_counts_model_turns_not_messages() {
+    let fx = setup("cpr_steps").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![
+            AssistantContent::tool_call(
+                "call-1",
+                "trial_balance",
+                json!({"start": "2026-01-01", "end": "2026-12-31"}),
+            ),
+            AssistantContent::text("done"),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("tb?"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    // Two model calls total — the tool_call turn produced 2 persisted
+    // messages (call + result) yet counts once.
+    assert_eq!(run.steps_used, 2, "one step per model turn");
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert!(messages.len() > run.steps_used as usize);
+}
+
+// Validates: an expired proposal can never be resolved — the CAS requires
+// expires_at > NOW() and the row is marked `expired` for later readers.
+#[tokio::test]
+async fn expired_proposal_resolves_stale() {
+    let fx = setup("cpr_expire").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, _m) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "G18", "name": "GST", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, act_request("add GST"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Age the proposal past its expiry directly, then try to approve.
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_write_proposals SET expires_at = NOW() - INTERVAL '1 hour' \
+                 WHERE id = '{}'",
+                fx.schema, proposal.id
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let outcome = engine.resolve_proposal(&ctx, proposal.id, true).await;
+    assert!(matches!(outcome, Err(ResolveError::Stale)));
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Expired);
+    assert_eq!(
+        fx.count("tax_codes").await,
+        0,
+        "expired write never applied"
+    );
 }

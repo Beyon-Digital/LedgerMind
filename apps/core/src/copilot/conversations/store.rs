@@ -19,7 +19,7 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::{DbBackend, Statement};
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::TenantContext;
@@ -185,6 +185,7 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
             .try_get::<i64>("", "tokens_used")
             .or_else(|_| row.try_get::<i32>("", "tokens_used").map(i64::from))
             .map_err(db_err)?,
+        steps_used: row.try_get::<i32>("", "steps_used").map_err(db_err)?,
         token_budget: row
             .try_get::<Option<i64>>("", "token_budget")
             .or_else(|_| {
@@ -291,7 +292,7 @@ const MESSAGE_COLS: &str =
 const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id, status, mode, \
      provider_id, model_id, last_sequence::bigint AS last_sequence, step_budget, \
      tool_call_budget, token_budget::bigint AS token_budget, tokens_used::bigint AS tokens_used, \
-     deadline, error, \
+     steps_used, deadline, error, \
      idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, \
      started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
@@ -314,7 +315,7 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.status, r.mode, r.provider_id, r.model_id, \
      r.last_sequence::bigint AS last_sequence, r.step_budget, \
      r.tool_call_budget, r.token_budget::bigint AS token_budget, \
-     r.tokens_used::bigint AS tokens_used, r.deadline, r.error, \
+     r.tokens_used::bigint AS tokens_used, r.steps_used, r.deadline, r.error, \
      r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, \
      r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
@@ -563,11 +564,16 @@ pub async fn list_messages(
     .await
 }
 
-/// Messages OLDER than the most recent `keep` rows, oldest-first — the window
-/// a rolling summary folds in. Everything outside the live context tail is
-/// what the summary must cover; folding the newest rows instead would drop
-/// early turns from the model's view.
-pub async fn list_messages_before_window(
+/// Messages already folded into `ai_conversations.summary` is tracked by the
+/// durable watermark `summary_through_message_id`: this returns the OLDEST
+/// unsummarized rows sitting outside the newest `keep` (the verbatim tail),
+/// so a rolling summary never refolds the same window and never drops middle
+/// history once the backlog exceeds one page.
+///
+/// Boundary math: `OFFSET keep` on the newest-first order is the first row
+/// OUTSIDE the tail; `<=` includes it (a `<` would strand it between the
+/// tail and the window).
+pub async fn list_unsummarized_window(
     registry: &DbRegistry,
     ctx: &TenantContext,
     conversation_id: Uuid,
@@ -576,7 +582,7 @@ pub async fn list_messages_before_window(
 ) -> Result<Vec<Message>> {
     let owner = owner_uuid(ctx)?;
     let keep = keep.clamp(0, 500);
-    let limit = limit.clamp(1, 500);
+    let limit = limit.clamp(1, 2000);
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let rows = crate::db::observe::query_all(
@@ -587,7 +593,10 @@ pub async fn list_messages_before_window(
                         "SELECT {MESSAGE_COLS_M} FROM ai_messages m \
                          JOIN ai_conversations c ON c.id = m.conversation_id \
                          WHERE m.conversation_id = $1::uuid AND c.owner_user_id = $2::uuid \
-                         AND (m.created_at, m.id) < (\
+                         AND (c.summary_through_message_id IS NULL OR (m.created_at, m.id) > (\
+                             SELECT w.created_at, w.id FROM ai_messages w \
+                             WHERE w.id = c.summary_through_message_id)) \
+                         AND (m.created_at, m.id) <= (\
                              SELECT m2.created_at, m2.id FROM ai_messages m2 \
                              WHERE m2.conversation_id = $1::uuid \
                              ORDER BY m2.created_at DESC, m2.id DESC \
@@ -605,6 +614,38 @@ pub async fn list_messages_before_window(
             .await
             .map_err(db_err)?;
             rows.iter().map(message_from).collect()
+        })
+    })
+    .await
+}
+
+/// Advance the summary watermark to the last message folded into
+/// `ai_conversations.summary`.
+pub async fn set_summary_watermark(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    conversation_id: Uuid,
+    message_id: Uuid,
+) -> Result<()> {
+    let owner = owner_uuid(ctx)?;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_conversations SET summary_through_message_id = $1::uuid \
+                     WHERE id = $2::uuid AND owner_user_id = $3::uuid",
+                    [
+                        message_id.to_string().into(),
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            Ok(())
         })
     })
     .await
@@ -938,15 +979,22 @@ pub async fn transition_run(
     .await
 }
 
-/// Cancel any live run → `cancelled`, staling its still-pending proposals in
-/// the same transaction — a cancelled run can never leave an approvable write
-/// behind. Returns the transitioned run; `None` when the run was already
-/// terminal (idempotent cancel).
+/// Cancel any live run → `cancelled` in ONE transaction that also:
+///  * stales pending AND approved-but-unsettled proposals — an approved
+///    proposal whose resolver hasn't dispatched yet can never execute once
+///    the row leaves `approved` (its settle CAS fails), and the resolver's
+///    own pre-dispatch run-status re-check independently aborts it;
+///  * appends the terminal `run.cancelled` event — a queued or
+///    approval-parked run has no worker to notice the flip, so the event
+///    must land in the same commit or SSE subscribers would hang forever.
+///
+/// Returns the transitioned run plus its terminal event; `None` when the run
+/// was already terminal (idempotent cancel).
 pub async fn cancel_run(
     registry: &DbRegistry,
     ctx: &TenantContext,
     run_id: Uuid,
-) -> Result<Option<Run>> {
+) -> Result<Option<(Run, RunEvent)>> {
     let owner = owner_uuid(ctx)?;
     let from_states: Vec<String> = RunStatus::live()
         .iter()
@@ -960,7 +1008,7 @@ pub async fn cancel_run(
                     DbBackend::Postgres,
                     format!(
                         "UPDATE ai_runs SET status = 'cancelled', updated_at = NOW(), \
-                             finished_at = NOW() \
+                             finished_at = NOW(), last_sequence = last_sequence + 1 \
                          WHERE id = $1::uuid AND status = ANY($2::varchar[]) \
                          AND conversation_id IN (SELECT id FROM ai_conversations \
                              WHERE owner_user_id = $3::uuid) \
@@ -975,39 +1023,54 @@ pub async fn cancel_run(
             )
             .await
             .map_err(db_err)?;
-            let run = row.map(|r| run_from(&r)).transpose()?;
-            if run.is_some() {
-                // Same transaction: any proposal still pending on this run is
-                // stale — resolve_proposal additionally requires the run to be
-                // awaiting_approval, so this is belt-and-braces for direct
-                // proposal readers.
-                crate::db::observe::execute(
-                    tx,
-                    Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "UPDATE ai_write_proposals SET status = 'stale', updated_at = NOW() \
-                         WHERE run_id = $1::uuid AND status = 'pending'",
-                        [run_id.to_string().into()],
+            let Some(run) = row.map(|r| run_from(&r)).transpose()? else {
+                return Ok(None);
+            };
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_write_proposals SET status = 'stale', updated_at = NOW() \
+                     WHERE run_id = $1::uuid AND status IN ('pending', 'approved')",
+                    [run_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let ev_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "INSERT INTO ai_run_events (run_id, sequence, event_type, data) \
+                         VALUES ($1::uuid, $2::bigint, $3, $4::jsonb) RETURNING {EVENT_COLS}"
                     ),
-                )
-                .await
-                .map_err(db_err)?;
-            }
-            Ok(run)
+                    [
+                        run_id.to_string().into(),
+                        run.last_sequence.into(),
+                        event::RUN_CANCELLED.into(),
+                        sjson(json!({"reason": "cancelled"})),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| storage_err("cancel event insert returned no row"))?;
+            let event = event_from(&ev_row)?;
+            Ok(Some((run, event)))
         })
     })
     .await
 }
 
-/// Durable step counter for a run: every engine loop iteration persists
-/// exactly one assistant message (a tool_call turn or the terminal text), so
-/// counting them survives process restarts instead of resetting budgets on
-/// resume.
-pub async fn count_run_steps(
+/// Durable step counter: bump `ai_runs.steps_used` by one and return the new
+/// value — one per model turn (a turn can emit several tool-call messages,
+/// so counting messages would inflate the count on resume).
+pub async fn bump_steps_used(
     registry: &DbRegistry,
     ctx: &TenantContext,
     run_id: Uuid,
-) -> Result<i64> {
+) -> Result<i32> {
     let owner = owner_uuid(ctx)?;
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
@@ -1015,17 +1078,17 @@ pub async fn count_run_steps(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT COUNT(*)::bigint AS n FROM ai_messages m \
-                     JOIN ai_conversations c ON c.id = m.conversation_id \
-                     WHERE m.run_id = $1::uuid AND m.role = 'assistant' \
-                     AND c.owner_user_id = $2::uuid",
+                    "UPDATE ai_runs SET steps_used = steps_used + 1 \
+                     WHERE id = $1::uuid AND conversation_id IN \
+                     (SELECT id FROM ai_conversations WHERE owner_user_id = $2::uuid) \
+                     RETURNING steps_used",
                     [run_id.to_string().into(), owner.to_string().into()],
                 ),
             )
             .await
             .map_err(db_err)?
-            .ok_or_else(|| storage_err("count returned no row"))?;
-            row.try_get::<i64>("", "n").map_err(db_err)
+            .ok_or_else(|| not_found(format!("run {run_id}")))?;
+            row.try_get::<i32>("", "steps_used").map_err(db_err)
         })
     })
     .await
@@ -1599,6 +1662,7 @@ pub async fn resolve_proposal(
                         "UPDATE ai_write_proposals SET status = $1, resolved_by_user_id = $2::uuid, \
                              resolved_at = NOW(), updated_at = NOW() \
                          WHERE id = $3::uuid AND status = 'pending' \
+                         AND (expires_at IS NULL OR expires_at > NOW()) \
                          AND run_id IN (SELECT r.id FROM ai_runs r \
                              JOIN ai_conversations c ON c.id = r.conversation_id \
                              WHERE c.owner_user_id = $2::uuid \
@@ -1614,7 +1678,24 @@ pub async fn resolve_proposal(
             )
             .await
             .map_err(db_err)?;
-            row.map(|r| proposal_from(&r)).transpose()
+            let won = row.map(|r| proposal_from(&r)).transpose()?;
+            if won.is_none() {
+                // CAS lost — opportunistically mark an expired proposal so a
+                // later probe reads `expired`, not a stuck `pending`.
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "UPDATE ai_write_proposals SET status = 'expired', updated_at = NOW() \
+                         WHERE id = $1::uuid AND status = 'pending' \
+                         AND expires_at IS NOT NULL AND expires_at <= NOW()",
+                        [proposal_id.to_string().into()],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+            }
+            Ok(won)
         })
     })
     .await

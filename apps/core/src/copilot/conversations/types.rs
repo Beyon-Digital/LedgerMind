@@ -191,6 +191,10 @@ pub struct Run {
     /// Accumulated model tokens consumed across the whole run (resumes
     /// included) — the durable side of the token budget.
     pub tokens_used: i64,
+    /// Model turns taken so far — one per completion call (a single turn can
+    /// emit several tool-call messages, so this is counted explicitly rather
+    /// than derived from ai_messages).
+    pub steps_used: i32,
     pub deadline: Option<DateTime<Utc>>,
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
