@@ -19,7 +19,9 @@ use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
-use crate::copilot::modules::{ChatModule, ReconciliationModule, SuggestionModule};
+use crate::copilot::modules::{
+    self, ChatModule, ReconciliationModule, SuggestionModule,
+};
 use crate::copilot::store;
 use crate::db::DbRegistry;
 
@@ -131,10 +133,14 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.suggestion_factory)()
-            .forward(&grounding.render(), &request.transaction_text)
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.suggestion_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, &request.transaction_text),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
         // 3. Advisory record (PENDING). Money NEVER comes from the model.
         let mut payload = serde_json::json!({
@@ -237,14 +243,14 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.reconciliation_factory)()
-            .forward(
-                &grounding.render(),
-                &request.bank_transaction,
-                &request.candidates,
-            )
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.reconciliation_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, &request.bank_transaction, &request.candidates),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
         // The model returns a candidate_id over the deterministic list;
         // an unknown/malformed id means NO match — never a first-candidate
@@ -352,10 +358,14 @@ impl CopilotEngine {
                 "no language model is bound to this runtime".to_string(),
             ));
         }
-        let prediction = (self.chat_factory)()
-            .forward(&grounding.render(), message)
-            .await
-            .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
+        let module = (self.chat_factory)();
+        let rendered = grounding.render();
+        let prediction = modules::retry_transient(
+            |e: &dsir::PredictError| e.is_retryable(),
+            || module.forward(&rendered, message),
+        )
+        .await
+        .map_err(|e| CopilotFailure::ModelOutput(e.to_string()))?;
 
         let session_id = match session_id {
             Some(id) => id,

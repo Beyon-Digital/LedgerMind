@@ -20,6 +20,37 @@ use uuid::Uuid;
 
 use crate::copilot::prompts::{AnswerWithGrounding, CategorizeTransaction, RankCandidates};
 
+/// Bounded retries for interactive module calls: hosted/OpenAI-compatible
+/// providers (`openrouter`-class routers especially) fan a request out to
+/// upstream providers that flake individually, and a terminal "LLM call
+/// failed" on the first transient error makes the copilot unusable. `dsir`'s
+/// own [`dsir::PredictError::is_retryable`] marks Lm (provider/transport)
+/// and Parse (bad upstream answer) as retryable; Conversion is a code/schema
+/// bug and returns at once.
+pub const LM_MAX_ATTEMPTS: u32 = 3;
+
+/// Call `call` until it succeeds, returns a non-retryable error, or exhausts
+/// `LM_MAX_ATTEMPTS`, with a short linear backoff between tries.
+pub async fn retry_transient<T, E, Fut>(
+    is_retryable: impl Fn(&E) -> bool,
+    mut call: impl FnMut() -> Fut,
+) -> Result<T, E>
+where
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut attempt = 0u32;
+    loop {
+        match call().await {
+            Err(e) if is_retryable(&e) && attempt + 1 < LM_MAX_ATTEMPTS => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(400 * u64::from(attempt)))
+                    .await;
+            }
+            out => return out,
+        }
+    }
+}
+
 /// A suggestion module's prediction (every declared output + CoT reasoning).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SuggestionPrediction {
@@ -256,6 +287,58 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use rig::completion::AssistantContent;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[tokio::test]
+    async fn retry_transient_retries_until_success() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |_| true,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async {
+                    if calls.load(Ordering::SeqCst) < 3 {
+                        Err(9)
+                    } else {
+                        Ok(7)
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(out, Ok(7));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn retry_transient_stops_at_max_attempts() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |_| true,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err(1) }
+            },
+        )
+        .await;
+        assert_eq!(out, Err(1));
+        assert_eq!(calls.load(Ordering::SeqCst), LM_MAX_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn retry_transient_never_retries_non_retryable() {
+        let calls = AtomicU32::new(0);
+        let out: Result<u32, u32> = retry_transient(
+            |e: &u32| *e != 42,
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err(42) }
+            },
+        )
+        .await;
+        assert_eq!(out, Err(42));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 
     fn config() -> ProptestConfig {
         ProptestConfig::with_cases(128)
