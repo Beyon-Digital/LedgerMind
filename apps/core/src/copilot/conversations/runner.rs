@@ -912,30 +912,7 @@ impl RunnerEngine {
                 Some(execution.id),
             )
             .await;
-            let (state, result, audit_id, error, tool_call_status) = match &outcome {
-                Ok(inv) if inv.invoked => (
-                    "committed",
-                    inv.result.clone(),
-                    inv.audit_id,
-                    None,
-                    "completed",
-                ),
-                Ok(inv) => (
-                    "failed",
-                    None,
-                    None,
-                    Some(json!({"code": "denied", "message": "scope revoked",
-                        "scope": inv.denied_scope})),
-                    "failed",
-                ),
-                Err(e) => (
-                    "failed",
-                    None,
-                    None,
-                    Some(json!({"code": "dispatch_error", "message": e.to_string()})),
-                    "failed",
-                ),
-            };
+            let (state, result, audit_id, error, tool_call_status) = settle_view(&outcome);
             let settle = store::record_execution(
                 &self.registry,
                 ctx,
@@ -953,24 +930,28 @@ impl RunnerEngine {
                 self.fanout.publish(event);
             }
             // From here the receipt is durable — emits + the resume happen
-            // outside the write's critical section.
-            match &outcome {
-                Ok(inv) if inv.invoked => {
-                    emit(
-                        &self.registry,
-                        ctx,
-                        &self.fanout,
-                        claimed.run_id,
-                        event::PROPOSAL_EXECUTED,
-                        json!({"proposal_id": proposal_id,
-                               "execution_id": execution.id,
-                               "deduplicated": inv.deduplicated,
-                               "audit_id": inv.audit_id}),
-                    )
-                    .await
-                    .map_err(ResolveError::Run)?;
-                }
-                _ => {}
+            // outside the write's critical section. proposal.executed is
+            // only truthful for a confirmed effect — a domain-rejected or
+            // unproven dispatch never claims execution.
+            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded)
+            {
+                let deduplicated = outcome
+                    .as_ref()
+                    .map(|inv| inv.deduplicated)
+                    .unwrap_or(false);
+                emit(
+                    &self.registry,
+                    ctx,
+                    &self.fanout,
+                    claimed.run_id,
+                    event::PROPOSAL_EXECUTED,
+                    json!({"proposal_id": proposal_id,
+                           "execution_id": execution.id,
+                           "deduplicated": deduplicated,
+                           "audit_id": audit_id}),
+                )
+                .await
+                .map_err(ResolveError::Run)?;
             }
             if settle.run.status.is_terminal() {
                 // Settle honored a recorded cancellation or failed the run
@@ -979,11 +960,10 @@ impl RunnerEngine {
                     run_id: claimed.run_id,
                 });
             }
-            let result_payload = match &outcome {
-                Ok(inv) if inv.invoked => inv.result.clone().unwrap_or(Value::Null),
-                Ok(inv) => json!({"error": "denied", "scope": inv.denied_scope}),
-                Err(e) => json!({"error": e.to_string()}),
-            };
+            // The resumed model gets the REAL result: a successful domain
+            // payload or the domain rejection itself (status.success=false
+            // rides inside), never a fabricated success.
+            let result_payload = tool_result_payload(&outcome);
             self.spawnable(ctx.clone())
                 .resume_with_tool_result(
                     claimed.run_id,
@@ -1007,6 +987,114 @@ impl RunnerEngine {
                 .await?;
         }
         Ok(ResolveOutcome { run_id: won.run_id })
+    }
+}
+
+/// Least-privilege scopes for a recovered execution: exactly the stored
+/// tool's required scope (derived from the immutable tool name via the
+/// registry — never inherited from whichever request triggered recovery)
+/// plus the domain read scopes the resumed run loop may legitimately need
+/// to finish the operation. A recovered `ledger:write` effect therefore
+/// carries no `tax:write`/`invoice:approve` authority.
+fn recovery_scopes(tool: &str) -> Vec<String> {
+    let mut scopes: Vec<String> = ["ledger:read", "tax:read", "media:read"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    if let Some(required) = tools::required_scope(tool) {
+        if !scopes.iter().any(|s| s == required) {
+            scopes.push(required.to_string());
+        }
+    }
+    scopes
+}
+
+/// Durable-settlement view of one dispatch: maps the semantic
+/// `EffectOutcome` onto (receipt state, stored result, audit id, recorded
+/// error, tool-call status). `invoked` is never treated as "committed" —
+/// the domain verdict inside the result is authoritative: a command-gate
+/// rejection (`status.success=false` on a fully successful round trip)
+/// settles `failed`, an unprovable verdict settles `ambiguous` (the settle
+/// then fails the run rather than let a possibly-applied write resume).
+fn settle_view(
+    outcome: &Result<tools::ToolInvocation, tools::ToolError>,
+) -> (
+    &'static str,
+    Option<Value>,
+    Option<Uuid>,
+    Option<Value>,
+    &'static str,
+) {
+    match outcome {
+        Ok(inv) => match inv.outcome() {
+            tools::EffectOutcome::Succeeded => (
+                "committed",
+                inv.result.clone(),
+                inv.audit_id,
+                None,
+                "completed",
+            ),
+            tools::EffectOutcome::Failed => {
+                let detail = inv
+                    .result
+                    .as_ref()
+                    .and_then(|r| r.pointer("/status/error_details"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("the domain layer rejected the effect");
+                (
+                    "failed",
+                    inv.result.clone(),
+                    inv.audit_id,
+                    Some(json!({"code": "domain_rejected", "message": detail})),
+                    "failed",
+                )
+            }
+            tools::EffectOutcome::Denied => (
+                "failed",
+                None,
+                None,
+                Some(json!({"code": "denied", "message": "scope revoked",
+                    "scope": inv.denied_scope})),
+                "failed",
+            ),
+            tools::EffectOutcome::Ambiguous => (
+                "ambiguous",
+                inv.result.clone(),
+                inv.audit_id,
+                Some(json!({"code": error_code::EXECUTION_UNKNOWN,
+                    "message": "effect outcome could not be proven"})),
+                "failed",
+            ),
+        },
+        Err(e) => (
+            "failed",
+            None,
+            None,
+            Some(json!({"code": "dispatch_error", "message": e.to_string()})),
+            "failed",
+        ),
+    }
+}
+
+/// The tool_result handed back to the resumed model — the REAL domain
+/// answer for successful AND rejected effects (the rejection's
+/// `status.success=false`/`error_details` rides inside), an explicit
+/// denial/unknown marker otherwise. The model is never told a failed or
+/// unproven command executed.
+fn tool_result_payload(outcome: &Result<tools::ToolInvocation, tools::ToolError>) -> Value {
+    match outcome {
+        Ok(inv) => match inv.outcome() {
+            tools::EffectOutcome::Succeeded | tools::EffectOutcome::Failed => {
+                inv.result.clone().unwrap_or(Value::Null)
+            }
+            tools::EffectOutcome::Denied => {
+                json!({"error": "denied", "scope": inv.denied_scope})
+            }
+            tools::EffectOutcome::Ambiguous => json!({"error": {
+                "code": error_code::EXECUTION_UNKNOWN,
+                "message": "effect outcome could not be proven"}}),
+        },
+        Err(e) => json!({"error": e.to_string()}),
     }
 }
 
@@ -1308,17 +1396,16 @@ impl Spawned {
 
     /// Context for replaying a recorded `gate` execution: the receipt's
     /// existence proves the approve-time scope check already passed — the
-    /// write was authorized BEFORE dispatch — so recovery carries the gate
-    /// scopes the approval required. Denied-by-revocation still fails
-    /// honestly (the gate evaluates scopes it is given; revocation between
-    /// approval and recovery would need narrower handling).
-    fn gate_owner_ctx(&self, owner_user_id: Uuid) -> TenantContext {
+    /// write was authorized BEFORE dispatch — so recovery carries ONLY the
+    /// scope that stored effect requires (derived deterministically from
+    /// the immutable tool name via the registry), plus the read scopes the
+    /// resumed run loop needs to finish the same operation. Denied-by-
+    /// revocation still fails honestly (the gate evaluates the scopes it
+    /// is given; revocation between approval and recovery would need
+    /// narrower handling).
+    fn gate_owner_ctx(&self, owner_user_id: Uuid, tool: &str) -> TenantContext {
         TenantContext {
-            scopes: vec![
-                "ledger:write".to_string(),
-                "tax:write".to_string(),
-                "invoice:approve".to_string(),
-            ],
+            scopes: recovery_scopes(tool),
             ..self.owner_ctx(owner_user_id)
         }
     }
@@ -1337,7 +1424,7 @@ impl Spawned {
             // Receipt committed but the settle was lost post-receipt —
             // replay it: the recorded state is the proof, no re-dispatch.
             let mut spawned = self.clone();
-            spawned.ctx = self.gate_owner_ctx(owner);
+            spawned.ctx = self.gate_owner_ctx(owner, &execution.tool);
             tokio::spawn(async move {
                 let _ = spawned.settle_replay(execution).await;
             });
@@ -1347,7 +1434,7 @@ impl Spawned {
             // execution_id makes a replayed dispatch provably no-op when the
             // first attempt did commit, so retrying is safe.
             let mut spawned = self.clone();
-            spawned.ctx = self.gate_owner_ctx(owner);
+            spawned.ctx = self.gate_owner_ctx(owner, &execution.tool);
             tokio::spawn(async move {
                 let _ = spawned.retry_execution(execution).await;
             });
@@ -1409,19 +1496,23 @@ impl Spawned {
             if !settle.fresh {
                 return Ok(()); // an earlier settle already emitted + resumed
             }
-            emit(
-                &self.registry,
-                &self.ctx,
-                &self.fanout,
-                execution.run_id,
-                event::PROPOSAL_EXECUTED,
-                json!({"proposal_id": execution.proposal_id,
-                       "execution_id": execution.id,
-                       "recovered": true,
-                       "audit_id": execution.audit_id}),
-            )
-            .await
-            .map_err(ResolveError::Run)?;
+            // A replayed settle honors the recorded receipt state —
+            // proposal.executed is only truthful for a committed one.
+            if state == "committed" {
+                emit(
+                    &self.registry,
+                    &self.ctx,
+                    &self.fanout,
+                    execution.run_id,
+                    event::PROPOSAL_EXECUTED,
+                    json!({"proposal_id": execution.proposal_id,
+                           "execution_id": execution.id,
+                           "recovered": true,
+                           "audit_id": execution.audit_id}),
+                )
+                .await
+                .map_err(ResolveError::Run)?;
+            }
             if !settle.run.status.is_terminal() {
                 self.resume_with_tool_result(
                     execution.run_id,
@@ -1452,29 +1543,7 @@ impl Spawned {
             Some(execution.id),
         )
         .await;
-        let (state, result, audit_id, error, tool_call_status) = match &outcome {
-            Ok(inv) if inv.invoked => (
-                "committed",
-                inv.result.clone(),
-                inv.audit_id,
-                None,
-                "completed",
-            ),
-            Ok(inv) => (
-                "failed",
-                None,
-                None,
-                Some(json!({"code": "denied", "scope": inv.denied_scope})),
-                "failed",
-            ),
-            Err(e) => (
-                "failed",
-                None,
-                None,
-                Some(json!({"code": "dispatch_error", "message": e.to_string()})),
-                "failed",
-            ),
-        };
+        let (state, result, audit_id, error, tool_call_status) = settle_view(&outcome);
         let settle = store::record_execution(
             &self.registry,
             &self.ctx,
@@ -1494,7 +1563,14 @@ impl Spawned {
             if !settle.fresh {
                 return Ok(()); // an earlier settle already emitted + resumed
             }
-            if matches!(&outcome, Ok(inv) if inv.invoked) {
+            // Same truthfulness gate as the normal path: proposal.executed
+            // only for a confirmed effect.
+            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded)
+            {
+                let deduplicated = outcome
+                    .as_ref()
+                    .map(|i| i.deduplicated)
+                    .unwrap_or(false);
                 emit(
                     &self.registry,
                     &self.ctx,
@@ -1504,8 +1580,8 @@ impl Spawned {
                     json!({"proposal_id": execution.proposal_id,
                            "execution_id": execution.id,
                            "retried": true,
-                           "deduplicated": outcome.as_ref().ok().map(|i| i.deduplicated).unwrap_or(false),
-                           "audit_id": outcome.as_ref().ok().and_then(|i| i.audit_id)}),
+                           "deduplicated": deduplicated,
+                           "audit_id": audit_id}),
                 )
                 .await
                 .map_err(ResolveError::Run)?;
@@ -1516,11 +1592,7 @@ impl Spawned {
                         .await
                         .ok()
                         .and_then(|t| t.provider_call_id);
-                let payload = match &outcome {
-                    Ok(inv) if inv.invoked => inv.result.clone().unwrap_or(Value::Null),
-                    Ok(inv) => json!({"error": "denied", "scope": inv.denied_scope}),
-                    Err(e) => json!({"error": e.to_string()}),
-                };
+                let payload = tool_result_payload(&outcome);
                 self.resume_with_tool_result(
                     execution.run_id,
                     execution.tool_call_id,
@@ -1760,4 +1832,34 @@ pub enum ResolveError {
     Unknown(String),
     Denied(String),
     Run(RunError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recovery_scopes;
+
+    /// P1 — a recovered execution carries only the scope its stored effect
+    /// requires (registry-derived), never the full write set.
+    #[test]
+    fn recovery_scopes_are_least_privilege() {
+        let ledger = recovery_scopes("submit_journal_entry");
+        assert!(ledger.iter().any(|s| s == "ledger:write"));
+        assert!(!ledger.iter().any(|s| s == "tax:write"));
+        assert!(!ledger.iter().any(|s| s == "invoice:approve"));
+        assert!(!ledger.iter().any(|s| s == "media:write"));
+        // The resumed loop's legitimately-needed reads are present.
+        for read in ["ledger:read", "tax:read", "media:read"] {
+            assert!(ledger.iter().any(|s| s == read), "missing {read}");
+        }
+
+        let tax = recovery_scopes("create_tax_code");
+        assert!(tax.iter().any(|s| s == "tax:write"));
+        assert!(!tax.iter().any(|s| s == "ledger:write"));
+        assert!(!tax.iter().any(|s| s == "invoice:approve"));
+
+        // A read-effect tool recovered mid-run gets no write scope at all.
+        let read = recovery_scopes("general_ledger");
+        assert!(!read.iter().any(|s| s.ends_with(":write")));
+        assert!(!read.iter().any(|s| s == "invoice:approve"));
+    }
 }

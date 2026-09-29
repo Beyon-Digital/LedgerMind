@@ -428,6 +428,67 @@ pub struct ToolInvocation {
     pub deduplicated: bool,
 }
 
+/// Semantic outcome of a dispatched effect — `invoked` only means the scope
+/// gate passed and dispatch was ATTEMPTED; the domain result inside
+/// `result` is the authoritative verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectOutcome {
+    /// The domain layer confirmed the effect — including a deduplicated
+    /// replay of an already-committed execution.
+    Succeeded,
+    /// The domain layer rejected the effect — dispatched but not applied.
+    Failed,
+    /// Refused before dispatch completed (missing scope or gate deny).
+    Denied,
+    /// Dispatch reached the domain layer but no authoritative verdict is
+    /// readable — the effect may or may not have landed.
+    Ambiguous,
+}
+
+impl ToolInvocation {
+    /// Classify the dispatch outcome for durable settlement. Command-gate
+    /// results are authoritative via the embedded `GateOutcome`
+    /// (`success`; a `deduplicated` prior commit still counts as
+    /// succeeded); an `authorization_denied` envelope was refused inside
+    /// the gate; results without a status envelope are internal services
+    /// whose Ok return IS the success verdict. A `submitted` envelope
+    /// with no readable verdict cannot be proven either way.
+    pub fn outcome(&self) -> EffectOutcome {
+        if !self.invoked {
+            return EffectOutcome::Denied;
+        }
+        let Some(result) = &self.result else {
+            return EffectOutcome::Succeeded;
+        };
+        if result
+            .get("authorization_denied")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return EffectOutcome::Denied;
+        }
+        match result
+            .get("status")
+            .and_then(|s| s.get("success"))
+            .and_then(Value::as_bool)
+        {
+            Some(true) => EffectOutcome::Succeeded,
+            Some(false) => EffectOutcome::Failed,
+            None => {
+                if result
+                    .get("submitted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    EffectOutcome::Ambiguous
+                } else {
+                    EffectOutcome::Succeeded
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ToolError {
     /// Tool name absent from the registry.

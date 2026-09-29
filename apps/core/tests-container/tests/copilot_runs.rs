@@ -87,6 +87,10 @@ impl Fixture {
     }
 
     async fn count(&self, table: &str) -> i64 {
+        self.count_where(table, "TRUE").await
+    }
+
+    async fn count_where(&self, table: &str, cond: &str) -> i64 {
         let dedicated = self
             .registry
             .dedicated_tenant_pool_connection()
@@ -96,7 +100,7 @@ impl Fixture {
             .query_one(Statement::from_string(
                 DbBackend::Postgres,
                 format!(
-                    "SELECT count(*)::text AS n FROM \"{}\".{table}",
+                    "SELECT count(*)::text AS n FROM \"{}\".{table} WHERE {cond}",
                     self.schema
                 ),
             ))
@@ -1581,6 +1585,151 @@ async fn stranded_gate_effect_retries_exactly_once() {
     assert!(inv.invoked);
     assert!(inv.deduplicated, "same execution_id must dedupe");
     assert_eq!(fx.count("projected_ledger_entries").await, 2);
+}
+
+// Validates: P0 truth — a domain REJECTION after a fully successful
+// dispatch (invoked=true, GateOutcome.success=false) must NOT settle as
+// committed: receipt `failed`, proposal `failed`, tool call `failed`, no
+// proposal.executed, ledger untouched, and the resumed model receives the
+// real rejection (status.success=false inside the tool result).
+#[tokio::test]
+async fn gate_domain_rejection_never_settles_committed() {
+    let fx = setup("cpr_domfail").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
+    // Balanced, well-formed — but account_number exceeds VARCHAR(31), so
+    // the event-store projection rejects it AFTER dispatch (a real domain
+    // failure, not a malformed call).
+    let (engine, model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "submit_journal_entry",
+            json!({
+                "description": "rejected entry", "value_date": "2026-01-15",
+                "lines": [
+                    {"account_number": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
+                     "debit_amount": "100.00", "credit_amount": "0"},
+                    {"account_number": "4000",
+                     "debit_amount": "0", "credit_amount": "100.00"}
+                ]
+            }),
+        )],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, act_request("post entry"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let proposal = store::pending_proposal_for_run(&fx.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .unwrap();
+    model.push_response(AssistantContent::text("understood — it was rejected"));
+
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let execution = store::get_execution(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap()
+        .expect("execution receipt");
+    assert_eq!(execution.state, "failed", "domain rejection ≠ committed");
+    assert_eq!(
+        execution.error.as_ref().and_then(|e| e.get("code")).and_then(|c| c.as_str()),
+        Some("domain_rejected")
+    );
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Failed);
+    let tool_call = store::get_tool_call(&fx.registry, &ctx, proposal.tool_call_id)
+        .await
+        .unwrap();
+    assert_eq!(tool_call.status, "failed");
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 200)
+        .await
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| e.event_type != event::PROPOSAL_EXECUTED),
+        "proposal.executed emitted for a rejected effect"
+    );
+    assert_eq!(fx.count("projected_ledger_entries").await, 0);
+    assert_eq!(fx.count("events").await, 0);
+    // The tool_result the model resumed on carries the real rejection.
+    assert_eq!(
+        fx.count_where(
+            "ai_messages",
+            "role = 'tool' AND content #>> '{result,status,success}' = 'false'"
+        )
+        .await,
+        1,
+        "resumed model did not receive the domain failure"
+    );
+}
+
+// Validates: P0 truth on the recovery path — a stranded 'gate' dispatch
+// retried after restart that lands a domain rejection settles `failed`
+// (never committed, never proposal.executed, ledger untouched). The
+// recovered run resumes and the model sees the real rejection.
+#[tokio::test]
+async fn recovered_gate_rejection_never_settles_committed() {
+    let fx = setup("cpr_recdomf").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
+    let (engine, model) = scripted_engine(
+        &fx.registry,
+        vec![AssistantContent::tool_call(
+            "call-1",
+            "submit_journal_entry",
+            json!({
+                "description": "rejected entry", "value_date": "2026-01-15",
+                "lines": [
+                    {"account_number": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
+                     "debit_amount": "100.00", "credit_amount": "0"},
+                    {"account_number": "4000",
+                     "debit_amount": "0", "credit_amount": "100.00"}
+                ]
+            }),
+        )],
+    )
+    .await;
+    let (run, proposal, execution_id) = stranded_gate_execution(&fx, &ctx, &engine).await;
+    let _ = model; // engine1's script is consumed; recovery drives engine2.
+
+    let other = fx.other_ctx(&["copilot:write"]);
+    let (engine2, _model2) =
+        scripted_engine(&fx.registry, vec![AssistantContent::text("noted")]).await;
+    engine2.recover_once(&other);
+
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    let execution = store::get_execution(&fx.registry, &ctx, execution_id)
+        .await
+        .unwrap()
+        .expect("execution receipt");
+    assert_eq!(execution.state, "failed");
+    let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(proposal.status, ProposalStatus::Failed);
+    assert_eq!(fx.count("projected_ledger_entries").await, 0);
+    assert_eq!(fx.count("events").await, 0);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 200)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|e| e.event_type != event::PROPOSAL_EXECUTED));
 }
 
 // Validates: G5/U — a stranded 'internal' (non-gate) dispatched execution
