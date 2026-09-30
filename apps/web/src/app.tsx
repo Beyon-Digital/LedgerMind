@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   beginSignIn,
@@ -18,20 +18,27 @@ import {
 } from "./lib/auth";
 import {
   activeTenantId,
+  activeWorkspace,
   clearWorkspace,
   onWorkspaceChange,
   selectWorkspace,
-  workspaceEpoch,
 } from "./lib/active-workspace";
+import {
+  invalidateLedgerWrites,
+  invalidateMediaWrites,
+  invalidateTaxWrites,
+  stale,
+  workspaceKeys,
+} from "./lib/query";
 import { Link, navigate, usePathname } from "./lib/router";
 import { isLocalRuntime, runtimeConfig } from "./lib/runtime-config";
 import { Badge, Button, ResponsiveModal, Stat } from "./components/primitives";
+import { ContactsPage } from "./components/contacts-page";
 import { Copilot } from "./components/copilot";
 import {
   accountingApi,
   scaledMoney,
   type Account,
-  type LedgerRow,
   type MediaObject,
   type Suggestion,
   type TaxPack,
@@ -137,49 +144,16 @@ function breadcrumbFor(path: string): [string, string] {
   return ["Workspace", "Overview"];
 }
 
-interface LiveState<T> {
-  data: T | null;
-  error: string;
-  loading: boolean;
-  reload: () => void;
+/** The currently-active tenant id, re-rendered on every workspace switch so
+ * tenant-scoped query keys always point at the live workspace. */
+function useActiveTenant(): string {
+  const [tenant, setTenant] = useState(() => activeTenantId() ?? "default");
+  useEffect(() => onWorkspaceChange(() => setTenant(activeTenantId() ?? "default")), []);
+  return tenant;
 }
 
-function useLiveData<T>(load: () => Promise<T>): LiveState<T> {
-  const [tick, setTick] = useState(0);
-  const [state, setState] = useState<Omit<LiveState<T>, "reload">>({
-    data: null,
-    error: "",
-    loading: true,
-  });
-  useEffect(() => {
-    const onChanged = () => setTick((value) => value + 1);
-    window.addEventListener("ledgermind:data-changed", onChanged);
-    // Workspace switches are keyed invalidation: every live view reloads
-    // against the new tenant (in-flight requests are aborted at the API layer).
-    const unsubscribe = onWorkspaceChange(onChanged);
-    return () => {
-      window.removeEventListener("ledgermind:data-changed", onChanged);
-      unsubscribe();
-    };
-  }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void load()
-      .then((data) => !cancelled && setState({ data, error: "", loading: false }))
-      .catch(
-        (reason: unknown) =>
-          !cancelled &&
-          setState({
-            data: null,
-            error: reason instanceof Error ? reason.message : "Could not load live data.",
-            loading: false,
-          }),
-      );
-    return () => {
-      cancelled = true;
-    };
-  }, [tick]);
-  return { ...state, reload: () => setTick((value) => value + 1) };
+function queryError(error: unknown): string {
+  return error instanceof Error ? error.message : "Could not load live data.";
 }
 
 function ThemeToggle(): React.JSX.Element {
@@ -450,54 +424,90 @@ function Onboarding(): React.JSX.Element {
 }
 
 function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): React.JSX.Element {
-  const [tenants, setTenants] = useState<TenantMapping[]>([]);
-  const [tenantLabel, setTenantLabel] = useState(
-    isLocalRuntime() ? "Local workspace" : "Workspace",
-  );
+  // The membership list lives in the shared query cache — the same
+  // ["lm","tenants"] entry Overview/Settings read, fetched once.
+  const tenantsQuery = useQuery({
+    queryKey: workspaceKeys.tenants(),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
+  });
+  const tenants: TenantMapping[] = tenantsQuery.data?.tenant_mappings ?? [];
+  // Label is LIVE — resolved per workspace epoch, never from the cached
+  // tenants payload (a snapshot that would go stale across switches).
+  const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
+  const workspaceLabel = workspace?.label ?? tenants[0]?.label ?? tenants[0]?.name;
+  const tenantLabel = workspaceLabel ?? (isLocalRuntime() ? "Local workspace" : "Workspace");
+  // Which sidebar popover is open — workspace switcher or the account menu.
+  const [menu, setMenu] = useState<"workspace" | "account" | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    void accountingApi
-      .tenants()
-      .then(({ tenant_mappings, workspace }) => {
-        if (cancelled) return;
-        setTenants(tenant_mappings);
-        const label = workspace?.label ?? tenant_mappings[0]?.label ?? tenant_mappings[0]?.name;
-        if (label) setTenantLabel(label);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (sidebarRef.current && !sidebarRef.current.contains(event.target as Node)) setMenu(null);
     };
-  }, []);
-  // Cycles the membership list — an explicit switch (persisted + aborts
-  // in-flight requests), only meaningful with more than one workspace.
-  const switchWorkspace = () => {
-    if (tenants.length < 2) return;
-    const current = activeTenantId();
-    const index = tenants.findIndex((t) => t.tenant_id === current);
-    const next = tenants[(index + 1) % tenants.length];
-    if (!next) return;
-    selectWorkspace(next.tenant_id);
-    setTenantLabel(next.label ?? next.name ?? "Workspace");
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  // An explicit switch (persisted + aborts in-flight requests); the cache
+  // wipe + label resolution ride the workspace-change listener, so the row
+  // only has to call selectWorkspace.
+  const chooseWorkspace = (tenantId: string) => {
+    setMenu(null);
+    if (tenantId !== activeTenantId()) selectWorkspace(tenantId);
   };
+  const currentTenantId = activeTenantId();
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" ref={sidebarRef}>
       <div className="brand">
         <span className="brand-mark small">L</span>
         <span className="brand-word">LedgerMind</span>
       </div>
-      <button
-        className="workspace-switcher"
-        onClick={switchWorkspace}
-        title={tenants.length > 1 ? "Switch workspace" : undefined}
-      >
-        <span className="workspace-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
-        <span>
-          <strong>{tenantLabel}</strong>
-          <small>{isLocalRuntime() ? "Local · works offline" : "Active workspace"}</small>
-        </span>
-        <span className="chevron">⌄</span>
-      </button>
+      <div className="sidebar-popover-wrap">
+        <button
+          className="workspace-switcher"
+          onClick={() => setMenu(menu === "workspace" ? null : "workspace")}
+          title="Switch workspace"
+          aria-expanded={menu === "workspace"}
+        >
+          <span className="workspace-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
+          <span>
+            <strong>{tenantLabel}</strong>
+            <small>{isLocalRuntime() ? "Local · works offline" : "Active workspace"}</small>
+          </span>
+          <span className="chevron">⌄</span>
+        </button>
+        {menu === "workspace" && (
+          <div className="sidebar-popover below" role="menu" aria-label="Workspaces">
+            {tenants.length === 0 && <button disabled>Loading workspaces…</button>}
+            {tenants.map((mapping) => {
+              const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
+              const current = mapping.tenant_id === currentTenantId;
+              return (
+                <button
+                  key={mapping.tenant_id}
+                  role="menuitem"
+                  onClick={() => chooseWorkspace(mapping.tenant_id)}
+                >
+                  <span className="workspace-avatar popover-avatar">
+                    {label.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="popover-label">
+                    <strong>{label}</strong>
+                    {current && <Badge tone="positive">Current</Badge>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
       <nav>
         {navGroups.map((group) => (
           <div className="nav-group" key={group.label}>
@@ -528,24 +538,48 @@ function Sidebar({ path, onCopilot }: { path: string; onCopilot: () => void }): 
           <NavIcon name="⚙" />
           <span>Settings</span>
         </Link>
-        <button
-          className="user-row"
-          onClick={() => {
-            // Local mode has no external identity — the session token is
-            // re-minted on every launch, so signing out is a no-op.
-            if (isLocalRuntime()) return;
-            signOut();
-            clearWorkspace();
-            navigate("/");
-          }}
-        >
-          <span className="user-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
-          <span>
-            <strong>{isLocalRuntime() ? "Local user" : tenantLabel}</strong>
-            <small>{isLocalRuntime() ? "This device" : "Signed in"}</small>
-          </span>
-          <span className="chevron">⋯</span>
-        </button>
+        <div className="sidebar-popover-wrap">
+          <button
+            className="user-row"
+            onClick={() => setMenu(menu === "account" ? null : "account")}
+            aria-expanded={menu === "account"}
+            aria-label="Account menu"
+          >
+            <span className="user-avatar">{tenantLabel.slice(0, 1).toUpperCase()}</span>
+            <span>
+              <strong>{isLocalRuntime() ? "Local user" : tenantLabel}</strong>
+              <small>{isLocalRuntime() ? "This device" : "Signed in"}</small>
+            </span>
+            <span className="chevron">⋯</span>
+          </button>
+          {menu === "account" && (
+            <div className="sidebar-popover above" role="menu" aria-label="Account">
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  navigate("/app/settings");
+                }}
+              >
+                Workspace settings
+              </button>
+              <button
+                role="menuitem"
+                // Local mode has no external identity — the session token is
+                // re-minted on every launch, so signing out is a no-op.
+                disabled={isLocalRuntime()}
+                onClick={() => {
+                  setMenu(null);
+                  signOut();
+                  clearWorkspace();
+                  navigate("/");
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -644,47 +678,56 @@ interface OverviewData {
 const nameMatches = (account: Account, ...keywords: string[]): boolean =>
   keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
 
-async function loadOverview(): Promise<OverviewData> {
-  // Resolve the active workspace FIRST so the aggregate + suggestion calls
-  // carry an explicit x-tenant-id — the fan-out of per-account ledger calls
-  // is gone: one /overview request replaces 4 + N requests. Workspace
-  // resolution is best-effort: when the tenant directory is unavailable the
-  // financial calls still run on the token's active context rather than
-  // blanking the page.
-  const tenants = await accountingApi.tenants().catch(() => null);
-  const [overview, suggestions] = await Promise.all([
-    accountingApi.overview(),
-    accountingApi.pendingSuggestions(),
-  ]);
-  const activity = overview.activity.map((line) => ({
-    id: line.id,
-    title: line.description || "Journal entry",
-    detail: shortDate(line.posted_at),
-    account: line.account_name,
-    amount: line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount,
-  }));
-  return {
-    tenantLabel:
-      tenants?.workspace?.label ??
-      tenants?.tenant_mappings[0]?.label ??
-      tenants?.tenant_mappings[0]?.name ??
-      (isLocalRuntime() ? "Local workspace" : "Workspace"),
-    totalAssets: overview.total_assets,
-    receivables: overview.receivables,
-    receivableCount: overview.receivable_count,
-    payables: overview.payables,
-    payableCount: overview.payable_count,
-    netIncome: overview.net_income,
-    chart: overview.chart.map((cell) => scaledMoney(cell)),
-    moneyIn: overview.money_in,
-    moneyOut: overview.money_out,
-    activity,
-    suggestions,
-  };
-}
-
 function Overview({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
-  const { data, error, loading } = useLiveData(loadOverview);
+  const tenant = useActiveTenant();
+  // Three tenant-scoped queries — deduped + cached + aborted by the manager.
+  const overview = useQuery({
+    queryKey: workspaceKeys.overview(tenant),
+    staleTime: stale.overview,
+    queryFn: ({ signal }) => accountingApi.overview({ signal }),
+  });
+  const suggestions = useQuery({
+    queryKey: workspaceKeys.suggestions(tenant),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => accountingApi.pendingSuggestions(50, { signal }),
+  });
+  const tenants = useQuery({
+    queryKey: workspaceKeys.tenants(),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
+  });
+  const loading = overview.isLoading || suggestions.isLoading;
+  const error =
+    (overview.error && queryError(overview.error)) ||
+    (suggestions.error && queryError(suggestions.error)) ||
+    "";
+  const tenantLabel =
+    useSyncExternalStore(onWorkspaceChange, activeWorkspace)?.label ??
+    tenants.data?.tenant_mappings[0]?.label ??
+    tenants.data?.tenant_mappings[0]?.name ??
+    (isLocalRuntime() ? "Local workspace" : "Workspace");
+  const data: OverviewData | null = overview.data
+    ? {
+        tenantLabel,
+        totalAssets: overview.data.total_assets,
+        receivables: overview.data.receivables,
+        receivableCount: overview.data.receivable_count,
+        payables: overview.data.payables,
+        payableCount: overview.data.payable_count,
+        netIncome: overview.data.net_income,
+        chart: overview.data.chart.map((cell) => scaledMoney(cell)),
+        moneyIn: overview.data.money_in,
+        moneyOut: overview.data.money_out,
+        activity: overview.data.activity.map((line) => ({
+          id: line.id,
+          title: line.description || "Journal entry",
+          detail: shortDate(line.posted_at),
+          account: line.account_name,
+          amount: line.debit_amount !== "0.0000" ? line.debit_amount : line.credit_amount,
+        })),
+        suggestions: suggestions.data ?? [],
+      }
+    : null;
   const chartMax = data?.chart.reduce((max, value) => (value > max ? value : max), 0n) ?? 0n;
   const axisStart = new Date(Date.now() - 29 * DAY_MS);
   const axisMid = new Date(Date.now() - 14 * DAY_MS);
@@ -907,7 +950,19 @@ function Activity({
 }
 
 function LiveAccountsPage(): React.JSX.Element {
-  const { data, error, loading, reload } = useLiveData(() => accountingApi.accounts());
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const {
+    data,
+    error,
+    isLoading: loading,
+  } = useQuery({
+    queryKey: workspaceKeys.accounts(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+  });
+  const reload = () =>
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.accounts(tenant) });
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
   const accounts = data?.accounts ?? [];
@@ -934,7 +989,7 @@ function LiveAccountsPage(): React.JSX.Element {
         ) : error ? (
           <div className="empty-state compact">
             <strong>Accounts could not be loaded</strong>
-            <span>{error}</span>
+            <span>{queryError(error)}</span>
           </div>
         ) : accounts.length === 0 ? (
           <div className="empty-state">
@@ -980,18 +1035,25 @@ function NewAccountModal({
   const [type, setType] = useState("ASSET");
   const [state, setState] = useState<"idle" | "saving" | "error">("idle");
   const [error, setError] = useState("");
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (spec: { account_number: string; account_name: string; account_type: string }) =>
+      accountingApi.upsertAccount(spec),
+    // A new account moves balances nowhere — but the chart list, overview
+    // counts, and reports referencing it must refresh. Scoped to the tenant.
+    onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+  });
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setState("saving");
     setError("");
     try {
-      await accountingApi.upsertAccount({
+      await save.mutateAsync({
         account_number: number.trim(),
         account_name: name.trim(),
         account_type: type,
       });
       onSaved();
-      window.dispatchEvent(new Event("ledgermind:data-changed"));
       onClose();
       setNumber("");
       setName("");
@@ -1081,6 +1143,12 @@ function JournalEntryModal({
   ]);
   const [state, setState] = useState<"idle" | "saving" | "error">("idle");
   const [error, setError] = useState("");
+  const queryClient = useQueryClient();
+  const post = useMutation({
+    mutationFn: (spec: Parameters<typeof accountingApi.postJournalEntry>[0]) =>
+      accountingApi.postJournalEntry(spec),
+    onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+  });
   const updateLine = (index: number, patch: Partial<EntryLine>) =>
     setLines((current) =>
       current.map((line, lineIndex) => (lineIndex === index ? { ...line, ...patch } : line)),
@@ -1090,7 +1158,10 @@ function JournalEntryModal({
     setState("saving");
     setError("");
     try {
-      await accountingApi.postJournalEntry({
+      // Money-affecting: no optimistic balances — wait for the server, then
+      // invalidate only what a journal post can affect. A 409/validation error
+      // surfaces via ApiError with the draft preserved (nothing resets on error).
+      await post.mutateAsync({
         description: description.trim(),
         value_date: valueDate,
         lines: lines
@@ -1102,7 +1173,6 @@ function JournalEntryModal({
           })),
       });
       onSaved();
-      window.dispatchEvent(new Event("ledgermind:data-changed"));
       onClose();
       setDescription("");
       setLines([
@@ -1247,57 +1317,34 @@ function AccountRow({ account }: { account: Account }): React.JSX.Element {
 }
 
 function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
-  const [account, setAccount] = useState<Account | null>(null);
-  const [lines, setLines] = useState<LedgerRow[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
-  const [epoch, setEpoch] = useState(workspaceEpoch());
-  useEffect(() => onWorkspaceChange(() => setEpoch(workspaceEpoch())), []);
-  useEffect(() => {
-    let cancelled = false;
-    setAccount(null);
-    setLines([]);
-    setNextCursor(null);
-    setError("");
-    void Promise.all([
-      accountingApi.account(number),
-      // Keyset page: the NEWEST history first — the legacy report's
-      // ASC+LIMIT truncation could not reach recent rows on deep accounts.
-      accountingApi.accountLedgerPage(number, { limit: 100 }),
-    ])
-      .then(([detail, page]) => {
-        if (!cancelled) {
-          setAccount(detail.account);
-          setLines(page.rows ?? []);
-          setNextCursor(page.next_cursor ?? null);
-        }
-      })
-      .catch(
-        (reason: unknown) =>
-          !cancelled &&
-          setError(reason instanceof Error ? reason.message : "Could not load account."),
-      )
-      .finally(() => !cancelled && !account && undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [number, epoch]);
-  const loadOlder = () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    void accountingApi
-      .accountLedgerPage(number, { cursor: nextCursor, limit: 100 })
-      .then((page) => {
-        // Older rows sort ABOVE the newest window — chronological display.
-        setLines((current) => [...(page.rows ?? []), ...current]);
-        setNextCursor(page.next_cursor ?? null);
-      })
-      .catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : "Could not load older entries."),
-      )
-      .finally(() => setLoadingMore(false));
-  };
+  const tenant = useActiveTenant();
+  const detail = useQuery({
+    queryKey: workspaceKeys.account(number, tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.account(number, { signal }),
+  });
+  // Keyset infinite query: the NEWEST window first — the legacy report's
+  // ASC+LIMIT truncation could not reach recent rows on deep accounts.
+  const ledger = useInfiniteQuery({
+    queryKey: workspaceKeys.accountLedger(number, tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ pageParam, signal }) =>
+      accountingApi.accountLedgerPage(number, { cursor: pageParam, limit: 100, signal }),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  const account = detail.data?.account ?? null;
+  // Pages arrive newest-window → older; render oldest-first by reversing the
+  // page order (each page's rows stay chronological).
+  const lines = ledger.data
+    ? ledger.data.pages
+        .slice()
+        .reverse()
+        .flatMap((p) => p.rows)
+    : [];
+  const loadOlder = () => void ledger.fetchNextPage();
+  const error =
+    (detail.error && queryError(detail.error)) || (ledger.error && queryError(ledger.error)) || "";
   if (error)
     return (
       <div className="page">
@@ -1310,7 +1357,7 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
         </div>
       </div>
     );
-  if (!account)
+  if (!account || ledger.isLoading)
     return (
       <div className="page">
         <div className="empty-state compact">
@@ -1350,10 +1397,14 @@ function AccountDetailPage({ number }: { number: string }): React.JSX.Element {
           </div>
         ) : (
           <div className="data-table">
-            {nextCursor && (
+            {ledger.hasNextPage && (
               <div className="data-row">
-                <button className="text-link" onClick={loadOlder} disabled={loadingMore}>
-                  {loadingMore ? "Loading…" : "Load older entries"}
+                <button
+                  className="text-link"
+                  onClick={loadOlder}
+                  disabled={ledger.isFetchingNextPage}
+                >
+                  {ledger.isFetchingNextPage ? "Loading…" : "Load older entries"}
                 </button>
                 <span />
                 <span />
@@ -1459,21 +1510,35 @@ function ListPage({
 }
 
 function BankingPage({ onImport }: { onImport: () => void }): React.JSX.Element {
-  const { data, error, loading } = useLiveData(async () => {
-    // One aggregate stats call — never a full vault materialization.
-    const [accountsRes, stats] = await Promise.all([
-      accountingApi.accounts(),
-      accountingApi.mediaStats(),
-    ]);
-    const cash = accountsRes.accounts.filter((account) =>
-      nameMatches(account, "cash", "bank", "checking", "operating"),
-    );
-    return {
-      cash,
-      documents: stats.total_objects,
-      latestImport: stats.latest_created_at ? shortDate(stats.latest_created_at) : "—",
-    };
+  const tenant = useActiveTenant();
+  const accounts = useQuery({
+    queryKey: workspaceKeys.accounts(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
   });
+  // One aggregate stats call — never a full vault materialization.
+  const stats = useQuery({
+    queryKey: workspaceKeys.mediaStats(tenant),
+    staleTime: stale.media,
+    queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
+  });
+  const loading = accounts.isLoading || stats.isLoading;
+  const error =
+    (accounts.error && queryError(accounts.error)) ||
+    (stats.error && queryError(stats.error)) ||
+    "";
+  const data =
+    accounts.data && stats.data
+      ? {
+          cash: accounts.data.accounts.filter((account) =>
+            nameMatches(account, "cash", "bank", "checking", "operating"),
+          ),
+          documents: stats.data.total_objects,
+          latestImport: stats.data.latest_created_at
+            ? shortDate(stats.data.latest_created_at)
+            : "—",
+        }
+      : null;
   return (
     <div className="page">
       <div className="page-heading">
@@ -1578,6 +1643,11 @@ function ImportModal({
   onClose: () => void;
 }): React.JSX.Element | null {
   const inputRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const uploadMutation = useMutation({
+    mutationFn: (file: File) => accountingApi.uploadMedia(file),
+    onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
+  });
   const [state, setState] = useState<"idle" | "uploading" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
   const pick = async (file: File | undefined) => {
@@ -1585,10 +1655,9 @@ function ImportModal({
     setState("uploading");
     setMessage("");
     try {
-      const object = await accountingApi.uploadMedia(file);
+      const object = await uploadMutation.mutateAsync(file);
       setState("done");
       setMessage(object.original_filename ?? file.name);
-      window.dispatchEvent(new Event("ledgermind:data-changed"));
     } catch (reason) {
       setState("error");
       setMessage(reason instanceof Error ? reason.message : "Upload failed.");
@@ -1669,15 +1738,43 @@ function InventoryPage(): React.JSX.Element {
 }
 
 function ReportsPage(): React.JSX.Element {
-  const { data, error, loading } = useLiveData(async () => {
-    const [income, balance, trial, taxes] = await Promise.all([
-      accountingApi.incomeStatement(),
-      accountingApi.balanceSheet(),
-      accountingApi.trialBalance(),
-      accountingApi.taxCodes(),
-    ]);
-    return { income, balance, trial, taxCount: taxes.tax_codes.length };
+  const tenant = useActiveTenant();
+  const income = useQuery({
+    queryKey: workspaceKeys.incomeStatement(tenant),
+    staleTime: stale.reports,
+    queryFn: ({ signal }) => accountingApi.incomeStatement({ signal }),
   });
+  const balance = useQuery({
+    queryKey: workspaceKeys.balanceSheet(tenant),
+    staleTime: stale.reports,
+    queryFn: ({ signal }) => accountingApi.balanceSheet({ signal }),
+  });
+  const trial = useQuery({
+    queryKey: workspaceKeys.trialBalance(tenant),
+    staleTime: stale.reports,
+    queryFn: ({ signal }) => accountingApi.trialBalance({ signal }),
+  });
+  const taxes = useQuery({
+    queryKey: workspaceKeys.taxCodes(tenant),
+    staleTime: stale.tax,
+    queryFn: ({ signal }) => accountingApi.taxCodes({ signal }),
+  });
+  const loading = income.isLoading || balance.isLoading || trial.isLoading || taxes.isLoading;
+  const error =
+    (income.error && queryError(income.error)) ||
+    (balance.error && queryError(balance.error)) ||
+    (trial.error && queryError(trial.error)) ||
+    (taxes.error && queryError(taxes.error)) ||
+    "";
+  const data =
+    income.data && balance.data && trial.data && taxes.data
+      ? {
+          income: income.data,
+          balance: balance.data,
+          trial: trial.data,
+          taxCount: taxes.data.tax_codes.length,
+        }
+      : null;
   const previewMax = data
     ? [data.income.revenue.total, data.income.expenses.total, data.income.net_income]
         .map(scaledMoney)
@@ -1794,18 +1891,33 @@ function ReportCard({
 }
 
 export function AccountingPage(): React.JSX.Element {
-  const { data, error, loading } = useLiveData(async () => {
-    // One bounded tenant-wide page — replaces the per-account ledger fan-out.
-    const [accountsRes, ledger] = await Promise.all([
-      accountingApi.accounts(),
-      accountingApi.ledgerPage({ limit: 200 }),
-    ]);
-    const lines = ledger.entries.map((entry) => ({
-      line: { ...entry, running_balance: "" },
-      account: entry.account_name,
-    }));
-    return { accounts: accountsRes.accounts, lines };
+  const tenant = useActiveTenant();
+  const accounts = useQuery({
+    queryKey: workspaceKeys.accounts(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
   });
+  // One bounded tenant-wide page — replaces the per-account ledger fan-out.
+  const ledger = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), { limit: 200 }],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.ledgerPage({ limit: 200, signal }),
+  });
+  const loading = accounts.isLoading || ledger.isLoading;
+  const error =
+    (accounts.error && queryError(accounts.error)) ||
+    (ledger.error && queryError(ledger.error)) ||
+    "";
+  const data =
+    accounts.data && ledger.data
+      ? {
+          accounts: accounts.data.accounts,
+          lines: ledger.data.entries.map((entry) => ({
+            line: { ...entry, running_balance: "" },
+            account: entry.account_name,
+          })),
+        }
+      : null;
   const typeLabel = (type: string) =>
     type === "ASSET" || type === "LIABILITY" || type === "EQUITY"
       ? "Balance sheet"
@@ -1900,21 +2012,15 @@ export function AccountingPage(): React.JSX.Element {
 function DocumentsPage(): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
-  const tenantId = activeTenantId() ?? "default";
-  const [epoch, setEpoch] = useState(workspaceEpoch());
-  useEffect(() => onWorkspaceChange(() => setEpoch(workspaceEpoch())), []);
-  const mediaKey = ["media", tenantId, epoch] as const;
+  const tenant = useActiveTenant();
   const media = useInfiniteQuery({
-    queryKey: mediaKey,
-    queryFn: ({ pageParam }) => accountingApi.mediaPage({ cursor: pageParam, limit: 100 }),
+    queryKey: workspaceKeys.media(tenant),
+    staleTime: stale.media,
+    queryFn: ({ pageParam, signal }) =>
+      accountingApi.mediaPage({ cursor: pageParam, limit: 100, signal }),
     initialPageParam: "",
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
-  useEffect(() => {
-    const onChanged = () => void queryClient.invalidateQueries({ queryKey: mediaKey });
-    window.addEventListener("ledgermind:data-changed", onChanged);
-    return () => window.removeEventListener("ledgermind:data-changed", onChanged);
-  }, [queryClient, mediaKey]);
   const objects = media.data?.pages.flatMap((page) => page.objects) ?? [];
   const loading = media.isLoading;
   const error = media.error instanceof Error ? media.error.message : "";
@@ -1927,7 +2033,7 @@ function DocumentsPage(): React.JSX.Element {
     try {
       await accountingApi.uploadMedia(file);
       // Targeted invalidation — refetch the vault list only.
-      await queryClient.invalidateQueries({ queryKey: mediaKey });
+      await invalidateMediaWrites(queryClient, tenant);
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Upload failed.");
     } finally {
@@ -2156,6 +2262,7 @@ function EnableTaxPackModal({
         registration_number: registrationNumber.trim(),
         account_map,
       });
+      // onEnabled invalidates the tenant's tax domain keys.
       onEnabled();
       onClose();
     } catch (reason) {
@@ -2357,13 +2464,28 @@ function TaxResolvePreview({
 }
 
 function TaxSettingsCard(): React.JSX.Element {
-  const { data, error, loading, reload } = useLiveData(async () => {
-    const [packs, regs] = await Promise.all([
-      accountingApi.taxPacks(),
-      accountingApi.taxRegistrations(),
-    ]);
-    return { packs: packs.packs, registrations: regs.registrations };
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const packs = useQuery({
+    queryKey: workspaceKeys.taxPacks(tenant),
+    staleTime: stale.taxPacks,
+    queryFn: ({ signal }) => accountingApi.taxPacks({ signal }),
   });
+  const registrations = useQuery({
+    queryKey: workspaceKeys.taxRegistrations(tenant),
+    staleTime: stale.tax,
+    queryFn: ({ signal }) => accountingApi.taxRegistrations({ signal }),
+  });
+  const data =
+    packs.data && registrations.data
+      ? { packs: packs.data.packs, registrations: registrations.data.registrations }
+      : null;
+  const loading = packs.isLoading || registrations.isLoading;
+  const error =
+    (packs.error && queryError(packs.error)) ||
+    (registrations.error && queryError(registrations.error)) ||
+    "";
+  const invalidate = () => void invalidateTaxWrites(queryClient, tenant);
   const [enabling, setEnabling] = useState<TaxPack | null>(null);
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
@@ -2372,8 +2494,9 @@ function TaxSettingsCard(): React.JSX.Element {
     setActionError("");
     try {
       await fn();
-      reload();
-      window.dispatchEvent(new Event("ledgermind:data-changed"));
+      // A tax change touches the codes domain and the reports reading it —
+      // nothing else.
+      await invalidateTaxWrites(queryClient, tenant);
     } catch (reason) {
       setActionError(
         reason instanceof Error ? reason.message : "The request could not be completed.",
@@ -2499,17 +2622,27 @@ function TaxSettingsCard(): React.JSX.Element {
         </>
       )}
       {enabling && (
-        <EnableTaxPackModal pack={enabling} onClose={() => setEnabling(null)} onEnabled={reload} />
+        <EnableTaxPackModal
+          pack={enabling}
+          onClose={() => setEnabling(null)}
+          onEnabled={invalidate}
+        />
       )}
     </section>
   );
 }
 
 function SettingsPage(): React.JSX.Element {
-  const { data, loading } = useLiveData(() => accountingApi.tenants());
+  useActiveTenant();
+  const { data, isLoading: loading } = useQuery({
+    queryKey: workspaceKeys.tenants(),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
+  });
+  const active = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
   const tenant =
     data?.tenant_mappings.find(
-      (mapping) => mapping.tenant_id === (data.workspace?.tenant_id ?? activeTenantId()),
+      (mapping) => mapping.tenant_id === (active?.tenant_id ?? activeTenantId()),
     ) ?? data?.tenant_mappings[0];
   const label = tenant?.label ?? tenant?.name;
   return (
@@ -2558,7 +2691,16 @@ function SettingsPage(): React.JSX.Element {
 function InboxPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
   // Server-side bounded pending feed — an API failure surfaces as an error,
   // not as a falsely empty inbox.
-  const { data, error, loading } = useLiveData(() => accountingApi.pendingSuggestions());
+  const tenant = useActiveTenant();
+  const {
+    data,
+    error,
+    isLoading: loading,
+  } = useQuery({
+    queryKey: workspaceKeys.suggestions(tenant),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => accountingApi.pendingSuggestions(50, { signal }),
+  });
   const pending = (data ?? []).filter((suggestion) => suggestion.status === "PENDING");
   return (
     <div className="page">
@@ -2580,7 +2722,7 @@ function InboxPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element 
         <section className="panel">
           <div className="empty-state compact">
             <strong>Inbox unavailable</strong>
-            <span>{error}</span>
+            <span>{queryError(error)}</span>
           </div>
         </section>
       ) : pending.length === 0 ? (
@@ -2610,7 +2752,16 @@ function InboxPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element 
 }
 
 function AutomationsPage({ onCopilot }: { onCopilot: () => void }): React.JSX.Element {
-  const { data, error, loading } = useLiveData(() => accountingApi.automations());
+  const tenant = useActiveTenant();
+  const {
+    data,
+    error,
+    isLoading: loading,
+  } = useQuery({
+    queryKey: workspaceKeys.automations(tenant),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => accountingApi.automations({ signal }),
+  });
   return (
     <div className="page">
       <div className="page-heading">
@@ -2631,7 +2782,7 @@ function AutomationsPage({ onCopilot }: { onCopilot: () => void }): React.JSX.El
         <section className="panel">
           <div className="empty-state compact">
             <strong>Automations unavailable</strong>
-            <span>{error}</span>
+            <span>{queryError(error)}</span>
           </div>
         </section>
       ) : (data ?? []).length === 0 ? (
@@ -2721,6 +2872,7 @@ function RoutePage({
   onImport: () => void;
   onCopilot: () => void;
 }): React.JSX.Element {
+  const tenant = useActiveTenant();
   if (path === "/app/overview" || path === "/app" || path === "/app/")
     return <Overview onCopilot={() => window.dispatchEvent(new Event("open-copilot"))} />;
   if (path.startsWith("/app/accounting/accounts/"))
@@ -2738,11 +2890,13 @@ function RoutePage({
     );
   if (path.includes("sales/customers"))
     return (
-      <ListPage
+      <ContactsPage
+        tenant={tenant}
+        kind="CUSTOMER"
         eyebrow="Sales"
         title="Customers"
         description="Know who is buying, paying, and ready for the next conversation."
-        rows={[]}
+        singular="Customer"
       />
     );
   if (path.includes("purchases/bills"))
@@ -2756,11 +2910,13 @@ function RoutePage({
     );
   if (path.includes("purchases/vendors"))
     return (
-      <ListPage
+      <ContactsPage
+        tenant={tenant}
+        kind="VENDOR"
         eyebrow="Purchases"
         title="Vendors"
         description="Keep suppliers, terms, and outgoing cash easy to understand."
-        rows={[]}
+        singular="Vendor"
       />
     );
   if (path.includes("banking")) return <BankingPage onImport={onImport} />;

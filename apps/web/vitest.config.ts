@@ -28,6 +28,9 @@ export default defineConfig({
     // exercising the new Vite foundation explicitly. The failed migration
     // worker left copied Next tests under src; those are not part of the Vite
     // entrypoint and would make the suite resolve stale aliases.
-    include: ["{app,components,lib}/**/*.{test,spec}.{ts,tsx}", "src/foundation.test.tsx"],
+    include: [
+      "{app,components,lib}/**/*.{test,spec}.{ts,tsx}",
+      "src/**/*.{test,spec}.{ts,tsx}",
+    ],
   },
 });

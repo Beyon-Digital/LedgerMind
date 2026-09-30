@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { accountingApi } from "../lib/accounting-api";
-import { onWorkspaceChange, workspaceEpoch } from "../lib/active-workspace";
+import { activeTenantId, onWorkspaceChange, workspaceEpoch } from "../lib/active-workspace";
 
 interface Message {
   id: number;
@@ -11,6 +11,17 @@ interface Message {
   toolStatus?: "Working" | "Done";
   tools?: string[];
 }
+
+/** The current tenant's persisted thread key — sessions are owner+tenant
+ * scoped server-side, so each workspace keeps its own conversation. */
+function sessionStorageKey(): string {
+  return `ledgermind.copilot_session.${activeTenantId() ?? "default"}`;
+}
+
+const GREETING: Omit<Message, "id"> = {
+  role: "assistant",
+  text: "Good morning. I can explain your numbers, find what needs attention, or prepare a change for your review.",
+};
 
 export function Copilot({
   open,
@@ -31,27 +42,66 @@ export function Copilot({
   ]);
   const [working, setWorking] = useState(false);
   const nextId = useRef(10);
+  // Synchronous in-flight guard: `working` state settles a render later, so
+  // rapid re-entry (chips, Enter, double submit) must be blocked on a ref.
+  const inFlight = useRef(false);
   // Server-owned conversation thread: first turn mints the session id, the
   // server echoes it, and every later turn reuses it (owner-scoped).
   const sessionId = useRef<string | undefined>(undefined);
-  // A workspace switch must never carry the previous tenant's thread: the
-  // session id is owner-scoped, and the visible transcript belongs to the
-  // tenant that produced it. Reset both when the workspace changes.
+  // Fetch + render the persisted thread for the CURRENT tenant: the panel
+  // never used to reload history, so a close/reopen (or reload) showed an
+  // empty conversation even though turns are stored server-side. A stale
+  // or foreign id clears its own storage key instead of erroring.
+  const restoring = useRef(false);
+  const restoreThread = useCallback(async () => {
+    const key = sessionStorageKey();
+    const stored = localStorage.getItem(key);
+    if (!stored || restoring.current) return;
+    restoring.current = true;
+    const epoch = workspaceEpoch();
+    try {
+      const session = await accountingApi.copilotSession(stored);
+      if (workspaceEpoch() !== epoch) return;
+      sessionId.current = stored;
+      const turns = session.turns ?? [];
+      if (turns.length === 0) return;
+      const restored: Message[] = [{ id: 1, ...GREETING }];
+      let next = 2;
+      for (const turn of turns) {
+        restored.push({ id: next++, role: "user", text: turn.user_message });
+        restored.push({ id: next++, role: "assistant", text: turn.assistant_answer });
+      }
+      nextId.current = next;
+      setMessages(restored);
+    } catch {
+      // Drop THIS tenant's stale/foreign id — the key was captured before
+      // any mid-fetch switch, so the new workspace's session is untouched.
+      localStorage.removeItem(key);
+    } finally {
+      restoring.current = false;
+    }
+  }, []);
   useEffect(() => {
+    void restoreThread();
+    // A workspace switch must never carry the previous tenant's thread: the
+    // session id is owner-scoped, and the visible transcript belongs to the
+    // tenant that produced it. Reset, then restore the NEW tenant's thread.
     return onWorkspaceChange(() => {
       sessionId.current = undefined;
       nextId.current = 10;
-      setMessages([
-        {
-          id: 1,
-          role: "assistant",
-          text: "Good morning. I can explain your numbers, find what needs attention, or prepare a change for your review.",
-        },
-      ]);
+      setMessages([{ id: 1, ...GREETING }]);
+      void restoreThread();
     });
-  }, []);
+  }, [restoreThread]);
+  const newThread = () => {
+    localStorage.removeItem(sessionStorageKey());
+    sessionId.current = undefined;
+    nextId.current = 10;
+    setMessages([{ id: 1, ...GREETING }]);
+  };
   const submit = async (text = prompt) => {
-    if (!text.trim()) return;
+    if (inFlight.current || !text.trim()) return;
+    inFlight.current = true;
     const userId = nextId.current++;
     const answerId = nextId.current++;
     const initialAnswer =
@@ -86,8 +136,10 @@ export function Copilot({
       });
       // A response finishing after a workspace switch belongs to the old
       // thread — never restore its session id onto the new workspace.
-      if (result.session_id && workspaceEpoch() === epochAtSubmit)
+      if (result.session_id && workspaceEpoch() === epochAtSubmit) {
         sessionId.current = result.session_id;
+        localStorage.setItem(sessionStorageKey(), result.session_id);
+      }
       answer = result.turn?.assistant_answer?.trim() || "Copilot returned no answer.";
       plannedTools =
         result.planned_tools
@@ -110,6 +162,7 @@ export function Copilot({
         ),
       );
       setWorking(false);
+      inFlight.current = false;
     }
   };
   return (
@@ -119,6 +172,14 @@ export function Copilot({
           <span className="eyebrow">Copilot</span>
           <h2>Workspace assistant</h2>
         </div>
+        <button
+          className="icon-button"
+          onClick={newThread}
+          aria-label="New conversation"
+          title="New conversation"
+        >
+          +
+        </button>
         <button className="icon-button desktop-close" onClick={onClose} aria-label="Close Copilot">
           ×
         </button>
@@ -163,13 +224,19 @@ export function Copilot({
         ))}
 
         <div className="prompt-grid">
-          <button onClick={() => void submit("What needs attention today?")}>
+          <button disabled={working} onClick={() => void submit("What needs attention today?")}>
             What needs attention?
           </button>
-          <button onClick={() => void submit("Explain this month’s cash movement")}>
+          <button
+            disabled={working}
+            onClick={() => void submit("Explain this month’s cash movement")}
+          >
             Explain cash movement
           </button>
-          <button onClick={() => void submit("Summarize recent journal activity")}>
+          <button
+            disabled={working}
+            onClick={() => void submit("Summarize recent journal activity")}
+          >
             Summarize journal activity
           </button>
         </div>

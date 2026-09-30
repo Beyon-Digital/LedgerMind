@@ -457,3 +457,69 @@ Acceptance:
   invitation acceptance, preferences concurrency guard, REST perimeter routes,
   and anonymous-auth regression tests implemented. Targeted workspace tests:
   3 passed.
+
+- 2026-09-29 — Wave 4 (brief B): Vite data layer on @tanstack/react-query —
+  tenant-scoped workspaceKeys hierarchy, per-domain stale times, useMutation
+  writes with targeted domain invalidation (journal post dirties
+  overview/accounts/ledger/reports only), useInfiniteQuery for account-ledger
+  and media cursors, structured ApiError kinds, CallOptions.signal propagated
+  from the query manager into fetch, bindWorkspaceCache wiping all
+  tenant-scoped cache on workspace switch/sign-out (A never renders in B,
+  including responses aborting mid-switch). useLiveData + the global
+  "ledgermind:data-changed" broadcast removed; 9 new isolation/invalidation
+  tests; AGENTS.md documents the retained legacy contract-test trees (B10).
+
+- 2026-09-29 — Wave 5 (brief §S): typed Copilot client + hooks — copilot-api.ts
+  (conversations list/get/create, run start/get/cancel with 409
+  write_in_progress mapping, proposal approve/reject, model + capability
+  catalogs); copilot-events.ts fetch-SSE subscriber (sequence dedupe,
+  after_sequence/Last-Event-ID reconnect, verified-terminal exit, abort-safe
+  post-switch); copilot-hooks.ts tenant-scoped queries + mutations +
+  useRunEvents. accounting-api request layers exported (requestJson +
+  apiFetch streaming). 11 new tests; 266 web total green.
+
+- 2026-09-29 — Wave 6 (brief §R): deterministic eval suite + perf bench —
+  copilot_evals.rs runs a 35-case matrix over a scripted
+  dsir::TestCompletionModel in ONE shared container fixture (spawned cases,
+  non-cascading failures): tool selection/argument fidelity, read-only
+  refusal of writes, Act-mode proposal staging (journal + tax_code),
+  proposal expiry sweep + resume, cancellation, budgets, provider
+  malformed/empty outputs, multi-tool turns, wrong-account reconciliation
+  honesty (no fabricated figures — wire-level check that tool results reach
+  the next provider turn verbatim via last_request). perf_bench.rs proves
+  constant statement counts per ledger page at depth (first == depth-20
+  page, <=6 stmts; overview <=8) with db_ms timings printed. 35/35 cases
+  green in ~5s; full container suite green; clippy -D warnings.
+
+- 2026-09-29 — Stacked-hardening brief round 2 (P0/P1/items 6-9): on #54 —
+  EffectOutcome (Succeeded/Failed/Denied/Ambiguous) replaces invoked==true
+  so a GateOutcome success=false never settles committed (receipt failed /
+  domain_rejected, proposal+tool failed, no proposal.executed, real failure
+  fed to the model) in BOTH normal dispatch and recovery retry;
+  recovery_scopes(tool) replaces the blanket write-scope grant with
+  read-scopes + exactly required_scope(stored tool); context_refs /
+  attachment_ids typed (Vec<ContextRef>/Vec<Uuid>, malformed shapes rejected
+  at deserialization; stored for audit — resolution documented follow-up).
+  On #55 — subscribeRunEvents reconnects on transient failures
+  (fetch/reader exceptions + 502/503/504) with bounded exponential backoff
+  and after_sequence + Last-Event-ID cursors, terminates on 401/403/404;
+  tenants key moved to ["session","tenants"] (switch wipes only ["lm"],
+  sign-out clears both scopes); cancelRun returns writeInProgress only for
+  a VALIDATED run on a 409 write_in_progress body (malformed/non-JSON 409 →
+  ApiError conflict). Tests: 2 gate-rejection proofs (normal + recovery),
+  least-privilege unit test, ref-bounds test, reader-throw reconnect dedupe,
+  503/network recovery, 401/403 terminate, malformed-409 conflict,
+  session-vs-switch cache isolation. Full suite: 27/27 copilot_runs, lib
+  114, 38/38 evals + perf bench on the stack, 275 web tests, clippy x2,
+  eslint/tsc/prettier/vite build green.
+- 2026-09-29 — Live OpenRouter pass (hosted provider, openrouter/free): runs
+  path verified end-to-end (read tool call, staged write proposal,
+  approve→executed→exactly-once ledger write, 409 on re-approve, reject→no
+  write, honest domain declines). Found+fixed: legacy /chat hard-failed on
+  transient provider flakes (free-tier upstreams + malformed signature
+  markup Parse errors) — engine now does bounded retry_transient (5
+  attempts, is_retryable-gated, warn-logged) on chat/suggest/reconcile;
+  copilot.tsx send became single-flight (ref guard + disabled chips).
+  Live result: 10/10 chat calls pass.
+
+2026-09-29 — Missing-UI fill + merge prep: sidebar gains a real workspace-switcher dropdown and an account menu (settings/sign-out); Customers + Vendors surfaces now run live CRUD over the new tenant-scoped /api/v1/contacts REST (kind-filtered list, create/edit modal, soft deactivate); copilot panel fetches + renders the persisted session thread per-tenant with a New-conversation reset. Verified: container test (contacts CRUD + isolation), tsc, eslint, prettier, 277 web tests, vite build, live curl CRUD walk.

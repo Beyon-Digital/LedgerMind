@@ -246,6 +246,69 @@ a {
   border: 0;
   padding: 8px 4px;
 }
+.sidebar-popover-wrap {
+  position: relative;
+}
+.sidebar-popover {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.14);
+}
+.sidebar-popover.below {
+  top: calc(100% - 16px);
+}
+.sidebar-popover.above {
+  bottom: calc(100% + 4px);
+}
+.sidebar-popover button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 8px;
+  text-align: left;
+  font-size: 11px;
+}
+.sidebar-popover button:hover {
+  background: var(--accent-soft);
+}
+.sidebar-popover button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.sidebar-popover button:disabled:hover {
+  background: transparent;
+}
+.popover-avatar {
+  display: grid;
+  flex: none;
+  height: 22px;
+  width: 22px;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+}
+.popover-label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .topbar {
   position: fixed;
   inset: 0 0 auto 232px;
