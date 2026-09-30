@@ -1,0 +1,143 @@
+/**
+ * Tenant-scoped query cache (the approved "REST query cache + frozen GraphQL
+ * client" architecture — NOT Relay).
+ *
+ * Every tenant-scoped key starts `["lm", tenantId, ...]`, so a workspace
+ * switch can never let tenant-A records satisfy a tenant-B query. The
+ * hierarchy is deliberate:
+ *
+ *   ["lm", t, "accounts"]            chart list
+ *   ["lm", t, "accounts", num]       one account
+ *   ["lm", t, "accounts", num, "ledger"]  its keyset pages
+ *
+ * so `invalidateQueries(["lm", t, "accounts"])` hits all three while leaving
+ * media, tax, settings, and unrelated routes untouched.
+ */
+
+import { QueryClient } from "@tanstack/react-query";
+
+import { activeTenantId, onWorkspaceChange } from "./workspace";
+
+const tenant = (): string => activeTenantId() ?? "default";
+
+export const workspaceKeys = {
+  /** Root of every tenant-scoped entry — wiped on workspace switch/sign-out. */
+  all: () => ["lm"] as const,
+  /** Root of session-scoped entries — wiped ONLY on sign-out. */
+  sessionAll: () => ["session"] as const,
+  /** Membership list — session-scoped: survives workspace switches (the
+   * same login's tenants don't change), cleared on sign-out so membership
+   * never leaks across authentication sessions. */
+  tenants: () => [...workspaceKeys.sessionAll(), "tenants"] as const,
+  tenant: (t: string = tenant()) => ["lm", t] as const,
+  overview: (t: string = tenant()) => [...workspaceKeys.tenant(t), "overview"] as const,
+  accounts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "accounts"] as const,
+  account: (number: string, t: string = tenant()) =>
+    [...workspaceKeys.accounts(t), number] as const,
+  accountLedger: (number: string, t: string = tenant()) =>
+    [...workspaceKeys.account(number, t), "ledger"] as const,
+  ledger: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ledger"] as const,
+  reports: (t: string = tenant()) => [...workspaceKeys.tenant(t), "reports"] as const,
+  trialBalance: (t: string = tenant()) => [...workspaceKeys.reports(t), "trial-balance"] as const,
+  incomeStatement: (t: string = tenant()) =>
+    [...workspaceKeys.reports(t), "income-statement"] as const,
+  balanceSheet: (t: string = tenant()) => [...workspaceKeys.reports(t), "balance-sheet"] as const,
+  contacts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "contacts"] as const,
+  media: (t: string = tenant()) => [...workspaceKeys.tenant(t), "media"] as const,
+  mediaStats: (t: string = tenant()) => [...workspaceKeys.media(t), "stats"] as const,
+  tax: (t: string = tenant()) => [...workspaceKeys.tenant(t), "tax"] as const,
+  taxCodes: (t: string = tenant()) => [...workspaceKeys.tax(t), "codes"] as const,
+  taxPacks: (t: string = tenant()) => [...workspaceKeys.tax(t), "packs"] as const,
+  taxRegistrations: (t: string = tenant()) => [...workspaceKeys.tax(t), "registrations"] as const,
+  suggestions: (t: string = tenant()) => [...workspaceKeys.tenant(t), "suggestions"] as const,
+  automations: (t: string = tenant()) => [...workspaceKeys.tenant(t), "automations"] as const,
+  copilotConversations: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
+  copilotConversation: (conversationId: string, t: string = tenant()) =>
+    [...workspaceKeys.copilotConversations(t), conversationId] as const,
+  copilotRun: (runId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
+  copilotCatalogs: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+};
+
+/** Domain stale times — per-domain policy, not one global magic value. */
+export const stale = {
+  /** Workspace membership/config — long. */
+  tenants: 5 * 60_000,
+  /** Chart of accounts — moderate. */
+  accounts: 60_000,
+  /** Overview/balances — short. */
+  overview: 15_000,
+  /** Reports — moderate. */
+  reports: 60_000,
+  /** Vault listings — moderate. */
+  media: 60_000,
+  /** Tax pack catalog — long; registrations/codes — moderate. */
+  taxPacks: 5 * 60_000,
+  tax: 60_000,
+  /** Inbox/automation feeds — short-ish. */
+  feed: 30_000,
+  /** Active copilot run metadata — effectively live. */
+  copilotRun: 0,
+  /** Model/capability catalog — moderate/long. */
+  copilotCatalog: 5 * 60_000,
+} as const;
+
+export function createAppQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 30_000,
+        retry: 1,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+}
+
+/**
+ * Workspace isolation: any workspace change (switch OR sign-out — both fire
+ * the listener) cancels in-flight queries and removes every cached tenant
+ * entry under `["lm"]`. Sign-out additionally removes `["session"]` entries
+ * (membership) so a new login can't read another session's tenant list.
+ * Key identity is the primary separation; this wipe is the explicit
+ * "expire tenant-A data from the active client" step — multi-workspace
+ * caches are NOT retained.
+ */
+export function bindWorkspaceCache(client: QueryClient): () => void {
+  return onWorkspaceChange(({ switched, sessionEnded }) => {
+    // First-ever resolve fires with switched=false — nothing to wipe, and
+    // cancelling here would kill the tenants fetch that triggered it.
+    if (!switched && !sessionEnded) return;
+    void client.cancelQueries();
+    client.removeQueries({ queryKey: workspaceKeys.all() });
+    if (sessionEnded) client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
+  });
+}
+
+/** Entries a journal/account write can actually affect — never a global storm. */
+export async function invalidateLedgerWrites(client: QueryClient, t: string): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.ledger(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.suggestions(t) }),
+  ]);
+}
+
+export async function invalidateMediaWrites(client: QueryClient, t: string): Promise<void> {
+  await client.invalidateQueries({ queryKey: workspaceKeys.media(t) });
+}
+
+export async function invalidateTaxWrites(client: QueryClient, t: string): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.tax(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
+    // Registration enable/upgrade also creates role accounts in the chart
+    // (ensure_role_accounts) — account views and overview can't stay stale.
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+  ]);
+}

@@ -1,0 +1,69 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Stack } from "expo-router";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  ThemeProvider,
+  type ThemeMode,
+  type ThemePersister,
+} from "@finops/ui-native";
+
+import { configureApiClient } from "../lib/api";
+import { restoreSession } from "../lib/auth";
+import { hydrateWorkspace } from "../lib/workspace";
+import { bindWorkspaceCache, createAppQueryClient } from "../lib/query";
+
+const themePersister: ThemePersister = {
+  read: async () => {
+    try {
+      const v = await AsyncStorage.getItem("ledgermind.theme");
+      return v === "light" || v === "dark" || v === "system" ? (v as ThemeMode) : null;
+    } catch {
+      return null;
+    }
+  },
+  write: async (value) => {
+    try {
+      await AsyncStorage.setItem("ledgermind.theme", value);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+export default function RootLayout(): React.JSX.Element {
+  const [ready, setReady] = useState(false);
+  const client = useMemo(() => {
+    configureApiClient();
+    const c = createAppQueryClient();
+    bindWorkspaceCache(c);
+    return c;
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await Promise.all([restoreSession(), hydrateWorkspace()]);
+      setReady(true);
+    })();
+  }, []);
+
+  if (!ready) {
+    return (
+      <GestureHandlerRootView style={{ flex: 1 }} />
+    );
+  }
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ThemeProvider persister={themePersister}>
+          <QueryClientProvider client={client}>
+            <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
+          </QueryClientProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}
