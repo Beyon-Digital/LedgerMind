@@ -62,3 +62,4 @@ apps/core/models/*.rten
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/web/
 apps/desktop/src-tauri/gen/
+*.tsbuildinfo
