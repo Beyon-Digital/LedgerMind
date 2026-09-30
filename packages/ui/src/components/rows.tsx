@@ -136,8 +136,8 @@ export interface RecordRowProps extends Omit<RowShellProps, "children"> {
   title: string;
   subtitle?: string;
   /** Right column top line — usually an amount or date. */
-  trailingTop?: string;
-  trailingBottom?: string;
+  trailingTop?: React.ReactNode;
+  trailingBottom?: React.ReactNode;
   status?: { label: string; tone: BadgeTone };
 }
 

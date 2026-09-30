@@ -3,27 +3,18 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./*"]
+      "@/*": [
+        "./*"
+      ]
     },
     "plugins": [],
     "allowJs": true
   },
   "include": [
     "next-env.d.ts",
-    "src/vite-env.d.ts",
-    "src/main.tsx",
-    "src/app.tsx",
-    "src/components/copilot.tsx",
-    "src/components/primitives.tsx",
-    "src/lib/auth.ts",
-    "src/lib/router.tsx",
-    "src/lib/runtime-config.ts",
-    "src/lib/active-workspace.ts",
-    "src/lib/accounting-api.ts",
-    "src/lib/query.ts",
-    "src/lib/copilot-api.ts",
-    "src/lib/copilot-events.ts",
-    "src/lib/copilot-hooks.ts"
+    "src/**/*"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules"
+  ]
 }

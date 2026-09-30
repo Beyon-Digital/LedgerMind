@@ -1,0 +1,233 @@
+import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import {
+  Button,
+  CardShell,
+  DataCard,
+  Icon,
+  KPIGrid,
+  MetricCard,
+  Modal,
+  PageHeader,
+  RecordRow,
+  Surface,
+  Text,
+} from "@finops/ui";
+import { accountingApi, type Account } from "../../lib/accounting-api";
+import { activeTenantId } from "../../lib/active-workspace";
+import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
+import { Link, navigate } from "../../lib/router";
+import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
+
+const nameMatches = (account: Account, ...keywords: string[]): boolean =>
+  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
+
+export function ImportModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}): React.JSX.Element {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const uploadMutation = useMutation({
+    mutationFn: (file: File) => accountingApi.uploadMedia(file),
+    onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
+  });
+  const [state, setState] = useState<"idle" | "done" | "error">("idle");
+  const [message, setMessage] = useState("");
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setMessage("");
+    try {
+      const object = await uploadMutation.mutateAsync(file);
+      setState("done");
+      setMessage(object.original_filename ?? file.name);
+    } catch (reason) {
+      setState("error");
+      setMessage(reason instanceof Error ? reason.message : "Upload failed.");
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      title="Import a statement"
+      description="Files land in the document vault — nothing posts to the ledger."
+      onClose={onClose}
+      footer={
+        <Button variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <Surface
+        tone="secondary"
+        radius="lg"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 8,
+          padding: 24,
+          textAlign: "center",
+        }}
+      >
+        <Icon name="upload" size={22} style={{ color: "var(--lm-accent-strong)" }} />
+        <Text variant="smallMedium" color="primary">
+          {uploadMutation.isPending ? "Uploading…" : "Choose a file to store"}
+        </Text>
+        <Text variant="caption" color="tertiary">
+          Up to 25 MB · stored byte-exact in the vault
+        </Text>
+        <input
+          ref={inputRef}
+          type="file"
+          hidden
+          onChange={(event) => void pick(event.target.files?.[0])}
+        />
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => inputRef.current?.click()}
+          disabled={uploadMutation.isPending}
+        >
+          Browse files
+        </Button>
+      </Surface>
+      {state === "done" ? (
+        <Surface tone="secondary" radius="md" style={{ padding: 12, marginTop: 12 }}>
+          <Text variant="small" color="primary">
+            {message} is in the vault.{" "}
+            <Link href="/app/documents" onClick={onClose}>
+              <Text variant="small" color="accent">
+                Open documents
+              </Text>
+            </Link>
+          </Text>
+        </Surface>
+      ) : null}
+      {state === "error" ? (
+        <Surface tone="secondary" radius="md" style={{ padding: 12, marginTop: 12 }} role="alert">
+          <Text variant="small" style={{ color: "var(--lm-danger-default)" }}>
+            {message}
+          </Text>
+        </Surface>
+      ) : null}
+    </Modal>
+  );
+}
+
+/** BankingPage — cash accounts, document-vault stats, statement import,
+ * and the transaction-inbox area (honest empty state until bank lines
+ * exist). */
+export function BankingPage(): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const [importOpen, setImportOpen] = useState(false);
+  const accounts = useQuery({
+    queryKey: workspaceKeys.accounts(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+  });
+  // One aggregate stats call — never a full vault materialization.
+  const stats = useQuery({
+    queryKey: workspaceKeys.mediaStats(tenant),
+    staleTime: stale.media,
+    queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
+  });
+  const loading = accounts.isLoading || stats.isLoading;
+  const error =
+    (accounts.error && queryError(accounts.error)) || (stats.error && queryError(stats.error)) || "";
+  const cash = (accounts.data?.accounts ?? []).filter((account) =>
+    nameMatches(account, "cash", "bank", "checking", "operating"),
+  );
+  return (
+    <div className="lm-page">
+      <PageHeader
+        title="Banking"
+        subtitle="Import statements, match activity, and reconcile without spreadsheet drift."
+        actions={
+          <Button icon="upload" onClick={() => setImportOpen(true)}>
+            Import statement
+          </Button>
+        }
+      />
+      <KPIGrid>
+        <MetricCard label="Cash accounts" value={accounts.data ? String(cash.length) : "—"} footer="In the ledger" loading={loading} />
+        <MetricCard
+          label="Documents in vault"
+          value={stats.data ? String(stats.data.total_objects) : "—"}
+          footer="Uploaded files"
+          loading={loading}
+        />
+        <MetricCard
+          label="Last imported"
+          value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
+          footer="Media vault"
+          loading={loading}
+        />
+      </KPIGrid>
+      <div className="lm-grid-2">
+        <DataCard
+          title="Cash & bank accounts"
+          loading={loading}
+          error={error ? { message: error } : null}
+          onRetry={() => {
+            void accounts.refetch();
+            void stats.refetch();
+          }}
+          empty={{
+            title: "No cash accounts yet",
+            body: "Create a cash or bank account on the ledger and its balance shows up here.",
+            action: (
+              <Button variant="secondary" size="sm" onClick={() => navigate("/app/accounting/accounts")}>
+                Manage accounts
+              </Button>
+            ),
+          }}
+          footer={
+            <Link href="/app/accounting/accounts" className="fu-link">
+              Manage
+            </Link>
+          }
+        >
+          {cash.map((account) => (
+            <RecordRow
+              key={account.id}
+              icon="bank"
+              title={account.account_name}
+              subtitle={account.account_number}
+              status={{
+                label: account.is_active ? "Active" : "Inactive",
+                tone: account.is_active ? "success" : "neutral",
+              }}
+              trailingTop={account.balance}
+            />
+          ))}
+        </DataCard>
+        <CardShell title="Bring in a statement" subtitle="Statements are stored in the document vault, ready for matching and OCR extraction.">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "18px 0 8px" }}>
+            <Icon name="upload" size={26} style={{ color: "var(--lm-accent-strong)" }} />
+            <Button variant="secondary" onClick={() => setImportOpen(true)}>
+              Choose a file
+            </Button>
+          </div>
+        </CardShell>
+      </div>
+      <DataCard
+        title="Transaction inbox"
+        subtitle="Imported bank lines appear here for matching once a statement is parsed."
+        loading={false}
+        error={null}
+        empty={{
+          title: "Nothing to match yet",
+          body: "Imported bank lines appear here for matching once a statement is parsed.",
+        }}
+      >
+        {[]}
+      </DataCard>
+      <ImportModal open={importOpen} onClose={() => setImportOpen(false)} />
+    </div>
+  );
+}

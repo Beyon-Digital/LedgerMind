@@ -112,6 +112,7 @@ export {
   type RecentActivityItem,
 } from "./organisms/cards";
 export { DataCard, type DataCardProps, type DataCardFilter } from "./organisms/data-card";
+export { Modal, type ModalProps } from "./organisms/modal";
 export {
   ReconciliationWorkbench,
   type ReconciliationWorkbenchProps,

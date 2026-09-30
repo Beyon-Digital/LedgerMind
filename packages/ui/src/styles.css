@@ -339,3 +339,39 @@
 }
 @keyframes fu-fade-in { from { opacity: 0; } }
 @keyframes fu-drawer-in { from { transform: translateX(-24px); opacity: 0; } }
+
+/* ── Modal ─────────────────────────────────────────────────────────── */
+.fu-modal-scrim {
+  position: fixed; inset: 0; z-index: 80;
+  background: rgba(13, 17, 24, 0.44);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  animation: fu-fade-in 140ms ease-out;
+}
+.fu-modal-panel {
+  width: 100%;
+  background: var(--lm-surface-primary);
+  border: 1px solid var(--lm-border-default);
+  border-radius: var(--lm-radius-3xl, 24px);
+  box-shadow: var(--lm-shadow-xl);
+  animation: fu-modal-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+@keyframes fu-modal-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fu-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 640px) {
+  .fu-modal-scrim { padding: 0; align-items: flex-end; }
+  .fu-modal-panel {
+    border-radius: 20px 20px 0 0;
+    max-height: 86vh;
+    animation-name: fu-sheet-in;
+  }
+}
+@keyframes fu-sheet-in {
+  from { transform: translateY(24px); }
+  to { transform: none; }
+}
