@@ -1,0 +1,157 @@
+/** Durable Copilot wire shapes — mirrors apps/core/src/copilot/conversations/types.rs. */
+
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "executing"
+  | "awaiting_approval"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type RunMode = "ask" | "analyze" | "act";
+
+export interface CopilotConversation {
+  id: string;
+  owner_user_id: string;
+  title: string | null;
+  status: string;
+  summary: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CopilotMessage {
+  id: string;
+  conversation_id: string;
+  run_id: string | null;
+  role: string;
+  content: unknown;
+  context_refs: unknown;
+  attachment_ids: unknown;
+  model_id: string | null;
+  created_at: string;
+}
+
+export interface CopilotRun {
+  id: string;
+  conversation_id: string;
+  status: RunStatus;
+  mode: RunMode;
+  provider_id: string | null;
+  model_id: string | null;
+  last_sequence: number;
+  step_budget: number;
+  tool_call_budget: number;
+  token_budget: number | null;
+  tokens_used: number;
+  steps_used: number;
+  deadline: string | null;
+  error: unknown;
+  idempotency_key: string | null;
+  proposed_by_user_id: string;
+  cancellation_requested_at: string | null;
+  started_at: string;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+/** One SSE/durable event — `sequence` is the dedupe + reconnect cursor. */
+export interface CopilotRunEvent {
+  run_id?: string;
+  sequence: number;
+  event_type: string;
+  data: unknown;
+  created_at?: string;
+}
+
+export interface CopilotWriteProposal {
+  id: string;
+  run_id: string;
+  tool_call_id: string;
+  tool: string;
+  payload: unknown;
+  target: unknown;
+  status: string;
+  proposed_by_user_id: string;
+  resolved_by_user_id: string | null;
+  resolved_at: string | null;
+  expires_at: string | null;
+  execution_audit_id: string | null;
+  execution_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CopilotModel {
+  provider_id: string;
+  model_id: string;
+  tools: boolean;
+  structured_output: boolean;
+  vision: boolean;
+  available: boolean;
+  auto_default: boolean;
+}
+
+export interface CopilotModels {
+  models: CopilotModel[];
+  auto: CopilotModel | null;
+}
+
+export interface CopilotCapabilities {
+  domains: Array<{ domain: string; version: string; tools: string[] }>;
+}
+
+/** Cursor for `GET /conversations` — keyset on (updated_at, id). */
+export interface ConversationCursor {
+  updated_at: string;
+  id: string;
+}
+
+export interface ConversationsPage {
+  conversations: CopilotConversation[];
+  next_cursor: ConversationCursor | null;
+}
+
+export interface ConversationDetail {
+  conversation: CopilotConversation;
+  /** Oldest → newest (server reverses the bounded DESC read). */
+  messages: CopilotMessage[];
+}
+
+/** A grounding reference — validated and persisted for audit; NOT yet
+ * resolved into model context (server-side follow-up). */
+export interface ContextRef {
+  kind: string;
+  id: string;
+  label?: string;
+}
+
+export interface StartRunBody {
+  message: string;
+  mode?: RunMode;
+  model_id?: string;
+  context_refs?: ContextRef[];
+  attachment_ids?: string[];
+  /** Client-generated — retries of the same submission dedupe server-side. */
+  idempotency_key?: string;
+  step_budget?: number;
+  tool_call_budget?: number;
+  token_budget?: number;
+}
+
+/** `POST /runs/{id}/cancel` — 200 cancelled, or 409 `write_in_progress`
+ * when an approved write is mid-dispatch (cancel recorded, honored at settle). */
+export interface CancelRunResult {
+  run: CopilotRun;
+  writeInProgress: boolean;
+}
+
+/** Terminal SSE event types — after one of these the run is done and the
+ * stream must NOT reconnect. */
+export const TERMINAL_RUN_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
+
+export function isTerminalRunEvent(eventType: string): boolean {
+  return TERMINAL_RUN_EVENTS.has(eventType);
+}

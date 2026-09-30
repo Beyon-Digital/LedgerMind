@@ -13,6 +13,9 @@
     "format": "prettier --check \"src/**/*.{ts,tsx,css}\""
   },
   "dependencies": {
+    "@finops/api-client": "*",
+    "@finops/design-tokens": "*",
+    "@finops/icons": "*",
     "@finops/ui": "*",
     "@tanstack/react-query": "5.102.8",
     "@tanstack/react-table": "8.20.5",

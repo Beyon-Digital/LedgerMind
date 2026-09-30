@@ -1,0 +1,341 @@
+/**
+ * @finops/ui component styles — every value resolves through the --lm-*
+ * custom properties from @finops/design-tokens/styles.css, so theme
+ * switching needs no JS. Layout props still come through inline styles.
+ * Import once in the app entry (apps/web/src/main.tsx).
+ */
+
+.fu-reset {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- focus ---------- */
+.fu-focusable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--lm-surface-primary), 0 0 0 4px var(--lm-accent-default);
+}
+
+/* ---------- buttons ---------- */
+.fu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--lm-motion-fast, 100ms) var(--lm-ease-standard, ease),
+    color var(--lm-motion-fast, 100ms) var(--lm-ease-standard, ease),
+    border-color var(--lm-motion-fast, 100ms) var(--lm-ease-standard, ease),
+    opacity var(--lm-motion-fast, 100ms) var(--lm-ease-standard, ease);
+}
+.fu-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.fu-btn--primary {
+  background: var(--lm-accent-default);
+  color: var(--lm-text-inverse);
+}
+.fu-btn--primary:not(:disabled):hover {
+  background: var(--lm-accent-strong);
+}
+.fu-btn--secondary {
+  background: var(--lm-surface-primary);
+  color: var(--lm-text-primary);
+  border: 1px solid var(--lm-border-default);
+}
+.fu-btn--secondary:not(:disabled):hover {
+  background: var(--lm-surface-secondary);
+  border-color: var(--lm-border-strong);
+}
+.fu-btn--ghost {
+  background: transparent;
+  color: var(--lm-text-secondary);
+}
+.fu-btn--ghost:not(:disabled):hover {
+  background: var(--lm-surface-secondary);
+  color: var(--lm-text-primary);
+}
+.fu-btn--danger {
+  background: var(--lm-danger-default);
+  color: var(--lm-text-inverse);
+}
+.fu-btn--danger:not(:disabled):hover {
+  filter: brightness(0.92);
+}
+.fu-btn--sm { height: 32px; padding: 0 12px; }
+.fu-btn--md { height: 36px; padding: 0 14px; }
+.fu-btn--lg { height: 40px; padding: 0 16px; }
+.fu-btn--block { width: 100%; }
+
+/* ---------- icon button ---------- */
+.fu-iconbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition:
+    background-color var(--lm-motion-fast, 100ms) ease,
+    color var(--lm-motion-fast, 100ms) ease,
+    border-color var(--lm-motion-fast, 100ms) ease;
+}
+.fu-iconbtn:disabled { cursor: not-allowed; opacity: 0.5; }
+.fu-iconbtn--secondary {
+  background: var(--lm-surface-primary);
+  color: var(--lm-text-primary);
+  border-color: var(--lm-border-default);
+}
+.fu-iconbtn--secondary:not(:disabled):hover {
+  background: var(--lm-surface-secondary);
+}
+.fu-iconbtn--ghost {
+  background: transparent;
+  color: var(--lm-text-secondary);
+}
+.fu-iconbtn--ghost:not(:disabled):hover {
+  background: var(--lm-surface-secondary);
+  color: var(--lm-text-primary);
+}
+.fu-iconbtn--sm { width: 32px; height: 32px; }
+.fu-iconbtn--md { width: 36px; height: 36px; }
+.fu-iconbtn--lg { width: 40px; height: 40px; }
+
+/* ---------- inputs ---------- */
+.fu-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--lm-surface-primary);
+  border: 1px solid var(--lm-border-default);
+  border-radius: 12px;
+  padding: 0 12px;
+  color: var(--lm-text-primary);
+  transition:
+    border-color var(--lm-motion-fast, 100ms) ease,
+    box-shadow var(--lm-motion-fast, 100ms) ease;
+}
+.fu-field:focus-within {
+  border-color: var(--lm-accent-default);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lm-accent-default) 18%, transparent);
+}
+.fu-field input,
+.fu-field textarea {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--lm-text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  width: 100%;
+  min-width: 0;
+}
+.fu-field input::placeholder,
+.fu-field textarea::placeholder {
+  color: var(--lm-text-tertiary);
+}
+.fu-field--disabled {
+  background: var(--lm-surface-secondary);
+  opacity: 0.7;
+}
+.fu-field--error {
+  border-color: var(--lm-danger-default);
+}
+.fu-select {
+  appearance: none;
+  background: var(--lm-surface-primary);
+  border: 1px solid var(--lm-border-default);
+  border-radius: 12px;
+  color: var(--lm-text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: border-color var(--lm-motion-fast, 100ms) ease;
+}
+.fu-select:hover { border-color: var(--lm-border-strong); }
+.fu-select:focus-visible {
+  outline: none;
+  border-color: var(--lm-accent-default);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lm-accent-default) 18%, transparent);
+}
+
+/* ---------- checkbox / switch ---------- */
+.fu-checkbox {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--lm-border-strong);
+  background: var(--lm-surface-primary);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition:
+    background-color var(--lm-motion-fast, 100ms) ease,
+    border-color var(--lm-motion-fast, 100ms) ease;
+  flex: none;
+}
+.fu-checkbox:checked {
+  background: var(--lm-accent-default);
+  border-color: var(--lm-accent-default);
+}
+.fu-checkbox:disabled { cursor: not-allowed; opacity: 0.5; }
+.fu-checkbox-check { opacity: 0; }
+.fu-checkbox:checked ~ .fu-checkbox-check { opacity: 1; }
+.fu-switch {
+  appearance: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--lm-border-strong);
+  cursor: pointer;
+  position: relative;
+  transition: background-color var(--lm-motion-normal, 160ms) ease;
+  flex: none;
+}
+.fu-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #fff;
+  transition: transform var(--lm-motion-normal, 160ms) ease;
+}
+.fu-switch:checked { background: var(--lm-accent-default); }
+.fu-switch:checked::after { transform: translateX(16px); }
+.fu-switch:disabled { cursor: not-allowed; opacity: 0.5; }
+
+/* ---------- nav item ---------- */
+.fu-navitem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: 12px;
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background-color var(--lm-motion-fast, 100ms) ease,
+    color var(--lm-motion-fast, 100ms) ease;
+}
+.fu-navitem:hover {
+  background: var(--lm-surface-secondary);
+  color: var(--lm-text-primary);
+}
+.fu-navitem--selected {
+  background: var(--lm-accent-subtle);
+  color: var(--lm-accent-strong);
+}
+.fu-navitem--selected:hover {
+  background: var(--lm-accent-subtle);
+  color: var(--lm-accent-strong);
+}
+
+/* ---------- tab item ---------- */
+.fu-tab {
+  border: none;
+  background: transparent;
+  border-radius: 10px;
+  color: var(--lm-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  padding: 0 14px;
+  height: 34px;
+  cursor: pointer;
+  transition:
+    background-color var(--lm-motion-fast, 100ms) ease,
+    color var(--lm-motion-fast, 100ms) ease;
+}
+.fu-tab:hover { color: var(--lm-text-primary); }
+.fu-tab--selected {
+  background: var(--lm-accent-subtle);
+  color: var(--lm-accent-strong);
+}
+
+/* ---------- rows ---------- */
+.fu-row {
+  transition: background-color var(--lm-motion-fast, 100ms) ease;
+}
+.fu-row--clickable { cursor: pointer; }
+.fu-row--clickable:hover { background: var(--lm-surface-secondary); }
+.fu-row--selected { background: var(--lm-accent-subtle); }
+.fu-row--flagged { background: var(--lm-warning-subtle); }
+
+/* ---------- links ---------- */
+.fu-link {
+  color: var(--lm-accent-strong);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+}
+.fu-link:hover { text-decoration: underline; }
+
+/* ---------- feedback ---------- */
+@keyframes fu-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.fu-skeleton {
+  background: var(--lm-surface-secondary);
+  border-radius: 8px;
+  animation: fu-skeleton-pulse 1.4s ease-in-out infinite;
+}
+@keyframes fu-spin {
+  to { transform: rotate(360deg); }
+}
+.fu-spinner {
+  animation: fu-spin 0.8s linear infinite;
+}
+
+/* ---------- scrollbars (app-level surfaces) ---------- */
+.fu-scroll { scrollbar-width: thin; scrollbar-color: var(--lm-border-strong) transparent; }
+.fu-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.fu-scroll::-webkit-scrollbar-thumb {
+  background: var(--lm-border-strong);
+  border-radius: 999px;
+}
+.fu-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- chart bars ---------- */
+.fu-bar { transition: opacity var(--lm-motion-fast, 100ms) ease; }
+.fu-bar:hover { opacity: 0.75; }
+
+/* ---------- drawer ---------- */
+.fu-drawer-scrim {
+  background: rgba(13, 18, 28, 0.4);
+  animation: fu-fade-in var(--lm-motion-normal, 160ms) ease;
+}
+.fu-drawer-panel {
+  animation: fu-drawer-in var(--lm-motion-drawer, 280ms) var(--lm-ease-standard, ease);
+}
+@keyframes fu-fade-in { from { opacity: 0; } }
+@keyframes fu-drawer-in { from { transform: translateX(-24px); opacity: 0; } }

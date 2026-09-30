@@ -1,0 +1,34 @@
+{
+  "name": "@finops/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Platform-neutral LedgerMind design tokens extracted from the Figma design system (colors, spacing, radius, sizing, typography, elevation, motion, breakpoints, light/dark themes).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./styles.css"
+  },
+  "files": [
+    "src",
+    "styles.css"
+  ],
+  "scripts": {
+    "build": "tsc --noEmit",
+    "dev": "tsc --noEmit --watch",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings=0",
+    "test": "vitest run --passWithNoTests",
+    "format": "prettier --check \"src/**/*.{ts,tsx}\""
+  },
+  "devDependencies": {
+    "@finops/config": "*",
+    "@typescript-eslint/eslint-plugin": "7.18.0",
+    "@typescript-eslint/parser": "7.18.0",
+    "eslint": "8.57.1",
+    "prettier": "3.3.3",
+    "typescript": "5.6.3",
+    "vitest": "2.1.5"
+  }
+}
