@@ -316,11 +316,10 @@ button {
   .lm-topbar-mobile { display: flex !important; }
 }
 
-/* Copilot mobile page header — Figma mobile copilot stacks a page heading
- * above the single thread card; the desktop workspace owns its full-bleed
- * header instead. */
-.lm-copilot-pagehead { display: none; }
+/* Copilot mobile: the rail swaps with the thread (list/thread) so the
+ * back link to the conversation list is the only extra affordance —
+ * no second header row, no card. */
+.lm-copilot-back { display: none; }
 @media (max-width: 940px) {
-  .lm-content.lm-content--flush { padding: 16px 16px 24px; gap: 14px; }
-  .lm-copilot-pagehead { display: block; }
+  .lm-copilot-back { display: inline-flex; align-self: flex-start; margin: -4px 0 4px; }
 }

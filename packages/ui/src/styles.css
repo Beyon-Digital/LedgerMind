@@ -377,37 +377,17 @@
 }
 
 /* ── Copilot workspace rail ─────────────────────────────────────────── */
-/* ≤940px the rail stops being an inline pane (Figma mobile is
-   thread-only) and becomes a slide-over sheet. */
-.fu-copilot-rail-scrim {
-  display: none;
-}
 @media (max-width: 940px) {
-  /* Figma mobile copilot: one rounded card holding the whole thread. */
-  .fu-copilot-workspace {
-    border: 1px solid var(--lm-border-default);
-    border-radius: 20px;
-    box-shadow: var(--lm-shadow-sm);
-    overflow: hidden;
-  }
-  .fu-copilot-rail {
-    display: none !important;
-  }
-  .fu-copilot-rail[data-open="true"] {
+  /* Mobile copilot is full-bleed like desktop — no card, no extra
+   * header row; the rail and thread swap as list/thread views.
+   * !important because the panes carry inline display/width. */
+  .fu-copilot-header { display: none; }
+  .fu-copilot-rail { display: none !important; }
+  .fu-copilot-workspace[data-mobile-view="list"] .fu-copilot-thread { display: none !important; }
+  .fu-copilot-workspace[data-mobile-view="list"] .fu-copilot-rail {
     display: flex !important;
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 71;
-    width: 280px;
-    box-shadow: var(--lm-shadow-xl);
-  }
-  .fu-copilot-rail-scrim[data-open="true"] {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 70;
-    background: rgba(13, 17, 24, 0.44);
+    width: 100% !important;
+    border-right: none !important;
+    background: var(--lm-surface-primary) !important;
   }
 }

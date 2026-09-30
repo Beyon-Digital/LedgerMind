@@ -205,13 +205,12 @@ export function CopilotComposer({
 
 export interface CopilotWorkspaceProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Left rail — conversation list + new-chat action. Inline on desktop;
-   * a slide-over sheet ≤940px, controlled by `railOpen`. */
+   * on ≤940 it becomes the "list" view (see `mobileView`). */
   rail: React.ReactNode;
-  /** Whether the rail sheet is open (≤940px only). */
-  railOpen?: boolean;
-  /** Called when the rail scrim is pressed (≤940px only). */
-  onRailClose?: () => void;
-  /** Conversation title + meta row rendered above the thread. */
+  /** ≤940 only: "list" shows the rail full-width, "thread" shows the
+   * conversation. Ignored on desktop where both panes render side by side. */
+  mobileView?: "list" | "thread";
+  /** Conversation title + meta row rendered above the thread (desktop). */
   header?: React.ReactNode;
   /** Message stream area. */
   children: React.ReactNode;
@@ -224,8 +223,7 @@ export interface CopilotWorkspaceProps extends React.HTMLAttributes<HTMLDivEleme
  * composer). Fills the content area edge-to-edge; not a floating card. */
 export function CopilotWorkspace({
   rail,
-  railOpen = false,
-  onRailClose,
+  mobileView,
   header,
   children,
   composer,
@@ -246,17 +244,11 @@ export function CopilotWorkspace({
         background: "var(--lm-surface-primary)",
         ...style,
       }}
+      data-mobile-view={mobileView}
       {...props}
     >
       <div
-        className="fu-copilot-rail-scrim"
-        data-open={railOpen}
-        role="presentation"
-        onMouseDown={onRailClose}
-      />
-      <div
         className="fu-scroll fu-copilot-rail"
-        data-open={railOpen}
         style={{
           width: 260,
           flex: "none",
@@ -272,11 +264,11 @@ export function CopilotWorkspace({
         {rail}
       </div>
       <div
-        className="fu-reset"
+        className="fu-reset fu-copilot-thread"
         style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}
       >
         {header ? (
-          <>
+          <div className="fu-copilot-header">
             <div
               style={{
                 display: "flex",
@@ -298,7 +290,7 @@ export function CopilotWorkspace({
               ) : null}
             </div>
             <div style={{ height: 1, background: "var(--lm-border-default)" }} />
-          </>
+          </div>
         ) : null}
         <div className="fu-scroll" style={{ flex: 1, overflowY: "auto", padding: "14px 20px" }}>
           {children}

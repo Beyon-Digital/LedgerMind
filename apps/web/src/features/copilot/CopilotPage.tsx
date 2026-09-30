@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   Button,
@@ -84,6 +84,19 @@ const PROMPTS = [
   "Which documents are missing a match?",
 ];
 
+function useNarrow(breakpoint = 940): boolean {
+  const [narrow, setNarrow] = useState(
+    () => window.matchMedia(`(max-width: ${breakpoint}px)`).matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${breakpoint}px)`);
+    const onChange = () => setNarrow(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [breakpoint]);
+  return narrow;
+}
+
 export function CopilotPage(): React.JSX.Element {
   const conversations = useCopilotConversations();
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -91,7 +104,8 @@ export function CopilotPage(): React.JSX.Element {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
-  const [railOpen, setRailOpen] = useState(false);
+  const narrow = useNarrow();
+  const [threadOpen, setThreadOpen] = useState(false);
 
   const items = useMemo(
     () => conversations.data?.pages.flatMap((p) => p.conversations) ?? [],
@@ -125,6 +139,7 @@ export function CopilotPage(): React.JSX.Element {
       onSuccess: (result) => {
         setActiveId(result.conversation.id);
         setPendingRunId(null);
+        setThreadOpen(true);
       },
     });
   };
@@ -151,9 +166,11 @@ export function CopilotPage(): React.JSX.Element {
 
   const rail = (
     <>
-      <Text variant="headingSm" color="primary" style={{ padding: "2px 4px 6px" }}>
-        Copilot
-      </Text>
+      {narrow ? null : (
+        <Text variant="headingSm" color="primary" style={{ padding: "2px 4px 6px" }}>
+          Copilot
+        </Text>
+      )}
       <Button size="sm" icon="plus" onClick={newChat} loading={createConversation.isPending}>
         New conversation
       </Button>
@@ -176,7 +193,7 @@ export function CopilotPage(): React.JSX.Element {
           onClick={() => {
             setActiveId(item.id);
             setPendingRunId(null);
-            setRailOpen(false);
+            setThreadOpen(true);
           }}
         />
       ))}
@@ -202,18 +219,9 @@ export function CopilotPage(): React.JSX.Element {
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-      <header className="lm-copilot-pagehead">
-        <Text variant="heading" color="primary" style={{ display: "block" }}>
-          Copilot
-        </Text>
-        <Text variant="small" color="tertiary">
-          Ask, analyze and approve actions with a visible audit trail.
-        </Text>
-      </header>
       <CopilotWorkspace
         rail={rail}
-        railOpen={railOpen}
-        onRailClose={() => setRailOpen(false)}
+        mobileView={narrow ? (threadOpen ? "thread" : "list") : undefined}
         header={
           <div
             style={{
@@ -235,13 +243,7 @@ export function CopilotPage(): React.JSX.Element {
                 </Text>
               </div>
             </div>
-            <IconButton
-              icon="more"
-              aria-label="Conversations"
-              variant="ghost"
-              size="sm"
-              onClick={() => setRailOpen(true)}
-            />
+            <IconButton icon="more" aria-label="Conversation options" variant="ghost" size="sm" />
           </div>
         }
         composer={
@@ -267,6 +269,13 @@ export function CopilotPage(): React.JSX.Element {
           </div>
         }
       >
+        <button
+          type="button"
+          className="fu-link lm-copilot-back"
+          onClick={() => setThreadOpen(false)}
+        >
+          ‹ Conversations
+        </button>
         {!selectedId ? (
           <EmptyState
             icon="sparkles"
