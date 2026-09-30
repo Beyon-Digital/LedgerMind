@@ -202,6 +202,14 @@ export function CopilotPage(): React.JSX.Element {
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <header className="lm-copilot-pagehead">
+        <Text variant="heading" color="primary" style={{ display: "block" }}>
+          Copilot
+        </Text>
+        <Text variant="small" color="tertiary">
+          Ask, analyze and approve actions with a visible audit trail.
+        </Text>
+      </header>
       <CopilotWorkspace
         rail={rail}
         railOpen={railOpen}
@@ -218,15 +226,6 @@ export function CopilotPage(): React.JSX.Element {
             }}
           >
             <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="lm-copilot-rail-toggle">
-                <IconButton
-                  icon="menu"
-                  aria-label="Conversations"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setRailOpen(true)}
-                />
-              </span>
               <div style={{ minWidth: 0 }}>
                 <Text variant="headingSm" color="primary" truncate>
                   {activeTitle}
@@ -236,7 +235,13 @@ export function CopilotPage(): React.JSX.Element {
                 </Text>
               </div>
             </div>
-            <IconButton icon="more" aria-label="Conversation options" variant="ghost" size="sm" />
+            <IconButton
+              icon="more"
+              aria-label="Conversations"
+              variant="ghost"
+              size="sm"
+              onClick={() => setRailOpen(true)}
+            />
           </div>
         }
         composer={

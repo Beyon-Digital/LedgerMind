@@ -383,6 +383,13 @@
   display: none;
 }
 @media (max-width: 940px) {
+  /* Figma mobile copilot: one rounded card holding the whole thread. */
+  .fu-copilot-workspace {
+    border: 1px solid var(--lm-border-default);
+    border-radius: 20px;
+    box-shadow: var(--lm-shadow-sm);
+    overflow: hidden;
+  }
   .fu-copilot-rail {
     display: none !important;
   }

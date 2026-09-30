@@ -236,7 +236,7 @@ export function CopilotWorkspace({
 }: CopilotWorkspaceProps) {
   return (
     <div
-      className={className}
+      className={className ? `fu-copilot-workspace ${className}` : "fu-copilot-workspace"}
       style={{
         display: "flex",
         flex: 1,

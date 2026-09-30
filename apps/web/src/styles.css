@@ -316,9 +316,11 @@ button {
   .lm-topbar-mobile { display: flex !important; }
 }
 
-/* Copilot conversation-rail toggle — the rail only sheets ≤940px, so the
- * button is meaningless on the desktop pane layout. */
-.lm-copilot-rail-toggle { display: none; }
+/* Copilot mobile page header — Figma mobile copilot stacks a page heading
+ * above the single thread card; the desktop workspace owns its full-bleed
+ * header instead. */
+.lm-copilot-pagehead { display: none; }
 @media (max-width: 940px) {
-  .lm-copilot-rail-toggle { display: inline-flex; flex: none; }
+  .lm-content.lm-content--flush { padding: 16px 16px 24px; gap: 14px; }
+  .lm-copilot-pagehead { display: block; }
 }
