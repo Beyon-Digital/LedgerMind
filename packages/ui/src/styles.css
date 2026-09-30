@@ -375,3 +375,32 @@
   from { transform: translateY(24px); }
   to { transform: none; }
 }
+
+/* ── Copilot workspace rail ─────────────────────────────────────────── */
+/* ≤940px the rail stops being an inline pane (Figma mobile is
+   thread-only) and becomes a slide-over sheet. */
+.fu-copilot-rail-scrim {
+  display: none;
+}
+@media (max-width: 940px) {
+  .fu-copilot-rail {
+    display: none !important;
+  }
+  .fu-copilot-rail[data-open="true"] {
+    display: flex !important;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 71;
+    width: 280px;
+    box-shadow: var(--lm-shadow-xl);
+  }
+  .fu-copilot-rail-scrim[data-open="true"] {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background: rgba(13, 17, 24, 0.44);
+  }
+}

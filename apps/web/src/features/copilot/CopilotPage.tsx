@@ -8,6 +8,7 @@ import {
   CopilotToolCard,
   CopilotWorkspace,
   EmptyState,
+  IconButton,
   RecordRow,
   Spinner,
   Text,
@@ -90,6 +91,7 @@ export function CopilotPage(): React.JSX.Element {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
+  const [railOpen, setRailOpen] = useState(false);
 
   const items = useMemo(
     () => conversations.data?.pages.flatMap((p) => p.conversations) ?? [],
@@ -174,6 +176,7 @@ export function CopilotPage(): React.JSX.Element {
           onClick={() => {
             setActiveId(item.id);
             setPendingRunId(null);
+            setRailOpen(false);
           }}
         />
       ))}
@@ -190,11 +193,52 @@ export function CopilotPage(): React.JSX.Element {
     </>
   );
 
+  const activeTitle = items.find((i) => i.id === selectedId)?.title ?? "New conversation";
+  const runMeta = run.data?.run;
+  const threadMeta = [
+    runMeta?.mode ? runMeta.mode[0]!.toUpperCase() + runMeta.mode.slice(1) : "Ask",
+    runMeta?.model_id ?? "LedgerMind Auto",
+  ].join(" · ");
+
   return (
-    <div className="lm-page" style={{ minHeight: 0 }}>
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
       <CopilotWorkspace
         rail={rail}
-        style={{ minHeight: "min(72vh, 760px)" }}
+        railOpen={railOpen}
+        onRailClose={() => setRailOpen(false)}
+        header={
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+            }}
+          >
+            <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="lm-copilot-rail-toggle">
+                <IconButton
+                  icon="menu"
+                  aria-label="Conversations"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setRailOpen(true)}
+                />
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <Text variant="headingSm" color="primary" truncate>
+                  {activeTitle}
+                </Text>
+                <Text variant="caption" color="tertiary" style={{ display: "block" }}>
+                  {threadMeta}
+                </Text>
+              </div>
+            </div>
+            <IconButton icon="more" aria-label="Conversation options" variant="ghost" size="sm" />
+          </div>
+        }
         composer={
           <div>
             {sendError ? (

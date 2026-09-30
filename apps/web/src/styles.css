@@ -83,6 +83,16 @@ button {
   gap: 24px;
 }
 
+/* Flush pages (Copilot) fill the viewport — no content padding, no centered
+ * max-width column, so the screen's own panes sit edge-to-edge. */
+.lm-content.lm-content--flush {
+  padding: 0;
+  max-width: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
 .lm-grid-2 {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -304,4 +314,11 @@ button {
 @media (max-width: 940px) {
   .lm-topbar-desktop { display: none !important; }
   .lm-topbar-mobile { display: flex !important; }
+}
+
+/* Copilot conversation-rail toggle — the rail only sheets ≤940px, so the
+ * button is meaningless on the desktop pane layout. */
+.lm-copilot-rail-toggle { display: none; }
+@media (max-width: 940px) {
+  .lm-copilot-rail-toggle { display: inline-flex; flex: none; }
 }

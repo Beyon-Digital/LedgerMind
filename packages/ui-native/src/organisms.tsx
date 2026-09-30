@@ -347,12 +347,12 @@ export function CopilotMessage({
   const { colors } = useTheme();
   const user = role === "user";
   return (
-    <View style={{ alignItems: user ? "flex-end" : "flex-start", paddingVertical: 4 }}>
+    <View style={{ alignItems: "flex-start", paddingVertical: 4 }}>
       <View
         style={[
           styles.bubble,
           user
-            ? { backgroundColor: colors.accentSubtle, borderBottomRightRadius: 4 }
+            ? { backgroundColor: colors.accentSubtle }
             : { backgroundColor: "transparent" },
         ]}
       >

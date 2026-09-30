@@ -204,18 +204,29 @@ export function CopilotComposer({
 }
 
 export interface CopilotWorkspaceProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Left rail — conversation list + new-chat action. */
+  /** Left rail — conversation list + new-chat action. Inline on desktop;
+   * a slide-over sheet ≤940px, controlled by `railOpen`. */
   rail: React.ReactNode;
+  /** Whether the rail sheet is open (≤940px only). */
+  railOpen?: boolean;
+  /** Called when the rail scrim is pressed (≤940px only). */
+  onRailClose?: () => void;
+  /** Conversation title + meta row rendered above the thread. */
+  header?: React.ReactNode;
   /** Message stream area. */
   children: React.ReactNode;
   composer: React.ReactNode;
   onClose?: () => void;
 }
 
-/** CopilotWorkspace — Figma organism: r22 surface/primary border shadow-xl;
- * left rail 260w surface/secondary + main messages + composer. */
+/** CopilotWorkspace — Figma organism: dedicated full-bleed screen —
+ * left rail 260w surface/secondary + thread (header, divider, messages,
+ * composer). Fills the content area edge-to-edge; not a floating card. */
 export function CopilotWorkspace({
   rail,
+  railOpen = false,
+  onRailClose,
+  header,
   children,
   composer,
   onClose,
@@ -224,32 +235,38 @@ export function CopilotWorkspace({
   ...props
 }: CopilotWorkspaceProps) {
   return (
-    <Surface
-      tone="primary"
-      radius="3xl"
-      bordered
-      elevation="xl"
+    <div
       className={className}
       style={{
         display: "flex",
-        height: "100%",
+        flex: 1,
         minHeight: 0,
+        height: "100%",
         overflow: "hidden",
+        background: "var(--lm-surface-primary)",
         ...style,
       }}
       {...props}
     >
       <div
-        className="fu-scroll"
+        className="fu-copilot-rail-scrim"
+        data-open={railOpen}
+        role="presentation"
+        onMouseDown={onRailClose}
+      />
+      <div
+        className="fu-scroll fu-copilot-rail"
+        data-open={railOpen}
         style={{
           width: 260,
           flex: "none",
           background: "var(--lm-surface-secondary)",
+          borderRight: "1px solid var(--lm-border-default)",
           padding: "16px 14px",
           overflowY: "auto",
-          display: "flex",
           flexDirection: "column",
           gap: 8,
+          display: "flex",
         }}
       >
         {rail}
@@ -258,24 +275,37 @@ export function CopilotWorkspace({
         className="fu-reset"
         style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            padding: "10px 14px",
-          }}
-        >
-          {onClose ? (
-            <IconButton icon="close" aria-label="Close Copilot" variant="ghost" size="sm" onClick={onClose} />
-          ) : null}
-        </div>
-        <div className="fu-scroll" style={{ flex: 1, overflowY: "auto", padding: "0 18px" }}>
+        {header ? (
+          <>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                padding: "14px 20px 12px",
+              }}
+            >
+              {header}
+              {onClose ? (
+                <IconButton
+                  icon="close"
+                  aria-label="Close Copilot"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onClose}
+                />
+              ) : null}
+            </div>
+            <div style={{ height: 1, background: "var(--lm-border-default)" }} />
+          </>
+        ) : null}
+        <div className="fu-scroll" style={{ flex: 1, overflowY: "auto", padding: "14px 20px" }}>
           {children}
         </div>
-        <div style={{ padding: "12px 18px 18px" }}>{composer}</div>
+        <div style={{ padding: "12px 20px 18px" }}>{composer}</div>
       </div>
-    </Surface>
+    </div>
   );
 }
 
@@ -284,7 +314,8 @@ export interface CopilotMessageProps extends React.HTMLAttributes<HTMLDivElement
   children: React.ReactNode;
 }
 
-/** Message bubble — user = accent/subtle r16 bubble, assistant = plain text. */
+/** Message row — user = left-aligned accent/subtle r16 band (Figma),
+ * assistant = plain text. */
 export function CopilotMessage({ role, children, className, style, ...props }: CopilotMessageProps) {
   const user = role === "user";
   return (
@@ -292,7 +323,7 @@ export function CopilotMessage({ role, children, className, style, ...props }: C
       className={cn("fu-reset", className)}
       style={{
         display: "flex",
-        justifyContent: user ? "flex-end" : "flex-start",
+        justifyContent: "flex-start",
         padding: "6px 0",
         ...style,
       }}
@@ -301,12 +332,12 @@ export function CopilotMessage({ role, children, className, style, ...props }: C
       <div
         className="fu-reset"
         style={{
-          maxWidth: user ? 300 : "88%",
+          maxWidth: "88%",
           ...(user
             ? {
                 background: "var(--lm-accent-subtle)",
                 borderRadius: 16,
-                padding: 12,
+                padding: "12px 14px",
               }
             : { padding: "4px 0" }),
         }}

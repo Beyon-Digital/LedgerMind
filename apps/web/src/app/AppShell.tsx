@@ -271,7 +271,13 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           </>
         ) : null}
         <main className="lm-main">
-          <div className="lm-content">{children}</div>
+          <div
+            className={
+              path.startsWith("/app/copilot") ? "lm-content lm-content--flush" : "lm-content"
+            }
+          >
+            {children}
+          </div>
         </main>
       </div>
       {drawerOpen ? (
