@@ -83,3 +83,30 @@ path through PKCE, returns through `/auth/callback`, and continues to a
 resumable onboarding form for workspace name, country, base currency, and
 service/retail defaults. The authenticated shell is not shown until runtime
 configuration has loaded.
+
+## Mobile application (apps/mobile, Expo SDK 57)
+
+The mobile app renders the same design system through `packages/ui-native`
+(NativeWind-free primitives driven by `@finops/design-tokens`):
+
+- **Topbar** — hamburger + LedgerMind mark + page name + avatar; no bottom
+  tab bar anywhere.
+- **Navigation drawer** — left overlay drawer (~320px) with a workspace
+  switcher at the top, grouped nav (WORKSPACE / MONEY IN / MONEY OUT /
+  CONTROL) and the Copilot + Settings tail. Swipe edge or hamburger opens it.
+- **Metric grid** — two-column `MetricCard` grid; values are exact
+  Monetary_Strings, never JS floats.
+- **Cards/lists** — `CardShell`/`DataCard`/`ListRow` mirror the web API
+  (loading → skeletons, error → retry state, empty → `EmptyState`).
+- **Copilot** — conversation picker sheet + thread + tool cards + approval
+  card + composer; event stream over `expo/fetch` SSE with Last-Event-ID
+  reconnects.
+- **Sheets** — creation/edit forms use bottom `Sheet`s (contact editor,
+  account/journal-entry, tax-pack enable).
+- **Theme** — Light/Dark/System segmented in Settings, persisted in
+  AsyncStorage under `ledgermind.theme` (non-secret prefs only; tokens live
+  in SecureStore).
+
+`ui-native` type names parallel the web kit (`NText`/`Button`/`Badge`/
+`ListRow`/`MetricCard`/`DataCard`/`CashFlowCard`/`FinancialReport`/
+`Copilot*` components) so screens read identically on both platforms.
