@@ -1,0 +1,14 @@
+# Drawer navigation — opens the Figma left drawer and visits core routes.
+appId: ${MAESTRO_APP_ID:-app.ledgermind.dev}
+---
+- launchApp
+- tapOn:
+    id: "open-navigation"
+    optional: true
+- tapOn:
+    accessibilityLabel: "Open navigation"
+    optional: true
+- assertVisible: "Workspace"
+- assertVisible: "Money in"
+- tapOn: "Accounting"
+- assertVisible: "Chart of accounts"

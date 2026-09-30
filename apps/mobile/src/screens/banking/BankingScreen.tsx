@@ -1,0 +1,161 @@
+import React, { useState } from "react";
+import { StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  CardShell,
+  DataCard,
+  ListRow,
+  MetricCard,
+  NIcon,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
+
+import { accountingApi, type Account } from "../../lib/api";
+import { pickDocument, uploadDocument } from "../../lib/documents";
+import { activeTenantId } from "../../lib/workspace";
+import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { ScreenShell } from "../../components/shell";
+
+const nameMatches = (account: Account, ...keywords: string[]): boolean =>
+  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
+
+export function BankingScreen(): React.JSX.Element {
+  const { colors } = useTheme();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const tenant = useActiveTenant();
+  const [notice, setNotice] = useState("");
+  const accounts = useQuery({
+    queryKey: workspaceKeys.accounts(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+  });
+  const stats = useQuery({
+    queryKey: workspaceKeys.mediaStats(tenant),
+    staleTime: stale.media,
+    queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
+  });
+  const importMutation = useMutation({
+    mutationFn: async () => {
+      const picked = await pickDocument();
+      if (!picked) return null;
+      return uploadDocument(picked);
+    },
+    onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
+  });
+  const upload = async () => {
+    setNotice("");
+    try {
+      const result = await importMutation.mutateAsync();
+      if (result) setNotice(`${result.original_filename ?? "File"} is in the vault.`);
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : "Upload failed.");
+    }
+  };
+
+  const loading = accounts.isLoading || stats.isLoading;
+  const error =
+    (accounts.error && queryError(accounts.error)) ||
+    (stats.error && queryError(stats.error)) ||
+    "";
+  const cash = (accounts.data?.accounts ?? []).filter((account) =>
+    nameMatches(account, "cash", "bank", "checking", "operating"),
+  );
+
+  return (
+    <ScreenShell title="Banking">
+      <View style={styles.metricGrid}>
+        <MetricCard
+          label="Cash accounts"
+          value={accounts.data ? String(cash.length) : "—"}
+          footer="In the ledger"
+          loading={loading}
+          style={styles.metric}
+        />
+        <MetricCard
+          label="Documents in vault"
+          value={stats.data ? String(stats.data.total_objects) : "—"}
+          footer="Uploaded files"
+          loading={loading}
+          style={styles.metric}
+        />
+        <MetricCard
+          label="Last imported"
+          value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
+          footer="Media vault"
+          loading={loading}
+          style={styles.metric}
+        />
+      </View>
+      <DataCard
+        title="Cash & bank accounts"
+        loading={loading}
+        error={error ? { message: error } : null}
+        onRetry={() => {
+          void accounts.refetch();
+          void stats.refetch();
+        }}
+        empty={{
+          title: "No cash accounts yet",
+          body: "Create a cash or bank account on the ledger and its balance shows up here.",
+        }}
+      >
+        {cash.map((account) => (
+          <ListRow
+            key={account.id}
+            icon="bank"
+            title={account.account_name}
+            subtitle={account.account_number}
+            status={{
+              label: account.is_active ? "Active" : "Inactive",
+              tone: account.is_active ? "success" : "neutral",
+            }}
+            amount={account.balance}
+            onPress={() =>
+              router.push(`/accounting/accounts/${account.account_number}` as never)
+            }
+          />
+        ))}
+      </DataCard>
+      <CardShell
+        title="Bring in a statement"
+        subtitle="Statements are stored in the document vault, ready for matching."
+      >
+        <View style={{ alignItems: "center", gap: 10, paddingVertical: 14 }}>
+          <NIcon name="upload" size={26} color={colors.accentStrong} />
+          <Button
+            variant="secondary"
+            onPress={() => void upload()}
+            loading={importMutation.isPending}
+          >
+            Choose a file
+          </Button>
+          {notice ? (
+            <NText variant="small" color={colors.textSecondary} style={{ textAlign: "center" }}>
+              {notice}
+            </NText>
+          ) : null}
+        </View>
+      </CardShell>
+      <DataCard
+        title="Transaction inbox"
+        subtitle="Imported bank lines appear here for matching once a statement is parsed."
+        empty={{
+          title: "Nothing to match yet",
+          body: "Imported bank lines appear here for matching once a statement is parsed.",
+        }}
+      >
+        {[]}
+      </DataCard>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  metricGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  metric: { flexBasis: "47%", flexGrow: 1 },
+});

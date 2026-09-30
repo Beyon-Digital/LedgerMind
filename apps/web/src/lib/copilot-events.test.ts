@@ -149,7 +149,7 @@ describe("subscribeRunEvents", () => {
     await new Promise((r) => setTimeout(r, 0));
     controller.abort();
     await done;
-    expect(innerAbort?.aborted).toBe(true);
+    expect((innerAbort as AbortSignal | null)?.aborted).toBe(true);
     expect(events).toEqual([]);
   });
 

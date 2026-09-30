@@ -1,0 +1,12 @@
+# Copilot — durable conversation picker + composer.
+appId: ${MAESTRO_APP_ID:-app.ledgermind.dev}
+---
+- launchApp
+- tapOn:
+    accessibilityLabel: "Open navigation"
+    optional: true
+- tapOn: "Copilot"
+- assertVisible: "Ask LedgerMind anything"
+- tapOn: "New"
+- inputText: "Summarize my payables"
+- tapOn: "Send"

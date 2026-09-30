@@ -1,0 +1,75 @@
+/**
+ * LedgerMind semantic tokens — generated from Figma variables
+ * (file DP0CH4zvzzH3VJvG1DorFI, collection `Color` Light/Dark modes).
+ * Do not edit values by hand; mirror @finops/design-tokens src/themes.ts.
+ */
+
+:root {
+  --lm-bg-base: #fbfbfc;
+  --lm-bg-subtle: #f6f7f9;
+  --lm-surface-primary: #ffffff;
+  --lm-surface-secondary: #f6f7f9;
+  --lm-surface-elevated: #ffffff;
+  --lm-surface-selected: #f4f2ff;
+  --lm-text-primary: #171c25;
+  --lm-text-secondary: #5e6878;
+  --lm-text-tertiary: #7b8594;
+  --lm-text-inverse: #ffffff;
+  --lm-border-default: #e6e9ee;
+  --lm-border-strong: #d8dde5;
+  --lm-accent-default: #6c63f0;
+  --lm-accent-strong: #5d54db;
+  --lm-accent-subtle: #f4f2ff;
+  --lm-info-default: #3b82f6;
+  --lm-info-subtle: #eff6ff;
+  --lm-positive-default: #178f57;
+  --lm-positive-subtle: #edf9f3;
+  --lm-warning-default: #b76c00;
+  --lm-warning-subtle: #fff8e8;
+  --lm-danger-default: #c83c4d;
+  --lm-danger-subtle: #fff1f3;
+
+  /* Elevation (light) */
+  --lm-shadow-sm: 0 5px 9px rgba(10,15,26,0.05);
+  --lm-shadow-md: 0 6px 11px rgba(13,18,28,0.05);
+  --lm-shadow-lg: 0 8px 22px rgba(13,18,28,0.08);
+  --lm-shadow-xl: 0 12px 36px rgba(13,18,28,0.14);
+
+  /* Motion */
+  --lm-motion-fast: 100ms;
+  --lm-motion-normal: 160ms;
+  --lm-motion-slow: 240ms;
+  --lm-motion-drawer: 280ms;
+  --lm-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme="dark"] {
+  --lm-bg-base: #0d1118;
+  --lm-bg-subtle: #171c25;
+  --lm-surface-primary: #171c25;
+  --lm-surface-secondary: #272e3a;
+  --lm-surface-elevated: #272e3a;
+  --lm-surface-selected: #272e3a;
+  --lm-text-primary: #ffffff;
+  --lm-text-secondary: #d8dde5;
+  --lm-text-tertiary: #a7afbc;
+  --lm-text-inverse: #0d1118;
+  --lm-border-default: #424b5b;
+  --lm-border-strong: #5e6878;
+  --lm-accent-default: #b9b1ff;
+  --lm-accent-strong: #b9b1ff;
+  --lm-accent-subtle: #272e3a;
+  --lm-info-default: #3b82f6;
+  --lm-info-subtle: #272e3a;
+  --lm-positive-default: #178f57;
+  --lm-positive-subtle: #272e3a;
+  --lm-warning-default: #b76c00;
+  --lm-warning-subtle: #272e3a;
+  --lm-danger-default: #c83c4d;
+  --lm-danger-subtle: #272e3a;
+
+  --lm-shadow-sm: 0 5px 9px rgba(0,0,0,0.24);
+  --lm-shadow-md: 0 6px 11px rgba(0,0,0,0.28);
+  --lm-shadow-lg: 0 8px 22px rgba(0,0,0,0.36);
+  --lm-shadow-xl: 0 12px 36px rgba(0,0,0,0.5);
+}

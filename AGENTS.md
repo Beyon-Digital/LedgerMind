@@ -18,12 +18,22 @@ toolchain:
 | `@finops/core` | `apps/core` | Rust/cargo | axum + SeaORM + async-graphql + dsir 0.1.1; replaces former `apps/api` (FastAPI) + `apps/ledger` (gRPC stub) |
 | `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The `app/` + `components/` + `lib/` trees are RETAINED legacy Next.js/urql code kept deliberately: their suites (`vitest` on `{app,components,lib}/**`) still prove money/ledger/tax contract fixtures — don't delete them or their deps (`next`, `urql`, `graphql`, `decimal.js`, `@tanstack/react-table`) until the fixtures are ported; they are not in the Vite build graph |
 | `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
+| `@finops/ui-native` | `packages/ui-native` | Node | Native counterpart of `@finops/ui` — same component contracts rendered with React Native + `react-native-svg` glyphs; consumed as raw TS source by `apps/mobile` |
+| `@finops/mobile` | `apps/mobile` | Node (Expo) | Expo SDK 57 + Expo Router; custom left **drawer** nav (no bottom tabs), SecureStore token storage, `expo/fetch` SSE for Copilot run events, same tenant-scoped TanStack Query keys as the web app |
 | `@finops/config` | `packages/config` | Node | Shared eslint/prettier/tsconfig presets |
 
 - Package manager is **npm** (`packageManager: npm@10`). All deps are
   **exact-pinned** — don't introduce ranges.
 - Run JS/TS tasks from repo root or the package dir: `npx turbo run lint
   --filter=@finops/web`, etc.
+- Mobile (`apps/mobile`): `npm install` at the ROOT (workspaces), then from
+  `apps/mobile`: `npx tsc --noEmit` (typecheck), `npx jest` (unit/component
+  tests, jest-expo preset), `npx expo export --platform android` (bundling
+  smoke check), `npx expo start --dev-client` (dev builds — native modules
+  like SecureStore/expo-auth-session do NOT run in Expo Go). EAS builds use
+  `eas.json` profiles (`development`/`preview`/`production`); `ios/` +
+  `android/` are CNG-generated, never commit them. Install Expo packages
+  ONLY via `npx expo install` from `apps/mobile`.
 
 ## apps/core specifics (Rust)
 

@@ -1,0 +1,75 @@
+import * as React from "react";
+
+import { cn } from "../lib/utils";
+
+export interface TabItemProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  selected?: boolean;
+}
+
+/** TabItem — Figma atom: h34 r10, selected = accent-subtle + accent-strong. */
+export function TabItem({ selected = false, className, type = "button", ...props }: TabItemProps) {
+  return (
+    <button
+      type={type}
+      aria-pressed={selected}
+      className={cn("fu-reset fu-tab fu-focusable", selected && "fu-tab--selected", className)}
+      {...props}
+    />
+  );
+}
+
+export interface SegmentedControlProps extends React.HTMLAttributes<HTMLDivElement> {
+  children: React.ReactNode;
+}
+
+/** SegmentedControl — Figma molecule: surface/secondary track (pad 2, h38),
+ * TabItems inside; used by ReconciliationWorkbench + record views. */
+export function SegmentedControl({ className, style, children, ...props }: SegmentedControlProps) {
+  return (
+    <div
+      role="tablist"
+      className={cn("fu-reset", className)}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 2,
+        height: 38,
+        padding: 2,
+        borderRadius: 12,
+        background: "var(--lm-surface-secondary)",
+        ...style,
+      }}
+      {...props}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Convenience: value-driven segmented control. */
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+  ...props
+}: Omit<SegmentedControlProps, "children" | "onChange"> & {
+  options: Array<{ value: T; label: React.ReactNode }>;
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <SegmentedControl {...props}>
+      {options.map((opt) => (
+        <TabItem
+          key={opt.value}
+          role="tab"
+          aria-selected={opt.value === value}
+          selected={opt.value === value}
+          onClick={() => onChange(opt.value)}
+        >
+          {opt.label}
+        </TabItem>
+      ))}
+    </SegmentedControl>
+  );
+}

@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "LedgerMind",
+    "slug": "ledgermind",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "ledgermind",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "backgroundColor": "#f6f7f9",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "edgeToEdgeEnabled": true
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-document-picker",
+      "expo-web-browser"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

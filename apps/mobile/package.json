@@ -1,0 +1,75 @@
+{
+  "name": "@finops/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "lint": "eslint . --ext .ts,.tsx --max-warnings=0",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~57.0.16",
+    "@finops/api-client": "*",
+    "@finops/design-tokens": "*",
+    "@finops/icons": "*",
+    "@finops/ui-native": "*",
+    "@react-native-async-storage/async-storage": "3.1.1",
+    "@tanstack/react-query": "5.102.8",
+    "expo": "~57.0.26",
+    "expo-auth-session": "57.0.13",
+    "expo-constants": "~57.0.20",
+    "expo-dev-client": "57.0.19",
+    "expo-document-picker": "57.0.3",
+    "expo-file-system": "57.0.7",
+    "expo-linking": "~57.0.11",
+    "expo-router": "~57.0.24",
+    "expo-secure-store": "57.0.4",
+    "expo-sharing": "57.0.22",
+    "expo-status-bar": "~57.0.1",
+    "expo-web-browser": "~57.0.3",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native": "0.86.3",
+    "react-native-gesture-handler": "~2.32.0",
+    "react-native-reanimated": "4.5.1",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-screens": "~4.26.0",
+    "react-native-svg": "15.15.5",
+    "react-native-web": "^0.21.2",
+    "react-native-worklets": "0.10.1"
+  },
+  "devDependencies": {
+    "@testing-library/react-native": "13.3.3",
+    "@types/jest": "30.0.0",
+    "@types/react": "~19.2.2",
+    "babel-preset-expo": "57.0.13",
+    "jest": "30.5.2",
+    "jest-expo": "57.0.4",
+    "react-test-renderer": "19.2.3",
+    "typescript": "~6.0.3"
+  },
+  "jest": {
+    "preset": "jest-expo",
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|react-native-svg|react-native-drawer-layout|@tanstack/react-query))",
+      "/node_modules/react-native-reanimated/plugin/",
+      "/node_modules/@react-native/babel-preset/"
+    ],
+    "moduleNameMapper": {
+      "^@finops/ui-native$": "<rootDir>/../../packages/ui-native/src/index.ts",
+      "^@finops/api-client$": "<rootDir>/../../packages/api-client/src/index.ts",
+      "^@finops/design-tokens$": "<rootDir>/../../packages/design-tokens/src/index.ts",
+      "^@finops/icons$": "<rootDir>/../../packages/icons/src/index.ts",
+      "^react$": "<rootDir>/node_modules/react",
+      "^react/(.*)$": "<rootDir>/node_modules/react/$1",
+      "^react-native$": "<rootDir>/node_modules/react-native",
+      "^react-native-svg$": "<rootDir>/node_modules/react-native-svg",
+      "^react-test-renderer$": "<rootDir>/node_modules/react-test-renderer"
+    }
+  }
+}

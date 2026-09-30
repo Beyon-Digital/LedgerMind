@@ -1,55 +1,113 @@
 import * as React from "react";
-import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "../lib/utils";
+import { Icon } from "./icon";
+import type { IconName } from "@finops/icons";
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonSize = "sm" | "md" | "lg";
+
+export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  /** Full-width row (drawer / mobile CTAs). */
+  block?: boolean;
+  /** Left icon from the shared Figma glyph set. */
+  icon?: IconName;
+  /** Show a spinner and disable interaction while work is in flight. */
+  loading?: boolean;
+}
 
 /**
- * Button — a Shadcn-derived primitive.
- *
- * Variant/size styles are expressed with `class-variance-authority` and the
- * Stripe-like Design_Tokens (`accent`, `surface`, `border`, `ink`) so the
- * primitive shares the workspace visual language. Forwards a ref to the
- * underlying `<button>` and spreads all native button props.
+ * Button — Figma atom (Style × Size): primary/secondary/ghost/danger,
+ * sm 32 / md 36 / lg 40 heights, 12px radius, 12/18 Medium label.
  */
-export const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
-  {
-    variants: {
-      variant: {
-        default: "bg-accent text-surface hover:bg-accent/90",
-        outline: "border border-border bg-surface text-ink hover:bg-bg",
-        ghost: "text-ink hover:bg-bg",
-        destructive: "bg-danger text-surface hover:bg-danger/90",
-        link: "text-accent underline-offset-4 hover:underline",
-      },
-      size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
-        lg: "h-10 rounded-md px-6",
-        icon: "h-9 w-9",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-      size: "default",
-    },
-  },
-);
-
-export interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
-
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, type = "button", ...props }, ref) => {
+  (
+    {
+      className,
+      variant = "primary",
+      size = "md",
+      block = false,
+      icon,
+      loading = false,
+      disabled,
+      type = "button",
+      children,
+      ...props
+    },
+    ref,
+  ) => {
     return (
       <button
         ref={ref}
         type={type}
-        className={cn(buttonVariants({ variant, size }), className)}
+        disabled={disabled || loading}
+        className={cn(
+          "fu-reset fu-btn fu-focusable",
+          `fu-btn--${variant}`,
+          `fu-btn--${size}`,
+          block && "fu-btn--block",
+          className,
+        )}
         {...props}
-      />
+      >
+        {loading ? (
+          <SpinnerGlyph />
+        ) : icon ? (
+          <Icon name={icon} size={16} />
+        ) : null}
+        {children}
+      </button>
     );
   },
 );
 Button.displayName = "Button";
+
+export interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  icon: IconName;
+  /** Accessible name — icon-only buttons must announce themselves. */
+  "aria-label": string;
+  variant?: "secondary" | "ghost";
+  size?: ButtonSize;
+  iconSize?: number;
+}
+
+/** IconButton — Figma atom (sm 32 / md 36 / lg 40, 12px radius, 18px icon). */
+export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
+  (
+    { className, icon, variant = "secondary", size = "md", iconSize = 18, type = "button", ...props },
+    ref,
+  ) => {
+    return (
+      <button
+        ref={ref}
+        type={type}
+        className={cn(
+          "fu-reset fu-iconbtn fu-focusable",
+          `fu-iconbtn--${variant}`,
+          `fu-iconbtn--${size}`,
+          className,
+        )}
+        {...props}
+      >
+        <Icon name={icon} size={iconSize} />
+      </button>
+    );
+  },
+);
+IconButton.displayName = "IconButton";
+
+function SpinnerGlyph(): React.JSX.Element {
+  return (
+    <svg className="fu-spinner" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden>
+      <circle cx="7" cy="7" r="5.5" stroke="currentColor" strokeOpacity="0.3" strokeWidth="2" />
+      <path
+        d="M12.5 7a5.5 5.5 0 0 0-5.5-5.5"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

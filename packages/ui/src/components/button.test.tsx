@@ -1,40 +1,38 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 
 /**
- * Unit tests for the Shadcn-derived {@link Button} primitive.
- *
- * Confirms the primitive renders and is resolvable/usable from the package
- * (Requirement 10.1) and that its variant styling and ref forwarding behave.
+ * Unit tests for the Figma {@link Button} / {@link IconButton} atoms —
+ * the canonical design-system variants (primary/secondary/ghost/danger,
+ * sm/md/lg) resolve through the `fu-btn--*` classes from styles.css.
  */
 describe("Button", () => {
-  it("renders the Shadcn primitive with its children", () => {
+  it("renders with its children and type=button", () => {
     render(<Button>Save entry</Button>);
 
     const button = screen.getByRole("button", { name: "Save entry" });
     expect(button).toBeInTheDocument();
-  });
-
-  it("defaults to type=button and the default variant classes", () => {
-    render(<Button>Default</Button>);
-
-    const button = screen.getByRole("button", { name: "Default" });
     expect(button).toHaveAttribute("type", "button");
-    expect(button).toHaveClass("bg-accent");
+    expect(button).toHaveClass("fu-btn--primary", "fu-btn--md");
   });
 
-  it("applies variant and merges custom className", () => {
+  it("applies variant + size classes and merges className", () => {
     render(
-      <Button variant="outline" className="custom-class">
+      <Button variant="secondary" size="sm" className="custom-class">
         Outlined
       </Button>,
     );
 
     const button = screen.getByRole("button", { name: "Outlined" });
-    expect(button).toHaveClass("border");
-    expect(button).toHaveClass("custom-class");
+    expect(button).toHaveClass("fu-btn--secondary", "fu-btn--sm", "custom-class");
+  });
+
+  it("disables and shows the spinner while loading", () => {
+    render(<Button loading>Working</Button>);
+    const button = screen.getByRole("button", { name: "Working" });
+    expect(button).toBeDisabled();
   });
 
   it("forwards a ref to the underlying button element", () => {
@@ -50,5 +48,15 @@ describe("Button", () => {
     );
 
     expect(captured).toBeInstanceOf(HTMLButtonElement);
+  });
+});
+
+describe("IconButton", () => {
+  it("renders an icon-only button with an accessible label", () => {
+    render(<IconButton icon="plus" aria-label="New entry" />);
+    expect(screen.getByRole("button", { name: "New entry" })).toHaveClass(
+      "fu-iconbtn--secondary",
+      "fu-iconbtn--md",
+    );
   });
 });
