@@ -5,7 +5,6 @@ import type { IconName } from "@finops/icons";
 import {
   Avatar,
   Badge,
-  IconButton,
   MoneyText,
   NIcon,
   NText,
@@ -74,7 +73,7 @@ export function NavSection({
 }): React.JSX.Element {
   const { colors } = useTheme();
   return (
-    <View style={{ marginBottom: 4 }}>
+    <View style={{ marginBottom: 0 }}>
       {label ? (
         <NText
           variant="caption"
@@ -411,14 +410,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    height: 40,
+    height: 36,
     borderRadius: 10,
     paddingHorizontal: 10,
-    marginBottom: 2,
+    marginBottom: 1,
   },
   navSectionLabel: {
-    marginTop: 12,
-    marginBottom: 6,
+    marginTop: 6,
+    marginBottom: 4,
     paddingHorizontal: 10,
     letterSpacing: 0.6,
   },

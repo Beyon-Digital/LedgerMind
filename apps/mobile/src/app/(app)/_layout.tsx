@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   DrawerContentScrollView,
   type DrawerContentComponentProps,
@@ -66,6 +67,7 @@ function AppDrawer(props: DrawerContentComponentProps): React.JSX.Element {
   );
   const activeId = activeNavId(pathname);
   const [picking, setPicking] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const mappings = useMemo(
     () =>
@@ -86,7 +88,7 @@ function AppDrawer(props: DrawerContentComponentProps): React.JSX.Element {
 
   return (
     <View style={[styles.drawer, { backgroundColor: colors.surfacePrimary }]}>
-      <View style={styles.drawerHead}>
+      <View style={[styles.drawerHead, { paddingTop: insets.top + 12 }]}>
         {mappings.length > 0 ? (
           <WorkspaceSwitcher
             name={workspace?.label ?? "Workspace"}
@@ -146,7 +148,7 @@ function AppDrawer(props: DrawerContentComponentProps): React.JSX.Element {
             ))}
           </NavSection>
         ))}
-        <Divider style={{ marginVertical: 6 }} />
+        <Divider style={{ marginVertical: 4 }} />
         <NavSection>
           {TAIL_ITEMS.map((item) => (
             <NavItem
@@ -214,16 +216,15 @@ const styles = StyleSheet.create({
   drawer: { flex: 1, width: 320 },
   drawerHead: {
     paddingHorizontal: 16,
-    paddingTop: 56,
-    paddingBottom: 12,
+    paddingBottom: 8,
   },
-  drawerBody: { paddingHorizontal: 12, gap: 6, paddingBottom: 12 },
+  drawerBody: { paddingHorizontal: 12, gap: 4, paddingBottom: 8 },
   drawerFoot: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 8,
     borderTopWidth: 1,
   },
 });

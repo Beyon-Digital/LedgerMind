@@ -4,6 +4,7 @@
  * prefs (theme, last workspace) only.
  */
 
+import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import * as AuthSession from "expo-auth-session";
 import * as WebBrowser from "expo-web-browser";
@@ -13,6 +14,32 @@ import { authConfigured, runtimeConfig } from "./config";
 WebBrowser.maybeCompleteAuthSession();
 
 const TOKEN_KEY = "ledgermind.access_token";
+
+// expo-secure-store has no web implementation; the web static export exists
+// for QA/preview only, so it falls back to localStorage there. Native targets
+// keep SecureStore exclusively.
+const store = {
+  get(): Promise<string | null> {
+    if (Platform.OS === "web") {
+      return Promise.resolve(window.localStorage.getItem(TOKEN_KEY));
+    }
+    return SecureStore.getItemAsync(TOKEN_KEY);
+  },
+  set(value: string): Promise<void> {
+    if (Platform.OS === "web") {
+      window.localStorage.setItem(TOKEN_KEY, value);
+      return Promise.resolve();
+    }
+    return SecureStore.setItemAsync(TOKEN_KEY, value);
+  },
+  remove(): Promise<void> {
+    if (Platform.OS === "web") {
+      window.localStorage.removeItem(TOKEN_KEY);
+      return Promise.resolve();
+    }
+    return SecureStore.deleteItemAsync(TOKEN_KEY);
+  },
+};
 const RETURN_URL_SCHEME = "ledgermind";
 
 let cachedToken: string | null = null;
@@ -30,7 +57,7 @@ function emit(): void {
 /** Restore the persisted session token — call once at boot. */
 export async function restoreSession(): Promise<string | null> {
   try {
-    cachedToken = await SecureStore.getItemAsync(TOKEN_KEY);
+    cachedToken = await store.get();
   } catch {
     cachedToken = null;
   }
@@ -45,7 +72,7 @@ export function readAccessToken(): string | null {
 export async function signOut(): Promise<void> {
   cachedToken = null;
   try {
-    await SecureStore.deleteItemAsync(TOKEN_KEY);
+    await store.remove();
   } catch {
     /* ignore */
   }
@@ -126,6 +153,6 @@ export async function exchangeCode(
     discovery(),
   );
   cachedToken = tokenResponse.accessToken;
-  await SecureStore.setItemAsync(TOKEN_KEY, tokenResponse.accessToken);
+  await store.set(tokenResponse.accessToken);
   emit();
 }

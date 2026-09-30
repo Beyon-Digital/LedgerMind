@@ -14,13 +14,7 @@ import {
 
 import { accountingApi, type Overview } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
-import {
-  daypart,
-  monthLabel,
-  queryError,
-  shortDate,
-  todayLabel,
-} from "../../lib/ui-hooks";
+import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 
 export function OverviewScreen(): React.JSX.Element {
@@ -41,10 +35,10 @@ export function OverviewScreen(): React.JSX.Element {
   return (
     <ScreenShell title="Overview">
       <NText variant="title" color={colors.textPrimary}>
-        Good {daypart()}
+        Overview
       </NText>
       <NText variant="small" color={colors.textTertiary} style={{ marginTop: -10 }}>
-        {todayLabel()} · {monthLabel()}
+        A calm view of what needs your attention today.
       </NText>
       {overview.error ? (
         <CardShell>
