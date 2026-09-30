@@ -3,7 +3,6 @@ import * as React from "react";
 import { cn } from "../lib/utils";
 import { Avatar } from "../components/badge";
 import { Button } from "../components/button";
-import { Icon } from "../components/icon";
 import { NavItem, WorkspaceSwitcher } from "../components/nav-item";
 import { Text } from "../components/surface";
 import { sizing } from "@finops/design-tokens";

@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 
 import {
   Button,
-  CardShell,
   CashFlowCard,
   DataCard,
   EmptyState,
@@ -98,6 +97,11 @@ export function OverviewPage(): React.JSX.Element {
           title="Cash flow"
           subtitle="Money in vs money out"
           series={(data?.chart ?? []).map((cell) => [cell, "0.0000"] as [string, string])}
+          empty={
+            data && data.chart.every((cell) => scaledMoney(cell) === 0n) ? (
+              <EmptyState title="No postings in the last 30 days." />
+            ) : undefined
+          }
         />
         <RecentActivityCard
           title="Recent activity"
@@ -105,11 +109,6 @@ export function OverviewPage(): React.JSX.Element {
           onViewAll={journalOpen}
         />
       </div>
-      {data && data.chart.every((cell) => scaledMoney(cell) === 0n) ? (
-        <CardShell title="Cash flow" subtitle="Money in vs money out">
-          <EmptyState title="No postings in the last 30 days." />
-        </CardShell>
-      ) : null}
       <DataCard
         title="Transactions"
         filter={{

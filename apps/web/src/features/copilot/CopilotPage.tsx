@@ -311,6 +311,17 @@ export function CopilotPage(): React.JSX.Element {
             }
           />
         ) : null}
+        {selectedId &&
+        !conversation.isLoading &&
+        !conversation.error &&
+        messages.length === 0 &&
+        !busy ? (
+          <EmptyState
+            icon="sparkles"
+            title="Ask LedgerMind anything"
+            body="Pick a suggested prompt below or type a question — every write waits for your approval."
+          />
+        ) : null}
         {selectedId && conversation.isLoading ? <Spinner /> : null}
         {selectedId && conversation.error ? (
           <EmptyState title="Conversation unavailable" body={queryError(conversation.error)} />

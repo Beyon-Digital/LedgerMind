@@ -1,7 +1,7 @@
 import * as React from "react";
 
 import { Badge } from "../components/badge";
-import { Divider } from "../components/feedback";
+import { RowSkeleton } from "../components/rows";
 import { Surface, Text, MoneyText } from "../components/surface";
 
 export interface ReportRowData {
@@ -46,7 +46,7 @@ export function FinancialReport({
   return (
     <Surface
       tone="primary"
-      radius="3xl"
+      radius="xl"
       bordered
       elevation="md"
       className={className}
@@ -104,7 +104,14 @@ export function FinancialReport({
           </Text>
         ))}
       </div>
-      {sections.map((section) => (
+      {loading ? (
+        <div className="fu-reset" style={{ padding: "4px 8px 8px" }}>
+          {Array.from({ length: 5 }).map((_, i) => (
+            <RowSkeleton key={i} />
+          ))}
+        </div>
+      ) : null}
+      {!loading && sections.map((section) => (
         <div key={section.name}>
           <Text
             variant="smallMedium"

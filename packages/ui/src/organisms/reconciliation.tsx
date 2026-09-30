@@ -65,7 +65,7 @@ export function ReconciliationWorkbench({
   return (
     <Surface
       tone="primary"
-      radius="3xl"
+      radius="xl"
       bordered
       elevation="lg"
       className={className}

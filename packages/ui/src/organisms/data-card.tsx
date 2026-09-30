@@ -1,6 +1,5 @@
 import * as React from "react";
 
-import { cn } from "../lib/utils";
 import { FilterBar } from "../components/form-field";
 import { SearchField, Select } from "../components/input";
 import { Button } from "../components/button";
@@ -132,7 +131,15 @@ export function DataCard({
         </div>
       )}
       {footer ? (
-        <div className="fu-reset" style={{ padding: "8px 12px 2px" }}>
+        <div
+          className="fu-reset"
+          style={{
+            padding: "10px 16px",
+            borderTop: "1px solid var(--lm-border)",
+            display: "flex",
+            justifyContent: "flex-end",
+          }}
+        >
           {footer}
         </div>
       ) : null}

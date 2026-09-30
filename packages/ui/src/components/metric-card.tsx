@@ -1,6 +1,5 @@
 import * as React from "react";
 
-import { cn } from "../lib/utils";
 import { Badge, type BadgeTone } from "./badge";
 import { Icon } from "./icon";
 import { Skeleton } from "./feedback";
@@ -45,11 +44,11 @@ export function MetricCard({
   return (
     <Surface
       tone={accent ? "selected" : "primary"}
-      radius="2xl"
+      radius="xl"
       bordered
       elevation="md"
       className={className}
-      style={{ padding: 18, minWidth: 0, ...style }}
+      style={{ padding: "16px 18px", minWidth: 0, ...style }}
       {...props}
     >
       <div

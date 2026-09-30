@@ -158,8 +158,14 @@ export function CopilotComposer({
     >
       {prompts && prompts.length > 0 ? (
         <div
-          className="fu-scroll"
-          style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 10 }}
+          className="fu-reset"
+          style={{
+            display: "flex",
+            gap: 8,
+            overflowX: "auto",
+            paddingBottom: 10,
+            scrollbarWidth: "none",
+          }}
         >
           {prompts.map((p) => (
             <PromptChip key={p} onClick={() => onPrompt?.(p)}>

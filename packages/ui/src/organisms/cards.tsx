@@ -1,6 +1,5 @@
 import * as React from "react";
 
-import { cn } from "../lib/utils";
 import { Select } from "../components/input";
 import { ActivityItem } from "../components/rows";
 import { Surface } from "../components/surface";
@@ -29,11 +28,11 @@ export function CardShell({
   return (
     <Surface
       tone="primary"
-      radius="3xl"
+      radius="xl"
       bordered
       elevation="md"
       className={className}
-      style={{ padding: "12px 8px", ...style }}
+      style={{ padding: "8px 16px 12px", ...style }}
       {...props}
     >
       <div
@@ -43,7 +42,7 @@ export function CardShell({
           alignItems: "flex-start",
           justifyContent: "space-between",
           gap: 12,
-          padding: "2px 10px 10px",
+          padding: "10px 12px 8px",
         }}
       >
         <div style={{ minWidth: 0 }}>
@@ -70,6 +69,8 @@ export interface CashFlowCardProps extends Omit<CardShellProps, "children" | "as
   periods?: string[];
   onPeriodChange?: (period: string) => void;
   height?: number;
+  /** Rendered in place of the chart when the series is all zero. */
+  empty?: React.ReactNode;
 }
 
 /** Pixel-height ratio from exact scale-4 integers — Monetary_Strings never
@@ -91,6 +92,7 @@ export function CashFlowCard({
   periods = ["30 days", "90 days", "This year"],
   onPeriodChange,
   height = 190,
+  empty,
   ...props
 }: CashFlowCardProps) {
   const maxScaled = series
@@ -118,6 +120,7 @@ export function CashFlowCard({
         ) : undefined
       }
     >
+      {empty ?? (
       <div
         className="fu-reset"
         role="img"
@@ -167,6 +170,7 @@ export function CashFlowCard({
           );
         })}
       </div>
+      )}
     </CardShell>
   );
 }
@@ -200,9 +204,19 @@ export function RecentActivityCard({ items, onViewAll, ...props }: RecentActivit
       }
     >
       <div className="fu-reset">
-        {items.map((item) => (
-          <ActivityItem key={item.id} icon={item.icon} title={item.title} meta={item.meta} />
-        ))}
+        {items.length === 0 ? (
+          <Text
+            variant="small"
+            color="tertiary"
+            style={{ display: "block", padding: "8px 12px 14px" }}
+          >
+            Nothing yet — activity shows up here as entries post.
+          </Text>
+        ) : (
+          items.map((item) => (
+            <ActivityItem key={item.id} icon={item.icon} title={item.title} meta={item.meta} />
+          ))
+        )}
       </div>
     </CardShell>
   );
