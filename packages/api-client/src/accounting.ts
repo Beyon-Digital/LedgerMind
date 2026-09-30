@@ -14,7 +14,6 @@ import type {
   GeneralLedger,
   IncomeStatement,
   LedgerPage,
-  MediaObject,
   MediaPage,
   MediaStats,
   Overview,

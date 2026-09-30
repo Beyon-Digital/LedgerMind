@@ -25,13 +25,22 @@ function fromEnv(name: string): string | null {
 
 let cached: MobileRuntimeConfig | null = null;
 
+/** Cleartext localhost is a dev-build convenience only — production builds
+ * must name their API host explicitly (EXPO_PUBLIC_API_BASE_URL or
+ * app.json `extra.apiBaseUrl`) rather than silently fall back to http. */
+function defaultApiBaseUrl(): string {
+  if (__DEV__) return "http://localhost:8000";
+  throw new Error(
+    "Set EXPO_PUBLIC_API_BASE_URL or app.json extra.apiBaseUrl — " +
+      "no API host is bundled into production builds.",
+  );
+}
+
 export function runtimeConfig(): MobileRuntimeConfig {
   if (cached) return cached;
   cached = {
     apiBaseUrl:
-      fromEnv("API_BASE_URL") ??
-      extra.apiBaseUrl ??
-      "http://localhost:8000",
+      fromEnv("API_BASE_URL") ?? extra.apiBaseUrl ?? defaultApiBaseUrl(),
     authIssuerUrl: fromEnv("AUTH_ISSUER_URL") ?? extra.authIssuerUrl ?? null,
     authClientId: fromEnv("AUTH_CLIENT_ID") ?? extra.authClientId ?? null,
     authAudience: fromEnv("AUTH_AUDIENCE") ?? extra.authAudience ?? null,

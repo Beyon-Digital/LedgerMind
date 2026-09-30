@@ -305,7 +305,30 @@ function TaxSettingsCard(): React.JSX.Element | null {
     (packs.error && queryError(packs.error)) ||
     (registrations.error && queryError(registrations.error)) ||
     "";
-  if (error) return null;
+  if (error) {
+    return (
+      <CardShell
+        title="Tax packs"
+        subtitle="Enable a jurisdiction pack and LedgerMind keeps codes and rates in sync."
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <Text variant="small" color="secondary" style={{ flex: 1 }}>
+            {error}
+          </Text>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              void packs.refetch();
+              void registrations.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      </CardShell>
+    );
+  }
   const regs: TaxRegistration[] = (registrations.data?.registrations ?? []).filter(
     (r) => r.is_active,
   );

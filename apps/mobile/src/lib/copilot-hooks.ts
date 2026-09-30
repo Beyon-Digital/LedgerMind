@@ -52,7 +52,7 @@ export function useCopilotConversation(conversationId: string | null) {
   });
 }
 
-const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+export const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
 /** Durable run row — the event stream is the live feed, but the row is
  * polled while the run is live so a missed terminal event can never leave

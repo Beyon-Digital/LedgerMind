@@ -55,7 +55,7 @@ async function wireRequest(
   const env = clientEnvironment();
   const token = await env.getAccessToken();
   const headers = new Headers(init.headers);
-  if (init.body) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   // Every tenant-scoped call carries the EXPLICITLY active workspace id —
   // never a first-membership accident. Headers are set at send time, so a

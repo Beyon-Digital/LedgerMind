@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useAuthRequest } from "expo-auth-session";
@@ -17,6 +17,7 @@ export default function SignInScreen(): React.JSX.Element {
     requestConfig!.config,
     requestConfig!.discoveryDoc,
   );
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (response?.type === "success" && request) {
@@ -33,10 +34,16 @@ export default function SignInScreen(): React.JSX.Element {
   }, [response, request, router]);
 
   const startSignIn = async () => {
-    // A re-sign never rides on a previous workspace's caches.
-    await signOut();
-    clearWorkspace();
-    await promptAsync();
+    setSubmitting(true);
+    try {
+      // A re-sign never rides on a previous workspace's caches.
+      await signOut();
+      clearWorkspace();
+      const result = await promptAsync();
+      if (!result || result.type !== "success") setSubmitting(false);
+    } catch {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -59,8 +66,8 @@ export default function SignInScreen(): React.JSX.Element {
           variant="primary"
           size="lg"
           block
-          disabled={!authConfigured()}
-          loading={!!request && !response && authConfigured()}
+          disabled={!authConfigured() || !request || submitting}
+          loading={submitting}
           onPress={startSignIn}
         >
           Sign in

@@ -14,14 +14,15 @@ import {
 
 import { accountingApi, type Overview } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
-import { queryError, shortDate } from "../../lib/ui-hooks";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 
 export function OverviewScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
+  const tenant = useActiveTenant();
   const overview = useQuery<Overview>({
-    queryKey: workspaceKeys.overview(),
+    queryKey: workspaceKeys.overview(tenant),
     queryFn: ({ signal }) => accountingApi.overview({ signal }),
     staleTime: stale.overview,
   });

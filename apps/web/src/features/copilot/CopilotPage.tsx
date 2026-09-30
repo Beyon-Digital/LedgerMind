@@ -21,6 +21,7 @@ import {
   useResolveProposal,
   useRunEvents,
   useSendMessage,
+  TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
 import type { CopilotRunEvent } from "../../lib/copilot-api";
 import { queryError, shortDate } from "../../lib/ui-hooks";
@@ -64,6 +65,25 @@ function eventProposalId(event: CopilotRunEvent): string | null {
   if (nested && typeof nested === "object") {
     const id = (nested as Record<string, unknown>).id;
     if (typeof id === "string") return id;
+  }
+  return null;
+}
+
+const RESOLVED_PROPOSAL_EVENT = /^proposal\.(approved|rejected|expired|executed)/i;
+
+/** The card acts on the first proposal that has no resolution event on the
+ * stream — an approved/rejected/expired proposal must stop offering actions. */
+function pendingProposalId(events: CopilotRunEvent[]): string | null {
+  const resolved = new Set<string>();
+  for (const event of events) {
+    if (RESOLVED_PROPOSAL_EVENT.test(event.event_type)) {
+      const id = eventProposalId(event);
+      if (id) resolved.add(id);
+    }
+  }
+  for (const event of events) {
+    const id = eventProposalId(event);
+    if (id && !resolved.has(id)) return id;
   }
   return null;
 }
@@ -131,7 +151,7 @@ export function CopilotPage(): React.JSX.Element {
   const run = useCopilotRun(liveRunId);
   const stream = useRunEvents(liveRunId);
   const proposals = useResolveProposal(liveRunId);
-  const pendingProposal = stream.events.map(eventProposalId).find((id) => id !== null) ?? null;
+  const pendingProposal = pendingProposalId(stream.events);
 
   const newChat = () => {
     setSendError("");
@@ -157,7 +177,10 @@ export function CopilotPage(): React.JSX.Element {
   const toolEvents = stream.events
     .map(eventTool)
     .filter((e): e is { name: string; meta?: string } => e !== null);
-  const running = !!liveRunId && !stream.terminal && run.data?.run?.status !== "failed";
+  const running =
+    !!liveRunId &&
+    !stream.terminal &&
+    !(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
   const busy = send.isPending || running;
   const streamText = stream.events
     .filter((e) => /delta|token/i.test(e.event_type))

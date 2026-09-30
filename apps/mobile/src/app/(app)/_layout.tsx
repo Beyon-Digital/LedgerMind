@@ -23,6 +23,7 @@ import { accountingApi, type TenantsPayload } from "../../lib/api";
 import { onAuthChange, readAccessToken, signOut } from "../../lib/auth";
 import {
   activeWorkspace,
+  clearWorkspace,
   onWorkspaceChange,
   resolveActiveWorkspace,
   selectWorkspace,
@@ -175,6 +176,7 @@ function AppDrawer(props: DrawerContentComponentProps): React.JSX.Element {
           color={colors.accentStrong}
           onPress={async () => {
             await signOut();
+            clearWorkspace();
             queryClient.clear();
             router.replace("/sign-in");
           }}
