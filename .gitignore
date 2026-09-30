@@ -50,6 +50,11 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# ---------- Design caches ----------
+# Figma design-system cache (manifest + specs + parity screenshots); the map doc
+# lives in docs/design/ledgermind-figma-map.md.
+.cache/figma/
+
 # ---------- Desktop / local runtime ----------
 # OCR models are fetched by scripts/fetch-ocr-models.sh, not committed.
 apps/core/models/*.rten
