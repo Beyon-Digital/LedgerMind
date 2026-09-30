@@ -101,6 +101,10 @@ button {
   display: none;
 }
 
+/* Drawer chrome only exists ≤940px; hide outright above so a stray open
+ * state can never paint an unstyled panel. */
+.lm-drawer { display: none; }
+
 .lm-sidebar-desktop { display: contents; }
 @media (max-width: 940px) {
   .lm-shell > .lm-sidebar-desktop {
@@ -122,6 +126,7 @@ button {
     animation: fu-fade-in 140ms ease-out;
   }
   .lm-drawer {
+    display: block;
     position: fixed;
     top: 0;
     left: 0;
@@ -293,9 +298,10 @@ button {
   font-weight: 600;
 }
 
-/* TopBar variants — exactly one renders per form factor. */
-.lm-topbar-mobile { display: none; }
+/* TopBar variants — exactly one renders per form factor. `!important`
+ * because TopBar's inline `display:flex` would otherwise beat these. */
+.lm-topbar-mobile { display: none !important; }
 @media (max-width: 940px) {
-  .lm-topbar-desktop { display: none; }
-  .lm-topbar-mobile { display: flex; }
+  .lm-topbar-desktop { display: none !important; }
+  .lm-topbar-mobile { display: flex !important; }
 }

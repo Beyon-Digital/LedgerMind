@@ -39,6 +39,15 @@ function messageText(content: unknown): string {
   return "";
 }
 
+function runErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const e = error as Record<string, unknown>;
+    if (typeof e.message === "string" && e.message) return e.message;
+    if (typeof e.code === "string" && e.code) return e.code;
+  }
+  return "The run failed before finishing.";
+}
+
 function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | null {
   if (!event.event_type.includes("tool")) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
@@ -208,6 +217,11 @@ export function CopilotScreen(): React.JSX.Element {
             <NText variant="caption" color={colors.textTertiary}>
               Copilot is working…
             </NText>
+          ) : null}
+          {run.data?.run?.status === "failed" ? (
+            <CopilotMessage role="assistant">
+              {`Copilot couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+            </CopilotMessage>
           ) : null}
           {stream.error ? (
             <EmptyState

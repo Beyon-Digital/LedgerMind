@@ -52,7 +52,11 @@ export function useCopilotConversation(conversationId: string | null) {
   });
 }
 
-/** Durable run row — refetches are cheap; the event stream is the live feed. */
+const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+/** Durable run row — the event stream is the live feed, but the row is
+ * polled while the run is live so a missed terminal event can never leave
+ * the UI thinking the run is still working. */
 export function useCopilotRun(runId: string | null) {
   const t = tenant();
   return useQuery({
@@ -60,6 +64,10 @@ export function useCopilotRun(runId: string | null) {
     staleTime: stale.copilotRun,
     enabled: runId !== null,
     queryFn: ({ signal }) => copilotApi.run(runId!, { signal }),
+    refetchInterval: (query) => {
+      const status = query.state.data?.run?.status;
+      return status && TERMINAL_RUN_STATUSES.has(status) ? false : 3000;
+    },
   });
 }
 

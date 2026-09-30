@@ -67,6 +67,15 @@ function eventProposalId(event: CopilotRunEvent): string | null {
   return null;
 }
 
+function runErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const e = error as Record<string, unknown>;
+    if (typeof e.message === "string" && e.message) return e.message;
+    if (typeof e.code === "string" && e.code) return e.code;
+  }
+  return "The run failed before finishing.";
+}
+
 const PROMPTS = [
   "What changed in my books this week?",
   "Summarize receivables by customer",
@@ -250,6 +259,11 @@ export function CopilotPage(): React.JSX.Element {
           <Text variant="caption" color="tertiary" style={{ display: "block", padding: "4px 0" }}>
             Copilot is working…
           </Text>
+        ) : null}
+        {run.data?.run?.status === "failed" ? (
+          <CopilotMessage role="assistant">
+            {`Copilot couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+          </CopilotMessage>
         ) : null}
         {stream.error ? (
           <EmptyState
