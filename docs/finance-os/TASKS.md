@@ -38,7 +38,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P07 | Book-aware posting, period gate, legacy projection bridge | kernel | P06, P04 | planned | — | — | — |
 | P08 | Outbox/inbox, leased jobs, external-effect substrate | runtime | P06 | planned | — | — | — |
 | P09 | Evidence objects, provenance links, safe context refs | evidence | P06 | planned | — | — | — |
-| P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | planned | — | — | — |
+| P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | merged_verified | pr-68 + 9fcc3cb | container 180/0/0, default 160/0, clippy clean | 000120 |
 | P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | planned | — | — | — |
 | P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | planned | — | — | — |
 | C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | planned | — | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | P10 merged_verified via PR #68 + 9fcc3cb — workflow kernel: versioned policy sets (deterministic evaluation + explainable decision log), shared approval engine (digest+scope binding, SoD self-approval deny, expiry, terminal revoke), WorkItem single-owner claim under competition, action preview materialize→execute inside window + stale rejection. 11/11 workflow proofs. Tenant migration 000120; schema_diff fold-in +7 tables. Next ready per verifier: P11 only. |
 | 2026-10-02 | P09 merged_verified via PR #67 + a1e6e41 — evidence kernel: deterministic ids from content+scope, append-only provenance edges (SUPERSEDES/cycle-checked), cross-scope references fail closed without leaking existence, write-once payloads + redaction tombstone, keyset pagination, writes inside UoW. Tenant migration 000119. Wave 3 complete (P07/P08/P09).
 | 2026-10-02 | P08 merged_verified via PR #66 + 653adfd — jobs substrate: leased jobs (SKIP LOCKED + fencing), outbox staged inside UoW + exactly-once drain, inbox dedupe/digest-conflict, external-effect chain with OUTCOME_UNKNOWN parking, durable dead-letters. Tenant migration 000118 (worker requested 117; P07 took it). Wiring fixes at integration: re-exports that reached through private `use` paths moved to types list, doc-lazy-continuation lint.
 | 2026-10-02 | P07 merged_verified via PR #65 + c5a7e39 — posting kernel: book-aware period gate (reject pre-write), UoW-atomic ledger call, 4-lane concurrent posting, FOR SHARE guard blocks period close, legacy-bridge projection parity zero-diff, first-posting currency stamp. Worker found+fixed a real deadlock (pre-locks accounts FOR UPDATE sorted-by-id). Migration 000117.
