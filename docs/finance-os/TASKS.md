@@ -31,7 +31,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | merged_verified | finance-os/integration | 7789f21 | baseline.json (122 unit + 39 real-DB, 0 skip; clippy clean) |
 | P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | merged_verified | finance-os/integration | 7789f21 | adr/ 0001-0009, contracts/v1, migrations.json |
 | P02 | Real-DB race, replay, fault-injection harness | verification | P01 | merged_verified | devin/p02-finance-harness (PR #60) | merged | harness/ + 18 tests, CI green |
-| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | merged_verified | devin/p03-identity-directory (PR #62) | pending | finance/identity + migrations 000003/000115 |
+| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | merged_verified | devin/p03-identity-directory (PR #62) | ef6297e | finance/identity + migrations 000003/000115 |
 | P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | merged_verified | devin/p04-book-context (PR #61) | 762edba | finance/context + migration 000114; pub mod finance wired |
 | P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | planned | — | — | — |
 | P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |

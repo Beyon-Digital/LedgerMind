@@ -39,7 +39,7 @@
     "P03": {
       "state": "merged_verified",
       "evidence": {
-        "integrated_sha": "pending \u2014 commit to land",
+        "integrated_sha": "pr-62 + ef6297e",
         "commands": [
           "cargo test -> 152/0/0",
           "tests-container -> 71/0/0 incl. 12 new identity tests",
