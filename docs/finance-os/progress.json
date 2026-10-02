@@ -94,6 +94,21 @@
           "CI green on PR #64 before merge"
         ]
       }
+    },
+    "P07": {
+      "state": "in_progress",
+      "session": "devin-c5628225cd2b4ee19e4baa9a77046b76",
+      "branch": "devin/p07-posting"
+    },
+    "P08": {
+      "state": "in_progress",
+      "session": "devin-5dcd4cc408194dd39159f575afaa2a4a",
+      "branch": "devin/p08-jobs"
+    },
+    "P09": {
+      "state": "in_progress",
+      "session": "devin-24a69bc8e71246dcb4fa3d78cbf26afa",
+      "branch": "devin/p09-evidence"
     }
   }
 }
