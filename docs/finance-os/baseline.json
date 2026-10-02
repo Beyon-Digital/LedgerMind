@@ -15,7 +15,7 @@
   },
   "migration_heads": {
     "global_catalog": "m20260921_000002_workspaces (next: 000003)",
-    "tenant_template": "m20260929_000113_ai_execution_receipts (next: 000114 \u2014 do NOT assume; allocate via docs/finance-os/migrations.json)"
+    "tenant_template": "m20261002_000114_create_finance_context_tables"
   },
   "toolchain": {
     "rustc": "1.97.1 (8bab26f4f 2026-07-14)",

@@ -1,5 +1,5 @@
 {
-  "purpose": "Central migration-ID allocation register. Only the controller edits this file. Workers author migration PROPOSALS in docs/finance-os/proposals/<TASK>/ and request IDs here; the controller integrates actual migration files serially at current integration HEAD. Never reuse an ID; never edit an applied migration (handoff §3.2, §18.1).",
+  "purpose": "Central migration-ID allocation register. Only the controller edits this file. Workers author migration PROPOSALS in docs/finance-os/proposals/<TASK>/ and request IDs here; the controller integrates actual migration files serially at current integration HEAD. Never reuse an ID; never edit an applied migration (handoff \u00a73.2, \u00a718.1).",
   "registries": {
     "global_catalog": {
       "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
@@ -10,11 +10,19 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20260929_000113_ai_execution_receipts",
-      "next_unallocated": "000114"
+      "highest_allocated": "m20261002_000114_create_finance_context_tables",
+      "next_unallocated": "000115"
     }
   },
-  "allocations": [],
+  "allocations": [
+    {
+      "id": "m20261002_000114_create_finance_context_tables",
+      "registry": "tenant_template",
+      "task": "P04",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    }
+  ],
   "allocation_record_shape": {
     "id": "mYYYYMMDD_NNNNNN_<name>",
     "registry": "global_catalog|tenant_template",

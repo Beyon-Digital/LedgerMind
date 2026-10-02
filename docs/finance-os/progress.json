@@ -42,9 +42,16 @@
       "branch": "devin/p03-*"
     },
     "P04": {
-      "state": "in_progress",
-      "session": "devin-be2bd6b4e02646e0a1c5de6172c73c76",
-      "branch": "devin/p04-*"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pending \u2014 commit to land",
+        "commands": [
+          "cargo test -> 152/0/0 (25 new unit/property)",
+          "tests-container finance_context 7/7 + schema_diff green",
+          "clippy x2 clean",
+          "CI: Check and build core green on PR #61"
+        ]
+      }
     },
     "R02": {
       "state": "merged_verified",

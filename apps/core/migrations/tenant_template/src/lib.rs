@@ -21,6 +21,7 @@ mod m20260929_000110_perf_indexes;
 mod m20260929_000111_ai_run_tables;
 mod m20260929_000112_account_ledger_index;
 mod m20260929_000113_ai_execution_receipts;
+mod m20261002_000114_create_finance_context_tables;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -47,6 +48,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260929_000111_ai_run_tables::Migration),
             Box::new(m20260929_000112_account_ledger_index::Migration),
             Box::new(m20260929_000113_ai_execution_receipts::Migration),
+            Box::new(m20261002_000114_create_finance_context_tables::Migration),
         ]
     }
 }

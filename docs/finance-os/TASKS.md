@@ -32,7 +32,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | merged_verified | finance-os/integration | 7789f21 | adr/ 0001-0009, contracts/v1, migrations.json |
 | P02 | Real-DB race, replay, fault-injection harness | verification | P01 | merged_verified | devin/p02-finance-harness (PR #60) | merged | harness/ + 18 tests, CI green |
 | P03 | Organization/entity directory + multi-company provisioning | identity | P01 | in_progress | devin/p03-identity-directory (sess fcef7454) | — | — |
-| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | in_progress | devin/p04-book-context (sess be2bd6b4) | — | — |
+| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | merged_verified | devin/p04-book-context (PR #61) | pending | finance/context + migration 000114; pub mod finance wired |
 | P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | planned | — | — | — |
 | P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |
 | P07 | Book-aware posting, period gate, legacy projection bridge | kernel | P06, P04 | planned | — | — | — |
@@ -100,6 +100,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | P04 merged_verified via PR #61 — context/value foundation; controller integrated migration m20261002_000114 (tenant_template head → 000115), wired `pub mod finance`, extended schema_diff fold-in (+9 tables). 152 unit + container green.
 | 2026-10-02 | P02 merged_verified via PR #60 — real-DB race/replay/fault harness: 18 new proofs (barrier-driven, no sleeps), 127+52 tests green, CI green.
 | 2026-10-02 | R02 merged_verified @a9fe36b via PR #59 — OSS docs landed; 7 owner decisions escalated (license, visibility, security contact, DCO/CLA, node-forge, UNLICENSED intent).
 | 2026-10-02 | P00/P01 merged_verified on finance-os/integration @7789f21 — baseline suite executed: 122 unit + 39 real-DB tests, 0 failed, 0 skipped (Docker present); clippy clean both manifests; fmt drift (8 files) recorded as pre-existing gap.
