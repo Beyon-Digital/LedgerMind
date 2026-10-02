@@ -211,7 +211,7 @@
     "C02": {
       "state": "merged_verified",
       "evidence": {
-        "integrated_sha": "pr-76 + 570702e + e369ece + review-fixes",
+        "integrated_sha": "pr-76 + 570702e + e369ece + 9ed128c + 83174a2",
         "commands": [
           "cargo test",
           "cargo test --manifest-path tests-container/Cargo.toml",

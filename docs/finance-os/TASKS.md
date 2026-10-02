@@ -42,12 +42,12 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
 | P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | merged_verified | pr-70 + 466b5ec | **ACCEPT** — independent re-run 160/0/0 + 188/0/0, boot+clients green | — |
 | C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | merged_verified | pr-71 + 2d9f9b1 | container 200/0/0, default 160/0, clippy clean | 000122 |
-| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | merged_verified | pr-76 + 570702e + e369ece | container 217/0/0, default 194/0, clippy clean | 000125 |
-| C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
-| C04 | AP + bill approval lifecycle | payables | C02 | planned | — | — | — |
+| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | merged_verified | pr-76 + 570702e + e369ece + 9ed128c + 83174a2 | container 234/0/0, default 194/0, clippy clean | 000125-000126 |
+| C03 | AR + customer open-item lifecycle | receivables | C02 | in_progress | — | — | — |
+| C04 | AP + bill approval lifecycle | payables | C02 | ready | — | — | — |
 | C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | planned | — | — | — |
 | C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
-| C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
+| C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | ready | — | — | — |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
 | K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | merged_verified | pr-74 + 5a3acb8 + f0e3223 | container 214/0/0, default 167/0, clippy clean | 000124 |
 | K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
