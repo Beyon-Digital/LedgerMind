@@ -81,3 +81,14 @@ Command type vocabulary for the controller's dispatch table:
 Reads (`finance::receivables::service::get_open_item`,
 `get_open_item_by_header`, `list_open_items`, `get_settlement`) gate on
 `party:read`.
+
+## 5. C02 void-path coordination (advisory, no code in this PR)
+
+`allocation.apply` now takes the credit header `FOR UPDATE` and requires
+`ISSUED`, so a voided credit can never back *new* allocations. The
+complementary direction is controller-owned: `void_document` does not touch
+`ar_settlement_sources`/`ar_allocation_events`, so a credit voided *after*
+consuming allocations leaves those allocations standing. A coordinated void
+hook (reverse the credit's allocations, then terminalize its settlement)
+belongs to the C02 correction path — flagged here so the integration review
+can decide where that call lands.
