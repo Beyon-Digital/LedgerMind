@@ -50,7 +50,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
 | K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | planned | — | — | — |
-| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | planned | — | — | — |
+| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | in_progress | devin-63cade50 | — | — |
 | K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
 | A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | planned | — | — | — |
@@ -99,7 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
-| 2026-10-02 | Domain wave started post-gate: C01 (master data), K02 (match engine), A01 (copilot grounding) eligible; C01 spawned first (SWE-2 cap — others queued). |
+| 2026-10-02 | Domain wave started post-gate: C01 spawned (devin-5ae8ff37); K02 spawned (devin-63cade50); A01 queued on SWE-2 cap. fmt chore commit 1d05e62 normalized 66 drifted files (P12 recorded gap) — `cargo fmt --check` green. |
 | 2026-10-02 | **P12 GATE ACCEPTED** via PR #70 + 466b5ec — independent reviewer re-ran full §22.3 suite on 0e179d8 (160/0/0 default, 188/0/0 container, clippy clean, docker green), audited every lane's proofs for manufactured green (none), verified local boot + GraphQL/REST auth shape + bootstrap 000114–000121, web lint+vitest 276/276. Finding: fmt drift is 51 files (12 pre-existing + 39 finance/** from merged lanes) — chore fmt commit recommended, not a gate blocker. Foundation frozen-state ends; domain wave unblocks. |
 | 2026-10-02 | P12 fanned out (integration-review lane) — independent reviewer session: re-runs §22.3 suite, audits lane evidence, produces gate decision docs. Foundation frozen pending verdict. |
 | 2026-10-02 | P11 merged_verified via PR #69 + 5d82482 — expand/backfill/verify/activate operator: per-tenant migration_operations ledger (P03 resume pattern), migration_event_map deterministic id claims (interrupted backfill resumes with zero duplicated postings), migration_parity_reports as §18.1.5 gate evidence, ReplayContext projection-only (no side effects), activation approval-bound + rollback non-destructive. Worker flagged real schema nit: P06 principal_kind VARCHAR(16) < SERVICE_PRINCIPAL(17) — widened additively to VARCHAR(24) inside its migration. 8/8 migration proofs. Tenant migration 000121. Next ready: P12 gate only. |
