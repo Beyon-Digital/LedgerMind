@@ -2,6 +2,7 @@
 //! `lib.rs` (see `docs/finance-os/proposals/P04/registration.md`).
 
 pub mod authorization;
+pub mod banking;
 pub mod commands;
 pub mod commercial;
 pub mod context;
