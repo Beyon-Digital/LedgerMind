@@ -68,7 +68,8 @@ pub async fn notes_for_scope(
     }
     let limit = limit.clamp(1, MAX_PAGE);
     let mut sql = String::from(
-        "SELECT evidence_id::text AS evidence_id, received_at, detail, created_at \
+        "SELECT evidence_id::text AS evidence_id, received_at, detail, created_at, \
+                redacted_at \
          FROM evidence_objects o \
          WHERE o.entity_id = $1::uuid AND o.document_type = $2 \
            AND o.detail->>'memory_scope' = $3 \
@@ -121,9 +122,14 @@ pub async fn notes_for_scope(
             .map_err(|_| GroundingError::retryable("memory_row_decode"))?;
         let received_at: chrono::DateTime<chrono::Utc> = row.try_get("", "received_at")?;
         let detail: serde_json::Value = row.try_get("", "detail")?;
-        // Per-note source citations — bounded by MAX_MEMORY_SOURCES.
+        let redacted: bool = row
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "redacted_at")?
+            .is_some();
+        // Per-note source citations — sources are capped at
+        // MAX_MEMORY_SOURCES but a note may also carry a supersedes
+        // link, so the page takes cap+1 to keep every citation.
         let links_page =
-            links::for_evidence(tx, ctx, evidence_id, None, MAX_MEMORY_SOURCES).await?;
+            links::for_evidence(tx, ctx, evidence_id, None, MAX_MEMORY_SOURCES + 1).await?;
         let mut source_citations = Vec::new();
         let mut supersedes = None;
         for link in links_page.links {
@@ -140,10 +146,16 @@ pub async fn notes_for_scope(
         notes.push(MemoryNote {
             evidence_id,
             scope: scope.to_string(),
-            summary: detail
-                .get("summary")
-                .and_then(|s| s.as_str())
-                .map(str::to_string),
+            // A redacted note exposes nothing stored — the listing
+            // withholds its summary the way fact resolution does.
+            summary: if redacted {
+                None
+            } else {
+                detail
+                    .get("summary")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string)
+            },
             received_at,
             source_citations,
             supersedes,

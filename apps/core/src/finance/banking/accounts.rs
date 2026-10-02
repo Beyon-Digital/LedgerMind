@@ -13,7 +13,7 @@ use super::digest;
 use super::error::BankingError;
 use super::rowutil::{self, opt_str, opt_uuid, req_i64, req_str, req_uuid};
 use super::types::{
-    AccountStatus, BankAccountRow, BankAccountSpec, BankAccountUpdateSpec, MAX_KEY_LEN,
+    AccountStatus, BankAccountRow, BankAccountSpec, BankAccountUpdateSpec, MAX_ACCOUNT_KEY_LEN,
     MAX_NAME_LEN, MAX_REF_LEN,
 };
 use crate::finance::commands::uow::Invocation;
@@ -88,7 +88,9 @@ fn material_matches(row: &BankAccountRow, spec: &BankAccountSpec) -> bool {
 }
 
 fn validate(spec: &BankAccountSpec) -> Result<(), BankingError> {
-    if spec.account_key.is_empty() || spec.account_key.len() > MAX_KEY_LEN {
+    // `bank_accounts.account_key` is VARCHAR(128) — count chars, not
+    // bytes, so a valid key never fails at the insert.
+    if spec.account_key.is_empty() || spec.account_key.chars().count() > MAX_ACCOUNT_KEY_LEN {
         return Err(BankingError::forbidden("account_key_bounds"));
     }
     if spec.display_name.is_empty() || spec.display_name.len() > MAX_NAME_LEN {

@@ -91,6 +91,27 @@
       "task": "C01",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000123_widen_evidence_principal_kind_columns",
+      "registry": "tenant_template",
+      "task": "P11",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000124_create_banking_tables",
+      "registry": "tenant_template",
+      "task": "K01",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000125_create_commercial_documents_v2",
+      "registry": "tenant_template",
+      "task": "C02",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
     }
   ],
   "allocation_record_shape": {

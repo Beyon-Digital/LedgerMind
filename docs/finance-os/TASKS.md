@@ -42,14 +42,14 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
 | P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | merged_verified | pr-70 + 466b5ec | **ACCEPT** — independent re-run 160/0/0 + 188/0/0, boot+clients green | — |
 | C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | merged_verified | pr-71 + 2d9f9b1 | container 200/0/0, default 160/0, clippy clean | 000122 |
-| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
+| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | merged_verified | pr-76 + 570702e + e369ece | container 217/0/0, default 194/0, clippy clean | 000125 |
 | C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
 | C04 | AP + bill approval lifecycle | payables | C02 | planned | — | — | — |
 | C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | planned | — | — | — |
 | C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
 | C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
-| K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | planned | — | — | — |
+| K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | merged_verified | pr-74 + 5a3acb8 + f0e3223 | container 214/0/0, default 167/0, clippy clean | 000124 |
 | K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
 | K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
@@ -100,6 +100,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | K01 merged_verified (pr-74: staged CSV/OFX parsers, source-row dedupe claims, ambiguous rows → WorkItems, bank line commit without posting; tenant 000124 +4 tables). In flight: C02 only. |
+| 2026-10-02 | C02 merged_verified (pr-76 + 570702e + e369ece: document kernel — calculator/numbering/immutable issue + corrections; tenant 000125 +9 tables). Controller fixes on integration: per-kind inner capability checks wired (was dead code + real auth gap); all 14 Devin Review findings on PR #75 fixed. In flight: none — C03/K03-unblocked-next wave next. |
 | 2026-10-02 | A01 merged_verified (pr-73, +3615: grounding bridge, memory provenance, approval adapter; tenant 000123 widens evidence *_by_kind→VARCHAR(24)). PR #58 merged to main; integration even with main; new umbrella PR opens on next lane merge. |
 | 2026-10-02 | K02 merged_verified (pr-72, +3116, pure engine, no migrations). C02 (devin-b7152e37) + K01 (devin-b2c75733) spawned. In flight: A01, C02, K01. |
 | 2026-10-02 | A01 spawned (devin-ee969b38). Ready: C02, K01 — queued on SWE-2 cap (external workstreams holding slots). |

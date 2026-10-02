@@ -596,7 +596,10 @@ async fn finalize_fail(
     e: BankingError,
 ) -> Result<ImportRun, BankingError> {
     let failure = Failure {
-        class: if e.code() == vocab::RETRYABLE_CONFLICT {
+        class: if matches!(
+            e.code(),
+            vocab::RETRYABLE_CONFLICT | vocab::DEPENDENCY_UNAVAILABLE
+        ) {
             FailureClass::Retryable
         } else {
             FailureClass::Permanent

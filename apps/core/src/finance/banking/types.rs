@@ -14,7 +14,10 @@ use uuid::Uuid;
 // past a recorded bound).
 // ---------------------------------------------------------------------------
 
-/// Longest accepted `account_key` / `source_name` / reference field.
+/// Longest accepted `account_key` — `bank_accounts.account_key` is
+/// VARCHAR(128).
+pub const MAX_ACCOUNT_KEY_LEN: usize = 128;
+/// Longest accepted `source_name` / reference field.
 pub const MAX_KEY_LEN: usize = 255;
 /// Longest accepted display name / institution.
 pub const MAX_NAME_LEN: usize = 255;

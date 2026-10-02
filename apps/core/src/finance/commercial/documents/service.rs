@@ -3,6 +3,7 @@
 //! in the same tx). Posting-adjacent commands declare `envelope.posting`
 //! so the UoW takes period guards in contract order before the handler.
 
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
@@ -68,6 +69,23 @@ fn correction_capability(kind: DocumentKind) -> &'static str {
         DocumentSide::Receivable => capability::INVOICE_CORRECT,
         DocumentSide::Payable => capability::BILL_APPROVE,
     }
+}
+
+/// The outer gate only proves *either* side's vocabulary; a header's kind
+/// is immutable once drafted, so a pre-read inside the command tx pins the
+/// capability check to the actual document — same pattern as the draft
+/// path's `require(&inv.context, draft_capability(header.kind))`.
+async fn require_kind_capability(
+    tx: &DatabaseTransaction,
+    inv: &uow::Invocation,
+    header_id: Uuid,
+    capability_for: fn(DocumentKind) -> &'static str,
+) -> Result<(), DocumentError> {
+    let kind = rows::get_header(tx, &inv.context.entity_id(), &header_id)
+        .await?
+        .ok_or_else(|| DocumentError::not_found("document", header_id))?
+        .kind;
+    require(&inv.context, capability_for(kind))
 }
 
 fn envelope(
@@ -375,6 +393,9 @@ pub async fn issue_document(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            require_kind_capability(tx, &inv, spec.header_id, issue_capability)
+                .await
+                .map_err(DocumentError::into_command)?;
             let outcome = issue::issue_document(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;
@@ -459,6 +480,9 @@ pub async fn void_document(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            require_kind_capability(tx, &inv, spec.header_id, correction_capability)
+                .await
+                .map_err(DocumentError::into_command)?;
             let outcome = corrections::void_document(tx, &inv.context, &inv, &spec, None)
                 .await
                 .map_err(DocumentError::into_command)?;
@@ -538,6 +562,14 @@ pub async fn correct_document(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            if let Some(original_id) = spec.original_header_id {
+                require_kind_capability(tx, &inv, original_id, correction_capability)
+                    .await
+                    .map_err(DocumentError::into_command)?;
+            } else if let Some(kind) = spec.correction_kind {
+                require(&inv.context, correction_capability(kind))
+                    .map_err(DocumentError::into_command)?;
+            }
             let draft = corrections::create_correction_draft(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;
@@ -630,6 +662,9 @@ pub async fn cancel_replace(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            require_kind_capability(tx, &inv, spec.original_document_id, correction_capability)
+                .await
+                .map_err(DocumentError::into_command)?;
             let outcome = corrections::cancel_replace(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;
@@ -686,6 +721,9 @@ pub async fn fulfill_document(
     let env = envelope(ctx, OP_FULFILL, idempotency_key, echo, None, None, None);
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
+            require_kind_capability(tx, &inv, spec.header_id, draft_capability)
+                .await
+                .map_err(DocumentError::into_command)?;
             let f = drafts::fulfill(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;

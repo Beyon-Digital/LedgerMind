@@ -4,6 +4,7 @@
 //! caller-stable keys and never from clocks or RNG. Reuses the kernel's
 //! SHA-256 implementation verbatim.
 
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::finance::commands::digest::sha256;
@@ -95,8 +96,16 @@ pub fn line_fingerprint(
     currency: &str,
     direction: &str,
 ) -> String {
+    // Equal VALUE must collide — canonicalize the amount text so `40`
+    // and `40.00` fingerprint identically (unparseable input still
+    // hashes deterministically, never errors).
+    let amount_canonical = amount
+        .trim()
+        .parse::<Decimal>()
+        .map(|d| d.normalize().to_string())
+        .unwrap_or_else(|_| amount.to_string());
     sha256_hex_of(&format!(
-        "{NS_FINGERPRINT}\0{entity_id}:{bank_account_id}:{booking_date}:{amount}:{currency}:{direction}"
+        "{NS_FINGERPRINT}\0{entity_id}:{bank_account_id}:{booking_date}:{amount_canonical}:{currency}:{direction}"
     ))
 }
 

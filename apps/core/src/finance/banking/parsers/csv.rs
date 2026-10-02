@@ -72,6 +72,39 @@ fn split_fields(line: &str, delimiter: char) -> Result<Vec<String>, String> {
     Ok(fields)
 }
 
+/// Record split — newline ends a record only outside double quotes, so a
+/// quoted field containing `\n` stays one transaction. Quote state
+/// tracking mirrors `split_fields` (`""` is a literal quote). The raw
+/// record text is preserved; `split_fields` reports an unterminated
+/// quote when a record ends still inside quotes.
+fn split_records(text: &str) -> Vec<String> {
+    let mut records = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if in_quotes => {
+                cur.push('"');
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' => {
+                in_quotes = true;
+                cur.push('"');
+            }
+            '\n' if !in_quotes => records.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    records.push(cur);
+    records
+}
+
 /// Apply the declared separators, then exact-decimal normalize to an
 /// absolute-value text: "1.234,56-" / "(1,234.56)" / "-40,00" all
 /// resolve under the declared rule. Parenthesized negatives are a common
@@ -158,8 +191,10 @@ pub fn parse(
     let mut unmapped_fields = Vec::new();
     let mut rows = Vec::new();
 
-    // Lines: \r\n / \n; a trailing empty line never stages a row.
-    let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    // Records: \r\n / \n, quoting-aware so a quoted newline stays inside
+    // its transaction; a trailing empty record never stages a row.
+    let records = split_records(&text);
+    let lines: Vec<&str> = records.iter().map(|l| l.trim_end_matches('\r')).collect();
     let mut header: Vec<String> = Vec::new();
     let mut data_lines: Vec<&str> = Vec::new();
     for (i, line) in lines.iter().enumerate() {

@@ -130,7 +130,9 @@ pub fn parse(mapping: &serde_json::Value) -> Result<CsvMapping, BankingError> {
         serde_json::Value::Null => None,
         other => Some(bounded_char(other, "thousands_separator")?),
     };
-    if decimal_separator == '.' && thousands_separator == Some('.') {
+    // The two separators must differ for ANY character — sharing one
+    // makes digit positions unparseable (`1,23` → 123 when ',' is both).
+    if thousands_separator == Some(decimal_separator) {
         return Err(BankingError::forbidden("mapping.separator_conflict"));
     }
 

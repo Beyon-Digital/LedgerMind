@@ -212,20 +212,21 @@ pub async fn journal_intent(
     let entity = ctx.entity_id();
     let ctx_owned = ctx.clone();
     let payload_for_decode = payload.clone();
-    let (amount, currency) = super::resolver::read_tx(registry, &ctx_owned, move |tx| {
-        let payload = payload_for_decode.clone();
-        Box::pin(async move {
-            let profile = context::get_entity_profile(tx, entity)
-                .await?
-                .ok_or_else(|| GroundingError::not_found("legal_entity_profile", entity))?;
-            let decoded = plan::decode(&payload, &profile.functional_currency)?;
-            Ok((
-                format_money(&decoded.total_debits),
-                profile.functional_currency.as_str().to_string(),
-            ))
+    let ((amount, currency), _snapshot_at) =
+        super::resolver::read_tx(registry, &ctx_owned, move |tx| {
+            let payload = payload_for_decode.clone();
+            Box::pin(async move {
+                let profile = context::get_entity_profile(tx, entity)
+                    .await?
+                    .ok_or_else(|| GroundingError::not_found("legal_entity_profile", entity))?;
+                let decoded = plan::decode(&payload, &profile.functional_currency)?;
+                Ok((
+                    format_money(&decoded.total_debits),
+                    profile.functional_currency.as_str().to_string(),
+                ))
+            })
         })
-    })
-    .await?;
+        .await?;
 
     Ok(BridgedIntent {
         tool: JOURNAL_TOOL.to_string(),

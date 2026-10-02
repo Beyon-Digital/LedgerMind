@@ -93,11 +93,13 @@ fn ofx_date(raw: &str) -> Result<String, String> {
     if t.len() < 8 {
         return Err("ofx_date_short".to_string());
     }
-    let ymd = &t[..8];
-    if !ymd.chars().all(|c| c.is_ascii_digit()) {
+    // Char-counted take — byte slicing panics when a multibyte character
+    // crosses the eighth byte.
+    let ymd: String = t.chars().take(8).collect();
+    if ymd.len() != 8 || !ymd.bytes().all(|b| b.is_ascii_digit()) {
         return Err("ofx_date_parse".to_string());
     }
-    NaiveDate::parse_from_str(ymd, "%Y%m%d")
+    NaiveDate::parse_from_str(&ymd, "%Y%m%d")
         .map(|d| d.format("%Y-%m-%d").to_string())
         .map_err(|_| "ofx_date_parse".to_string())
 }

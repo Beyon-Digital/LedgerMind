@@ -160,9 +160,68 @@ async fn ambiguous_workitem(
                 "import_id": import.import_id.to_string(),
                 "bank_account_id": import.bank_account_id.to_string(),
                 "line_fingerprint": fingerprint,
-                "line_ids": line_ids.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+                // WorkItem JSON is bounded — cap the shown membership,
+                // keep the true total alongside it.
+                "line_ids": line_ids
+                    .iter()
+                    .take(WORKITEM_LINE_ID_CAP)
+                    .map(|u| u.to_string())
+                    .collect::<Vec<_>>(),
+                "line_count": line_ids.len() as i64,
             }),
             reason_code: Some("ambiguous_equal_value_rows".to_string()),
+            priority: 0,
+            due_at: None,
+            queue: "banking".to_string(),
+            available_actions: json!(["acknowledge", "resolve", "escalate"]),
+            blocked_reasons: json!([]),
+            evidence_refs: json!([]),
+            required: false,
+            dedupe_key,
+        },
+    )
+    .await
+    .map_err(BankingError::from)?;
+    Ok(())
+}
+
+/// The `bank.line.provider_ref_conflict` WorkItem — a `source_row_key`
+/// already claimed under a DIFFERENT fingerprint means the provider
+/// corrected a previously committed transaction (same reference, new
+/// values). The corrected row stays staged + flagged for review rather
+/// than silently folding into the earlier line. Deduped on
+/// `bank-conflict:{account}:{source_row_key}`.
+async fn conflict_workitem(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    import: &BankImportRow,
+    row: &StagedRow,
+    existing_line_id: Uuid,
+    existing_fingerprint: Option<&str>,
+) -> Result<(), BankingError> {
+    let dedupe_key = format!(
+        "bank-conflict:{}:{}",
+        import.bank_account_id, row.source_row_key
+    );
+    workitem::create(
+        tx,
+        &inv.context,
+        &NewWorkItem {
+            item_type: "bank.line.provider_ref_conflict".to_string(),
+            book_id: None,
+            source_kind: Some("bank_import".to_string()),
+            source_id: Some(import.import_id.to_string()),
+            source_version: Some(row.row_index),
+            title_key: "workitem.bank.line.provider_ref_conflict".to_string(),
+            safe_parameters: json!({
+                "import_id": import.import_id.to_string(),
+                "bank_account_id": import.bank_account_id.to_string(),
+                "staged_row_id": row.staged_row_id.to_string(),
+                "existing_line_id": existing_line_id.to_string(),
+                "staged_fingerprint": row.line_fingerprint,
+                "existing_fingerprint": existing_fingerprint,
+            }),
+            reason_code: Some("provider_ref_value_conflict".to_string()),
             priority: 0,
             due_at: None,
             queue: "banking".to_string(),
@@ -280,10 +339,18 @@ pub async fn commit(
                 // Claimed by an earlier import/commit — this row is a
                 // duplicate provenance-wise; keep it visible.
                 let existing = line_for_key(tx, import.entity_id, &row.source_row_key).await?;
-                mark_row(tx, row.staged_row_id, "DUPLICATE", existing).await?;
+                let existing_id = existing.as_ref().map(|(id, _)| *id);
+                mark_row(tx, row.staged_row_id, "DUPLICATE", existing_id).await?;
                 stats.deduplicated += 1;
-                if let Some(id) = existing {
+                if let Some((id, existing_fp)) = existing {
                     stats.line_ids.push(id);
+                    // Same claim key under different values — a
+                    // provider-side correction. Route it to review
+                    // instead of silently dropping the changed row.
+                    if existing_fp.as_deref() != row.line_fingerprint.as_deref() {
+                        conflict_workitem(tx, inv, &import, row, id, existing_fp.as_deref())
+                            .await?;
+                    }
                 }
             }
         }
@@ -346,14 +413,26 @@ async fn line_for_key(
     tx: &DatabaseTransaction,
     entity_id: Uuid,
     source_row_key: &str,
-) -> Result<Option<Uuid>, BankingError> {
+) -> Result<Option<(Uuid, Option<String>)>, BankingError> {
     let row = tx
         .query_one(rowutil::stmt(
-            "SELECT bank_line_id::text AS id FROM bank_statement_lines \
+            "SELECT bank_line_id::text AS id, line_fingerprint \
+             FROM bank_statement_lines \
              WHERE entity_id = $1::uuid AND source_row_key = $2",
             vec![entity_id.to_string().into(), source_row_key.into()],
         ))
         .await
         .map_err(BankingError::storage)?;
-    row.map(|r| req_uuid(opt_str(&r, "id")?, "id")).transpose()
+    row.map(|r| {
+        Ok((
+            req_uuid(opt_str(&r, "id")?, "id")?,
+            opt_str(&r, "line_fingerprint")?,
+        ))
+    })
+    .transpose()
 }
+
+/// How many member ids an ambiguity WorkItem carries — the JSON
+/// payload is bounded, so large groups show a truncated list plus the
+/// true count.
+const WORKITEM_LINE_ID_CAP: usize = 128;

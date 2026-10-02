@@ -22,7 +22,7 @@ use super::parsers::{self, ParsedRow};
 use super::rowutil::{self, opt_json, opt_str, opt_uuid, req_i32, req_i64, req_str, req_uuid};
 use super::types::{
     BankImportRow, ImportSourceKind, ImportStageSpec, StagedRowStatus, MAX_CONTENT_BYTES,
-    MAX_KEY_LEN, MAX_NAME_LEN, MAX_REF_LEN, MAX_ROW_JSON_BYTES, MAX_TEXT_LEN,
+    MAX_KEY_LEN, MAX_MAPPING_BYTES, MAX_NAME_LEN, MAX_REF_LEN, MAX_ROW_JSON_BYTES, MAX_TEXT_LEN,
 };
 use crate::finance::commands::uow::Invocation;
 use crate::finance::evidence::objects;
@@ -32,6 +32,11 @@ use crate::finance::evidence::types::{
 use crate::finance::jobs;
 use crate::finance::workflow::types::NewWorkItem;
 use crate::finance::workflow::workitem;
+
+/// Bounds for the unmapped-fields WorkItem payload — the import record
+/// keeps the full list, the item shows a fixed-size excerpt.
+const WORKITEM_FIELD_CAP: usize = 64;
+const MAX_FIELD_NAME_LEN: usize = 64;
 
 const COLS: &str = "import_id::text, entity_id::text, bank_account_id::text, \
      source_kind, source_name, source_sha256, content_bytes::text, \
@@ -134,8 +139,12 @@ fn validate_stage(spec: &ImportStageSpec) -> Result<(), BankingError> {
         return Err(BankingError::forbidden("parser_kind_mismatch"));
     }
     // CSV requires the explicit mapping template — validate it up front.
+    // Other parsers ignore mapping semantics but the payload still rides
+    // the import record, so it stays bounded.
     if spec.parser_name == "csv" {
         super::mapping::parse(&spec.mapping)?;
+    } else if spec.mapping.to_string().len() > MAX_MAPPING_BYTES {
+        return Err(BankingError::forbidden("mapping.too_large"));
     }
     Ok(())
 }
@@ -529,6 +538,13 @@ async fn unmapped_workitem(
     fields: &[String],
 ) -> Result<(), BankingError> {
     let dedupe_key = format!("bank-unmapped:{}", import.import_id);
+    // WorkItem JSON is bounded — show a capped excerpt of the field
+    // names with the true total; the import record keeps the full list.
+    let shown: Vec<String> = fields
+        .iter()
+        .take(WORKITEM_FIELD_CAP)
+        .map(|f| truncate(f, MAX_FIELD_NAME_LEN))
+        .collect();
     workitem::create(
         tx,
         &inv.context,
@@ -541,7 +557,8 @@ async fn unmapped_workitem(
             title_key: "workitem.bank.import.unmapped_fields".to_string(),
             safe_parameters: json!({
                 "import_id": import.import_id.to_string(),
-                "unmapped_fields": fields,
+                "unmapped_fields": shown,
+                "unmapped_field_count": fields.len() as i64,
             }),
             reason_code: Some("unmapped_source_fields".to_string()),
             priority: 0,

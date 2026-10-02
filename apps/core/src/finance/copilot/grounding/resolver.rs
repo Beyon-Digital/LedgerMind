@@ -44,7 +44,7 @@ pub(crate) async fn read_tx<T, F>(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     f: F,
-) -> Result<T, GroundingError>
+) -> Result<(T, chrono::DateTime<chrono::Utc>), GroundingError>
 where
     T: 'static,
     F: Send
@@ -59,7 +59,10 @@ where
     routing::with_tenant_connection(registry, target, move |tx| {
         Box::pin(async move {
             verify_execution_binding(tx, &owned).await?;
-            f(tx).await
+            let out = f(tx).await?;
+            // The snapshot is the read itself — stamp it inside the tx,
+            // after the reads complete, not at request entry.
+            Ok((out, chrono::Utc::now()))
         })
     })
     .await
@@ -270,11 +273,10 @@ pub async fn ground(
     query: GroundingQuery,
 ) -> Result<GroundedAnswer, GroundingError> {
     let limit = bounded_limit(query.limit)?;
-    let snapshot_at = chrono::Utc::now();
     match query.kind {
         GroundingKind::EvidenceObject { evidence_id } => {
             let ctx_owned = ctx.clone();
-            let (facts, unavailable) = read_tx(registry, ctx, move |tx| {
+            let ((facts, unavailable), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let object = objects::fetch_in_scope(tx, ctx, evidence_id).await?;
@@ -299,7 +301,7 @@ pub async fn ground(
         GroundingKind::EvidenceByType { document_type } => {
             let cursor = query.cursor.clone();
             let ctx_owned = ctx.clone();
-            let (facts, next_cursor) = read_tx(registry, ctx, move |tx| {
+            let ((facts, next_cursor), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let page = objects::list(
@@ -340,7 +342,7 @@ pub async fn ground(
         } => {
             let cursor = query.cursor.clone();
             let ctx_owned = ctx.clone();
-            let (facts, next_cursor) = read_tx(registry, ctx, move |tx| {
+            let ((facts, next_cursor), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let page = links::for_target(
@@ -385,7 +387,7 @@ pub async fn ground(
                 )));
             }
             let ctx_owned = ctx.clone();
-            let (facts, unavailable) = read_tx(registry, ctx, move |tx| {
+            let ((facts, unavailable), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let outcomes = resolver::resolve_many(tx, ctx, &references, true).await;
@@ -423,7 +425,7 @@ pub async fn ground(
         } => {
             let depth = max_depth.unwrap_or(MAX_DEPTH).min(MAX_DEPTH);
             let ctx_owned = ctx.clone();
-            let (facts, truncated) = read_tx(registry, ctx, move |tx| {
+            let ((facts, truncated), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let chain = match direction {
@@ -521,7 +523,7 @@ pub async fn ground(
 
         GroundingKind::Journal { journal_id } => {
             let ctx_owned = ctx.clone();
-            let facts = read_tx(registry, ctx, move |tx| {
+            let (facts, snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let journal = rows::get_journal(tx, journal_id)
@@ -556,7 +558,7 @@ pub async fn ground(
         GroundingKind::Memory { scope } => {
             let cursor = query.cursor.clone();
             let ctx_owned = ctx.clone();
-            let (facts, next_cursor) = read_tx(registry, ctx, move |tx| {
+            let ((facts, next_cursor), snapshot_at) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
                     let (notes, next) =

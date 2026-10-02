@@ -209,7 +209,16 @@
       }
     },
     "C02": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-76 + 570702e + e369ece + review-fixes",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
     },
     "K01": {
       "state": "merged_verified",
