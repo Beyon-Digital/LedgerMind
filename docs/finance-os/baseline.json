@@ -15,7 +15,7 @@
   },
   "migration_heads": {
     "global_catalog": "m20261002_000004_create_authorization_claims",
-    "tenant_template": "m20261002_000119_create_evidence_tables"
+    "tenant_template": "m20261002_000120_create_workflow_tables"
   },
   "toolchain": {
     "rustc": "1.97.1 (8bab26f4f 2026-07-14)",

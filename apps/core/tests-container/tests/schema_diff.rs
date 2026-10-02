@@ -147,6 +147,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
     assert_eq!(
         extra_tables,
         vec![
+            "action_previews",
             "ai_action_audit",
             "ai_automation_definitions",
             "ai_automation_runs",
@@ -161,6 +162,8 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "ai_suggestions",
             "ai_tool_calls",
             "ai_write_proposals",
+            "approval_steps",
+            "approvals",
             "book_calendar_guard",
             "book_heads",
             "book_journal_lines",
@@ -190,10 +193,14 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "media_objects",
             "outbox_deliveries",
             "outbox_events",
+            "policy_decisions",
+            "policy_rules",
+            "policy_sets",
             "tax_codes",
             "tax_postings",
             "tenant_documents",
             "tenant_tax_registrations",
+            "work_items",
             "workspace_preferences",
         ]
     );

@@ -8,3 +8,4 @@ pub mod evidence;
 pub mod identity;
 pub mod jobs;
 pub mod posting;
+pub mod workflow;
