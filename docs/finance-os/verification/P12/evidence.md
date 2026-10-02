@@ -20,11 +20,16 @@ one cargo process at a time. The shared `target/` dir was not touched.
 - OS: Linux (Devin VM), `uname -m`: x86_64
 - Toolchain: `rustc 1.97.1 (8bab26f4f 2026-07-14)`, cargo same; node `v22.20.0`;
   npm via `npx turbo` workspaces
-- DB engine: PostgreSQL `17.11` (container `veil-pg`,
-  image `pgvector/pgvector:pg17`, published `0.0.0.0:5432`); databases
-  `global_catalog` + `tenant_pool` created for the local-boot check.
-  Container proofs ran against testcontainers-rs-spawned Postgres instances
-  managed by `finance_harness` — not the shared `veil-pg`.
+- DB engines (two distinct instances):
+  - **Container suite (`tests-container`)**: `postgres:11-alpine` —
+    `testcontainers-modules 0.12.1`'s `Postgres::default()` image, spawned
+    per test by `finance_harness`/`common::start_postgres`. This is the
+    engine the 188 container proofs ran against.
+  - **Local-boot check**: PostgreSQL `17.11` (running container `veil-pg`,
+    image `pgvector/pgvector:pg17`, published `0.0.0.0:5432`); databases
+    `global_catalog` + `tenant_pool` created for this check.
+  (NB: `tests/common/mod.rs` comments say "PostgreSQL 16" — the resolved
+  image is actually `postgres:11-alpine`; comment is stale.)
 - Docker: present (`docker info` exit 0) — container results are EXECUTED,
   none skipped; `SKIP_DOCKER_TESTS` was not set.
 
