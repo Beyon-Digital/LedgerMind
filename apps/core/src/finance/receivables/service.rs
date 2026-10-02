@@ -773,7 +773,7 @@ pub async fn list_open_items(
     with_tenant_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             let items = rows::list_open_items(tx, &entity_id, &filter).await?;
-            let next = if items.len() as i64 == filter.limit {
+            let next = if items.len() as i64 == filter.limit.clamp(1, 200) {
                 items.last().map(rows::list_cursor)
             } else {
                 None

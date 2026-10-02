@@ -29,6 +29,7 @@ impl MigrationTrait for Migration {
             DROP TABLE IF EXISTS ar_allocation_events;
             DROP TABLE IF EXISTS ar_settlement_sources;
             DROP TABLE IF EXISTS ar_open_items;
+            DROP FUNCTION IF EXISTS ar_append_only();
             DROP FUNCTION IF EXISTS ar_open_item_guard();
             DROP FUNCTION IF EXISTS ar_allocation_guard();
             DROP FUNCTION IF EXISTS ar_settlement_guard();

@@ -65,9 +65,26 @@ recommended: lanes stay independently shippable.
   settlement arrival fact. The DR cash / CR AR journal is the payments lane's
   (C05), whose lifecycle lets it reconcile receipts independently.
 - Multi-currency allocations are rejected (`currency_mismatch`); E01 deferred.
+- Book-bound settlements: a settlement carrying `book_id` applies only to
+  open items of that book (`book_mismatch`) — a credit's AR-control leg
+  already posted in its own book, and a receipt binds to the book of its
+  first target. Cross-book clearing needs a transfer journal (E02+).
+- Voided credits: `allocation.apply` locks the credit's header `FOR UPDATE`
+  and requires `ISSUED` — a voided credit can never back new allocations,
+  whether or not its settlement row exists. **Boundary:** voiding a credit
+  that has *already consumed* allocations does not cascade-reversal them —
+  that coordination hook belongs to C02's void path (flagged for the
+  controller in `registration.md`); the check here closes the leak for all
+  subsequent applies.
+- Zero-gross invoices materialize as a no-op (`open_item_id: null`) — the
+  document is legal under C02 but collects nothing; no open item exists to
+  age, allocate, or settle.
 - `ar.dispute` WorkItems (`work_items.item_type = 'ar.dispute'`,
   `source_kind = 'ar_open_items'`, queue `collections`) resolve on terminal
   lifecycle or explicit `resolve_dispute` — `resolve_source_items` semantics.
+  Dedupe keys are versioned (`ar-dispute:{item}:{row_version}`) because
+  RESOLVED WorkItems are terminal: a reversal that reopens a still-disputed
+  item raises a fresh task rather than reopening the resolved row.
 
 ## §25 C03 acceptance surface
 

@@ -1711,3 +1711,526 @@ async fn quote_conversion_is_bounded() {
 
     teardown(&fx).await;
 }
+
+// ---------------------------------------------------------------------------
+// Review-driven regression proofs (PR #77)
+// ---------------------------------------------------------------------------
+
+/// A voided credit note must never back new allocations — whether its
+/// settlement row already exists or not. Applies lock the credit's
+/// header `FOR UPDATE` and require `ISSUED`, serializing against
+/// `void_document`'s journal reversal.
+#[tokio::test]
+async fn voided_credit_cannot_apply() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-voidcr").await else {
+        panic!("docker required");
+    };
+    for (kind, code) in [
+        (dty::DocumentKind::Invoice, "INV"),
+        (dty::DocumentKind::CreditNote, "CN"),
+    ] {
+        docs::upsert_series(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            &format!("s-{code}"),
+            series(kind, code),
+        )
+        .await
+        .unwrap();
+    }
+    let (hid, item) = issued_item(&fx, "vc").await;
+
+    // Partial credit → CN gross 1888; consume 500 so the settlement
+    // row exists BEFORE the void — the existing-source branch must
+    // still re-check the header.
+    let exec = docs::correct_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "c-vc",
+        dty::CorrectSpec {
+            original_header_id: Some(hid),
+            expected_original_version: Some(2),
+            series_id: None,
+            reason: None,
+            accounting_date: post_date(),
+            issue_date: None,
+            lines: Some(vec![line(
+                "Consulting",
+                "2.00000000",
+                "800.00000000",
+                Some("GST18"),
+            )]),
+            party_id: None,
+            book_id: None,
+            currency: None,
+            correction_kind: None,
+            memo: None,
+            source_channel: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            approval_id: None,
+        },
+    )
+    .await;
+    let cn = committed_doc(exec);
+    let cn_id: Uuid = cn["correction_header_id"].as_str().unwrap().parse().unwrap();
+    let exec = apply(
+        &fx,
+        "a-vc-1",
+        SettlementSourceSpec::CreditNote {
+            credit_header_id: cn_id,
+        },
+        vec![target(item, "500.0000")],
+    )
+    .await;
+    committed(&exec);
+
+    let cn_v: i64 = query_value(
+        &fx,
+        &format!(
+            "SELECT row_version::text AS v FROM {} WHERE header_id = '{cn_id}'",
+            fx.tenant.table("commercial_headers_v2")
+        ),
+    )
+    .await
+    .unwrap()
+    .parse()
+    .unwrap();
+    let exec = docs::void_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "v-cn",
+        dty::VoidSpec {
+            header_id: cn_id,
+            expected_version: cn_v,
+            reason: "credit issued in error".into(),
+            accounting_date: post_date(),
+            book_id: Some(fx.book_id),
+            approval_id: None,
+        },
+    )
+    .await;
+    committed_doc(exec);
+
+    // The existing settlement row must not serve further allocations —
+    // the credit's journal was reversed.
+    let exec = apply(
+        &fx,
+        "a-vc-2",
+        SettlementSourceSpec::CreditNote {
+            credit_header_id: cn_id,
+        },
+        vec![target(item, "100.0000")],
+    )
+    .await;
+    denied(&exec, "FORBIDDEN");
+
+    // The 500 allocation stands untouched — the item's derived figures
+    // did not drift under the refused attempt.
+    let bal = query_value(
+        &fx,
+        &format!(
+            "SELECT open_amount::text || '|' || lifecycle AS v FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bal, "2560.0000|OPEN");
+    teardown(&fx).await;
+}
+
+/// A bound settlement can only clear receivables in its own book. The
+/// credit note's AR-control leg posted in its book at issue; applying it
+/// against a different book's item must be refused — the schema-level
+/// book binding is asserted before any allocation write.
+#[tokio::test]
+async fn cross_book_settlement_rejected() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-xbook").await else {
+        panic!("docker required");
+    };
+    for (kind, code) in [
+        (dty::DocumentKind::Invoice, "INV"),
+        (dty::DocumentKind::CreditNote, "CN"),
+    ] {
+        docs::upsert_series(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            &format!("s-{code}"),
+            series(kind, code),
+        )
+        .await
+        .unwrap();
+    }
+    let (_hid, item) = issued_item(&fx, "xb").await;
+
+    // Second book provisioned straight through SQL — `create_book`
+    // rejects SECONDARY until E02, but the schema accepts it and the
+    // allocation guard must hold whenever one exists.
+    let book_b = Uuid::new_v4();
+    let entity = fx.tenant.table("books");
+    let entity_id = fx.owner_ctx.entity_id();
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {entity} (id, entity_id, code, name, kind, lifecycle, version) \
+             VALUES ('{book_b}','{entity_id}','GL2','Second ledger','SECONDARY','ACTIVE',1)"
+        ))
+        .await
+        .expect("book b seed");
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let year_b = context::create_fiscal_year(
+        &ht.tx,
+        &context::NewFiscalYear {
+            book_id: book_b,
+            code: "FY26-B".into(),
+            start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
+            end_date: context::AccountingDate::parse("2027-01-01").unwrap(),
+        },
+    )
+    .await
+    .expect("fiscal year b");
+    context::create_fiscal_period(
+        &ht.tx,
+        &context::NewFiscalPeriod {
+            fiscal_year_id: year_b.id,
+            book_id: book_b,
+            seq: 6,
+            name: "2026-06-B".into(),
+            start_date: context::AccountingDate::parse("2026-06-01").unwrap(),
+            end_date: context::AccountingDate::parse("2026-07-01").unwrap(),
+        },
+    )
+    .await
+    .expect("fiscal period b");
+    ht.commit().await.expect("book b commit");
+    let pool = fx.harness.pool_conn().await;
+    for (role, account_number) in [
+        ("AR_CONTROL", "1200"),
+        ("AP_CONTROL", "2100"),
+        ("REVENUE_DEFAULT", "4000"),
+        ("EXPENSE_DEFAULT", "5000"),
+        ("TAX_PAYABLE", "2300"),
+        ("TAX_RECEIVABLE", "1400"),
+    ] {
+        pool.execute_unprepared(&format!(
+            "INSERT INTO {} (account_role_mapping_id, entity_id, book_id, account_role, \
+             account_id) \
+             SELECT '{}', '{}', '{}', '{role}', id FROM {} \
+             WHERE account_number = '{account_number}'",
+            fx.tenant.table("account_role_mappings"),
+            Uuid::new_v4(),
+            entity_id,
+            book_b,
+            fx.tenant.table("chart_of_accounts"),
+        ))
+        .await
+        .expect("role mapping b");
+    }
+
+    // Independent credit note issued in book B.
+    let mut spec = invoice_spec(&fx, fx.party_id);
+    spec.kind = dty::DocumentKind::CreditNote;
+    spec.book_id = book_b;
+    spec.independent_credit_reason = Some("goodwill".into());
+    spec.lines = vec![line("Goodwill", "1.00000000", "500.00000000", None)];
+    let (cn_id, cn_v) = draft(&fx, "d-cnb", spec).await;
+    let exec = docs::issue_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "i-cnb",
+        dty::IssueSpec {
+            header_id: cn_id,
+            expected_version: cn_v,
+            series_id: None,
+            book_id: Some(book_b),
+            accounting_date: post_date(),
+            issue_date: None,
+            approval_id: None,
+        },
+    )
+    .await
+    .expect("cn issue command");
+    committed_doc(Ok(exec));
+
+    // Same party, same currency — only the book differs → refused.
+    let exec = apply(
+        &fx,
+        "a-xb",
+        SettlementSourceSpec::CreditNote {
+            credit_header_id: cn_id,
+        },
+        vec![target(item, "500.0000")],
+    )
+    .await;
+    denied(&exec, "FORBIDDEN");
+    let bal = query_value(
+        &fx,
+        &format!(
+            "SELECT open_amount::text AS v FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bal, "3060.0000", "denied cross-book apply wrote nothing");
+    teardown(&fx).await;
+}
+
+/// A zero-gross invoice is legal under the C02 issue kernel — it must
+/// materialize as a no-op, not violate the `original_amount > 0` CHECK.
+#[tokio::test]
+async fn zero_gross_invoice_materializes_as_noop() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-zero").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+
+    let mut spec = invoice_spec(&fx, fx.party_id);
+    spec.lines = vec![line("Courtesy", "1.00000000", "0.00000000", None)];
+    let (hid, v) = draft(&fx, "d-z", spec).await;
+    issue(&fx, "i-z", hid, v).await;
+
+    let exec = service::materialize_open_item(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "m-z",
+        MaterializeSpec { header_id: hid },
+    )
+    .await;
+    let out = committed(&exec);
+    assert!(out["open_item_id"].is_null(), "zero gross opens no item: {out}");
+    assert_eq!(
+        count_where(&fx, "ar_open_items", &format!("WHERE origin_header_id = '{hid}'")).await,
+        0
+    );
+    // Replay stays convergent.
+    let exec = service::materialize_open_item(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "m-z2",
+        MaterializeSpec { header_id: hid },
+    )
+    .await;
+    committed(&exec);
+    teardown(&fx).await;
+}
+
+/// When a reversal reopens a still-disputed item, its collections
+/// WorkItem must come back — the settle that resolved it is gone.
+#[tokio::test]
+async fn reversal_reopens_dispute_workitem() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-wi").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (_hid, item) = issued_item(&fx, "wi").await;
+
+    let exec = service::dispute(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "disp-1",
+        DisputeSpec {
+            open_item_id: item,
+            reason: "contested".into(),
+            due_at: None,
+        },
+    )
+    .await;
+    committed(&exec);
+
+    // Full receipt settles the item — the dispute WorkItem resolves.
+    let exec = apply(
+        &fx,
+        "a-wi",
+        receipt("r-wi", "3060.0000"),
+        vec![target(item, "3060.0000")],
+    )
+    .await;
+    let out = committed(&exec);
+    let alloc: Uuid = out["allocations"][0]["allocation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let wi_status = query_value(
+        &fx,
+        &format!(
+            "SELECT string_agg(status::text, ',') AS v FROM {} WHERE dedupe_key LIKE 'ar-dispute:{item}:%' AND status = 'RESOLVED'",
+            fx.tenant.table("work_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wi_status, "RESOLVED", "settlement resolves the task");
+
+    // Reversal reopens the item; the still-DISPUTED flag must raise a
+    // fresh collections task (RESOLVED is terminal — the resolved task
+    // stays as audit).
+    let exec = service::reverse_allocation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "rv-wi",
+        ReverseSpec {
+            allocation_id: alloc,
+            book_id: fx.book_id,
+            accounting_date: post_date(),
+        },
+    )
+    .await;
+    committed(&exec);
+    let wi_status = query_value(
+        &fx,
+        &format!(
+            "SELECT string_agg(status::text, ',') AS v FROM {} WHERE dedupe_key LIKE 'ar-dispute:{item}:%' AND status = 'OPEN'",
+            fx.tenant.table("work_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(wi_status, "OPEN", "reversal re-raises the collections task");
+    teardown(&fx).await;
+}
+
+/// `list_open_items` must paginate correctly when the caller's limit
+/// exceeds the 200-row clamp — the full clamp page still yields the
+/// next keyset cursor.
+#[tokio::test]
+async fn list_cursor_survives_oversized_limit() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-page").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (hid, item) = issued_item(&fx, "pg").await;
+
+    // 205 extra open items cloned from the live row — origin_header_id
+    // is a real FK, so clone the issued header first (new document
+    // numbers; sequence/fiscal keys nulled to dodge its unique index).
+    let header_cols = query_value(
+        &fx,
+        &format!(
+            "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) AS v \
+             FROM information_schema.columns \
+             WHERE table_schema = '{}' AND table_name = 'commercial_headers_v2'",
+            fx.tenant.schema
+        ),
+    )
+    .await
+    .unwrap();
+    let header_exprs = header_cols
+        .split(',')
+        .map(|c| match c {
+            "header_id" => "uuid_generate_v4()".to_string(),
+            "document_number" => "'PG-' || g".to_string(),
+            "sequence_number" | "fiscal_year_key" => "NULL".to_string(),
+            _ => c.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {} ({header_cols}) SELECT {header_exprs} \
+             FROM {} h, generate_series(1,205) g WHERE h.header_id = '{hid}'",
+            fx.tenant.table("commercial_headers_v2"),
+            fx.tenant.table("commercial_headers_v2"),
+        ))
+        .await
+        .expect("header clone seed");
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {} \
+             (open_item_id, entity_id, origin_header_id, party_id, book_id, \
+              document_number, currency, original_amount, posted_date, due_date, \
+              early_discount_percent, early_discount_before, \
+              control_account_id, control_account_number, issue_journal_id, \
+              snapshot_digest, lifecycle, dispute_state, \
+              allocated_total, open_amount, event_seq, created_command_id) \
+             SELECT uuid_generate_v4(), i.entity_id, h.header_id, i.party_id, i.book_id, \
+              h.document_number, i.currency, '100.0000', i.posted_date, i.due_date, \
+              i.early_discount_percent, i.early_discount_before, \
+              i.control_account_id, i.control_account_number, i.issue_journal_id, \
+              i.snapshot_digest, 'OPEN', 'NONE', 0, '100.0000', 1, i.created_command_id \
+             FROM {} h JOIN {} i ON i.open_item_id = '{item}' \
+             WHERE h.document_number LIKE 'PG-%'",
+            fx.tenant.table("ar_open_items"),
+            fx.tenant.table("commercial_headers_v2"),
+            fx.tenant.table("ar_open_items"),
+        ))
+        .await
+        .expect("clone seed");
+
+    // limit 500 clamps to 200 — the full page still carries a cursor.
+    let (page1, cursor) = service::list_open_items(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        receivables::rows::OpenItemFilter {
+            party_id: None,
+            lifecycle: None,
+            dispute_state: None,
+            cursor: None,
+            limit: 500,
+        },
+    )
+    .await
+    .expect("page 1");
+    assert_eq!(page1.len(), 200);
+    let cursor = cursor.expect("a full clamp page must carry a cursor");
+
+    let (page2, cursor2) = service::list_open_items(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        receivables::rows::OpenItemFilter {
+            party_id: None,
+            lifecycle: None,
+            dispute_state: None,
+            cursor: Some(cursor),
+            limit: 500,
+        },
+    )
+    .await
+    .expect("page 2");
+    assert_eq!(page2.len(), 6, "206 items minus the 200-row page");
+    assert!(cursor2.is_none());
+    teardown(&fx).await;
+}

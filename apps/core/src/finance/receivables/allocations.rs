@@ -106,19 +106,11 @@ async fn resolve_settlement(
         }
         SettlementSourceSpec::CreditNote { credit_header_id } => {
             let source_ref = credit_header_id.to_string();
-            let existing = rows::get_settlement_by_ref_for_update(
-                tx,
-                &entity_id,
-                SettlementKind::CreditNote,
-                &source_ref,
-            )
-            .await?;
-            if let Some(s) = existing {
-                return Ok((s, false));
-            }
-            // Lazy materialization: the credit note may have issued
-            // before its materialize command ran — converge here.
-            let header = doc_rows::get_header(tx, &entity_id, credit_header_id)
+            // The header lock serializes apply against `void_document`:
+            // a credit whose issue journal was reversed can never back
+            // new allocations, whether or not its settlement row already
+            // exists.
+            let header = doc_rows::get_header_for_update(tx, &entity_id, credit_header_id)
                 .await?
                 .ok_or_else(|| {
                     ReceivableError::not_found("commercial_headers_v2", credit_header_id)
@@ -135,6 +127,18 @@ async fn resolve_settlement(
                     header.kind.as_str()
                 )));
             }
+            let existing = rows::get_settlement_by_ref_for_update(
+                tx,
+                &entity_id,
+                SettlementKind::CreditNote,
+                &source_ref,
+            )
+            .await?;
+            if let Some(s) = existing {
+                return Ok((s, false));
+            }
+            // Lazy materialization: the credit note may have issued
+            // before its materialize command ran — converge here.
             let s = SettlementSource {
                 settlement_id: digest::settlement_identity(
                     &entity_id,
@@ -317,6 +321,17 @@ pub async fn apply(
                 "party_mismatch:{}",
                 target.open_item_id
             )));
+        }
+        // A bound settlement can only clear receivables in its own book
+        // — the credit's AR-control leg already posted there, and a
+        // receipt binds to the book of its first target.
+        if let Some(book) = settlement.book_id {
+            if book != item.book_id {
+                return Err(ReceivableError::forbidden(format!(
+                    "book_mismatch:{}",
+                    target.open_item_id
+                )));
+            }
         }
         if target.amount > item.open_amount {
             return Err(ReceivableError::insufficient_residual(format!(
@@ -630,6 +645,19 @@ pub async fn reverse(
         None, // close_kind clears on reopen
     )
     .await?;
+
+    // A reopened item still flagged disputed needs its collections task
+    // back — the settle that resolved the old WorkItem is gone, so a
+    // fresh task raises under the item's new row version.
+    if item.dispute_state == DisputeState::Disputed {
+        workitem::create(
+            tx,
+            ctx,
+            &super::lifecycle::dispute_workitem(&item, item.row_version + 1, None),
+        )
+        .await
+        .map_err(ReceivableError::from)?;
+    }
 
     let new_settlement_allocated = settlement.allocated_total - allocation.amount;
     let new_residual = settlement.declared_total - new_settlement_allocated;

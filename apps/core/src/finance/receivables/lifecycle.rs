@@ -9,6 +9,7 @@
 //! an allocation event through the same rows:: primitives the apply
 //! engine uses.
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
@@ -267,9 +268,74 @@ pub async fn write_off(
     })
 }
 
+/// The `ar.dispute` collections WorkItem for an item — the dedupe key
+/// is versioned (`ar-dispute:{open_item_id}:{source_version}`) because
+/// RESOLVED WorkItems are terminal (no RESOLVED→OPEN transition): every
+/// raise epoch gets its own row, the resolved task stays as audit, and
+/// replays of the same command still dedupe on the same version. Reused
+/// by `allocations::reverse`, which re-raises the task when a reversal
+/// reopens a still-disputed item.
+pub(crate) fn dispute_workitem(
+    item: &OpenItem,
+    source_version: i64,
+    due_at: Option<DateTime<Utc>>,
+) -> NewWorkItem {
+    NewWorkItem {
+        item_type: "ar.dispute".to_string(),
+        book_id: Some(item.book_id),
+        source_kind: Some(WORKITEM_SOURCE_KIND.to_string()),
+        source_id: Some(item.open_item_id.to_string()),
+        source_version: Some(source_version),
+        title_key: "workitem.ar.dispute".to_string(),
+        safe_parameters: serde_json::json!({
+            "open_item_id": item.open_item_id.to_string(),
+            "document_number": item.document_number,
+            "party_id": item.party_id.to_string(),
+            "open_amount": crate::render::format_money(&item.open_amount),
+            "currency": item.currency,
+            "due_date": item.due_date.to_db_string(),
+        }),
+        reason_code: Some("dispute".to_string()),
+        priority: 60,
+        due_at,
+        queue: "collections".to_string(),
+        available_actions: serde_json::json!([
+            {
+                "action_id": "ar.resolve-dispute",
+                "command_type": "receivables.open_item.resolve_dispute",
+                "contract_version": 1,
+                "label_key": "workitem.ar.resolve_dispute",
+                "input_schema": { "open_item_id": "uuid", "resolution": "string" },
+                "prefilled": { "open_item_id": item.open_item_id.to_string() },
+                "risk_class": "WRITE",
+                "requires_confirmation": true,
+                "requires_approval": false,
+            },
+            {
+                "action_id": "ar.promise",
+                "command_type": "receivables.open_item.promise",
+                "contract_version": 1,
+                "label_key": "workitem.ar.promise",
+                "input_schema": { "open_item_id": "uuid", "promised_date": "date", "note": "string" },
+                "prefilled": { "open_item_id": item.open_item_id.to_string() },
+                "risk_class": "WRITE",
+                "requires_confirmation": false,
+                "requires_approval": false,
+            },
+        ]),
+        blocked_reasons: serde_json::json!([]),
+        evidence_refs: serde_json::json!([
+            { "kind": "document", "ref": item.origin_header_id.to_string() },
+            { "kind": "snapshot_digest", "ref": item.snapshot_digest },
+        ]),
+        required: false,
+        dedupe_key: format!("ar-dispute:{}:{}", item.open_item_id, source_version),
+    }
+}
+
 /// `receivables.open_item.dispute` — marks the item disputed and raises
-/// the collections WorkItem (dedupe-stable per item; a re-dispute under
-/// a newer item version reopens the same WorkItem row).
+/// the collections WorkItem (dedupe-stable per raise epoch; a re-dispute
+/// creates a fresh task while the resolved one stays as audit).
 pub async fn dispute(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
@@ -296,57 +362,7 @@ pub async fn dispute(
     let (wi, deduped) = workitem::create(
         tx,
         ctx,
-        &NewWorkItem {
-            item_type: "ar.dispute".to_string(),
-            book_id: Some(item.book_id),
-            source_kind: Some(WORKITEM_SOURCE_KIND.to_string()),
-            source_id: Some(item.open_item_id.to_string()),
-            source_version: Some(item.row_version),
-            title_key: "workitem.ar.dispute".to_string(),
-            safe_parameters: serde_json::json!({
-                "open_item_id": item.open_item_id.to_string(),
-                "document_number": item.document_number,
-                "party_id": item.party_id.to_string(),
-                "open_amount": crate::render::format_money(&item.open_amount),
-                "currency": item.currency,
-                "due_date": item.due_date.to_db_string(),
-            }),
-            reason_code: Some("dispute".to_string()),
-            priority: 60,
-            due_at: spec.due_at,
-            queue: "collections".to_string(),
-            available_actions: serde_json::json!([
-                {
-                    "action_id": "ar.resolve-dispute",
-                    "command_type": "receivables.open_item.resolve_dispute",
-                    "contract_version": 1,
-                    "label_key": "workitem.ar.resolve_dispute",
-                    "input_schema": { "open_item_id": "uuid", "resolution": "string" },
-                    "prefilled": { "open_item_id": item.open_item_id.to_string() },
-                    "risk_class": "WRITE",
-                    "requires_confirmation": true,
-                    "requires_approval": false,
-                },
-                {
-                    "action_id": "ar.promise",
-                    "command_type": "receivables.open_item.promise",
-                    "contract_version": 1,
-                    "label_key": "workitem.ar.promise",
-                    "input_schema": { "open_item_id": "uuid", "promised_date": "date", "note": "string" },
-                    "prefilled": { "open_item_id": item.open_item_id.to_string() },
-                    "risk_class": "WRITE",
-                    "requires_confirmation": false,
-                    "requires_approval": false,
-                },
-            ]),
-            blocked_reasons: serde_json::json!([]),
-            evidence_refs: serde_json::json!([
-                { "kind": "document", "ref": item.origin_header_id.to_string() },
-                { "kind": "snapshot_digest", "ref": item.snapshot_digest },
-            ]),
-            required: false,
-            dedupe_key: format!("ar-dispute:{}", item.open_item_id),
-        },
+        &dispute_workitem(&item, item.row_version, spec.due_at),
     )
     .await
     .map_err(ReceivableError::from)?;

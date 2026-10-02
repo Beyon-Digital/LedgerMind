@@ -15,6 +15,7 @@
 //! Until then the standalone `open_item.materialize` command converges
 //! the same rows idempotently.
 
+use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
@@ -79,12 +80,12 @@ pub async fn materialize_header(
         DocumentKind::Invoice => {
             materialize_invoice(tx, ctx, inv, header)
                 .await
-                .map(|(id, created)| MaterializeOutcome {
+                .map(|result| MaterializeOutcome {
                     header_id: header.header_id,
                     kind: header.kind,
-                    open_item_id: Some(id),
+                    open_item_id: result.map(|(id, _)| id),
                     settlement_id: None,
-                    created,
+                    created: result.map(|(_, c)| c).unwrap_or(false),
                 })
         }
         DocumentKind::CreditNote => {
@@ -125,7 +126,13 @@ async fn materialize_invoice(
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     header: &DocumentHeader,
-) -> Result<(Uuid, bool), ReceivableError> {
+) -> Result<Option<(Uuid, bool)>, ReceivableError> {
+    // A zero-gross invoice collects nothing — the document is legal
+    // under the C02 issue kernel, so materialization is a no-op rather
+    // than a failure (nothing to age, allocate, or settle).
+    if header.gross_total <= Decimal::ZERO {
+        return Ok(None);
+    }
     let entity_id = ctx.entity_id();
     let book_id = header
         .book_id
@@ -203,7 +210,7 @@ async fn materialize_invoice(
         row_version: 1,
     };
     let Some(inserted) = rows::insert_open_item(tx, &entity_id, &item).await? else {
-        return Ok((open_item_id, false));
+        return Ok(Some((open_item_id, false)));
     };
 
     rows::insert_item_event(
@@ -224,7 +231,7 @@ async fn materialize_invoice(
         &digest::item_event_identity(&inv.command_id, "materialize"),
     )
     .await?;
-    Ok((inserted.open_item_id, true))
+    Ok(Some((inserted.open_item_id, true)))
 }
 
 async fn materialize_credit_note(
