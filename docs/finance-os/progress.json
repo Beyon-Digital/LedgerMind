@@ -158,7 +158,18 @@
       }
     },
     "P12": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-70 + 466b5ec",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings",
+          "independent re-run on 0e179d8: 160/0/0 default, 188/0/0 container, clippy clean, /health 200, web lint+vitest 276/276"
+        ],
+        "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/P12/)"
+      }
     }
   }
 }

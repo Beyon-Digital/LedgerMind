@@ -40,7 +40,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P09 | Evidence objects, provenance links, safe context refs | evidence | P06 | planned | — | — | — |
 | P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | merged_verified | pr-68 + 9fcc3cb | container 180/0/0, default 160/0, clippy clean | 000120 |
 | P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
-| P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | in_progress | devin-feabd8ec | — | — |
+| P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | merged_verified | pr-70 + 466b5ec | **ACCEPT** — independent re-run 160/0/0 + 188/0/0, boot+clients green | — |
 | C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | planned | — | — | — |
 | C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
 | C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | **P12 GATE ACCEPTED** via PR #70 + 466b5ec — independent reviewer re-ran full §22.3 suite on 0e179d8 (160/0/0 default, 188/0/0 container, clippy clean, docker green), audited every lane's proofs for manufactured green (none), verified local boot + GraphQL/REST auth shape + bootstrap 000114–000121, web lint+vitest 276/276. Finding: fmt drift is 51 files (12 pre-existing + 39 finance/** from merged lanes) — chore fmt commit recommended, not a gate blocker. Foundation frozen-state ends; domain wave unblocks. |
 | 2026-10-02 | P12 fanned out (integration-review lane) — independent reviewer session: re-runs §22.3 suite, audits lane evidence, produces gate decision docs. Foundation frozen pending verdict. |
 | 2026-10-02 | P11 merged_verified via PR #69 + 5d82482 — expand/backfill/verify/activate operator: per-tenant migration_operations ledger (P03 resume pattern), migration_event_map deterministic id claims (interrupted backfill resumes with zero duplicated postings), migration_parity_reports as §18.1.5 gate evidence, ReplayContext projection-only (no side effects), activation approval-bound + rollback non-destructive. Worker flagged real schema nit: P06 principal_kind VARCHAR(16) < SERVICE_PRINCIPAL(17) — widened additively to VARCHAR(24) inside its migration. 8/8 migration proofs. Tenant migration 000121. Next ready: P12 gate only. |
 | 2026-10-02 | P11 fanned out (migration-controller lane) — only ready task after P10; next gate P12 waits on it. Worker cap: 3 free slots. |
