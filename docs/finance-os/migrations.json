@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000115_extend_legal_entity_profile_for_identity",
-      "next_unallocated": "000116"
+      "highest_allocated": "m20261002_000116_create_command_tables",
+      "next_unallocated": "000117"
     }
   },
   "allocations": [
@@ -42,6 +42,13 @@
       "task": "P05",
       "allocated_at": "2026-10-02",
       "integrated_sha": "8477c58"
+    },
+    {
+      "id": "m20261002_000116_create_command_tables",
+      "registry": "tenant_template",
+      "task": "P06",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
     }
   ],
   "allocation_record_shape": {
