@@ -120,9 +120,16 @@
       }
     },
     "P09": {
-      "state": "in_progress",
-      "session": "devin-24a69bc8e71246dcb4fa3d78cbf26afa",
-      "branch": "devin/p09-evidence"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-67 + a1e6e41",
+        "commands": [
+          "finance_evidence: 20/20 real-Postgres proofs (content-derived ids dedupe per scope, append-only typed edges, cross-scope fail-closed no-oracle, write-once payloads, supersedes chains + cycle rejection, keyset pagination, writes inside UoW)",
+          "tests-container: 169/0/0; default 160/0; clippy clean both manifests",
+          "schema_diff pass (+4 evidence tables); CI green on PR #67 pre-merge"
+        ],
+        "notes": "worker requested 000117; allocated 000119 (117/118 taken by P07/P08). COMMAND_EFFECT links addressed as command_id+detail.effect_index"
+      }
     }
   }
 }
