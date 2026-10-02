@@ -14,18 +14,19 @@ proposed migration `m20261002_000126_create_finance_ar_lifecycle_v2`).
 | `voided_document_closes_open_item` | Live-document close on residual refused; after `void_document`, `close` absorbs `2960` via a `VOID_ABSORB` settlement + APPLY event (`closed_command_id`, `close_kind = VOIDED`, terminal — its reversal is refused). |
 | `dispute_promise_resolve_flow` | Dispute raises the `ar.dispute` WorkItem (`OPEN`, queue `collections`) and blocks `write_off` but not allocation; promise records `promised_date`+note; `resolve_dispute` clears the flag AND resolves the WorkItem in one commit. Detail read returns the full event spine `MATERIALIZED, DISPUTED, ALLOCATED, PROMISE_SET, DISPUTE_RESOLVED`. |
 | `balance_matches_event_recomputation` | After apply/apply/reverse, the stored `allocated_total`/`open_amount` equal a raw SQL recomputation over `ar_allocation_events` — the derived figures cannot drift; the reversed payment row flips to `REVERSED` while the surviving one stays `RECORDED`. |
-| `quote_conversion_is_bounded` | Issued quote → `convert` drafts one invoice (lines copied, `source_line_ref` provenance, `QUOTE_CONVERSION` channel); a second conversion returns the same invoice (`created=false`, single `ar_document_conversions` row); draft quote refused; converted invoice issues through C02 and materializes its own open item. Detail-by-header + keyset list reads verified. |
+| `quote_conversion_is_bounded` | Issued quote → `convert` drafts one invoice (lines copied, `source_line_ref` provenance, `ASYNC` channel); a second conversion returns the same invoice (`created=false`, single `ar_document_conversions` row); draft quote refused; converted invoice issues through C02 and materializes its own open item. Detail-by-header + keyset list reads verified. |
 
-## Suite results
+## Suite results (2026-10-02, `devin/c03-receivables`)
 
 - `cargo test --test finance_receivables` (tests-container, Docker):
-  **9 tests, 9 passed, 0 failed, 0 skipped** — fill in final counts after the
-  run lands; see `apps/core/tests-container` output.
-- `cargo test` (apps/core, includes `tests/finance_receivables_shim.rs`):
-  compile proof — `#[path]`-include of `src/finance/receivables/mod.rs` compiles
-  byte-identical inside a test crate; `TENANT_DDL` sanity assert.
-- Clippy: `cargo clippy --all-targets -- -D warnings` on both manifests — clean
-  (fill in).
+  **9 passed / 0 failed / 0 ignored**.
+- `cargo test` full tests-container suite (all lanes incl. C03):
+  **243 passed / 0 failed / 0 ignored**.
+- `cargo test` apps/core (includes `tests/finance_receivables_shim.rs`):
+  **195 passed / 0 failed / 0 ignored** — `#[path]`-include compiles the module
+  byte-identical; `TENANT_DDL` sanity assert green.
+- `cargo clippy --all-targets -- -D warnings` (apps/core): clean.
+- `cargo clippy --all-targets -- -D warnings` (tests-container): clean.
 
 ## Concurrency model (verified by test 3)
 
