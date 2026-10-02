@@ -171,6 +171,9 @@
         "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/P12/)",
         "gate_approval": "ACCEPT \u2014 independent reviewer devin-feabd8ec (implemented no foundation code); verdict docs/finance-os/verification/P12/decision.md @ 466b5ec"
       }
+    },
+    "C01": {
+      "state": "in_progress"
     }
   }
 }
