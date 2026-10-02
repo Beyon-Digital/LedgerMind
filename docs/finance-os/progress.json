@@ -214,7 +214,7 @@
     "K01": {
       "state": "merged_verified",
       "evidence": {
-        "integrated_sha": "pr-74 + e1aa0f1..HEAD",
+        "integrated_sha": "pr-74 + 5a3acb8 + f0e3223",
         "commands": [
           "cargo test",
           "cargo test --manifest-path tests-container/Cargo.toml",
