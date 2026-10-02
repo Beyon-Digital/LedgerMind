@@ -14,8 +14,8 @@
     "note": "no active PRs; handoff's post-#57 foundation confirmed as remote HEAD"
   },
   "migration_heads": {
-    "global_catalog": "m20260921_000002_workspaces (next: 000003)",
-    "tenant_template": "m20261002_000114_create_finance_context_tables"
+    "global_catalog": "m20261002_000003_identity_directory",
+    "tenant_template": "m20261002_000115_extend_legal_entity_profile_for_identity"
   },
   "toolchain": {
     "rustc": "1.97.1 (8bab26f4f 2026-07-14)",

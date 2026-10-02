@@ -31,7 +31,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | merged_verified | finance-os/integration | 7789f21 | baseline.json (122 unit + 39 real-DB, 0 skip; clippy clean) |
 | P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | merged_verified | finance-os/integration | 7789f21 | adr/ 0001-0009, contracts/v1, migrations.json |
 | P02 | Real-DB race, replay, fault-injection harness | verification | P01 | merged_verified | devin/p02-finance-harness (PR #60) | merged | harness/ + 18 tests, CI green |
-| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | in_progress | devin/p03-identity-directory (sess fcef7454) | — | — |
+| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | merged_verified | devin/p03-identity-directory (PR #62) | pending | finance/identity + migrations 000003/000115 |
 | P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | merged_verified | devin/p04-book-context (PR #61) | 762edba | finance/context + migration 000114; pub mod finance wired |
 | P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | planned | — | — | — |
 | P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |
@@ -100,6 +100,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | P03 merged_verified via PR #62 — org/entity directory + resumable provisioning. Controller reconciled legal_entity_profile collision with P04 (P04's entity_id-PK table wins; P03 fragment became ALTER migration 000115 adding organization_id+legal_details; 3 code sites moved from singleton to entity_id semantics). Global migration 000003 registered. 152+71 tests green.
 | 2026-10-02 | CI caught a real P04 bug post-merge: `canonical_set_digest` deduped on dimension only (`.or_insert`), so same-dimension multi-value sets hashed differently under permutation. Fixed pair-wise dedupe in 8021f48 + persisted proptest regression seed. Ledger note: P04's merged_verified stands (fix landed on the same lane).
 | 2026-10-02 | P04 merged_verified via PR #61 — context/value foundation; controller integrated migration m20261002_000114 (tenant_template head → 000115), wired `pub mod finance`, extended schema_diff fold-in (+9 tables). 152 unit + container green.
 | 2026-10-02 | P02 merged_verified via PR #60 — real-DB race/replay/fault harness: 18 new proofs (barrier-driven, no sleeps), 127+52 tests green, CI green.

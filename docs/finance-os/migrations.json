@@ -4,14 +4,14 @@
     "global_catalog": {
       "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (global counter)",
-      "highest_allocated": "m20260921_000002_workspaces",
-      "next_unallocated": "000003"
+      "highest_allocated": "m20261002_000003_identity_directory",
+      "next_unallocated": "000004"
     },
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000114_create_finance_context_tables",
-      "next_unallocated": "000115"
+      "highest_allocated": "m20261002_000115_extend_legal_entity_profile_for_identity",
+      "next_unallocated": "000116"
     }
   },
   "allocations": [
@@ -19,6 +19,20 @@
       "id": "m20261002_000114_create_finance_context_tables",
       "registry": "tenant_template",
       "task": "P04",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000003_identity_directory",
+      "registry": "global_catalog",
+      "task": "P03",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000115_extend_legal_entity_profile_for_identity",
+      "registry": "tenant_template",
+      "task": "P03",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }

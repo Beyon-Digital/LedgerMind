@@ -230,7 +230,7 @@ async fn legacy_tenant_maps_without_access_expansion() {
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT entity_id, functional_currency, migration_state FROM \
-                 {}.legal_entity_profile WHERE singleton=TRUE",
+                 {}.legal_entity_profile LIMIT 1",
                 workspaces::schema_name(tenant)
             ),
         ))

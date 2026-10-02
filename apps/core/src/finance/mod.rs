@@ -2,3 +2,4 @@
 //! `lib.rs` (see `docs/finance-os/proposals/P04/registration.md`).
 
 pub mod context;
+pub mod identity;

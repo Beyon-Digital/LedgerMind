@@ -682,7 +682,7 @@ async fn step_mapping_verify(
         Box::pin(async move {
             let row = tx
                 .query_one(sql(
-                    "SELECT entity_id FROM legal_entity_profile WHERE singleton=TRUE",
+                    "SELECT entity_id FROM legal_entity_profile LIMIT 1",
                     vec![],
                 ))
                 .await?

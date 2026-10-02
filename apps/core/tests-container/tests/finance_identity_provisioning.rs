@@ -178,7 +178,7 @@ async fn provision_company_reaches_active() {
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT entity_id, organization_id, functional_currency, migration_state \
-                 FROM {schema}.legal_entity_profile WHERE singleton=TRUE"
+                 FROM {schema}.legal_entity_profile LIMIT 1"
             ),
         ))
         .await

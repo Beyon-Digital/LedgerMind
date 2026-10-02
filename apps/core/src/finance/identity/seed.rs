@@ -32,8 +32,8 @@ pub async fn seed_tenant_context(
 ) -> Result<(), IdentityError> {
     tx.execute(sql(
         "INSERT INTO legal_entity_profile \
-         (entity_id,organization_id,display_name,functional_currency,accounting_timezone,migration_state) \
-         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (singleton) DO NOTHING",
+         (entity_id,organization_id,display_name,legal_name,functional_currency,accounting_timezone,migration_state) \
+         VALUES ($1,$2,$3,$3,$4,$5,$6) ON CONFLICT (entity_id) DO NOTHING",
         vec![
             profile.entity_id.into(),
             profile.organization_id.into(),

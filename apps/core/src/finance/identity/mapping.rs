@@ -308,8 +308,8 @@ async fn seed_mapped_profile(
     let currency: String = prefs.try_get("", "base_currency")?;
     tx.execute(sql(
         "INSERT INTO legal_entity_profile \
-         (entity_id,organization_id,display_name,functional_currency,accounting_timezone,migration_state) \
-         VALUES ($1,$2,$3,$4,'UTC','MAPPED') ON CONFLICT (singleton) DO NOTHING",
+         (entity_id,organization_id,display_name,legal_name,functional_currency,accounting_timezone,migration_state) \
+         VALUES ($1,$2,$3,$3,$4,'UTC','MAPPED') ON CONFLICT (entity_id) DO NOTHING",
         vec![
             ids::legacy_entity_id(tenant_id).into(),
             ids::legacy_organization_id(tenant_id).into(),
