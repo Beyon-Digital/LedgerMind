@@ -1,0 +1,3 @@
+# Regression seeds persisted by proptest (CI-found case: digest dedupe must
+# be pair-wise, not dimension-only).
+cc 614c7df61b7df33d512e773f5420f8088f33f56ee15fd9ba940db957da8789b2
