@@ -42,8 +42,8 @@ pub async fn assert_target_in_scope(
             check_entity_book(scope, ctx, "command_receipt", id)
         }
         TargetKind::CommandEffect => {
-            let index = effect_index
-                .ok_or_else(|| EvidenceError::forbidden("effect_index_required"))?;
+            let index =
+                effect_index.ok_or_else(|| EvidenceError::forbidden("effect_index_required"))?;
             let row = tx
                 .query_one(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,

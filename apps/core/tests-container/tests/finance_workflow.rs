@@ -47,6 +47,9 @@ mod finance {
 }
 
 #[allow(dead_code)]
+#[path = "../../src/finance/workflow/approval.rs"]
+mod approval;
+#[allow(dead_code)]
 #[path = "../../src/finance/workflow/ddl.rs"]
 mod ddl;
 #[allow(dead_code)]
@@ -59,23 +62,20 @@ mod error;
 #[path = "../../src/finance/workflow/policy.rs"]
 mod policy;
 #[allow(dead_code)]
+#[path = "../../src/finance/workflow/preview.rs"]
+mod preview;
+#[allow(dead_code)]
 #[path = "../../src/finance/workflow/rowutil.rs"]
 mod rowutil;
+#[allow(dead_code)]
+#[path = "../../src/finance/workflow/service.rs"]
+mod service;
 #[allow(dead_code)]
 #[path = "../../src/finance/workflow/types.rs"]
 mod types;
 #[allow(dead_code)]
 #[path = "../../src/finance/workflow/workitem.rs"]
 mod workitem;
-#[allow(dead_code)]
-#[path = "../../src/finance/workflow/approval.rs"]
-mod approval;
-#[allow(dead_code)]
-#[path = "../../src/finance/workflow/preview.rs"]
-mod preview;
-#[allow(dead_code)]
-#[path = "../../src/finance/workflow/service.rs"]
-mod service;
 
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use uuid::Uuid;
@@ -354,10 +354,7 @@ fn bound_intent_digest(
     } else {
         ctx.book_id()
     };
-    let command_type = intent
-        .get("command_type")
-        .and_then(|v| v.as_str())
-        .unwrap();
+    let command_type = intent.get("command_type").and_then(|v| v.as_str()).unwrap();
     let contract_version = intent
         .get("contract_version")
         .and_then(|v| v.as_u64())
@@ -1294,14 +1291,26 @@ async fn workitem_single_owner_claim_under_competition() {
         let f1 = tokio::spawn(async move {
             g1.wait().await;
             service::claim_next_work_item(
-                &registry, &ctx, "p10-claim-a", "review", "worker-a", 60_000, 8,
+                &registry,
+                &ctx,
+                "p10-claim-a",
+                "review",
+                "worker-a",
+                60_000,
+                8,
             )
             .await
         });
         let f2 = tokio::spawn(async move {
             g2.wait().await;
             service::claim_next_work_item(
-                &registry_b, &ctx2, "p10-claim-b", "review", "worker-b", 60_000, 8,
+                &registry_b,
+                &ctx2,
+                "p10-claim-b",
+                "review",
+                "worker-b",
+                60_000,
+                8,
             )
             .await
         });
@@ -1350,7 +1359,12 @@ async fn workitem_single_owner_claim_under_competition() {
         let f2 = tokio::spawn(async move {
             g2.wait().await;
             service::claim_work_item(
-                &registry_b, &ctx2, "p10-claim-2", item_id, "worker-b", 60_000,
+                &registry_b,
+                &ctx2,
+                "p10-claim-2",
+                item_id,
+                "worker-b",
+                60_000,
             )
             .await
         });
@@ -1370,11 +1384,7 @@ async fn workitem_single_owner_claim_under_competition() {
         .expect("item")
         .expect("exists");
     assert_eq!(item.status, WorkItemStatus::InProgress);
-    assert!(item
-        .lease_owner
-        .as_deref()
-        .unwrap()
-        .starts_with("worker-"));
+    assert!(item.lease_owner.as_deref().unwrap().starts_with("worker-"));
     assert_eq!(item.fencing, 1);
 }
 
@@ -1612,16 +1622,16 @@ async fn dead_letter_projects_workitem_and_resolves_source_driven() {
 
     // The projector syncs inside the command UoW — claim → project →
     // mark_delivered are one commit.
-    let sync = service::sync_dead_letter_work_items(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "p10-sync-1",
-        8,
-    )
-    .await;
+    let sync =
+        service::sync_dead_letter_work_items(&fx.harness.registry, &fx.owner_ctx, "p10-sync-1", 8)
+            .await;
     let projected = committed(&sync)["projected"].as_array().unwrap().clone();
     assert_eq!(projected.len(), 1);
-    let wi_id: Uuid = projected[0]["work_item_id"].as_str().unwrap().parse().unwrap();
+    let wi_id: Uuid = projected[0]["work_item_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let item = service::get_work_item(&fx.harness.registry, &fx.owner_ctx, wi_id)
         .await
         .expect("projected item")
@@ -1635,13 +1645,9 @@ async fn dead_letter_projects_workitem_and_resolves_source_driven() {
     assert_eq!(actions.len(), 2); // retry + resolve
 
     // Second sync — the delivery is delivered; nothing re-projects.
-    let sync2 = service::sync_dead_letter_work_items(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "p10-sync-2",
-        8,
-    )
-    .await;
+    let sync2 =
+        service::sync_dead_letter_work_items(&fx.harness.registry, &fx.owner_ctx, "p10-sync-2", 8)
+            .await;
     assert_eq!(committed(&sync2)["projected"].as_array().unwrap().len(), 0);
 
     // Source-driven resolution: resolve the dead letter — its WorkItem
@@ -1766,10 +1772,7 @@ async fn preview_materialize_then_execute_inside_window() {
     .await;
     let res2 = committed(&replayed);
     assert_eq!(res2["deduplicated"], true);
-    assert_eq!(
-        res2["preview_id"].as_str().unwrap(),
-        preview_id.to_string()
-    );
+    assert_eq!(res2["preview_id"].as_str().unwrap(), preview_id.to_string());
 
     // Execute inside the window — observed source_version matches the
     // pinned expected_version (4).
@@ -1798,12 +1801,7 @@ async fn preview_materialize_then_execute_inside_window() {
     assert_eq!(row.status, PreviewStatus::Executed);
     // The recorded effect landed on the command's effect table.
     assert_eq!(
-        count_rows(
-            &fx,
-            "command_effects",
-            "WHERE effect_kind='JOURNAL_POSTED'"
-        )
-        .await,
+        count_rows(&fx, "command_effects", "WHERE effect_kind='JOURNAL_POSTED'").await,
         1
     );
 

@@ -163,7 +163,9 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(core_lib::finance::commands::ddl::TENANT_DDL)
         .await
         .expect("P06 kernel ddl");
-    ht.exec(ddl::TENANT_DDL).await.expect("evidence ddl applies");
+    ht.exec(ddl::TENANT_DDL)
+        .await
+        .expect("evidence ddl applies");
     ht.commit().await.expect("book+ddl commit");
 
     let owner_ctx = authorization::resolve_rest(
@@ -353,12 +355,7 @@ async fn append_link(
     .await
 }
 
-fn link_input(
-    evidence: Uuid,
-    kind: LinkKind,
-    target_kind: TargetKind,
-    target: Uuid,
-) -> LinkInput {
+fn link_input(evidence: Uuid, kind: LinkKind, target_kind: TargetKind, target: Uuid) -> LinkInput {
     LinkInput {
         evidence_id: evidence,
         link_kind: kind,
@@ -418,7 +415,8 @@ async fn foreign_receipt(fx: &Fx, key: &str, entity: Uuid, book: Option<Uuid>) -
         checksum(1),
         fx.owner,
         entity,
-        book.map(|b| format!("'{b}'")).unwrap_or_else(|| "NULL".into())
+        book.map(|b| format!("'{b}'"))
+            .unwrap_or_else(|| "NULL".into())
     ))
     .await
     .expect("foreign receipt seed");
@@ -569,9 +567,8 @@ async fn payloads_are_write_once_and_never_deleted() {
         ("detail", "'{}'::jsonb".to_string()),
     ] {
         let e = in_tx(&fx, move |tx| {
-            let sql = format!(
-                "UPDATE evidence_objects SET {col} = {val} WHERE evidence_id = '{id}'"
-            );
+            let sql =
+                format!("UPDATE evidence_objects SET {col} = {val} WHERE evidence_id = '{id}'");
             Box::pin(async move {
                 tx.execute(Statement::from_string(
                     sea_orm::DatabaseBackend::Postgres,
@@ -790,9 +787,7 @@ async fn links_are_typed_append_only_edges() {
     let link_id = out.link.link_id;
     let ctx = fx.owner_ctx.clone();
     let verified = in_tx(&fx, move |tx| {
-        Box::pin(async move {
-            links::verify(tx, &ctx, link_id).await
-        })
+        Box::pin(async move { links::verify(tx, &ctx, link_id).await })
     })
     .await
     .expect("verify");
@@ -801,9 +796,7 @@ async fn links_are_typed_append_only_edges() {
 
     let ctx = fx.owner_ctx.clone();
     let e = in_tx(&fx, move |tx| {
-        Box::pin(async move {
-            links::verify(tx, &ctx, link_id).await
-        })
+        Box::pin(async move { links::verify(tx, &ctx, link_id).await })
     })
     .await
     .expect_err("second verify rejected");
@@ -880,7 +873,9 @@ async fn effect_links_address_ordinals() {
         receipt,
     );
     li.effect_index = Some(0);
-    let linked = append_link(&fx, &fx.owner_ctx, li).await.expect("effect link");
+    let linked = append_link(&fx, &fx.owner_ctx, li)
+        .await
+        .expect("effect link");
     assert_eq!(linked.link.effect_index, Some(0));
 
     let resolved = service::resolve_ref(
@@ -974,7 +969,10 @@ async fn cross_scope_references_fail_closed_without_leak() {
         )
         .await
         .expect_err("out-of-scope/missing resolves closed");
-        assert_eq!(e.code(), core_lib::finance::context::error::RESOURCE_NOT_FOUND);
+        assert_eq!(
+            e.code(),
+            core_lib::finance::context::error::RESOURCE_NOT_FOUND
+        );
     }
 
     // Batch resolution is per-element — a bad ref doesn't poison the batch.
@@ -1406,9 +1404,10 @@ async fn keyset_pagination_orders_and_exhausts() {
     let mut seen = Vec::new();
     let mut cursor = None;
     for _ in 0..4 {
-        let page = service::list_objects(&fx.harness.registry, &fx.owner_ctx, None, cursor.clone(), 2)
-            .await
-            .expect("page");
+        let page =
+            service::list_objects(&fx.harness.registry, &fx.owner_ctx, None, cursor.clone(), 2)
+                .await
+                .expect("page");
         for o in &page.objects {
             assert!(!seen.contains(&o.evidence_id), "no dupes across pages");
             seen.push(o.evidence_id);
@@ -1472,9 +1471,10 @@ async fn lifecycle_hold_redact_and_eligibility() {
 
     // Standard evidence stays ineligible (retention) once recorded.
     let obj = record(&fx, &fx.owner_ctx, record_input(60)).await;
-    let elig = service::deletion_eligibility(&fx.harness.registry, &fx.owner_ctx, obj.object.evidence_id)
-        .await
-        .expect("eligibility");
+    let elig =
+        service::deletion_eligibility(&fx.harness.registry, &fx.owner_ctx, obj.object.evidence_id)
+            .await
+            .expect("eligibility");
     assert!(!elig.eligible);
     assert!(elig.disposition.starts_with("retention_class"));
 
@@ -1568,7 +1568,10 @@ async fn lifecycle_hold_redact_and_eligibility() {
     )
     .await
     .expect_err("stale version conflicts");
-    assert_eq!(e.code(), core_lib::finance::context::error::VERSION_CONFLICT);
+    assert_eq!(
+        e.code(),
+        core_lib::finance::context::error::VERSION_CONFLICT
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,9 +1585,14 @@ async fn writes_run_inside_the_uow() {
     }
     let fx = fixture("ev-uow").await.expect("docker");
 
-    let exec1 = service::record_document(&fx.harness.registry, &fx.owner_ctx, "reg-1", record_input(70))
-        .await
-        .expect("record_document");
+    let exec1 = service::record_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "reg-1",
+        record_input(70),
+    )
+    .await
+    .expect("record_document");
     let Execution::Committed { receipt, effects } = exec1 else {
         panic!("first execution commits")
     };
@@ -1605,9 +1613,14 @@ async fn writes_run_inside_the_uow() {
     );
 
     // Same idempotency key replays the recorded outcome — no second object.
-    let exec2 = service::record_document(&fx.harness.registry, &fx.owner_ctx, "reg-1", record_input(70))
-        .await
-        .expect("replay");
+    let exec2 = service::record_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "reg-1",
+        record_input(70),
+    )
+    .await
+    .expect("replay");
     assert!(matches!(exec2, Execution::Replay { .. }));
     assert_eq!(
         count_where(fx.tenant.table("evidence_objects"), "", &fx.harness).await,
@@ -1793,8 +1806,9 @@ async fn silo_tenant_uses_the_same_kernel() {
     .await
     .expect("silo ctx");
 
-    let exec = service::record_document(harness.registry.as_ref(), &ctx, "silo-1", record_input(95))
-        .await
-        .expect("silo record");
+    let exec =
+        service::record_document(harness.registry.as_ref(), &ctx, "silo-1", record_input(95))
+            .await
+            .expect("silo record");
     assert!(matches!(exec, Execution::Committed { .. }));
 }

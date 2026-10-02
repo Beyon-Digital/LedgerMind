@@ -72,8 +72,8 @@ use envelope::{CommandEnvelope, PostingScope};
 use error::CommandError;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement, TransactionTrait};
 use types::{BusinessId, HandlerOutcome, NewEffect, OutcomeKind};
-use uuid::Uuid;
 use uow::{Execution, Invocation};
+use uuid::Uuid;
 
 use core_lib::finance::{authorization, context, identity};
 use core_lib::workspaces::OWNER_SCOPES;
@@ -313,7 +313,15 @@ fn failing_after_write_handler(owner: Uuid, stream: Uuid) -> Box<Handler> {
         Box::pin(async move {
             let outcome = ledger::command::commit(
                 tx,
-                journal_commit(&owner.to_string(), stream, 0, "1000", "2000", "1.0000", None),
+                journal_commit(
+                    &owner.to_string(),
+                    stream,
+                    0,
+                    "1000",
+                    "2000",
+                    "1.0000",
+                    None,
+                ),
             )
             .await
             .map_err(CommandError::storage)?;
@@ -480,7 +488,10 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
 
     // The handler's ledger write committed in the same transaction.
     assert_eq!(count_rows(&fx, "events", "WHERE 1=1").await, 1);
-    assert_eq!(count_rows(&fx, "projected_ledger_entries", "WHERE 1=1").await, 2);
+    assert_eq!(
+        count_rows(&fx, "projected_ledger_entries", "WHERE 1=1").await,
+        2
+    );
 
     // Effect identity is the derived one — verifiable without reading rows.
     assert_eq!(effects.len(), 1);
@@ -489,7 +500,10 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
     assert_eq!(effects[0].outcome.as_str(), "SUCCEEDED");
 
     // The audit row carries the full authorization + execution context.
-    assert_eq!(count_rows(&fx, "command_audit_events", "WHERE 1=1").await, 1);
+    assert_eq!(
+        count_rows(&fx, "command_audit_events", "WHERE 1=1").await,
+        1
+    );
     let pool = fx.harness.pool_conn().await;
     let audit_row = pool
         .query_one(Statement::from_string(
@@ -505,7 +519,10 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(audit_row.try_get::<String>("", "phase").unwrap(), "EXECUTION");
+    assert_eq!(
+        audit_row.try_get::<String>("", "phase").unwrap(),
+        "EXECUTION"
+    );
     assert_eq!(
         audit_row.try_get::<String>("", "outcome").unwrap(),
         "SUCCEEDED"
@@ -523,7 +540,10 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         fx.book_id.to_string()
     );
     assert_eq!(audit_row.try_get::<String>("", "channel").unwrap(), "REST");
-    assert!(audit_row.try_get::<Option<String>>("", "cid").unwrap().is_none());
+    assert!(audit_row
+        .try_get::<Option<String>>("", "cid")
+        .unwrap()
+        .is_none());
     assert!(audit_row
         .try_get::<Option<String>>("", "state_before_digest")
         .unwrap()
@@ -592,7 +612,10 @@ async fn replay_returns_byte_stable_outcome_never_reexecutes() {
     assert_eq!(count_rows(&fx, "command_receipts", "WHERE 1=1").await, 1);
     assert_eq!(count_rows(&fx, "command_effects", "WHERE 1=1").await, 1);
     // EXECUTION + REPLAY audit rows.
-    assert_eq!(count_rows(&fx, "command_audit_events", "WHERE 1=1").await, 2);
+    assert_eq!(
+        count_rows(&fx, "command_audit_events", "WHERE 1=1").await,
+        2
+    );
 }
 
 /// N racing same-key submissions linearize: exactly one commits, the rest
@@ -734,8 +757,7 @@ async fn cross_actor_replay_is_forbidden_without_leak() {
         journal_handler(fx.owner, stream, 0, calls.clone()),
     )
     .await
-    .expect("committed")
-    else {
+    .expect("committed") else {
         panic!();
     };
 
@@ -810,7 +832,10 @@ async fn mid_uow_failure_leaves_no_partial_state() {
         .await
         .expect("snapshot");
     assert_state_unchanged(&before, &after);
-    assert_eq!(count_rows(&fx, "command_audit_events", "WHERE 1=1").await, 0);
+    assert_eq!(
+        count_rows(&fx, "command_audit_events", "WHERE 1=1").await,
+        0
+    );
 
     // A clean retry of the identical key re-executes — the rolled-back
     // claim left no receipt behind.
@@ -839,7 +864,15 @@ async fn ledger_semantic_failure_rolls_back_entire_uow() {
         let ht = fx.harness.begin_tx(&fx.tenant).await;
         let out = ledger::command::commit(
             &ht.tx,
-            journal_commit(&fx.owner.to_string(), stream, 0, "1000", "2000", "5.0000", None),
+            journal_commit(
+                &fx.owner.to_string(),
+                stream,
+                0,
+                "1000",
+                "2000",
+                "5.0000",
+                None,
+            ),
         )
         .await
         .expect("seed commit");
@@ -877,13 +910,7 @@ async fn killed_backend_mid_uow_leaves_nothing_and_recovery_is_truthful() {
     let armed = RaceGate::new(2);
     let dead = RaceGate::new(2);
 
-    let handler = killed_uow_handler(
-        fx.owner,
-        stream,
-        pid_tx,
-        armed.clone(),
-        dead.clone(),
-    );
+    let handler = killed_uow_handler(fx.owner, stream, pid_tx, armed.clone(), dead.clone());
 
     let registry = fx.harness.registry.clone();
     let ctx = fx.owner_ctx.clone();
@@ -948,7 +975,8 @@ async fn claim_binds_command_and_is_consumed() {
 
     let stream = Uuid::new_v4();
     let Execution::Committed {
-        receipt, effects: _,
+        receipt,
+        effects: _,
     } = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -1164,7 +1192,12 @@ async fn posting_scope_takes_period_guards_in_lock_order() {
             &registry,
             &ctx,
             env,
-            journal_handler(ctx.principal().id(), Uuid::new_v4(), 0, Arc::new(AtomicUsize::new(0))),
+            journal_handler(
+                ctx.principal().id(),
+                Uuid::new_v4(),
+                0,
+                Arc::new(AtomicUsize::new(0)),
+            ),
         )
         .await
     });
@@ -1219,8 +1252,7 @@ async fn recovery_resolves_by_stable_identities() {
         journal_handler(fx.owner, stream, 0, Arc::new(AtomicUsize::new(0))),
     )
     .await
-    .expect("commit")
-    else {
+    .expect("commit") else {
         panic!();
     };
 
@@ -1238,14 +1270,10 @@ async fn recovery_resolves_by_stable_identities() {
     assert_eq!(resolved.effects.len(), 1);
     assert_eq!(resolved.effects[0].effect_id, effects[0].effect_id);
 
-    let by_id = uow::resolve_by_command_id(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        receipt.command_id,
-    )
-    .await
-    .expect("by id")
-    .expect("exists");
+    let by_id = uow::resolve_by_command_id(&fx.harness.registry, &fx.owner_ctx, receipt.command_id)
+        .await
+        .expect("by id")
+        .expect("exists");
     assert_eq!(by_id.receipt.command_id, receipt.command_id);
 
     // A key that never ran resolves as truthful absence.
@@ -1280,8 +1308,7 @@ async fn effect_identities_are_deterministic_and_recomputable() {
         journal_handler(fx.owner, Uuid::new_v4(), 0, Arc::new(AtomicUsize::new(0))),
     )
     .await
-    .expect("commit")
-    else {
+    .expect("commit") else {
         panic!();
     };
     assert_eq!(effects[0].effect_id, expected);
@@ -1344,7 +1371,10 @@ async fn envelope_scope_violations_reject_before_any_write() {
     // Rejected commands write no receipt but DO leave an AUTHZ-denial audit
     // row each — the audit surface covers rejected attempts.
     assert_eq!(count_rows(&fx, "command_receipts", "WHERE 1=1").await, 0);
-    assert_eq!(count_rows(&fx, "command_audit_events", "WHERE 1=1").await, 3);
+    assert_eq!(
+        count_rows(&fx, "command_audit_events", "WHERE 1=1").await,
+        3
+    );
 }
 
 /// A same-key loser whose racing winner rolled back becomes the new owner

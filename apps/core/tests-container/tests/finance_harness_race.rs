@@ -140,12 +140,10 @@ async fn real_commit_race_exactly_one_winner() {
         return;
     };
     let tenant = h.pool_tenant("race-commit").await;
-    let target = core_lib::db::routing::resolve_target(
-        h.registry.as_ref(),
-        &tenant.ctx("race-user"),
-    )
-    .await
-    .expect("target resolves");
+    let target =
+        core_lib::db::routing::resolve_target(h.registry.as_ref(), &tenant.ctx("race-user"))
+            .await
+            .expect("target resolves");
     let aggregate = Uuid::new_v4();
 
     let mut handles = Vec::with_capacity(RACERS);
@@ -176,10 +174,7 @@ async fn real_commit_race_exactly_one_winner() {
     let mut wins = 0usize;
     let mut dump = Vec::new();
     for handle in handles {
-        let outcome = handle
-            .await
-            .expect("join")
-            .expect("commit path completes");
+        let outcome = handle.await.expect("join").expect("commit path completes");
         dump.push(format!("{outcome:?}"));
         if outcome.success {
             wins += 1;
@@ -194,7 +189,10 @@ async fn real_commit_race_exactly_one_winner() {
             assert_eq!(outcome.dynamic_version, 0, "{outcome:?}");
         }
     }
-    assert_eq!(wins, 1, "exactly one winner across {RACERS} racers: {dump:?}");
+    assert_eq!(
+        wins, 1,
+        "exactly one winner across {RACERS} racers: {dump:?}"
+    );
 
     let conn = h.pool_conn().await;
     assert_eq!(

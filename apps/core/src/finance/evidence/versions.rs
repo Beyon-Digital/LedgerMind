@@ -211,9 +211,7 @@ pub async fn list(
     limit: usize,
 ) -> Result<VersionPage, EvidenceError> {
     objects::fetch_in_scope(tx, ctx, evidence_id).await?;
-    let mut sql = format!(
-        "SELECT {VERSION_COLS} FROM evidence_versions WHERE evidence_id = $1"
-    );
+    let mut sql = format!("SELECT {VERSION_COLS} FROM evidence_versions WHERE evidence_id = $1");
     let mut params: Vec<sea_orm::Value> = vec![evidence_id.into()];
     if let Some(raw) = cursor {
         let (at, id) = crate::db::cursor::decode_keyset(raw)

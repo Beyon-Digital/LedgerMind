@@ -26,8 +26,7 @@ use super::error::WorkflowError;
 use super::rowutil::{opt_json, opt_str, opt_uuid, req_str, req_uuid, stmt, truncate, ts};
 use super::types::{
     ClaimOutcome, NewWorkItem, TransitionSpec, WorkItemRow, WorkItemStatus, MAX_JSON_BYTES,
-    MAX_KEY_LEN, MAX_NAME_LEN, MAX_QUEUE_LEN, MAX_REASON_LEN, MAX_TOKEN_LEN,
-    WORKITEMS_CHANNEL,
+    MAX_KEY_LEN, MAX_NAME_LEN, MAX_QUEUE_LEN, MAX_REASON_LEN, MAX_TOKEN_LEN, WORKITEMS_CHANNEL,
 };
 
 const COLUMNS: &str = "work_item_id::text AS work_item_id, entity_id::text AS entity_id, \
@@ -67,8 +66,7 @@ fn decode(row: &sea_orm::QueryResult) -> Result<WorkItemRow, WorkflowError> {
             .unwrap_or(serde_json::Value::Null),
         blocked_reasons: opt_json(opt_str(row, "blocked_reasons")?)
             .unwrap_or(serde_json::Value::Null),
-        evidence_refs: opt_json(opt_str(row, "evidence_refs")?)
-            .unwrap_or(serde_json::Value::Null),
+        evidence_refs: opt_json(opt_str(row, "evidence_refs")?).unwrap_or(serde_json::Value::Null),
         required: row
             .try_get::<Option<bool>>("", "required")
             .map_err(WorkflowError::storage)?
@@ -282,7 +280,10 @@ pub async fn list(
     }
     if let Some(s) = status {
         params.push(s.as_str().into());
-        sql.push_str(&format!(" AND status = ${}::work_item_status", params.len()));
+        sql.push_str(&format!(
+            " AND status = ${}::work_item_status",
+            params.len()
+        ));
     }
     params.push(limit.clamp(1, 200).into());
     sql.push_str(&format!(

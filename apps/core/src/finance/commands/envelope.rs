@@ -164,15 +164,16 @@ impl CommandEnvelope {
         if self.contract_version == 0 {
             return Err(CommandError::forbidden("contract_version_invalid"));
         }
-        if self.idempotency_key.is_empty()
-            || self.idempotency_key.len() > MAX_IDEMPOTENCY_KEY_LEN
-        {
+        if self.idempotency_key.is_empty() || self.idempotency_key.len() > MAX_IDEMPOTENCY_KEY_LEN {
             return Err(CommandError::forbidden("idempotency_key_bounds"));
         }
         if self.source_refs.len() > MAX_SOURCE_REFS {
             return Err(CommandError::forbidden("source_refs_bound"));
         }
-        for corr in [&self.correlation_id, &self.causation_id].into_iter().flatten() {
+        for corr in [&self.correlation_id, &self.causation_id]
+            .into_iter()
+            .flatten()
+        {
             if corr.len() > MAX_CORRELATION_LEN {
                 return Err(CommandError::forbidden("correlation_bounds"));
             }

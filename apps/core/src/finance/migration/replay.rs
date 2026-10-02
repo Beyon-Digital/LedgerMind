@@ -13,15 +13,15 @@
 //! commit — the same shape `accept_claim_on_catalog` establishes). They
 //! are idempotent and inert if the tenant phase later rolls back.
 
-use sea_orm::DatabaseConnection;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseConnection;
 use uuid::Uuid;
 
 use super::digest;
 use super::error::MigrationError;
+use super::rowutil;
 use super::types::{MigrationOperation, ReplayContext};
 use crate::db::DbRegistry;
-use super::rowutil;
 use crate::finance::authorization::resolve::{resolve_context, Selection};
 use crate::finance::authorization::types::{Principal, RequestChannel, ResolvedExecutionContext};
 

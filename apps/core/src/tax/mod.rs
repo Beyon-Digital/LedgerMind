@@ -27,8 +27,8 @@ pub use provider::{
 };
 pub use registrations::{
     disable_registration, enable_registration, list_packs, list_registrations, resolve_tax,
-    upgrade_registration, EnableRequest, JurisdictionView, PackView, ResolveRequest,
-    ResolveRow, TaxRegistration,
+    upgrade_registration, EnableRequest, JurisdictionView, PackView, ResolveRequest, ResolveRow,
+    TaxRegistration,
 };
 pub use service::{
     compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,

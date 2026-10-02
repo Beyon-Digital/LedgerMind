@@ -138,8 +138,8 @@ async fn broken_fixture_fails_loudly() {
     // `SET LOCAL search_path` to the missing schema succeeds (search_path is
     // lazy); the first unqualified name lookup must surface a real
     // relation-does-not-exist error.
-    let result: Result<(), core_lib::errors::PersistenceError> =
-        h.scoped(&broken, |tx| {
+    let result: Result<(), core_lib::errors::PersistenceError> = h
+        .scoped(&broken, |tx| {
             Box::pin(async move {
                 sea_orm::ConnectionTrait::query_all(
                     tx,

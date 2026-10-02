@@ -21,9 +21,7 @@ use crate::finance::authorization::ResolvedExecutionContext;
 
 use super::digest;
 use super::error::WorkflowError;
-use super::rowutil::{
-    opt_json, opt_str, opt_uuid, req_str, req_uuid, stmt, truncate, ts,
-};
+use super::rowutil::{opt_json, opt_str, opt_uuid, req_str, req_uuid, stmt, truncate, ts};
 use super::types::{
     NewPolicyRule, NewPolicySet, PolicyDecisionRow, PolicyEffect, PolicyInput, PolicyRuleRow,
     PolicySetRow, PolicySetStatus, PolicyVerdict, MAX_JSON_BYTES, MAX_NAME_LEN, MAX_TOKEN_LEN,
@@ -113,8 +111,7 @@ fn decode_decision(row: &sea_orm::QueryResult) -> Result<PolicyDecisionRow, Work
         input_facts: opt_json(opt_str(row, "input_facts")?).unwrap_or(serde_json::Value::Null),
         outcome: PolicyEffect::parse(&req_str(row, "outcome")?)
             .ok_or_else(|| WorkflowError::dependency("decision_outcome_decode"))?,
-        matched_rules: opt_json(opt_str(row, "matched_rules")?)
-            .unwrap_or(serde_json::Value::Null),
+        matched_rules: opt_json(opt_str(row, "matched_rules")?).unwrap_or(serde_json::Value::Null),
         explanation: opt_json(opt_str(row, "explanation")?).unwrap_or(serde_json::Value::Null),
         command_id: opt_uuid(opt_str(row, "command_id")?, "command_id")?,
         created_at: ts(row, "created_at"),
@@ -315,10 +312,7 @@ async fn insert_rule(
                         "SELECT {RULE_COLUMNS} FROM policy_rules \
                          WHERE policy_set_id = $1::uuid AND rule_key = $2"
                     ),
-                    vec![
-                        set_id.to_string().into(),
-                        rule.rule_key.clone().into(),
-                    ],
+                    vec![set_id.to_string().into(), rule.rule_key.clone().into()],
                 ))
                 .await?
                 .ok_or_else(|| WorkflowError::dependency("rule_fetch"))?;
@@ -420,10 +414,7 @@ pub async fn rules_for(
 
 /// The `policy_revision` token bound into envelopes and previews.
 pub fn revision_token(set: &PolicySetRow) -> String {
-    truncate(
-        &format!("{}@{}", set.name, set.revision),
-        MAX_NAME_LEN + 8,
-    )
+    truncate(&format!("{}@{}", set.name, set.revision), MAX_NAME_LEN + 8)
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +452,10 @@ fn eval_condition(
         // command_type ∈ values
         "command_in" => match cond.get("values").and_then(|v| v.as_array()) {
             Some(values) => {
-                if values.iter().any(|v| v.as_str() == Some(&*input.command_type)) {
+                if values
+                    .iter()
+                    .any(|v| v.as_str() == Some(&*input.command_type))
+                {
                     Cond::Hit
                 } else {
                     Cond::Miss
@@ -718,7 +712,10 @@ fn merge_approval_specs(rules: &[PolicyRuleRow], fired: &[String]) -> serde_json
     let mut capabilities = BTreeSet::new();
     let mut any_member = false;
     let mut sod = "none";
-    for rule in rules.iter().filter(|r| fired_set.contains(r.rule_key.as_str())) {
+    for rule in rules
+        .iter()
+        .filter(|r| fired_set.contains(r.rule_key.as_str()))
+    {
         let Some(spec) = &rule.approval_spec else {
             continue;
         };

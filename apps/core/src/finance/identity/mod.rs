@@ -20,24 +20,24 @@ pub mod seed;
 pub mod types;
 
 pub use directory::{
-    ENTITY_ADMIN_ROLES, ORGANIZATION_ADMIN_ROLES, add_organization_member, archive_organization,
-    end_entity_membership, entities_for_principal, entities_for_user, entities_in_organization,
-    entity, entity_by_tenant, grant_entity_membership, memberships_for_entity, organization,
-    organization_members, register_service_principal, require_writable_entity,
-    revoke_service_principal, service_principal,
+    add_organization_member, archive_organization, end_entity_membership, entities_for_principal,
+    entities_for_user, entities_in_organization, entity, entity_by_tenant, grant_entity_membership,
+    memberships_for_entity, organization, organization_members, register_service_principal,
+    require_writable_entity, revoke_service_principal, service_principal, ENTITY_ADMIN_ROLES,
+    ORGANIZATION_ADMIN_ROLES,
 };
 pub use ids::{
     legacy_entity_id, legacy_organization_id, operation_id, provisioned_entity_id,
     provisioned_organization_id, provisioned_tenant_id,
 };
-pub use mapping::{MappingOutcome, map_existing_tenant, sync_membership_mappings};
+pub use mapping::{map_existing_tenant, sync_membership_mappings, MappingOutcome};
 pub use provisioning::{
-    OrganizationTarget, ProvisionCompanyRequest, create_organization, operation, provision_company,
-    resume_operation,
+    create_organization, operation, provision_company, resume_operation, OrganizationTarget,
+    ProvisionCompanyRequest,
 };
 pub use types::{
-    EntityMembership, EntityStatus, IdentityError, IdentityErrorCode, LegalEntity,
-    MembershipStatus, MembershipSubject, OP_CREATE_ORGANIZATION, OP_PROVISION_COMPANY,
-    Organization, OrganizationLifecycle, OrganizationMembership, OrganizationRole, PrincipalStatus,
-    ProvisioningOperation, ProvisioningState, ServicePrincipal, step,
+    step, EntityMembership, EntityStatus, IdentityError, IdentityErrorCode, LegalEntity,
+    MembershipStatus, MembershipSubject, Organization, OrganizationLifecycle,
+    OrganizationMembership, OrganizationRole, PrincipalStatus, ProvisioningOperation,
+    ProvisioningState, ServicePrincipal, OP_CREATE_ORGANIZATION, OP_PROVISION_COMPANY,
 };

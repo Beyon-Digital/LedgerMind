@@ -212,12 +212,10 @@ async fn legacy_tenant_maps_without_access_expansion() {
         .unwrap();
     assert_eq!(owner_entities.len(), 1);
     let outsider = Uuid::new_v4();
-    assert!(
-        identity::entities_for_user(&fixture.registry, outsider)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(identity::entities_for_user(&fixture.registry, outsider)
+        .await
+        .unwrap()
+        .is_empty());
 
     // And the tenant-local profile was written for the write path.
     let pool = fixture
@@ -315,12 +313,10 @@ async fn directory_reads_are_entity_confined() {
     )
     .await
     .unwrap();
-    assert!(
-        identity::entities_for_user(&fixture.registry, member)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(identity::entities_for_user(&fixture.registry, member)
+        .await
+        .unwrap()
+        .is_empty());
     // But the org admin can list the org's entities.
     let entities = identity::entities_in_organization(&fixture.registry, outcome.organization_id)
         .await
@@ -377,18 +373,14 @@ async fn directory_reads_are_entity_confined() {
     .unwrap();
     assert_eq!(ended.status, identity::MembershipStatus::Ended);
     assert!(ended.authorization_version > 1);
-    assert!(
-        identity::entities_for_user(&fixture.registry, member)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        assignment_rows(&fixture.registry, tenant)
-            .await
-            .iter()
-            .all(|(u, _, _)| *u != member)
-    );
+    assert!(identity::entities_for_user(&fixture.registry, member)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(assignment_rows(&fixture.registry, tenant)
+        .await
+        .iter()
+        .all(|(u, _, _)| *u != member));
 }
 
 async fn granted_row_version(registry: &DbRegistry, membership_id: Uuid) -> i32 {

@@ -56,9 +56,7 @@ pub async fn resolve(
         }
         TargetKind::JournalEntry => resolve_journal(tx, reference.id).await,
         TargetKind::MediaObject => resolve_media(tx, reference.id).await,
-        TargetKind::EvidenceObject => {
-            resolve_evidence(tx, ctx, reference, include_snapshot).await
-        }
+        TargetKind::EvidenceObject => resolve_evidence(tx, ctx, reference, include_snapshot).await,
     }
 }
 

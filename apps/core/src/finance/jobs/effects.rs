@@ -277,8 +277,9 @@ async fn reclaim_expired(tx: &DatabaseTransaction) -> Result<Vec<Uuid>, JobsErro
                 &Failure {
                     class: FailureClass::Permanent,
                     code: "OUTCOME_UNKNOWN".to_string(),
-                    reason: "expired lease on a non-idempotent dispatch — outcome cannot be established"
-                        .to_string(),
+                    reason:
+                        "expired lease on a non-idempotent dispatch — outcome cannot be established"
+                            .to_string(),
                 },
                 Some(entity_id),
                 &[],

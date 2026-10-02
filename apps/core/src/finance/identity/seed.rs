@@ -10,7 +10,7 @@
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
-use crate::workspaces::{Preferences, sql};
+use crate::workspaces::{sql, Preferences};
 
 use super::types::IdentityError;
 

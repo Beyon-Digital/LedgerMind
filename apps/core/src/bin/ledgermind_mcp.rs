@@ -55,7 +55,10 @@ async fn mint_session(client: &reqwest::Client, origin: &str) -> Option<String> 
         return None;
     }
     let value = response.json::<serde_json::Value>().await.ok()?;
-    value.get("token").and_then(|v| v.as_str()).map(str::to_string)
+    value
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
 }
 
 /// Forward one JSON-RPC message to the running server's `POST /mcp`.
@@ -197,25 +200,27 @@ async fn main() {
             }
             continue;
         }
-        let id = message.get("id").cloned().unwrap_or(serde_json::Value::Null);
-        let outcome = if let (Some(origin), Some(token)) =
-            (proxy_origin.as_ref(), proxy_token.as_deref())
-        {
-            match proxy(&http, origin, token, &message).await {
-                Ok(outcome) => outcome,
-                Err(e) => mcp::Outcome::Response(rpc_error(&id, e)),
-            }
-        } else if let Some(runtime) = &standalone {
-            mcp::dispatch(
-                &runtime.registry,
-                &runtime.ctx.tenant_context(),
-                media_backend.as_ref(),
-                &message,
-            )
-            .await
-        } else {
-            mcp::Outcome::Response(rpc_error(&id, "local runtime failed to boot"))
-        };
+        let id = message
+            .get("id")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let outcome =
+            if let (Some(origin), Some(token)) = (proxy_origin.as_ref(), proxy_token.as_deref()) {
+                match proxy(&http, origin, token, &message).await {
+                    Ok(outcome) => outcome,
+                    Err(e) => mcp::Outcome::Response(rpc_error(&id, e)),
+                }
+            } else if let Some(runtime) = &standalone {
+                mcp::dispatch(
+                    &runtime.registry,
+                    &runtime.ctx.tenant_context(),
+                    media_backend.as_ref(),
+                    &message,
+                )
+                .await
+            } else {
+                mcp::Outcome::Response(rpc_error(&id, "local runtime failed to boot"))
+            };
         match outcome {
             mcp::Outcome::Response(value) => {
                 if mcp::write_frame(&mut writer, &value).is_err() {

@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use super::error::EvidenceError;
 use super::objects;
-use super::types::{DeletionEligibility, EvidenceObject, RedactInput, RetentionClass, SetHoldInput};
+use super::types::{
+    DeletionEligibility, EvidenceObject, RedactInput, RetentionClass, SetHoldInput,
+};
 use crate::finance::authorization::ResolvedExecutionContext;
 
 /// Toggle the legal-hold flag. Held objects refuse redaction and are never

@@ -34,8 +34,8 @@ use serde_json::json;
 use crate::{auth, mcp, AppState};
 
 use super::{
-    CloudSession, LocalContext, CLOUD_BASE_URL_ENV, CLOUD_TOKEN_ENV,
-    LOCAL_AUTH_AUDIENCE_ENV, LOCAL_AUTH_CLIENT_ID_ENV, LOCAL_AUTH_ISSUER_ENV,
+    CloudSession, LocalContext, CLOUD_BASE_URL_ENV, CLOUD_TOKEN_ENV, LOCAL_AUTH_AUDIENCE_ENV,
+    LOCAL_AUTH_CLIENT_ID_ENV, LOCAL_AUTH_ISSUER_ENV,
 };
 
 pub fn router() -> Router<AppState> {
@@ -82,7 +82,12 @@ async fn local_session(State(state): State<AppState>) -> Response {
     };
     let secret = match std::env::var(auth::JWT_SIGNING_SECRET_ENV) {
         Ok(s) if !s.is_empty() => s,
-        _ => return err(StatusCode::INTERNAL_SERVER_ERROR, "signing secret unavailable"),
+        _ => {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "signing secret unavailable",
+            )
+        }
     };
     match super::mint_session_token(local, &secret) {
         Ok(token) => Json(json!({
@@ -362,7 +367,10 @@ async fn mcp_http(
         return r;
     }
     let Some(registry) = state.registry.as_deref() else {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, "data plane is not configured");
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "data plane is not configured",
+        );
     };
     let ctx = local.tenant_context();
     match mcp::dispatch(registry, &ctx, state.media_backend.as_deref(), &message).await {

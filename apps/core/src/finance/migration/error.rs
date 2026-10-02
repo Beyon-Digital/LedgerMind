@@ -150,11 +150,7 @@ impl From<sea_orm::DbErr> for MigrationError {
 
 impl From<crate::finance::context::ContextError> for MigrationError {
     fn from(e: crate::finance::context::ContextError) -> Self {
-        MigrationError::new(
-            e.code(),
-            format!("context:{}", e.reason()),
-            e.next_action(),
-        )
+        MigrationError::new(e.code(), format!("context:{}", e.reason()), e.next_action())
     }
 }
 
@@ -166,13 +162,21 @@ impl From<crate::finance::jobs::JobsError> for MigrationError {
 
 impl From<crate::finance::workflow::WorkflowError> for MigrationError {
     fn from(e: crate::finance::workflow::WorkflowError) -> Self {
-        MigrationError::new(e.code(), format!("workflow:{}", e.reason()), e.next_action())
+        MigrationError::new(
+            e.code(),
+            format!("workflow:{}", e.reason()),
+            e.next_action(),
+        )
     }
 }
 
 impl From<crate::finance::evidence::EvidenceError> for MigrationError {
     fn from(e: crate::finance::evidence::EvidenceError) -> Self {
-        MigrationError::new(e.code(), format!("evidence:{}", e.reason()), e.next_action())
+        MigrationError::new(
+            e.code(),
+            format!("evidence:{}", e.reason()),
+            e.next_action(),
+        )
     }
 }
 

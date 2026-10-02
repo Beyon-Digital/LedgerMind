@@ -10,8 +10,8 @@
 //! * `resume` — restores a FAILED operation to `resume_state` and bumps
 //!   `driver_epoch` so the next batch jobs mint under fresh dedupe keys.
 
-use sea_orm::DatabaseTransaction;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use super::digest;
@@ -151,9 +151,7 @@ pub async fn resume(
 ) -> Result<Uuid, MigrationError> {
     let ctx = &inv.context;
     let restored = match op.state {
-        OperationState::Failed => op
-            .resume_state
-            .unwrap_or(OperationState::Expanded),
+        OperationState::Failed => op.resume_state.unwrap_or(OperationState::Expanded),
         OperationState::Backfilling | OperationState::Expanded => op.state,
         other => {
             return Err(MigrationError::forbidden(format!(
@@ -221,11 +219,9 @@ async fn cancel_pending_jobs(
         .map_err(MigrationError::storage)?;
     let mut cancelled = 0i64;
     for row in &rows {
-        let id: String = row
-            .try_get("", "job_id")
-            .map_err(MigrationError::storage)?;
-        let job_id = Uuid::parse_str(&id)
-            .map_err(|_| MigrationError::dependency("job_id_decode"))?;
+        let id: String = row.try_get("", "job_id").map_err(MigrationError::storage)?;
+        let job_id =
+            Uuid::parse_str(&id).map_err(|_| MigrationError::dependency("job_id_decode"))?;
         jobs::queue::request_cancel(tx, job_id)
             .await
             .map_err(MigrationError::from)?;

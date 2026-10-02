@@ -15,8 +15,8 @@
 //! fenced — mirroring `jobs::worker::run_jobs_once` but handler-scoped so
 //! other queues' rows are untouched.
 
-use sea_orm::DatabaseTransaction;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use super::backfill;
@@ -32,8 +32,8 @@ use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{open_routing_target, ResolvedExecutionContext};
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, SourceRef};
-use crate::finance::commands::uow::{self, Execution};
 use crate::finance::commands::types::HandlerOutcome;
+use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::error as vocab;
 use crate::finance::jobs::{self, ClaimSpec, Failure, FailureClass, JobRow, Lease};
 
@@ -177,9 +177,7 @@ pub async fn expand_operation(
             // Idempotent re-entry: an op that already passed EXPANDED
             // (backfilling, verified, activated) has every expand step
             // recorded — a re-run is a no-op, not a state regression.
-            if op.state != OperationState::Planned
-                && op.state != OperationState::Expanded
-            {
+            if op.state != OperationState::Planned && op.state != OperationState::Expanded {
                 let mut result = op_payload(&op);
                 result["already_expanded"] = serde_json::json!(true);
                 return Ok(ok("EXPANDED", result));
@@ -208,11 +206,7 @@ pub async fn expand_operation(
                 &jobs::NewJob {
                     handler: digest::BACKFILL_JOB_HANDLER.to_string(),
                     handler_version: 1,
-                    dedupe_key: digest::batch_job_dedupe_key(
-                        &op.operation_id,
-                        op.driver_epoch,
-                        1,
-                    ),
+                    dedupe_key: digest::batch_job_dedupe_key(&op.operation_id, op.driver_epoch, 1),
                     input: serde_json::json!({
                         "operation_id": op.operation_id.to_string(),
                         "batch_seq": 1,
@@ -223,10 +217,7 @@ pub async fn expand_operation(
                     effect_id: None,
                     due_at: None,
                     max_attempts: 3,
-                    correlation_id: inv
-                        .context
-                        .correlation_id()
-                        .map(|s| s.to_string()),
+                    correlation_id: inv.context.correlation_id().map(|s| s.to_string()),
                     causation_id: Some(inv.command_id.to_string()),
                 },
             )
@@ -307,13 +298,11 @@ pub async fn verify_operation(
                 .await
                 .map_err(MigrationError::storage)?;
             } else {
-                operation::mark_failed(tx, op.operation_id, "PARITY_FAIL", "parity")
-                    .await?;
+                operation::mark_failed(tx, op.operation_id, "PARITY_FAIL", "parity").await?;
             }
             let mut result = op_payload(&op);
             result["state"] = serde_json::json!(to.as_str());
-            result["report_id"] =
-                serde_json::json!(outcome.report.report_id.to_string());
+            result["report_id"] = serde_json::json!(outcome.report.report_id.to_string());
             result["parity"] = serde_json::json!(outcome.report.state);
             Ok(ok("VERIFIED", result))
         })
@@ -489,9 +478,7 @@ async fn drive_one(
     let op = routing::with_tenant_connection(registry, t, move |tx| {
         Box::pin(async move {
             operation::get(tx, op_id).await.and_then(|o| {
-                o.ok_or_else(|| {
-                    MigrationError::not_found("migration_operation", op_id)
-                })
+                o.ok_or_else(|| MigrationError::not_found("migration_operation", op_id))
             })
         })
     })
@@ -559,8 +546,7 @@ async fn drive_one(
 
     match outcome {
         Ok(execution) => {
-            finalize(registry, target, job, lease, Ok(()))
-                .await?;
+            finalize(registry, target, job, lease, Ok(())).await?;
             let receipt = match &execution {
                 Execution::Committed { receipt, .. } => receipt,
                 Execution::Replay { receipt, .. } => receipt,
@@ -607,13 +593,7 @@ async fn finalize(
         Box::pin(async move {
             let out = match result {
                 Ok(()) => {
-                    jobs::queue::complete(
-                        tx,
-                        job_id,
-                        &lease,
-                        serde_json::json!({"ok": true}),
-                    )
-                    .await
+                    jobs::queue::complete(tx, job_id, &lease, serde_json::json!({"ok": true})).await
                 }
                 Err(f) => jobs::queue::fail(tx, job_id, &lease, &f).await,
             };
@@ -680,8 +660,7 @@ async fn claim_scoped(
         let raw: String = row
             .try_get("", "job_id")
             .map_err(jobs::JobsError::storage)?;
-        let id = Uuid::parse_str(&raw)
-            .map_err(|_| jobs::JobsError::dependency("job_id_decode"))?;
+        let id = Uuid::parse_str(&raw).map_err(|_| jobs::JobsError::dependency("job_id_decode"))?;
         out.push(
             jobs::queue::get(tx, id)
                 .await?

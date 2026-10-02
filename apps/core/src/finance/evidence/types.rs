@@ -643,9 +643,9 @@ pub fn valid_document_type(raw: &str) -> Result<(), EvidenceError> {
 pub fn valid_component_name(raw: &str) -> Result<(), EvidenceError> {
     if raw.is_empty()
         || raw.len() > 128
-        || !raw.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@')
-        })
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'))
     {
         return Err(EvidenceError::forbidden("component_name_grammar"));
     }

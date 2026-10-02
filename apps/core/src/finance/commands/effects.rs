@@ -110,7 +110,8 @@ pub fn derive_effect_ids(command_id: &Uuid, effect_keys: &[String]) -> Vec<Uuid>
 
 fn decode(row: &sea_orm::QueryResult) -> Result<CommandEffect, CommandError> {
     let get = |col: &str| -> Result<String, CommandError> {
-        row.try_get::<String>("", col).map_err(CommandError::storage)
+        row.try_get::<String>("", col)
+            .map_err(CommandError::storage)
     };
     let get_opt = |col: &str| -> Result<Option<String>, CommandError> {
         row.try_get::<Option<String>>("", col)

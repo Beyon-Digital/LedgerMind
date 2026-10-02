@@ -231,11 +231,7 @@ pub async fn bind_claim(
 ) -> Result<(), CommandError> {
     tx.execute(stmt(
         "UPDATE command_receipts SET claim_id = $2::uuid WHERE command_id = $1::uuid",
-        [
-            command_id.to_string().into(),
-            claim_id.to_string().into(),
-        ]
-        .to_vec(),
+        [command_id.to_string().into(), claim_id.to_string().into()].to_vec(),
     ))
     .await
     .map_err(CommandError::storage)?;
@@ -244,7 +240,8 @@ pub async fn bind_claim(
 
 fn decode(row: &sea_orm::QueryResult) -> Result<CommandReceipt, CommandError> {
     let get = |col: &str| -> Result<String, CommandError> {
-        row.try_get::<String>("", col).map_err(CommandError::storage)
+        row.try_get::<String>("", col)
+            .map_err(CommandError::storage)
     };
     let get_opt = |col: &str| -> Result<Option<String>, CommandError> {
         row.try_get::<Option<String>>("", col)
@@ -262,9 +259,8 @@ fn decode(row: &sea_orm::QueryResult) -> Result<CommandReceipt, CommandError> {
         .try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "completed_at")
         .ok()
         .flatten();
-    let result = get_opt("result")?.map(|s| {
-        serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null)
-    });
+    let result = get_opt("result")?
+        .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null));
     let business_ids = get_opt("business_ids")?
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| serde_json::json!([]));

@@ -11,8 +11,8 @@
 //! crash skips proven steps instead of re-executing them.
 
 use chrono::{Duration, NaiveDate};
-use sea_orm::DatabaseTransaction;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use super::digest;
@@ -40,8 +40,7 @@ pub struct ExpandOutcome {
 
 /// `events.data->>'value_date'` only counts when it is a plain ISO date —
 /// everything else classifies `needs_review` at map time anyway.
-const EVENT_DATE_RANGE_SQL: &str =
-    "SELECT MIN(vd)::text AS min_d, MAX(vd)::text AS max_d FROM (\
+const EVENT_DATE_RANGE_SQL: &str = "SELECT MIN(vd)::text AS min_d, MAX(vd)::text AS max_d FROM (\
        SELECT (data->>'value_date')::date AS vd FROM events \
        WHERE jsonb_typeof(data->'value_date') = 'string' \
          AND data->>'value_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') s";
@@ -120,10 +119,7 @@ pub async fn covering_period(
             "SELECT id::text AS id FROM fiscal_periods \
              WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date > $2::date \
              ORDER BY start_date DESC LIMIT 1",
-            vec![
-                book_id.to_string().into(),
-                date.to_db_string().into(),
-            ],
+            vec![book_id.to_string().into(), date.to_db_string().into()],
         ))
         .await
         .map_err(MigrationError::storage)?;
@@ -143,13 +139,16 @@ async fn fill_calendar_gaps(
         .query_one(rowutil::stmt(EVENT_DATE_RANGE_SQL, vec![]))
         .await
         .map_err(MigrationError::storage)?;
-    let (Some(min_d), Some(max_d)) = (match &range {
-        Some(r) => opt_str(r, "min_d").ok().flatten(),
-        None => None,
-    }, match &range {
-        Some(r) => opt_str(r, "max_d").ok().flatten(),
-        None => None,
-    }) else {
+    let (Some(min_d), Some(max_d)) = (
+        match &range {
+            Some(r) => opt_str(r, "min_d").ok().flatten(),
+            None => None,
+        },
+        match &range {
+            Some(r) => opt_str(r, "max_d").ok().flatten(),
+            None => None,
+        },
+    ) else {
         // No valid value_dates at all — nothing to cover.
         return Ok(0);
     };
@@ -257,7 +256,8 @@ async fn ensure_migration_year(
         .await
         .map_err(MigrationError::storage)?;
     if let Some(row) = existing {
-        let id = opt_str(&row, "id")?.ok_or_else(|| MigrationError::dependency("year_id_missing"))?;
+        let id =
+            opt_str(&row, "id")?.ok_or_else(|| MigrationError::dependency("year_id_missing"))?;
         return Uuid::parse_str(&id).map_err(|_| MigrationError::dependency("year_id_decode"));
     }
     // Widen to cover the union when a MIGRATION year already exists with

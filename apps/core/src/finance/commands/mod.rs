@@ -30,7 +30,9 @@ pub use envelope::{
 };
 pub use error::CommandError;
 pub use types::{
-    AuditEvent, AuditPhase, BusinessId, CommandEffect, CommandReceipt, HandlerOutcome,
-    NewEffect, OutcomeKind, ReceiptState,
+    AuditEvent, AuditPhase, BusinessId, CommandEffect, CommandReceipt, HandlerOutcome, NewEffect,
+    OutcomeKind, ReceiptState,
 };
-pub use uow::{execute, resolve_by_command_id, resolve_outcome, Execution, Invocation, ResolvedOutcome};
+pub use uow::{
+    execute, resolve_by_command_id, resolve_outcome, Execution, Invocation, ResolvedOutcome,
+};

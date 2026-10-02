@@ -47,10 +47,7 @@ pub struct NewAudit {
 /// Append one audit row inside an existing transaction — committed
 /// atomically with the receipt/effects for execution outcomes, or with the
 /// replay read for replays.
-pub async fn append_audit(
-    tx: &DatabaseTransaction,
-    row: &NewAudit,
-) -> Result<(), CommandError> {
+pub async fn append_audit(tx: &DatabaseTransaction, row: &NewAudit) -> Result<(), CommandError> {
     tx.execute(stmt(
         "INSERT INTO command_audit_events \
          (audit_id, command_id, phase, outcome, operation, idempotency_key, \
@@ -160,8 +157,7 @@ fn decode(row: &sea_orm::QueryResult) -> Result<AuditEvent, CommandError> {
         state_after_digest: get_opt("state_after_digest")?,
         correlation_id: get_opt("correlation_id")?,
         causation_id: get_opt("causation_id")?,
-        detail: get_opt("detail")?
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()),
+        detail: get_opt("detail")?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()),
         recorded_at: row
             .try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "recorded_at")
             .ok()

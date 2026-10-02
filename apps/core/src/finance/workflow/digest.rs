@@ -101,10 +101,7 @@ pub fn approval_identity(
 pub fn approval_step_identity(approval_id: &Uuid, actor_membership_id: &Uuid) -> Uuid {
     derive_uuid(
         "ledgermind/finance/workflow/approval-step/v1",
-        &hash_key(&[
-            approval_id.to_string(),
-            actor_membership_id.to_string(),
-        ]),
+        &hash_key(&[approval_id.to_string(), actor_membership_id.to_string()]),
     )
 }
 

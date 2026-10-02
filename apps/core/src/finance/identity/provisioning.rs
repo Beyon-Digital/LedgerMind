@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::TenantContext;
-use crate::db::DbRegistry;
 use crate::db::routing::{resolve_target, with_tenant_connection};
-use crate::workspaces::{self, Preferences, sql};
+use crate::db::DbRegistry;
+use crate::workspaces::{self, sql, Preferences};
 
 use super::ddl;
 use super::directory;

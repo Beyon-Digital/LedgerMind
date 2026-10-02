@@ -73,7 +73,10 @@ async fn vault_cross_tenant_denial_and_own_document_success() {
     }
     let _guard = core_lib::tests_env_lock().await;
     std::env::set_var(core_lib::auth::JWT_SIGNING_SECRET_ENV, SECRET);
-    std::env::set_var(core_lib::vault::AZURE_STORAGE_ACCOUNT_NAME_ENV, ACCOUNT_NAME);
+    std::env::set_var(
+        core_lib::vault::AZURE_STORAGE_ACCOUNT_NAME_ENV,
+        ACCOUNT_NAME,
+    );
     std::env::set_var(core_lib::vault::AZURE_STORAGE_ACCOUNT_URL_ENV, ACCOUNT_URL);
     std::env::set_var(core_lib::vault::AZURE_STORAGE_ACCOUNT_KEY_ENV, ACCOUNT_KEY);
 
@@ -106,14 +109,10 @@ async fn vault_cross_tenant_denial_and_own_document_success() {
     .await
     .unwrap();
     let dedicated = registry.dedicated_tenant_pool_connection().await.unwrap();
-    for (tenant_id, schema) in [
-        (tenant_a, "tenant_vault_a"),
-        (tenant_b, "tenant_vault_b"),
-    ] {
-        let provisioned =
-            core_lib::db::provision_startup_pool_tenant(&registry, tenant_id, schema)
-                .await
-                .unwrap();
+    for (tenant_id, schema) in [(tenant_a, "tenant_vault_a"), (tenant_b, "tenant_vault_b")] {
+        let provisioned = core_lib::db::provision_startup_pool_tenant(&registry, tenant_id, schema)
+            .await
+            .unwrap();
         assert!(provisioned.success, "{schema}");
     }
 
@@ -159,17 +158,18 @@ async fn vault_cross_tenant_denial_and_own_document_success() {
         "document id passthrough"
     );
     let url = result["authorizedUrl"].as_str().unwrap();
-    let expected_prefix =
-        format!("{ACCOUNT_URL}/docs/reports/q1.pdf?");
+    let expected_prefix = format!("{ACCOUNT_URL}/docs/reports/q1.pdf?");
     assert!(
         url.starts_with(&expected_prefix),
         "single-blob URL shape; got {url}"
     );
     assert!(!url.contains(ACCOUNT_KEY), "key must never appear in URL");
     let expires_at = result["expiresAt"].as_str().unwrap();
-    assert!(expires_at.ends_with("+00:00"), "isoformat offset; got {expires_at}");
-    let parsed = chrono::DateTime::parse_from_rfc3339(expires_at)
-        .expect("isoformat expires_at");
+    assert!(
+        expires_at.ends_with("+00:00"),
+        "isoformat offset; got {expires_at}"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(expires_at).expect("isoformat expires_at");
     let ttl_secs = (parsed.with_timezone(&chrono::Utc) - before).num_seconds();
     assert!(
         (780..=900).contains(&ttl_secs),
@@ -184,14 +184,20 @@ async fn vault_cross_tenant_denial_and_own_document_success() {
         &token_a,
     )
     .await;
-    assert_eq!(out2["errors"][0]["extensions"]["code"], "FORBIDDEN", "{out2}");
+    assert_eq!(
+        out2["errors"][0]["extensions"]["code"], "FORBIDDEN",
+        "{out2}"
+    );
     assert_eq!(
         out2["errors"][0]["message"],
         "Authorization failure: the requested document is not owned by this tenant"
     );
     assert!(out2["data"]["getPrivateDocumentUrl"].is_null());
     assert!(
-        serde_json::to_string(&out2).unwrap().find(".blob.core.windows.net").is_none(),
+        serde_json::to_string(&out2)
+            .unwrap()
+            .find(".blob.core.windows.net")
+            .is_none(),
         "no URL may leak in an error response"
     );
 
@@ -203,6 +209,9 @@ async fn vault_cross_tenant_denial_and_own_document_success() {
         &token_b,
     )
     .await;
-    assert_eq!(out3["errors"][0]["extensions"]["code"], "FORBIDDEN", "{out3}");
+    assert_eq!(
+        out3["errors"][0]["extensions"]["code"], "FORBIDDEN",
+        "{out3}"
+    );
     assert!(out3["data"]["getPrivateDocumentUrl"].is_null());
 }

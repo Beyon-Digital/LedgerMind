@@ -95,10 +95,7 @@ pub trait TaxProvider: Send + Sync {
     /// Region implied by the tenant's own registration number, when the
     /// pack's identifier encodes one (a GSTIN's first two digits are the
     /// state code). Default: the identifier carries no region.
-    fn home_region_from_registration(
-        &self,
-        _registration_number: &str,
-    ) -> Option<String> {
+    fn home_region_from_registration(&self, _registration_number: &str) -> Option<String> {
         None
     }
 
@@ -128,9 +125,13 @@ pub trait TaxProvider: Send + Sync {
         // Foreign counterparty when no home country is on file: anything that
         // is not the registration's own jurisdiction is an export.
         if !counter.is_empty() && home.is_empty() {
-            let domestic = counter == jurisdiction
-                || (jurisdiction.starts_with(&format!("{counter}-")));
-            return if domestic { Supply::Domestic } else { Supply::Export };
+            let domestic =
+                counter == jurisdiction || (jurisdiction.starts_with(&format!("{counter}-")));
+            return if domestic {
+                Supply::Domestic
+            } else {
+                Supply::Export
+            };
         }
         match (home_region.as_deref(), ctx.counterparty_region.as_deref()) {
             (Some(h), Some(c)) if !h.is_empty() && !c.is_empty() => {
@@ -198,7 +199,11 @@ pub trait TaxProvider: Send + Sync {
                 code,
                 jurisdiction: spec.id.clone(),
                 supply: supply.as_str().to_string(),
-                reason: format!("{} supply in {}", supply.as_str().replace('_', " "), spec.id),
+                reason: format!(
+                    "{} supply in {}",
+                    supply.as_str().replace('_', " "),
+                    spec.id
+                ),
                 available: true,
             });
         }
@@ -404,7 +409,10 @@ mod tests {
     #[test]
     fn india_foreign_counterparty_resolves_export() {
         let out = gst().resolve("IN", &ctx(Some("GJ"), Some("DE"), None));
-        assert_eq!(out.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(), ["EXP0"]);
+        assert_eq!(
+            out.iter().map(|r| r.code.as_str()).collect::<Vec<_>>(),
+            ["EXP0"]
+        );
         assert!(out.iter().all(|r| r.supply == "export"));
     }
 
@@ -480,7 +488,10 @@ mod tests {
             gst.home_region_from_registration(" 27AAAPL1234C1ZV"),
             Some("MH".to_string())
         );
-        assert_eq!(gst.home_region_from_registration("36XYZ"), Some("TG".to_string()));
+        assert_eq!(
+            gst.home_region_from_registration("36XYZ"),
+            Some("TG".to_string())
+        );
         assert_eq!(gst.home_region_from_registration("99OTHER"), None);
         assert_eq!(gst.home_region_from_registration(""), None);
         assert_eq!(gst.home_region_from_registration("GJ"), None);

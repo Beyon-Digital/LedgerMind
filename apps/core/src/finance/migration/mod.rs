@@ -54,12 +54,11 @@ pub mod verify;
 
 pub use error::MigrationError;
 pub use service::{
-    activate_operation, expand_operation, open_operation, resume_operation,
-    rollback_operation, run_backfill_once, verify_operation, ACTIVATE_OPERATION,
-    BACKFILL_OPERATION, EXPAND_OPERATION, OPEN_OPERATION, RESUME_OPERATION,
-    ROLLBACK_OPERATION, VERIFY_OPERATION,
+    activate_operation, expand_operation, open_operation, resume_operation, rollback_operation,
+    run_backfill_once, verify_operation, ACTIVATE_OPERATION, BACKFILL_OPERATION, EXPAND_OPERATION,
+    OPEN_OPERATION, RESUME_OPERATION, ROLLBACK_OPERATION, VERIFY_OPERATION,
 };
 pub use types::{
-    BatchRun, Disposition, EventMapRow, MigrationOperation, NewMigrationOperation,
-    OperationState, ParityReport, ReplayContext, SourceEventRow,
+    BatchRun, Disposition, EventMapRow, MigrationOperation, NewMigrationOperation, OperationState,
+    ParityReport, ReplayContext, SourceEventRow,
 };

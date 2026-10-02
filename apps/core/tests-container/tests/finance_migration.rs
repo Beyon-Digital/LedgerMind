@@ -50,20 +50,23 @@ mod finance {
 }
 
 #[allow(dead_code)]
-#[path = "../../src/finance/migration/rowutil.rs"]
-mod rowutil;
+#[path = "../../src/finance/migration/activate.rs"]
+mod activate;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/backfill.rs"]
+mod backfill;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/ddl.rs"]
+mod ddl;
 #[allow(dead_code)]
 #[path = "../../src/finance/migration/digest.rs"]
 mod digest;
 #[allow(dead_code)]
-#[path = "../../src/finance/migration/types.rs"]
-mod types;
-#[allow(dead_code)]
 #[path = "../../src/finance/migration/error.rs"]
 mod error;
 #[allow(dead_code)]
-#[path = "../../src/finance/migration/ddl.rs"]
-mod ddl;
+#[path = "../../src/finance/migration/expand.rs"]
+mod expand;
 #[allow(dead_code)]
 #[path = "../../src/finance/migration/operation.rs"]
 mod operation;
@@ -71,20 +74,17 @@ mod operation;
 #[path = "../../src/finance/migration/replay.rs"]
 mod replay;
 #[allow(dead_code)]
-#[path = "../../src/finance/migration/expand.rs"]
-mod expand;
-#[allow(dead_code)]
-#[path = "../../src/finance/migration/backfill.rs"]
-mod backfill;
-#[allow(dead_code)]
-#[path = "../../src/finance/migration/verify.rs"]
-mod verify;
-#[allow(dead_code)]
-#[path = "../../src/finance/migration/activate.rs"]
-mod activate;
+#[path = "../../src/finance/migration/rowutil.rs"]
+mod rowutil;
 #[allow(dead_code)]
 #[path = "../../src/finance/migration/service.rs"]
 mod service;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/types.rs"]
+mod types;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/verify.rs"]
+mod verify;
 
 // `super::ACTIVATE_OPERATION` / `super::BACKFILL_OPERATION` inside the
 // included files resolve against the test-crate root.
@@ -94,14 +94,12 @@ use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::jobs;
 use core_lib::finance::{authorization, context, identity, workflow};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
-use core_lib::finance::jobs;
 use types::{MigrationOperation, NewMigrationOperation, OperationState};
-use workflow::types::{
-    ApprovalStepDecision, NewApproval,
-};
+use workflow::types::{ApprovalStepDecision, NewApproval};
 
 fn skip() -> bool {
     std::env::var("SKIP_DOCKER_TESTS").is_ok()
@@ -468,7 +466,9 @@ fn committed(exec: &Result<Execution, error::MigrationError>) -> serde_json::Val
     receipt.result.clone().expect("result json")
 }
 
-fn committed_cmd(exec: &Result<Execution, core_lib::finance::commands::error::CommandError>) -> serde_json::Value {
+fn committed_cmd(
+    exec: &Result<Execution, core_lib::finance::commands::error::CommandError>,
+) -> serde_json::Value {
     let receipt = match exec.as_ref().expect("execution") {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
@@ -489,10 +489,7 @@ async fn count_rows(fx: &Fx, table: &str, extra_where: &str) -> i64 {
         .await
         .expect("count query")
         .expect("row");
-    row.try_get::<String>("", "n")
-        .unwrap()
-        .parse()
-        .unwrap()
+    row.try_get::<String>("", "n").unwrap().parse().unwrap()
 }
 
 async fn open_and_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
@@ -506,11 +503,7 @@ async fn open_and_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
     )
     .await;
     let result = committed(&opened);
-    let operation_id: Uuid = result["operation_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let operation_id: Uuid = result["operation_id"].as_str().unwrap().parse().unwrap();
     assert_eq!(result["created"], true);
     let expanded = service::expand_operation(
         &fx.harness.registry,
@@ -587,12 +580,8 @@ async fn fresh_tenant_expand_backfill_verify_activate() {
         0
     );
 
-    let verified = service::verify_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let verified =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&verified);
     let op = read_op(&fx, operation_id).await;
     assert_eq!(op.state, OperationState::Verified);
@@ -726,12 +715,8 @@ async fn already_migrated_rerun_is_noop() {
     seed_legacy(&fx).await;
     let operation_id = open_and_expand(&fx, "rerun", 10).await;
     drain(&fx, operation_id, 6).await;
-    let verified = service::verify_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let verified =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&verified);
 
     // Re-open with the same migration_key — the deterministic identity
@@ -771,15 +756,14 @@ async fn already_migrated_rerun_is_noop() {
     )
     .await;
     committed(&reexpanded);
-    assert_eq!(read_op(&fx, operation_id).await.state, OperationState::Verified);
+    assert_eq!(
+        read_op(&fx, operation_id).await.state,
+        OperationState::Verified
+    );
 
     // Re-verify is read-only — the report seq advances, state stays PASS.
-    let verified2 = service::verify_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let verified2 =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&verified2);
     assert_eq!(
         count_rows(&fx, "migration_parity_reports", "").await,
@@ -829,20 +813,21 @@ async fn interrupted_backfill_resumes_without_duplicated_postings() {
     // with the fresh chain, and its batch_seq check fails loudly into a
     // dead letter if it lands first.
     let ht = fx.harness.begin_tx(&fx.tenant).await;
-    operation::mark_failed(&ht.tx, operation_id, "DRIVER_KILLED", "simulated mid-chain kill")
-        .await
-        .expect("mark failed");
+    operation::mark_failed(
+        &ht.tx,
+        operation_id,
+        "DRIVER_KILLED",
+        "simulated mid-chain kill",
+    )
+    .await
+    .expect("mark failed");
     ht.commit().await.expect("commit");
 
     let op = read_op(&fx, operation_id).await;
     assert_eq!(op.state, OperationState::Failed);
 
-    let resumed = service::resume_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let resumed =
+        service::resume_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&resumed);
     let op = read_op(&fx, operation_id).await;
     assert_eq!(op.state, OperationState::Backfilling);
@@ -908,7 +893,11 @@ async fn deterministic_id_mapping_stability() {
             .unwrap()
             .unwrap();
         let actual = row.try_get::<String>("", "id").unwrap();
-        assert_eq!(actual, expected.to_string(), "journal identity is deterministic");
+        assert_eq!(
+            actual,
+            expected.to_string(),
+            "journal identity is deterministic"
+        );
 
         for ordinal in 0..2i32 {
             let expected_line = digest::line_identity(event_id, ordinal);
@@ -931,7 +920,8 @@ async fn deterministic_id_mapping_stability() {
     }
 
     // The operation identity is a pure function of (entity, kind, key).
-    let recomputed = digest::operation_identity(&fx.entity_id, digest::LEGACY_BACKFILL_KIND, "idmap");
+    let recomputed =
+        digest::operation_identity(&fx.entity_id, digest::LEGACY_BACKFILL_KIND, "idmap");
     assert_eq!(recomputed, operation_id);
 }
 
@@ -950,12 +940,8 @@ async fn parity_report_correctness_on_seeded_legacy() {
     let operation_id = open_and_expand(&fx, "parity", 10).await;
     drain(&fx, operation_id, 6).await;
 
-    let verified = service::verify_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let verified =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     let result = committed(&verified);
     assert_eq!(result["parity"], "PASS");
 
@@ -971,7 +957,11 @@ async fn parity_report_correctness_on_seeded_legacy() {
     assert!(!report.source_digest.is_empty());
     assert!(!report.projection_digest.is_empty());
     let checks = report.checks.as_array().expect("checks array");
-    assert!(checks.len() >= 5, "every gate enumerated, got {}", checks.len());
+    assert!(
+        checks.len() >= 5,
+        "every gate enumerated, got {}",
+        checks.len()
+    );
     for check in checks {
         assert_eq!(
             check["state"].as_str(),
@@ -1058,7 +1048,10 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
         &bogus,
     )
     .await;
-    assert_eq!(still.expect_err("activation pre-verify denied").code(), "FORBIDDEN");
+    assert_eq!(
+        still.expect_err("activation pre-verify denied").code(),
+        "FORBIDDEN"
+    );
     assert_eq!(
         read_op(&fx, operation_id).await.state,
         OperationState::Backfilled
@@ -1092,12 +1085,8 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
     .await
     .expect("tamper seed");
 
-    let failed = service::verify_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let failed =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&failed);
     let op = read_op(&fx, operation_id).await;
     assert_eq!(op.state, OperationState::Failed);
@@ -1111,7 +1100,10 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
         &bogus,
     )
     .await;
-    assert_eq!(denied.expect_err("activation on FAILED op denied").code(), "FORBIDDEN");
+    assert_eq!(
+        denied.expect_err("activation on FAILED op denied").code(),
+        "FORBIDDEN"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,13 +1123,9 @@ async fn replay_context_is_projection_only() {
 
     // The replay context resolved per-operation carries no capabilities.
     let op = read_op(&fx, operation_id).await;
-    let replay_ctx = replay::resolve_replay_context(
-        &fx.harness.registry,
-        fx.tenant.tenant_id,
-        &op,
-    )
-    .await
-    .expect("replay ctx");
+    let replay_ctx = replay::resolve_replay_context(&fx.harness.registry, fx.tenant.tenant_id, &op)
+        .await
+        .expect("replay ctx");
     assert!(
         replay_ctx.inner.capabilities().is_empty(),
         "replay principal has zero capabilities"
@@ -1194,7 +1182,9 @@ async fn run_batch_in_tx_check(fx: &Fx) -> Result<(), error::MigrationError> {
         ))
         .await
         .unwrap();
-    let Some(op_row) = op_id_row else { return Ok(()) };
+    let Some(op_row) = op_id_row else {
+        return Ok(());
+    };
     let op_id: Uuid = op_row.try_get::<String>("", "id").unwrap().parse().unwrap();
     let env = core_lib::finance::commands::envelope::CommandEnvelope {
         command_type: BACKFILL_OPERATION.to_string(),
@@ -1267,12 +1257,8 @@ async fn rollback_disables_without_destroying() {
         "batch-2 job still queued"
     );
 
-    let rolled = service::rollback_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let rolled =
+        service::rollback_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&rolled);
     let op = read_op(&fx, operation_id).await;
     assert_eq!(op.state, OperationState::RolledBack);

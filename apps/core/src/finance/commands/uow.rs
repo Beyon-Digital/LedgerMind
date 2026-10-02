@@ -133,8 +133,9 @@ where
         + for<'c> FnOnce(
             &'c DatabaseTransaction,
             Invocation,
-        )
-            -> Pin<Box<dyn Future<Output = Result<HandlerOutcome, CommandError>> + Send + 'c>>,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<HandlerOutcome, CommandError>> + Send + 'c>,
+        >,
 {
     let target = open_routing_target(registry, ctx.route())
         .await
@@ -165,10 +166,8 @@ where
     let inner_catalog = registry.catalog.clone();
     let inner_envelope = envelope.clone();
     let inner_digest = payload_digest.clone();
-    let execution = crate::db::routing::with_tenant_connection(
-        registry,
-        target.clone(),
-        move |tx| {
+    let execution =
+        crate::db::routing::with_tenant_connection(registry, target.clone(), move |tx| {
             Box::pin(async move {
                 // §6.4 step 3 — authorization fence, tenant side.
                 verify_execution_binding(tx, &inner_ctx)
@@ -265,22 +264,42 @@ where
                 );
                 let receipt =
                     receipts::finalize_receipt(tx, command_id, &outcome, business_ids).await?;
-                audit::append_audit(tx, &audit_row(&inner_ctx, &inner_envelope, command_id, &inner_digest, &claim, AuditPhase::EXECUTION, &outcome)).await?;
+                audit::append_audit(
+                    tx,
+                    &audit_row(
+                        &inner_ctx,
+                        &inner_envelope,
+                        command_id,
+                        &inner_digest,
+                        &claim,
+                        AuditPhase::EXECUTION,
+                        &outcome,
+                    ),
+                )
+                .await?;
 
                 Ok(Execution::Committed {
                     receipt,
                     effects: recorded,
                 })
             })
-        },
-    )
-    .await;
+        })
+        .await;
 
     // §6.3 — denials persist an independent audit row (never masquerading
     // as a success).
     if let Err(err) = &execution {
         if is_denial_class(err) {
-            record_denied_attempt(registry, &target, ctx, &envelope, command_id, &payload_digest, err).await;
+            record_denied_attempt(
+                registry,
+                &target,
+                ctx,
+                &envelope,
+                command_id,
+                &payload_digest,
+                err,
+            )
+            .await;
         }
     }
     execution
@@ -424,8 +443,7 @@ async fn verify_book_scope(
     let owner: String = row
         .try_get("", "entity_id")
         .map_err(CommandError::storage)?;
-    if Uuid::parse_str(&owner)
-        .map_err(|_| CommandError::dependency("book_entity_decode"))?
+    if Uuid::parse_str(&owner).map_err(|_| CommandError::dependency("book_entity_decode"))?
         != ctx.entity_id()
     {
         return Err(CommandError::not_found("books", book_id));

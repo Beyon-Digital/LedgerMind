@@ -66,7 +66,10 @@ async fn links_from(
     let params: Vec<sea_orm::Value> = match kinds {
         Some(ks) => vec![
             evidence_id.into(),
-            ks.iter().map(|k| k.as_str().to_string()).collect::<Vec<_>>().into(),
+            ks.iter()
+                .map(|k| k.as_str().to_string())
+                .collect::<Vec<_>>()
+                .into(),
         ],
         None => vec![evidence_id.into()],
     };
@@ -181,11 +184,10 @@ async fn walk(
                     continue;
                 }
                 if link.target_kind == TargetKind::EvidenceObject {
-                    let upstream =
-                        match objects::fetch_in_scope(tx, ctx, link.target_id).await {
-                            Ok(o) => o,
-                            Err(_) => continue,
-                        };
+                    let upstream = match objects::fetch_in_scope(tx, ctx, link.target_id).await {
+                        Ok(o) => o,
+                        Err(_) => continue,
+                    };
                     nodes.push(ProvenanceNode {
                         depth,
                         link: link.clone(),
@@ -229,10 +231,7 @@ async fn walk(
                     if depth < max_depth
                         && expanded.insert(Node::Target(link.target_kind, link.target_id))
                     {
-                        frontier.push_back((
-                            Node::Target(link.target_kind, link.target_id),
-                            depth,
-                        ));
+                        frontier.push_back((Node::Target(link.target_kind, link.target_id), depth));
                     }
                 }
             }

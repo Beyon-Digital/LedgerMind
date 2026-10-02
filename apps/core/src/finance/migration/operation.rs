@@ -6,8 +6,8 @@
 //! because every mutation already runs inside a `uow::execute` tenant
 //! transaction and the operation row IS the contested resource.
 
-use sea_orm::{DatabaseTransaction, QueryResult};
 use sea_orm::ConnectionTrait;
+use sea_orm::{DatabaseTransaction, QueryResult};
 use uuid::Uuid;
 
 use super::digest;
@@ -85,9 +85,7 @@ pub async fn get(
 ) -> Result<Option<MigrationOperation>, MigrationError> {
     let row = tx
         .query_one(rowutil::stmt(
-            &format!(
-                "SELECT {COLUMNS} FROM migration_operations WHERE operation_id = $1::uuid"
-            ),
+            &format!("SELECT {COLUMNS} FROM migration_operations WHERE operation_id = $1::uuid"),
             vec![operation_id.to_string().into()],
         ))
         .await
@@ -247,11 +245,7 @@ pub async fn mark_failed(
            failure_code = $2, failure_reason = $3, \
            version = version + 1, updated_at = NOW() \
          WHERE operation_id = $1::uuid",
-        vec![
-            operation_id.to_string().into(),
-            code.into(),
-            reason.into(),
-        ],
+        vec![operation_id.to_string().into(), code.into(), reason.into()],
     ))
     .await
     .map_err(MigrationError::storage)?;

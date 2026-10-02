@@ -41,10 +41,9 @@ pub(crate) fn object_from(row: &sea_orm::QueryResult) -> Result<EvidenceObject, 
         checksum_sha256: row.try_get("", "checksum_sha256")?,
         source_owner_kind: row.try_get("", "source_owner_kind")?,
         source_owner_id: row.try_get("", "source_owner_id")?,
-        encryption_status: EncryptionStatus::parse(&row.try_get::<String>(
-            "",
-            "encryption_status",
-        )?)?,
+        encryption_status: EncryptionStatus::parse(
+            &row.try_get::<String>("", "encryption_status")?,
+        )?,
         scan_status: ScanStatus::parse(&row.try_get::<String>("", "scan_status")?)?,
         detail: row.try_get("", "detail")?,
         legal_hold: row.try_get("", "legal_hold")?,
@@ -182,9 +181,7 @@ pub async fn record(
     }
 
     let (pkind, pid) = principal_tuple(ctx);
-    let received_at = input
-        .received_at
-        .unwrap_or_else(chrono::Utc::now);
+    let received_at = input.received_at.unwrap_or_else(chrono::Utc::now);
     let detail = if input.detail.is_null() {
         serde_json::json!({})
     } else {
@@ -255,9 +252,7 @@ pub async fn list(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<super::types::ObjectPage, EvidenceError> {
-    let mut sql = format!(
-        "SELECT {OBJECT_COLS} FROM evidence_objects WHERE entity_id = $1"
-    );
+    let mut sql = format!("SELECT {OBJECT_COLS} FROM evidence_objects WHERE entity_id = $1");
     let mut params: Vec<sea_orm::Value> = vec![ctx.entity_id().into()];
     let mut n = 1;
     if let Some(book) = ctx.book_id() {
@@ -275,7 +270,10 @@ pub async fn list(
         let (at, id) = crate::db::cursor::decode_keyset(raw)
             .map_err(|_| EvidenceError::retryable("malformed_cursor"))?;
         n += 1;
-        sql.push_str(&format!(" AND (created_at, evidence_id) < (${n}, ${})", n + 1));
+        sql.push_str(&format!(
+            " AND (created_at, evidence_id) < (${n}, ${})",
+            n + 1
+        ));
         params.push(at.into());
         params.push(id.into());
         n += 1;

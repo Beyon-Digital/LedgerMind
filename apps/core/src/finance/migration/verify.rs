@@ -8,8 +8,8 @@
 //! projection lineage, and the event-stream checksum vs the plan-time
 //! fingerprint (FIN-016: retained bytes never move).
 
-use sea_orm::DatabaseTransaction;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use super::digest;
@@ -151,10 +151,9 @@ pub async fn verify(
             })
             .collect(),
     );
-    let checksum =
-        crate::finance::commands::digest::sha256_hex(&crate::finance::commands::digest::canonical_json(
-            &checks_json,
-        ));
+    let checksum = crate::finance::commands::digest::sha256_hex(
+        &crate::finance::commands::digest::canonical_json(&checks_json),
+    );
     let evidence = objects::record(
         tx,
         ctx,
@@ -276,8 +275,7 @@ pub(crate) async fn source_stream(
                     .unwrap_or(0),
                 event_type: req_str(r, "event_type")?,
                 data: opt_json(opt_str(r, "data")?).unwrap_or(serde_json::Value::Null),
-                metadata: opt_json(opt_str(r, "metadata")?)
-                    .unwrap_or(serde_json::Value::Null),
+                metadata: opt_json(opt_str(r, "metadata")?).unwrap_or(serde_json::Value::Null),
                 created_at: ts(r, "created_at"),
             })
         })
@@ -414,7 +412,10 @@ async fn count_orphaned_projections(
     req_i64(&row, "n")
 }
 
-async fn book_head(tx: &DatabaseTransaction, op: &MigrationOperation) -> Result<i64, MigrationError> {
+async fn book_head(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<i64, MigrationError> {
     let Some(book_id) = op.book_id else {
         return Ok(0);
     };
@@ -431,7 +432,10 @@ async fn book_head(tx: &DatabaseTransaction, op: &MigrationOperation) -> Result<
         .map_err(|_| MigrationError::dependency("book_head_decode"))
 }
 
-async fn count_book_journals(tx: &DatabaseTransaction, op: &MigrationOperation) -> Result<i64, MigrationError> {
+async fn count_book_journals(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<i64, MigrationError> {
     let Some(book_id) = op.book_id else {
         return Ok(0);
     };

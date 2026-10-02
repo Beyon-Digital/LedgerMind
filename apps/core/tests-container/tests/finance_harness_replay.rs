@@ -10,9 +10,7 @@ mod common;
 mod finance_harness;
 
 use core_lib::errors::PersistenceError;
-use finance_harness::assertions::{
-    assert_state_unchanged, event_count, snapshot_financial_state,
-};
+use finance_harness::assertions::{assert_state_unchanged, event_count, snapshot_financial_state};
 use finance_harness::fixtures::FinanceHarness;
 use finance_harness::payloads::journal_commit;
 use uuid::Uuid;
@@ -150,10 +148,7 @@ async fn stale_version_replay_is_a_version_conflict() {
         .await
         .expect("snapshot");
     assert_state_unchanged(&before, &after);
-    assert_eq!(
-        event_count(&conn, &tenant.schema).await.expect("count"),
-        1
-    );
+    assert_eq!(event_count(&conn, &tenant.schema).await.expect("count"), 1);
 
     h.shutdown().await;
 }

@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use crate::finance::authorization::{roles::capability, ResolvedExecutionContext};
 use crate::finance::commands::Invocation;
-use crate::finance::evidence::{links, objects};
 use crate::finance::evidence::types as ev;
+use crate::finance::evidence::{links, objects};
 
 use super::digest;
 use super::error::WorkflowError;
@@ -92,10 +92,7 @@ fn decode(row: &sea_orm::QueryResult) -> Result<ApprovalRow, WorkflowError> {
             .ok_or_else(|| WorkflowError::dependency("approval_state_decode"))?,
         decided_at: ts(row, "decided_at"),
         decision_reason: opt_str(row, "decision_reason")?,
-        consumed_command_id: opt_uuid(
-            opt_str(row, "consumed_command_id")?,
-            "consumed_command_id",
-        )?,
+        consumed_command_id: opt_uuid(opt_str(row, "consumed_command_id")?, "consumed_command_id")?,
         work_item_id: opt_uuid(opt_str(row, "work_item_id")?, "work_item_id")?,
         evidence_id: opt_uuid(opt_str(row, "evidence_id")?, "evidence_id")?,
         created_at: ts(row, "created_at"),
@@ -113,10 +110,7 @@ fn decode_step(row: &sea_orm::QueryResult) -> Result<ApprovalStepRow, WorkflowEr
             .map_err(WorkflowError::storage)?
             .ok_or_else(|| WorkflowError::dependency("seq_missing"))?,
         actor: opt_json(opt_str(row, "actor")?).unwrap_or(serde_json::Value::Null),
-        actor_membership_id: req_uuid(
-            opt_str(row, "actor_membership_id")?,
-            "actor_membership_id",
-        )?,
+        actor_membership_id: req_uuid(opt_str(row, "actor_membership_id")?, "actor_membership_id")?,
         authorization_version: row
             .try_get::<Option<i32>>("", "authorization_version")
             .map_err(WorkflowError::storage)?
@@ -175,9 +169,7 @@ pub async fn get_for_update(
 ) -> Result<Option<ApprovalRow>, WorkflowError> {
     let row = tx
         .query_one(stmt(
-            &format!(
-                "SELECT {COLUMNS} FROM approvals WHERE approval_id = $1::uuid FOR UPDATE"
-            ),
+            &format!("SELECT {COLUMNS} FROM approvals WHERE approval_id = $1::uuid FOR UPDATE"),
             vec![approval_id.to_string().into()],
         ))
         .await?;
@@ -197,7 +189,10 @@ pub async fn list(
         sql.push_str(&format!(" AND state = ${}", params.len()));
     }
     params.push(limit.clamp(1, 200).into());
-    sql.push_str(&format!(" ORDER BY created_at DESC, approval_id LIMIT ${}", params.len()));
+    sql.push_str(&format!(
+        " ORDER BY created_at DESC, approval_id LIMIT ${}",
+        params.len()
+    ));
     let rows = tx.query_all(stmt(&sql, params)).await?;
     rows.iter().map(decode).collect()
 }
@@ -591,9 +586,7 @@ pub async fn decide(
             ctx.membership_id().to_string().into(),
             ctx.authorization_version().into(),
             decision.as_str().into(),
-            reason
-                .map(|r| truncate(r, MAX_REASON_LEN))
-                .into(),
+            reason.map(|r| truncate(r, MAX_REASON_LEN)).into(),
         ],
     ))
     .await?;
@@ -721,10 +714,7 @@ fn check_eligibility(
         return Err(WorkflowError::forbidden("not_an_approver"));
     }
 
-    let sod = spec
-        .get("sod")
-        .and_then(|s| s.as_str())
-        .unwrap_or("none");
+    let sod = spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none");
     if sod == "requester_neq_approver" {
         let requester_id = approval
             .requester
@@ -784,12 +774,8 @@ pub async fn verify_binding(
         ApprovalState::Rejected => {
             return Err(WorkflowError::approval_required("approval_rejected"))
         }
-        ApprovalState::Expired => {
-            return Err(WorkflowError::approval_stale("approval_expired"))
-        }
-        ApprovalState::Revoked => {
-            return Err(WorkflowError::approval_stale("approval_revoked"))
-        }
+        ApprovalState::Expired => return Err(WorkflowError::approval_stale("approval_expired")),
+        ApprovalState::Revoked => return Err(WorkflowError::approval_stale("approval_revoked")),
         ApprovalState::Approved => {}
     }
     // TTL — an approval past expiry at claim time transitions to EXPIRED
@@ -906,7 +892,10 @@ pub async fn revoke(
     if approval.consumed_command_id.is_some() {
         return Err(WorkflowError::forbidden("approval_consumed"));
     }
-    if !matches!(approval.state, ApprovalState::Requested | ApprovalState::Approved) {
+    if !matches!(
+        approval.state,
+        ApprovalState::Requested | ApprovalState::Approved
+    ) {
         return Err(WorkflowError::forbidden(format!(
             "approval_terminal:{}",
             approval.state.as_str()
@@ -917,8 +906,8 @@ pub async fn revoke(
         .get("id")
         .and_then(|v| v.as_str())
         .and_then(|s| Uuid::parse_str(s).ok());
-    let authorized = requester_id == Some(ctx.principal().id())
-        || ctx.has_capability(capability::POLICY_MANAGE);
+    let authorized =
+        requester_id == Some(ctx.principal().id()) || ctx.has_capability(capability::POLICY_MANAGE);
     if !authorized {
         return Err(WorkflowError::forbidden("revoke_forbidden"));
     }

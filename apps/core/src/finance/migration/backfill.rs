@@ -22,8 +22,8 @@
 //! `needs_review` rows surface as work items — Tasks — with the verbatim
 //! source event id; NOTHING is invented from missing payload detail.
 
-use sea_orm::DatabaseTransaction;
 use sea_orm::ConnectionTrait;
+use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
 use super::digest;
@@ -39,8 +39,8 @@ use crate::finance::context::values::AccountingDate;
 use crate::finance::jobs::{self, NewJob};
 use crate::finance::posting::rows;
 use crate::finance::posting::rows::{BookJournal, BookJournalLine};
-use crate::finance::workflow::workitem;
 use crate::finance::workflow::types::NewWorkItem;
+use crate::finance::workflow::workitem;
 
 /// What one committed batch recorded.
 pub struct BatchOutcome {
@@ -116,8 +116,7 @@ async fn fetch_batch(
                     .unwrap_or(0),
                 event_type: req_str(r, "event_type")?,
                 data: opt_json(opt_str(r, "data")?).unwrap_or(serde_json::Value::Null),
-                metadata: opt_json(opt_str(r, "metadata")?)
-                    .unwrap_or(serde_json::Value::Null),
+                metadata: opt_json(opt_str(r, "metadata")?).unwrap_or(serde_json::Value::Null),
                 created_at: ts(r, "created_at"),
             })
         })
@@ -325,7 +324,10 @@ fn normalize_amount(raw: &str) -> Option<String> {
     if body.is_empty() || body.len() > 40 {
         return None;
     }
-    let unsigned = body.strip_prefix('-').or_else(|| body.strip_prefix('+')).unwrap_or(body);
+    let unsigned = body
+        .strip_prefix('-')
+        .or_else(|| body.strip_prefix('+'))
+        .unwrap_or(body);
     if unsigned.is_empty() {
         return None;
     }
@@ -421,8 +423,8 @@ async fn project_journal(
     .await
     .map_err(MigrationError::from)?;
     for (index, line) in resolved.lines.iter().enumerate() {
-        let ordinal = i32::try_from(index)
-            .map_err(|_| MigrationError::dependency("ordinal_overflow"))?;
+        let ordinal =
+            i32::try_from(index).map_err(|_| MigrationError::dependency("ordinal_overflow"))?;
         rows::insert_journal_line(
             tx,
             &BookJournalLine {
@@ -524,8 +526,15 @@ pub async fn run_batch(
         }
         match classification.disposition {
             Disposition::Mapped => {
-                project_journal(tx, &op, event, &classification, inv.command_id, &functional_currency)
-                    .await?;
+                project_journal(
+                    tx,
+                    &op,
+                    event,
+                    &classification,
+                    inv.command_id,
+                    &functional_currency,
+                )
+                .await?;
                 mapped += 1;
             }
             Disposition::Accounted => accounted += 1,
@@ -536,7 +545,11 @@ pub async fn run_batch(
             }
         }
     }
-    let new_cursor = events.iter().map(|e| e.id).max().unwrap_or(op.source_cursor);
+    let new_cursor = events
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(op.source_cursor);
     let remaining = events_remaining(tx, new_cursor).await?;
     let drained = remaining == 0;
     if op.state == super::types::OperationState::Expanded {

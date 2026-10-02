@@ -14,24 +14,12 @@ use finance_harness::docker::{docker_probe, gate_decision, GateDecision};
 #[test]
 fn gate_decision_truth_table() {
     // Engine up, no opt-out → run.
-    assert!(matches!(
-        gate_decision(true, false),
-        GateDecision::Run
-    ));
+    assert!(matches!(gate_decision(true, false), GateDecision::Run));
     // Engine down, no opt-out → FAIL (never silent-skip).
-    assert!(matches!(
-        gate_decision(false, false),
-        GateDecision::Fail
-    ));
+    assert!(matches!(gate_decision(false, false), GateDecision::Fail));
     // Explicit opt-out dominates either way → Skip (annotated as BLOCKED).
-    assert!(matches!(
-        gate_decision(true, true),
-        GateDecision::Skip
-    ));
-    assert!(matches!(
-        gate_decision(false, true),
-        GateDecision::Skip
-    ));
+    assert!(matches!(gate_decision(true, true), GateDecision::Skip));
+    assert!(matches!(gate_decision(false, true), GateDecision::Skip));
 }
 
 /// The probe itself hits the real engine — mandatory financial jobs run only

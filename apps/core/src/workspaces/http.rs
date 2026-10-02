@@ -95,7 +95,9 @@ async fn external_identity(
             })
         })?;
         let id = Uuid::parse_str(&local.user_id).map_err(|_| {
-            auth_error(AuthError::ServerMisconfiguration("local user id is malformed"))
+            auth_error(AuthError::ServerMisconfiguration(
+                "local user id is malformed",
+            ))
         })?;
         return Ok((id, local.issuer.clone()));
     }

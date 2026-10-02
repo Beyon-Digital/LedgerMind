@@ -14,8 +14,8 @@ use super::digest;
 use super::error::EvidenceError;
 use super::objects;
 use super::types::{
-    valid_component_name, ExtractionOutcome, ExtractionRun, ExtractionStatus, RecordExtractionInput,
-    ReviewDecision, ReviewExtractionInput,
+    valid_component_name, ExtractionOutcome, ExtractionRun, ExtractionStatus,
+    RecordExtractionInput, ReviewDecision, ReviewExtractionInput,
 };
 use crate::finance::authorization::ResolvedExecutionContext;
 
@@ -249,9 +249,7 @@ pub async fn list_for_object(
     limit: usize,
 ) -> Result<RunPage, EvidenceError> {
     objects::fetch_in_scope(tx, ctx, evidence_id).await?;
-    let mut sql = format!(
-        "SELECT {RUN_COLS} FROM extraction_runs WHERE evidence_id = $1"
-    );
+    let mut sql = format!("SELECT {RUN_COLS} FROM extraction_runs WHERE evidence_id = $1");
     let mut params: Vec<sea_orm::Value> = vec![evidence_id.into()];
     if let Some(raw) = cursor {
         let (at, id) = crate::db::cursor::decode_keyset(raw)

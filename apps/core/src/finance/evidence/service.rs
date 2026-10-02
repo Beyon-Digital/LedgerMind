@@ -78,7 +78,8 @@ fn opt_uuid(v: Option<Uuid>) -> serde_json::Value {
 }
 
 fn opt_i64(v: Option<i64>) -> serde_json::Value {
-    v.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null)
+    v.map(serde_json::Value::from)
+        .unwrap_or(serde_json::Value::Null)
 }
 
 fn opt_str(v: &Option<String>) -> serde_json::Value {
@@ -359,7 +360,10 @@ pub async fn set_legal_hold(
                 }],
                 vec![effect(
                     EFFECT_LIFECYCLE,
-                    format!("evidence_hold:{}:{}", object.evidence_id, object.row_version),
+                    format!(
+                        "evidence_hold:{}:{}",
+                        object.evidence_id, object.row_version
+                    ),
                     object.book_id,
                     Some(object.evidence_id.to_string()),
                 )],
@@ -408,7 +412,10 @@ pub async fn redact(
                 }],
                 vec![effect(
                     EFFECT_LIFECYCLE,
-                    format!("evidence_redact:{}:{}", object.evidence_id, object.row_version),
+                    format!(
+                        "evidence_redact:{}:{}",
+                        object.evidence_id, object.row_version
+                    ),
                     object.book_id,
                     Some(object.evidence_id.to_string()),
                 )],
@@ -628,9 +635,7 @@ pub async fn resolve_ref(
 ) -> Result<ResolvedContextRef, EvidenceError> {
     let owned = ctx.clone();
     with_tenant_tx(registry, ctx, move |tx| {
-        Box::pin(async move {
-            resolver::resolve(tx, &owned, &reference, include_snapshot).await
-        })
+        Box::pin(async move { resolver::resolve(tx, &owned, &reference, include_snapshot).await })
     })
     .await
 }
@@ -662,9 +667,7 @@ pub async fn provenance_ancestors(
 ) -> Result<ProvenanceChain, EvidenceError> {
     let owned = ctx.clone();
     with_tenant_tx(registry, ctx, move |tx| {
-        Box::pin(async move {
-            provenance::ancestors(tx, &owned, kind, id, max_depth, limit).await
-        })
+        Box::pin(async move { provenance::ancestors(tx, &owned, kind, id, max_depth, limit).await })
     })
     .await
 }
@@ -679,9 +682,9 @@ pub async fn provenance_descendants(
 ) -> Result<ProvenanceChain, EvidenceError> {
     let owned = ctx.clone();
     with_tenant_tx(registry, ctx, move |tx| {
-        Box::pin(async move {
-            provenance::descendants(tx, &owned, evidence_id, max_depth, limit).await
-        })
+        Box::pin(
+            async move { provenance::descendants(tx, &owned, evidence_id, max_depth, limit).await },
+        )
     })
     .await
 }
@@ -696,9 +699,9 @@ pub async fn list_versions(
 ) -> Result<versions::VersionPage, EvidenceError> {
     let owned = ctx.clone();
     with_tenant_tx(registry, ctx, move |tx| {
-        Box::pin(async move {
-            versions::list(tx, &owned, evidence_id, cursor.as_deref(), limit).await
-        })
+        Box::pin(
+            async move { versions::list(tx, &owned, evidence_id, cursor.as_deref(), limit).await },
+        )
     })
     .await
 }

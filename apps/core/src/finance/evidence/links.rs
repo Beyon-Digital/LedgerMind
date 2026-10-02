@@ -19,7 +19,8 @@ use super::types::{
 };
 use crate::finance::authorization::ResolvedExecutionContext;
 
-pub(crate) const LINK_COLS: &str = "link_id, evidence_id, entity_id, link_kind::text AS link_kind, \
+pub(crate) const LINK_COLS: &str =
+    "link_id, evidence_id, entity_id, link_kind::text AS link_kind, \
     target_kind, target_id, (detail->>'effect_index')::int AS effect_index, \
     status::text AS status, asserted_by_kind, asserted_by_id, verified_by_kind, \
     verified_by_id, verified_at, detail, created_at";
@@ -72,24 +73,30 @@ pub async fn append(
     let evidence = objects::fetch_in_scope(tx, ctx, input.evidence_id).await?;
     if input.link_kind == LinkKind::Supersedes {
         if input.target_kind != TargetKind::EvidenceObject {
-            return Err(EvidenceError::forbidden("supersedes_requires_evidence_target"));
+            return Err(EvidenceError::forbidden(
+                "supersedes_requires_evidence_target",
+            ));
         }
         if input.target_id == input.evidence_id {
             return Err(EvidenceError::forbidden("supersedes_self"));
         }
         // A cycle would let provenance walks loop forever: reject when the
         // target already reaches this evidence through outbound edges.
-        if super::provenance::upstream_reaches(tx, input.target_id, input.evidence_id)
-            .await?
-        {
+        if super::provenance::upstream_reaches(tx, input.target_id, input.evidence_id).await? {
             return Err(EvidenceError::forbidden("supersedes_cycle"));
         }
     }
     if input.target_kind == TargetKind::CommandEffect && input.effect_index.is_none() {
         return Err(EvidenceError::forbidden("effect_index_required"));
     }
-    refs::assert_target_in_scope(tx, ctx, input.target_kind, input.target_id, input.effect_index)
-        .await?;
+    refs::assert_target_in_scope(
+        tx,
+        ctx,
+        input.target_kind,
+        input.target_id,
+        input.effect_index,
+    )
+    .await?;
 
     let link_id = digest::link_identity(
         &input.evidence_id,
@@ -153,9 +160,7 @@ pub async fn verify(
     let link = tx
         .query_one(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            format!(
-                "SELECT {LINK_COLS} FROM evidence_links WHERE link_id = $1 FOR UPDATE"
-            ),
+            format!("SELECT {LINK_COLS} FROM evidence_links WHERE link_id = $1 FOR UPDATE"),
             [link_id.into()],
         ))
         .await?
@@ -233,7 +238,10 @@ pub async fn for_target(
         let (at, id) = crate::db::cursor::decode_keyset(raw)
             .map_err(|_| EvidenceError::retryable("malformed_cursor"))?;
         n += 1;
-        sql.push_str(&format!(" AND (l.created_at, l.link_id) < (${n}, ${})", n + 1));
+        sql.push_str(&format!(
+            " AND (l.created_at, l.link_id) < (${n}, ${})",
+            n + 1
+        ));
         params.push(at.into());
         params.push(id.into());
         let _ = n;
@@ -298,9 +306,7 @@ pub async fn for_evidence(
     limit: usize,
 ) -> Result<LinkPage, EvidenceError> {
     objects::fetch_in_scope(tx, ctx, evidence_id).await?;
-    let mut sql = format!(
-        "SELECT {LINK_COLS} FROM evidence_links l WHERE l.evidence_id = $1"
-    );
+    let mut sql = format!("SELECT {LINK_COLS} FROM evidence_links l WHERE l.evidence_id = $1");
     let mut params: Vec<sea_orm::Value> = vec![evidence_id.into()];
     if let Some(raw) = cursor {
         let (at, id) = crate::db::cursor::decode_keyset(raw)

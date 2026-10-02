@@ -31,7 +31,9 @@ pub fn req_str(row: &QueryResult, col: &str) -> Result<String, WorkflowError> {
 
 pub fn opt_uuid(s: Option<String>, what: &str) -> Result<Option<Uuid>, WorkflowError> {
     s.as_deref()
-        .map(|v| Uuid::parse_str(v).map_err(|_| WorkflowError::dependency(format!("{what}_decode"))))
+        .map(|v| {
+            Uuid::parse_str(v).map_err(|_| WorkflowError::dependency(format!("{what}_decode")))
+        })
         .transpose()
 }
 

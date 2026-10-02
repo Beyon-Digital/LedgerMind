@@ -171,11 +171,7 @@ impl From<sea_orm::DbErr> for WorkflowError {
 /// command error surface keeping code/reason/next_action intact.
 impl From<WorkflowError> for crate::finance::commands::CommandError {
     fn from(err: WorkflowError) -> Self {
-        crate::finance::commands::CommandError::new(
-            err.code(),
-            err.reason(),
-            err.next_action(),
-        )
+        crate::finance::commands::CommandError::new(err.code(), err.reason(), err.next_action())
     }
 }
 

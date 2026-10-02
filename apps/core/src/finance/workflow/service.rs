@@ -221,7 +221,15 @@ pub async fn upsert_policy_set(
         "default_effect": input.default_effect.as_str(),
         "rule_count": input.rules.len(),
     });
-    let env = envelope(ctx, OP_POLICY_UPSERT, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_POLICY_UPSERT,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let set = policy::upsert_set(tx, &inv.context, &input)
@@ -309,14 +317,27 @@ pub async fn evaluate_policy(
         "payload_digest": input.payload_digest,
         "facts": input.facts,
     });
-    let env = envelope(ctx, OP_POLICY_EVALUATE, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_POLICY_EVALUATE,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     let set_name = set_name.to_string();
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let (decision, verdict) =
-                policy::evaluate_and_record(tx, &inv.context, &set_name, &input, Some(inv.command_id))
-                    .await
-                    .map_err(CommandError::from)?;
+            let (decision, verdict) = policy::evaluate_and_record(
+                tx,
+                &inv.context,
+                &set_name,
+                &input,
+                Some(inv.command_id),
+            )
+            .await
+            .map_err(CommandError::from)?;
             let result = serde_json::json!({
                 "decision_id": decision.decision_id.to_string(),
                 "policy_revision": decision.policy_revision,
@@ -520,15 +541,9 @@ pub async fn revoke_approval(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let row = approval::revoke(
-                tx,
-                &inv.context,
-                &inv,
-                &approval_id,
-                reason.as_deref(),
-            )
-            .await
-            .map_err(CommandError::from)?;
+            let row = approval::revoke(tx, &inv.context, &inv, &approval_id, reason.as_deref())
+                .await
+                .map_err(CommandError::from)?;
             let result = serde_json::json!({
                 "approval_id": row.approval_id.to_string(),
                 "state": row.state.as_str(),
@@ -592,7 +607,15 @@ pub async fn create_work_item(
         "dedupe_key": input.dedupe_key,
         "required": input.required,
     });
-    let env = envelope(ctx, OP_WORKITEM_CREATE, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_WORKITEM_CREATE,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let (item, deduped) = workitem::create(tx, &inv.context, &input)
@@ -684,7 +707,15 @@ pub async fn claim_next_work_item(
         "lease_ms": lease_ms,
         "limit": limit,
     });
-    let env = envelope(ctx, OP_WORKITEM_CLAIM_NEXT, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_WORKITEM_CLAIM_NEXT,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     let queue = queue.to_string();
     let worker = worker.to_string();
     uow::execute(registry, ctx, env, move |tx, inv| {
@@ -892,7 +923,15 @@ pub async fn create_preview(
         "target": input.target,
         "policy_set_name": input.policy_set_name,
     });
-    let env = envelope(ctx, OP_PREVIEW_CREATE, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_PREVIEW_CREATE,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let (row, deduped) = preview::materialize(tx, &inv.context, &input)

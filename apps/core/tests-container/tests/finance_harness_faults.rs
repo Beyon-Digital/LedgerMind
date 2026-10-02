@@ -54,11 +54,7 @@ async fn terminate_backend_drops_uncommitted_work() {
         .commit()
         .await
         .expect_err("a killed backend cannot commit");
-    assert_eq!(
-        classify(&err),
-        PgErrorKind::ConnectionKilled,
-        "got {err}"
-    );
+    assert_eq!(classify(&err), PgErrorKind::ConnectionKilled, "got {err}");
 
     // The crash aborts the whole transaction — no partial effect survives.
     let after = snapshot_table(&admin, &tenant.schema, "chart_of_accounts")
@@ -199,12 +195,15 @@ async fn lock_cycle_yields_one_deadlock_victim() {
         "8001",
         "8002",
     );
-    let b = run_arm(h.registry.clone(), tenant.schema.clone(), gate, "8002", "8001");
+    let b = run_arm(
+        h.registry.clone(),
+        tenant.schema.clone(),
+        gate,
+        "8002",
+        "8001",
+    );
 
-    let outcomes = vec![
-        a.await.expect("arm a joins"),
-        b.await.expect("arm b joins"),
-    ];
+    let outcomes = vec![a.await.expect("arm a joins"), b.await.expect("arm b joins")];
     let victims = outcomes
         .iter()
         .filter(|o| matches!(o, ArmOutcome::Errored(PgErrorKind::DeadlockDetected)))

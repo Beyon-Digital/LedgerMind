@@ -26,8 +26,8 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::Invocation;
-use crate::finance::evidence::types as ev;
 use crate::finance::evidence::objects;
+use crate::finance::evidence::types as ev;
 
 use super::digest;
 use super::error::WorkflowError;
@@ -76,15 +76,11 @@ fn decode(row: &sea_orm::QueryResult) -> Result<ActionPreviewRow, WorkflowError>
         plan: opt_json(opt_str(row, "plan")?).unwrap_or(serde_json::Value::Null),
         intended_effects: opt_json(opt_str(row, "intended_effects")?)
             .unwrap_or(serde_json::Value::Null),
-        evidence_refs: opt_json(opt_str(row, "evidence_refs")?)
-            .unwrap_or(serde_json::Value::Null),
+        evidence_refs: opt_json(opt_str(row, "evidence_refs")?).unwrap_or(serde_json::Value::Null),
         status: PreviewStatus::parse(&req_str(row, "status")?)
             .ok_or_else(|| WorkflowError::dependency("preview_status_decode"))?,
         expires_at: ts(row, "expires_at"),
-        executed_command_id: opt_uuid(
-            opt_str(row, "executed_command_id")?,
-            "executed_command_id",
-        )?,
+        executed_command_id: opt_uuid(opt_str(row, "executed_command_id")?, "executed_command_id")?,
         staleness_reason: opt_str(row, "staleness_reason")?,
         evidence_id: opt_uuid(opt_str(row, "evidence_id")?, "evidence_id")?,
         created_at: ts(row, "created_at"),
@@ -451,7 +447,13 @@ pub async fn verify_fresh(
     }
     // Authority moved — the resolved context the plan was built on is gone.
     if preview.authorization_version != ctx.authorization_version() {
-        mark_stale(tx, &preview, PreviewStatus::Stale, "authorization_version_moved").await?;
+        mark_stale(
+            tx,
+            &preview,
+            PreviewStatus::Stale,
+            "authorization_version_moved",
+        )
+        .await?;
         return Err(WorkflowError::approval_stale("authorization_version_moved"));
     }
     // Policy revision moved — the recorded decision no longer reflects
@@ -532,7 +534,6 @@ async fn mark_stale(
     .await?;
     Ok(())
 }
-
 
 /// The lazy expiry sweep — mirrors `approval::expire_overdue`.
 pub async fn expire_overdue(tx: &DatabaseTransaction) -> Result<i64, WorkflowError> {
