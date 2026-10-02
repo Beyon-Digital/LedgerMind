@@ -130,6 +130,11 @@
         ],
         "notes": "worker requested 000117; allocated 000119 (117/118 taken by P07/P08). COMMAND_EFFECT links addressed as command_id+detail.effect_index"
       }
+    },
+    "P10": {
+      "state": "in_progress",
+      "session": "devin-1c7aa682ccd34145987819b62e0d1614",
+      "branch": "devin/p10-workflow"
     }
   }
 }
