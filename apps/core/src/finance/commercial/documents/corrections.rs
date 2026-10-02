@@ -125,6 +125,17 @@ pub async fn void_document(
     // leave OPEN too or the voided amount stays collectible.
     rows::cancel_schedules(tx, &entity_id, &header.header_id).await?;
 
+    // AR coordination — the receivable footprint collapses in the same
+    // transaction: standing allocations reverse (consumed money frees
+    // back), the residual absorbs through VOID_ABSORB, and the open
+    // item / credit settlement terminalizes. Without this a receipt
+    // could still apply against an invoice whose journal is reversed.
+    if crate::finance::receivables::materializes(header.kind) {
+        crate::finance::receivables::on_document_voided(tx, ctx, inv, &header, spec)
+            .await
+            .map_err(DocumentError::from)?;
+    }
+
     Ok(VoidOutcome {
         header_id: header.header_id,
         void_journal_id,

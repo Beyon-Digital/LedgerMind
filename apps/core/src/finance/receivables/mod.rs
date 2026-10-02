@@ -43,7 +43,7 @@ pub mod types;
 
 pub use ddl::TENANT_DDL;
 pub use error::ReceivableError;
-pub use issue_hook::{materializes, on_document_issued};
+pub use issue_hook::{materializes, on_document_issued, on_document_voided};
 pub use service::{
     apply_allocation, close, convert_quote, dispute, get_open_item, get_open_item_by_header,
     get_settlement, list_open_items, materialize_open_item, promise, resolve_dispute,

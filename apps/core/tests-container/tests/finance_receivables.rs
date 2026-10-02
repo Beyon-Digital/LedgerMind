@@ -61,9 +61,9 @@ pub mod receivables;
 use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
+use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::documents::service as docs;
 use core_lib::finance::commercial::documents::types as dty;
-use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::{authorization, context, identity};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::barriers::RaceGate;
@@ -359,7 +359,9 @@ fn committed(exec: &Result<Execution, ReceivableError>) -> serde_json::Value {
     receipt.result.clone().expect("result json")
 }
 
-fn committed_doc(exec: Result<Execution, core_lib::finance::commercial::documents::error::DocumentError>) -> serde_json::Value {
+fn committed_doc(
+    exec: Result<Execution, core_lib::finance::commercial::documents::error::DocumentError>,
+) -> serde_json::Value {
     let exec = exec.as_ref().expect("execution");
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
@@ -369,6 +371,20 @@ fn committed_doc(exec: Result<Execution, core_lib::finance::commercial::document
 }
 
 fn denied(exec: &Result<Execution, ReceivableError>, code: &str) {
+    match exec {
+        Ok(Execution::Committed { receipt, .. }) => {
+            assert_eq!(receipt.state.as_str(), "DENIED", "{receipt:?}");
+            assert_eq!(receipt.error_code.as_deref(), Some(code), "{receipt:?}");
+        }
+        Err(e) => assert_eq!(e.code(), code, "{e:?}"),
+        other => panic!("expected denied, got {other:?}"),
+    }
+}
+
+fn denied_doc(
+    exec: Result<Execution, core_lib::finance::commercial::documents::error::DocumentError>,
+    code: &str,
+) {
     match exec {
         Ok(Execution::Committed { receipt, .. }) => {
             assert_eq!(receipt.state.as_str(), "DENIED", "{receipt:?}");
@@ -516,10 +532,7 @@ async fn issued_item_for(fx: &Fx, tag: &str, party: Uuid) -> (Uuid, Uuid) {
     )
     .await;
     let out = committed(&exec);
-    (
-        hid,
-        out["open_item_id"].as_str().unwrap().parse().unwrap(),
-    )
+    (hid, out["open_item_id"].as_str().unwrap().parse().unwrap())
 }
 
 fn receipt(source_ref: &str, total: &str) -> SettlementSourceSpec {
@@ -565,7 +578,10 @@ async fn materialize_at_issue_frozen_and_idempotent() {
     let Some(fx) = fixture("c03-mat").await else {
         panic!("docker required");
     };
-    for (kind, code) in [(dty::DocumentKind::Invoice, "INV"), (dty::DocumentKind::Quote, "Q")] {
+    for (kind, code) in [
+        (dty::DocumentKind::Invoice, "INV"),
+        (dty::DocumentKind::Quote, "Q"),
+    ] {
         docs::upsert_series(
             &fx.harness.registry,
             &fx.owner_ctx,
@@ -668,10 +684,7 @@ async fn materialize_at_issue_frozen_and_idempotent() {
     )
     .await;
     let out = committed(&exec);
-    assert_eq!(
-        out["open_item_id"].as_str().unwrap(),
-        item_id.to_string()
-    );
+    assert_eq!(out["open_item_id"].as_str().unwrap(), item_id.to_string());
     assert!(!out["created"].as_bool().unwrap());
     assert_eq!(count_where(&fx, "ar_open_items", "").await, 1);
     assert_eq!(count_where(&fx, "ar_open_item_events", "").await, 1);
@@ -724,7 +737,10 @@ async fn partial_receipts_settle_open_item() {
     )
     .await;
     let out = committed(&exec);
-    assert_eq!(out["allocations"][0]["open_amount"].as_str().unwrap(), "2060.0000");
+    assert_eq!(
+        out["allocations"][0]["open_amount"].as_str().unwrap(),
+        "2060.0000"
+    );
     assert_eq!(out["allocations"][0]["lifecycle"].as_str().unwrap(), "OPEN");
     assert!(!out["settlement_exhausted"].as_bool().unwrap());
     assert_eq!(out["settlement_residual"].as_str().unwrap(), "2060.0000");
@@ -738,8 +754,14 @@ async fn partial_receipts_settle_open_item() {
     )
     .await;
     let out = committed(&exec);
-    assert_eq!(out["allocations"][0]["lifecycle"].as_str().unwrap(), "SETTLED");
-    assert_eq!(out["allocations"][0]["open_amount"].as_str().unwrap(), "0.0000");
+    assert_eq!(
+        out["allocations"][0]["lifecycle"].as_str().unwrap(),
+        "SETTLED"
+    );
+    assert_eq!(
+        out["allocations"][0]["open_amount"].as_str().unwrap(),
+        "0.0000"
+    );
     assert!(out["settlement_exhausted"].as_bool().unwrap());
 
     let st = query_value(
@@ -942,7 +964,12 @@ async fn credit_note_applies_through_allocation() {
             reason: None,
             accounting_date: post_date(),
             issue_date: None,
-            lines: Some(vec![line("Consulting", "2.00000000", "800.00000000", Some("GST18"))]),
+            lines: Some(vec![line(
+                "Consulting",
+                "2.00000000",
+                "800.00000000",
+                Some("GST18"),
+            )]),
             party_id: None,
             book_id: None,
             currency: None,
@@ -956,9 +983,17 @@ async fn credit_note_applies_through_allocation() {
     )
     .await;
     let cn = committed_doc(exec);
-    let cn_id: Uuid = cn["correction_header_id"].as_str().unwrap().parse().unwrap();
+    let cn_id: Uuid = cn["correction_header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let journals_after_cn = count_where(&fx, "book_journals", "").await;
-    assert_eq!(journals_after_cn, journals_before + 1, "CN posts its own journal");
+    assert_eq!(
+        journals_after_cn,
+        journals_before + 1,
+        "CN posts its own journal"
+    );
     // The wired issue hook materialized the credit's settlement source
     // in the same transaction as the CN's journal.
     assert_eq!(count_where(&fx, "ar_settlement_sources", "").await, 1);
@@ -975,13 +1010,19 @@ async fn credit_note_applies_through_allocation() {
     .await;
     let out = committed(&exec);
     let settlement_id: Uuid = out["settlement_id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(out["allocations"][0]["open_amount"].as_str().unwrap(), "1172.0000");
+    assert_eq!(
+        out["allocations"][0]["open_amount"].as_str().unwrap(),
+        "1172.0000"
+    );
     assert!(!out["settlement_created"].as_bool().unwrap());
     assert_eq!(out["settlement_residual"].as_str().unwrap(), "0.0000");
 
     // No new journal — the credit's CR-AR posting already happened at
     // issue; application is allocation bookkeeping only.
-    assert_eq!(count_where(&fx, "book_journals", "").await, journals_after_cn);
+    assert_eq!(
+        count_where(&fx, "book_journals", "").await,
+        journals_after_cn
+    );
 
     // The credit link row C02 wrote at issue keeps `applied_amount` at
     // the credit's full face — application truth lives in the events.
@@ -1008,9 +1049,11 @@ async fn credit_note_applies_through_allocation() {
             reason: None,
             accounting_date: post_date(),
             issue_date: None,
-            lines: Some(vec![line("Hosting", "1.00000000", "500.00000000", Some("VAT20")),
-                             line("Credit entry", "1.00000000", "100.00000000", None),
-                             line("Consulting", "2.00000000", "200.00000000", Some("GST18"))]),
+            lines: Some(vec![
+                line("Hosting", "1.00000000", "500.00000000", Some("VAT20")),
+                line("Credit entry", "1.00000000", "100.00000000", None),
+                line("Consulting", "2.00000000", "200.00000000", Some("GST18")),
+            ]),
             party_id: None,
             book_id: None,
             currency: None,
@@ -1024,7 +1067,11 @@ async fn credit_note_applies_through_allocation() {
     )
     .await;
     let cn2 = committed_doc(exec);
-    let cn2_id: Uuid = cn2["correction_header_id"].as_str().unwrap().parse().unwrap();
+    let cn2_id: Uuid = cn2["correction_header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     // Remaining after the first credit: 1172. Second CN gross:
     // 500×1.20 + 100 + 2×200×1.18 = 600 + 100 + 472 = 1172.
     let exec = apply(
@@ -1037,7 +1084,10 @@ async fn credit_note_applies_through_allocation() {
     )
     .await;
     let out = committed(&exec);
-    assert_eq!(out["allocations"][0]["lifecycle"].as_str().unwrap(), "SETTLED");
+    assert_eq!(
+        out["allocations"][0]["lifecycle"].as_str().unwrap(),
+        "SETTLED"
+    );
     let bal = query_value(
         &fx,
         &format!(
@@ -1222,7 +1272,10 @@ async fn voided_document_closes_open_item() {
     .await;
     denied(&exec, "FORBIDDEN");
 
-    // Partial receipt then void the document.
+    // Partial receipt then void the document. The wired void hook
+    // reverses the standing allocation (the 100 receipt frees back to
+    // residual) and absorbs the restored full residual through
+    // VOID_ABSORB — all inside the void transaction.
     let exec = apply(
         &fx,
         "a-1",
@@ -1247,19 +1300,8 @@ async fn voided_document_closes_open_item() {
     .await;
     committed_doc(exec);
 
-    let exec = service::close(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "cl-1",
-        CloseSpec {
-            open_item_id: item,
-            reason: "origin voided".into(),
-        },
-    )
-    .await;
-    let out = committed(&exec);
-    assert_eq!(out["lifecycle"].as_str().unwrap(), "CLOSED");
-
+    // The item terminalized inside the void — an explicit close has
+    // nothing left to do.
     let bal = query_value(
         &fx,
         &format!(
@@ -1275,11 +1317,56 @@ async fn voided_document_closes_open_item() {
         count_where(
             &fx,
             "ar_settlement_sources",
-            "WHERE kind = 'VOID_ABSORB' AND declared_total = 2960.0000"
+            "WHERE kind = 'VOID_ABSORB' AND declared_total = 3060.0000"
         )
         .await,
         1
     );
+    let exec = service::close(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "cl-1",
+        CloseSpec {
+            open_item_id: item,
+            reason: "origin voided".into(),
+        },
+    )
+    .await;
+    denied(&exec, "FORBIDDEN");
+
+    // The consumed receipt allocation reversed in the void — the 100
+    // is unapplied cash again, and the reversal event sits on the
+    // item's spine.
+    assert_eq!(
+        query_value(
+            &fx,
+            &format!(
+                "SELECT residual::text AS v FROM {} WHERE kind = 'RECEIPT' AND source_ref = 'r-1'",
+                fx.tenant.table("ar_settlement_sources")
+            ),
+        )
+        .await
+        .unwrap(),
+        "100.0000"
+    );
+    assert_eq!(
+        count_where(
+            &fx,
+            "ar_allocation_events",
+            "WHERE kind = 'REVERSAL' AND reverses_allocation_id IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    // A voided origin can never take new money.
+    let exec = apply(
+        &fx,
+        "a-void",
+        receipt("r-2", "50.0000"),
+        vec![target(item, "50.0000")],
+    )
+    .await;
+    denied(&exec, "FORBIDDEN");
 
     // The VOID_ABSORB allocation is irreversible.
     let absorb_alloc: String = query_value(
@@ -1443,7 +1530,13 @@ async fn dispute_promise_resolve_flow() {
     let kinds: Vec<&str> = detail.events.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(
         kinds,
-        ["MATERIALIZED", "DISPUTED", "ALLOCATED", "PROMISE_SET", "DISPUTE_RESOLVED"]
+        [
+            "MATERIALIZED",
+            "DISPUTED",
+            "ALLOCATED",
+            "PROMISE_SET",
+            "DISPUTE_RESOLVED"
+        ]
     );
 
     teardown(&fx).await;
@@ -1481,7 +1574,11 @@ async fn balance_matches_event_recomputation() {
     )
     .await;
     let out = committed(&exec);
-    let alloc_a: Uuid = out["allocations"][0]["allocation_id"].as_str().unwrap().parse().unwrap();
+    let alloc_a: Uuid = out["allocations"][0]["allocation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let exec = apply(
         &fx,
         "a-2",
@@ -1608,10 +1705,7 @@ async fn quote_conversion_is_bounded() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        inv_state,
-        "DRAFT|Converted from quote Q-2026-1|ASYNC"
-    );
+    assert_eq!(inv_state, "DRAFT|Converted from quote Q-2026-1|ASYNC");
     assert_eq!(
         count_where(
             &fx,
@@ -1633,7 +1727,10 @@ async fn quote_conversion_is_bounded() {
     )
     .await;
     let out = committed(&exec);
-    assert_eq!(out["invoice_header_id"].as_str().unwrap(), invoice_id.to_string());
+    assert_eq!(
+        out["invoice_header_id"].as_str().unwrap(),
+        invoice_id.to_string()
+    );
     assert!(!out["created"].as_bool().unwrap());
     assert_eq!(count_where(&fx, "ar_document_conversions", "").await, 1);
 
@@ -1782,7 +1879,11 @@ async fn voided_credit_cannot_apply() {
     )
     .await;
     let cn = committed_doc(exec);
-    let cn_id: Uuid = cn["correction_header_id"].as_str().unwrap().parse().unwrap();
+    let cn_id: Uuid = cn["correction_header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let exec = apply(
         &fx,
         "a-vc-1",
@@ -1821,7 +1922,31 @@ async fn voided_credit_cannot_apply() {
     .await;
     committed_doc(exec);
 
-    // The existing settlement row must not serve further allocations —
+    // Voiding the credit cascades: the 500 allocation it consumed
+    // reverses (the invoice owes it again) and the settlement
+    // terminalizes REVERSED — the residual never existed.
+    let settlement_state = query_value(
+        &fx,
+        &format!(
+            "SELECT lifecycle AS v FROM {} WHERE kind = 'CREDIT_NOTE' AND source_ref = '{cn_id}'",
+            fx.tenant.table("ar_settlement_sources")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(settlement_state, "REVERSED");
+    let bal = query_value(
+        &fx,
+        &format!(
+            "SELECT open_amount::text || '|' || lifecycle AS v FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bal, "3060.0000|OPEN");
+
+    // The REVERSED settlement can never serve further allocations —
     // the credit's journal was reversed.
     let exec = apply(
         &fx,
@@ -1834,8 +1959,8 @@ async fn voided_credit_cannot_apply() {
     .await;
     denied(&exec, "FORBIDDEN");
 
-    // The 500 allocation stands untouched — the item's derived figures
-    // did not drift under the refused attempt.
+    // And the item's derived figures did not drift under the refused
+    // attempt.
     let bal = query_value(
         &fx,
         &format!(
@@ -1845,7 +1970,7 @@ async fn voided_credit_cannot_apply() {
     )
     .await
     .unwrap();
-    assert_eq!(bal, "2560.0000|OPEN");
+    assert_eq!(bal, "3060.0000|OPEN");
     teardown(&fx).await;
 }
 
@@ -2022,9 +2147,17 @@ async fn zero_gross_invoice_materializes_as_noop() {
     )
     .await;
     let out = committed(&exec);
-    assert!(out["open_item_id"].is_null(), "zero gross opens no item: {out}");
+    assert!(
+        out["open_item_id"].is_null(),
+        "zero gross opens no item: {out}"
+    );
     assert_eq!(
-        count_where(&fx, "ar_open_items", &format!("WHERE origin_header_id = '{hid}'")).await,
+        count_where(
+            &fx,
+            "ar_open_items",
+            &format!("WHERE origin_header_id = '{hid}'")
+        )
+        .await,
         0
     );
     // Replay stays convergent.
@@ -2036,6 +2169,225 @@ async fn zero_gross_invoice_materializes_as_noop() {
     )
     .await;
     committed(&exec);
+    teardown(&fx).await;
+}
+
+/// A zero-gross credit note is a legal document under the issue
+/// kernel — it must issue cleanly and materialize no settlement
+/// (nothing to apply), exactly like the zero-gross invoice.
+#[tokio::test]
+async fn zero_gross_credit_note_issues_clean() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-zerocn").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::CreditNote, "CN"),
+    )
+    .await
+    .unwrap();
+
+    let mut spec = invoice_spec(&fx, fx.party_id);
+    spec.kind = dty::DocumentKind::CreditNote;
+    spec.independent_credit_reason = Some("goodwill".into());
+    spec.payment_terms_id = None;
+    spec.lines = vec![line("Courtesy", "1.00000000", "0.00000000", None)];
+    let (hid, v) = draft(&fx, "d-zcn", spec).await;
+    issue(&fx, "i-zcn", hid, v).await;
+
+    // No settlement source — nothing to apply; replays converge.
+    let exec = service::materialize_open_item(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "m-zcn",
+        MaterializeSpec { header_id: hid },
+    )
+    .await;
+    let out = committed(&exec);
+    assert!(
+        out["settlement_id"].is_null(),
+        "zero gross opens no settlement: {out}"
+    );
+    assert_eq!(
+        count_where(
+            &fx,
+            "ar_settlement_sources",
+            &format!("WHERE source_ref = '{hid}'")
+        )
+        .await,
+        0
+    );
+    let exec = service::materialize_open_item(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "m-zcn2",
+        MaterializeSpec { header_id: hid },
+    )
+    .await;
+    committed(&exec);
+    teardown(&fx).await;
+}
+
+/// Voiding a fully-settled invoice cascades: the settle's allocation
+/// reverses (the receipt's money returns to unapplied residual), the
+/// restored residual absorbs through VOID_ABSORB, and the item
+/// terminalizes — all inside the void transaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn void_settled_invoice_reverses_then_absorbs() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-vsettle").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (hid, item) = issued_item(&fx, "vs").await;
+
+    let exec = apply(
+        &fx,
+        "a-vs",
+        receipt("r-vs", "3060.0000"),
+        vec![target(item, "3060.0000")],
+    )
+    .await;
+    committed(&exec);
+    let exec = docs::void_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "v-vs",
+        dty::VoidSpec {
+            header_id: hid,
+            expected_version: 2,
+            reason: "issued in error".into(),
+            accounting_date: post_date(),
+            book_id: Some(fx.book_id),
+            approval_id: None,
+        },
+    )
+    .await;
+    committed_doc(exec);
+
+    // Item closed VOIDED; the consumed receipt is unapplied again.
+    let bal = query_value(
+        &fx,
+        &format!(
+            "SELECT lifecycle || '|' || close_kind || '|' || allocated_total::text || '|' || open_amount::text AS v \
+             FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bal, "CLOSED|VOIDED|3060.0000|0.0000");
+    let receipt_residual = query_value(
+        &fx,
+        &format!(
+            "SELECT residual::text || '|' || lifecycle AS v FROM {} WHERE kind = 'RECEIPT' AND source_ref = 'r-vs'",
+            fx.tenant.table("ar_settlement_sources")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt_residual, "3060.0000|OPEN");
+    assert_eq!(
+        count_where(
+            &fx,
+            "ar_allocation_events",
+            "WHERE kind = 'REVERSAL' AND reverses_allocation_id IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count_where(
+            &fx,
+            "ar_settlement_sources",
+            "WHERE kind = 'VOID_ABSORB' AND declared_total = 3060.0000"
+        )
+        .await,
+        1
+    );
+    teardown(&fx).await;
+}
+
+/// An item whose money already moved (WRITTEN_OFF) refuses the void —
+/// the write-off journal is real posting history, so unwinding it is
+/// the operator's explicit reversal, never a void side effect.
+#[tokio::test]
+async fn void_written_off_item_denied() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-vwo").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (hid, item) = issued_item(&fx, "vwo").await;
+
+    let exec = service::write_off(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "wo-v",
+        WriteOffSpec {
+            open_item_id: item,
+            book_id: fx.book_id,
+            accounting_date: post_date(),
+            reason: "customer insolvent".into(),
+        },
+    )
+    .await;
+    committed(&exec);
+
+    let exec = docs::void_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "v-wo",
+        dty::VoidSpec {
+            header_id: hid,
+            expected_version: 2,
+            reason: "issued in error".into(),
+            accounting_date: post_date(),
+            book_id: Some(fx.book_id),
+            approval_id: None,
+        },
+    )
+    .await;
+    denied_doc(exec, "FORBIDDEN");
+
+    // The whole void rolled back — the document stays ISSUED and the
+    // item stays WRITTEN_OFF.
+    let state = query_value(
+        &fx,
+        &format!(
+            "SELECT h.status || '|' || i.lifecycle AS v \
+             FROM {} h JOIN {} i ON i.origin_header_id = h.header_id \
+             WHERE h.header_id = '{hid}'",
+            fx.tenant.table("commercial_headers_v2"),
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state, "ISSUED|WRITTEN_OFF");
     teardown(&fx).await;
 }
 
@@ -2122,6 +2474,32 @@ async fn reversal_reopens_dispute_workitem() {
     .await
     .unwrap();
     assert_eq!(wi_status, "OPEN", "reversal re-raises the collections task");
+
+    // The item's dispute pointer tracks the fresh task (not the
+    // resolved one), and the task carries the reopened balance.
+    let pointer = query_value(
+        &fx,
+        &format!(
+            "SELECT dispute_work_item_id::text AS v FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    let reopened_wi = query_value(
+        &fx,
+        &format!(
+            "SELECT work_item_id::text || '|' || \
+             jsonb_extract_path_text(safe_parameters::jsonb, 'open_amount') AS v \
+             FROM {} WHERE dedupe_key LIKE 'ar-dispute:{item}:%' AND status = 'OPEN'",
+            fx.tenant.table("work_items")
+        ),
+    )
+    .await
+    .unwrap();
+    let (wi_id, wi_amount) = reopened_wi.split_once('|').unwrap();
+    assert_eq!(pointer, wi_id, "item points at the fresh task");
+    assert_eq!(wi_amount, "3060.0000", "task carries the reopened balance");
     teardown(&fx).await;
 }
 

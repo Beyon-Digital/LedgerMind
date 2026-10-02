@@ -14,9 +14,12 @@ pub mod receivables;
 (add the line alphabetically after `posting`; the module's own `mod.rs` carries
 the doc-comment.)
 
-## 2. `apps/core/migrations/tenant_template/` — register migration `000126`
+## 2. `apps/core/migrations/tenant_template/` — register migration `000127`
 
-Allocate id **tenant_template `000126`**. Migration package
+Integrated as **tenant_template `000127`** (the requested `000126` was
+allocated to the C02 review-fix snapshot table mid-integration; the
+worker proposal's filenames keep their original numbering). Migration
+package source
 `docs/finance-os/proposals/C03/migrations/m20261002_000126_create_finance_ar_lifecycle_v2.{rs,sql}`
 — the `.sql` is byte-identical to
 `apps/core/src/finance/receivables/migrations/tenant.sql` (which

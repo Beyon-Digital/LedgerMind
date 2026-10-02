@@ -485,7 +485,7 @@ pub async fn issue_document(
     }
     let ordered: Decimal = lines.iter().map(|l| l.quantity).sum();
     rows::insert_fulfillment(tx, &entity_id, &header.header_id, &ordered).await?;
-    if header.kind.is_correction() {
+    if header.kind.is_correction() && calc.gross_total > Decimal::ZERO {
         rows::insert_credit_link(
             tx,
             &entity_id,

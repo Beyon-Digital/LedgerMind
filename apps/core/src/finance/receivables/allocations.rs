@@ -246,23 +246,23 @@ pub async fn apply(
         }
     }
 
-    let mut items: Vec<OpenItem> = Vec::with_capacity(sorted_targets.len());
-    for target in &sorted_targets {
-        let item = rows::get_open_item_for_update(tx, &entity_id, &target.open_item_id)
-            .await?
-            .ok_or_else(|| ReceivableError::not_found("ar_open_items", target.open_item_id))?;
-        items.push(item);
-    }
-
-    // Receipt identity carries no party/currency — they derive from the
-    // targets at first use and bind forever after.
-    if settlement.kind == SettlementKind::Receipt && settlement_created {
-        settlement.party_id = items[0].party_id;
-        settlement.currency = items[0].currency.clone();
-        settlement.book_id = Some(items[0].book_id);
-    }
-
     if settlement_created {
+        // Receipt identity carries no party/currency — they derive from
+        // the first target and bind forever after. The read is unlocked:
+        // those fields freeze at materialization, and taking the item
+        // lock here would invert the settlement → items lock order (a
+        // concurrent locker of an existing settlement would deadlock
+        // against us).
+        if settlement.kind == SettlementKind::Receipt {
+            let first = rows::get_open_item(tx, &entity_id, &sorted_targets[0].open_item_id)
+                .await?
+                .ok_or_else(|| {
+                    ReceivableError::not_found("ar_open_items", sorted_targets[0].open_item_id)
+                })?;
+            settlement.party_id = first.party_id;
+            settlement.currency = first.currency.clone();
+            settlement.book_id = Some(first.book_id);
+        }
         // Insert blocks on a concurrent in-flight insert of the same
         // natural key until that transaction commits — the re-select
         // then locks and converges onto the winner's row.
@@ -293,6 +293,14 @@ pub async fn apply(
         };
         // Only the insert's winner created the row.
         settlement_created = settlement.created_command_id == inv.command_id;
+    }
+
+    let mut items: Vec<OpenItem> = Vec::with_capacity(sorted_targets.len());
+    for target in &sorted_targets {
+        let item = rows::get_open_item_for_update(tx, &entity_id, &target.open_item_id)
+            .await?
+            .ok_or_else(|| ReceivableError::not_found("ar_open_items", target.open_item_id))?;
+        items.push(item);
     }
 
     // Whole-batch validation before any write — a denied apply leaves
@@ -627,6 +635,26 @@ pub async fn reverse(
     )
     .await?;
 
+    // A reopened item still flagged disputed needs its collections task
+    // back — the settle that resolved the old WorkItem is gone, so a
+    // fresh task raises under the item's new row version carrying the
+    // reopened balance, and the item points at the replacement task.
+    let new_dispute_work_item_id = if item.dispute_state == DisputeState::Disputed {
+        let mut reopened = item.clone();
+        reopened.open_amount = new_open;
+        reopened.lifecycle = OpenItemLifecycle::Open;
+        let (wi, _deduped) = workitem::create(
+            tx,
+            ctx,
+            &super::lifecycle::dispute_workitem(&reopened, item.row_version + 1, None),
+        )
+        .await
+        .map_err(ReceivableError::from)?;
+        Some(wi.work_item_id)
+    } else {
+        item.dispute_work_item_id
+    };
+
     rows::update_open_item(
         tx,
         &item,
@@ -636,7 +664,7 @@ pub async fn reverse(
         seq,
         item.dispute_state,
         item.dispute_reason.as_deref(),
-        item.dispute_work_item_id,
+        new_dispute_work_item_id,
         item.promised_date,
         item.promise_note.as_deref(),
         None, // settled_at clears on reopen
@@ -644,19 +672,6 @@ pub async fn reverse(
         None, // close_kind clears on reopen
     )
     .await?;
-
-    // A reopened item still flagged disputed needs its collections task
-    // back — the settle that resolved the old WorkItem is gone, so a
-    // fresh task raises under the item's new row version.
-    if item.dispute_state == DisputeState::Disputed {
-        workitem::create(
-            tx,
-            ctx,
-            &super::lifecycle::dispute_workitem(&item, item.row_version + 1, None),
-        )
-        .await
-        .map_err(ReceivableError::from)?;
-    }
 
     let new_settlement_allocated = settlement.allocated_total - allocation.amount;
     let new_residual = settlement.declared_total - new_settlement_allocated;

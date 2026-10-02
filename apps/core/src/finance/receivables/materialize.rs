@@ -87,12 +87,12 @@ pub async fn materialize_header(
         DocumentKind::CreditNote => {
             materialize_credit_note(tx, ctx, inv, header)
                 .await
-                .map(|(id, created)| MaterializeOutcome {
+                .map(|result| MaterializeOutcome {
                     header_id: header.header_id,
                     kind: header.kind,
                     open_item_id: None,
-                    settlement_id: Some(id),
-                    created,
+                    settlement_id: result.map(|(id, _)| id),
+                    created: result.map(|(_, c)| c).unwrap_or(false),
                 })
         }
         DocumentKind::Quote => Err(ReceivableError::forbidden(
@@ -231,7 +231,14 @@ async fn materialize_credit_note(
     ctx: &ResolvedExecutionContext,
     inv: &Invocation,
     header: &DocumentHeader,
-) -> Result<(Uuid, bool), ReceivableError> {
+) -> Result<Option<(Uuid, bool)>, ReceivableError> {
+    // A zero-gross credit note carries nothing to apply — the document
+    // is legal under the C02 issue kernel, so materialization is a
+    // no-op rather than a CHECK-constraint violation, same as the
+    // zero-gross invoice path.
+    if header.gross_total <= Decimal::ZERO {
+        return Ok(None);
+    }
     let entity_id = ctx.entity_id();
     let party_id = header
         .party_id
@@ -261,7 +268,7 @@ async fn materialize_credit_note(
         row_version: 1,
     };
     match rows::insert_settlement(tx, &s).await? {
-        Some(inserted) => Ok((inserted.settlement_id, true)),
-        None => Ok((settlement_id, false)),
+        Some(inserted) => Ok(Some((inserted.settlement_id, true))),
+        None => Ok(Some((settlement_id, false))),
     }
 }
