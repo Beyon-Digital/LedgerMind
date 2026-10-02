@@ -173,7 +173,17 @@
       }
     },
     "C01": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-71 + 2d9f9b1",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
+        ],
+        "result": "container 200/0/0 (12 party proofs), default 160/0, clippy clean both manifests"
+      }
     },
     "K02": {
       "state": "in_progress"

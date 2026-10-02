@@ -41,7 +41,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | merged_verified | pr-68 + 9fcc3cb | container 180/0/0, default 160/0, clippy clean | 000120 |
 | P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
 | P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | merged_verified | pr-70 + 466b5ec | **ACCEPT** — independent re-run 160/0/0 + 188/0/0, boot+clients green | — |
-| C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | in_progress | devin-5ae8ff37 | — | — |
+| C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | merged_verified | pr-71 + 2d9f9b1 | container 200/0/0, default 160/0, clippy clean | 000122 |
 | C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
 | C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
 | C04 | AP + bill approval lifecycle | payables | C02 | planned | — | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | C01 merged_verified via PR #71 + 2d9f9b1 — master data: multi-role parties (+roles/addresses/tax_ids/channels/terms), beneficiary details with revision chain (bank-detail change invalidates pending payment approvals via P10), catalog items/UoM/prices/account-role-mappings, legacy_contact_map (deterministic, no auto-merge — suspects become WorkItems). 12/12 proofs; first post-gate domain lane. Tenant migration 000122. |
 | 2026-10-02 | Domain wave started post-gate: C01 spawned (devin-5ae8ff37); K02 spawned (devin-63cade50); A01 queued on SWE-2 cap. fmt chore commit 1d05e62 normalized 66 drifted files (P12 recorded gap) — `cargo fmt --check` green. |
 | 2026-10-02 | **P12 GATE ACCEPTED** via PR #70 + 466b5ec — independent reviewer re-ran full §22.3 suite on 0e179d8 (160/0/0 default, 188/0/0 container, clippy clean, docker green), audited every lane's proofs for manufactured green (none), verified local boot + GraphQL/REST auth shape + bootstrap 000114–000121, web lint+vitest 276/276. Finding: fmt drift is 51 files (12 pre-existing + 39 finance/** from merged lanes) — chore fmt commit recommended, not a gate blocker. Foundation frozen-state ends; domain wave unblocks. |
 | 2026-10-02 | P12 fanned out (integration-review lane) — independent reviewer session: re-runs §22.3 suite, audits lane evidence, produces gate decision docs. Foundation frozen pending verdict. |
