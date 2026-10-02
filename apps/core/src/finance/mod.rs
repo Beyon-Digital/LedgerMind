@@ -3,6 +3,7 @@
 
 pub mod authorization;
 pub mod commands;
+pub mod commercial;
 pub mod context;
 pub mod evidence;
 pub mod identity;

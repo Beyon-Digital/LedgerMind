@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000121_create_migration_tables",
-      "next_unallocated": "000122"
+      "highest_allocated": "m20261002_000122_create_master_data_tables",
+      "next_unallocated": "000123"
     }
   },
   "allocations": [
@@ -82,6 +82,13 @@
       "id": "m20261002_000121_create_migration_tables",
       "registry": "tenant_template",
       "task": "P11",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": "5d82482"
+    },
+    {
+      "id": "m20261002_000122_create_master_data_tables",
+      "registry": "tenant_template",
+      "task": "C01",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }
