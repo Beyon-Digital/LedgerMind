@@ -1,0 +1,747 @@
+//! Service entrypoints — the lane's public write/read API.
+//!
+//! Every write runs inside `uow::execute` as a typed command (`evidence.*`,
+//! `extraction.*`): the receipt is the idempotency record, effects mark the
+//! produced rows, and a denied write still leaves its denial audit. Reads
+//! run through `with_tenant_connection` + `verify_execution_binding` — the
+//! same entity/book fence as commands, no connection escapes unscoped.
+//!
+//! Domain lanes composing evidence ops inside their own command handlers
+//! call the `objects`/`links`/`versions`/… tx-level functions directly on
+//! the in-flight transaction instead.
+
+use sea_orm::DatabaseTransaction;
+use uuid::Uuid;
+
+use super::error::EvidenceError;
+use super::types::*;
+use super::{extraction, lifecycle, links, objects, provenance, resolver, versions};
+use crate::db::routing::{self, Target};
+use crate::db::DbRegistry;
+use crate::finance::authorization::{
+    open_routing_target, verify_execution_binding, ResolvedExecutionContext,
+};
+use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget};
+use crate::finance::commands::error::CommandError;
+use crate::finance::commands::types::{BusinessId, NewEffect};
+use crate::finance::commands::uow::{self, Execution};
+use crate::finance::commands::OutcomeKind;
+
+// Operation names recorded on receipts (§6.3) — stable contract tokens.
+pub const OP_REGISTER: &str = "evidence.register";
+pub const OP_APPEND_VERSION: &str = "evidence.append_version";
+pub const OP_LINK: &str = "evidence.link";
+pub const OP_VERIFY_LINK: &str = "evidence.verify_link";
+pub const OP_SET_HOLD: &str = "evidence.set_hold";
+pub const OP_REDACT: &str = "evidence.redact";
+pub const OP_EXTRACTION_RECORD: &str = "extraction.record";
+pub const OP_EXTRACTION_REVIEW: &str = "extraction.review";
+
+// Effect kinds marked on produced rows.
+pub const EFFECT_EVIDENCE_OBJECT: &str = "EVIDENCE_OBJECT";
+pub const EFFECT_EVIDENCE_VERSION: &str = "EVIDENCE_VERSION";
+pub const EFFECT_EVIDENCE_LINK: &str = "EVIDENCE_LINK";
+pub const EFFECT_EXTRACTION_RUN: &str = "EXTRACTION_RUN";
+pub const EFFECT_LIFECYCLE: &str = "EVIDENCE_LIFECYCLE";
+
+fn envelope(
+    ctx: &ResolvedExecutionContext,
+    operation: &str,
+    idempotency_key: &str,
+    payload: serde_json::Value,
+    target: Option<CommandTarget>,
+) -> CommandEnvelope {
+    CommandEnvelope {
+        command_type: operation.to_string(),
+        contract_version: 1,
+        idempotency_key: idempotency_key.to_string(),
+        entity_id: ctx.entity_id(),
+        book_id: ctx.book_id(),
+        target,
+        payload,
+        source_refs: vec![],
+        correlation_id: ctx.correlation_id().map(str::to_string),
+        causation_id: ctx.causation_id().map(str::to_string),
+        approval_id: None,
+        policy_revision: None,
+        claim_id: None,
+        posting: None,
+    }
+}
+
+/// Envelope echoes — the request fields, hand-encoded (the evidence lane
+/// keeps inputs owned through the handler closure; the payload exists for
+/// the digest + the audit echo, not as the data channel).
+fn opt_uuid(v: Option<Uuid>) -> serde_json::Value {
+    v.map(|u| serde_json::Value::String(u.to_string()))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn opt_i64(v: Option<i64>) -> serde_json::Value {
+    v.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null)
+}
+
+fn opt_str(v: &Option<String>) -> serde_json::Value {
+    v.clone()
+        .map(serde_json::Value::String)
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn opt_ts(v: Option<chrono::DateTime<chrono::Utc>>) -> serde_json::Value {
+    v.map(|t| serde_json::Value::String(t.to_rfc3339()))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn effect(kind: &str, key: String, book: Option<Uuid>, result_ref: Option<String>) -> NewEffect {
+    NewEffect {
+        effect_kind: kind.to_string(),
+        effect_key: key,
+        target_book_id: book,
+        target: result_ref.clone(),
+        request_digest: None,
+        outcome: OutcomeKind::Succeeded,
+        result_ref,
+    }
+}
+
+/// `evidence.register` — record a document + its first version.
+pub async fn record_document(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: RecordDocumentInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "document_type": input.document_type,
+        "origin_channel": input.origin_channel.as_str(),
+        "received_at": opt_ts(input.received_at),
+        "retention_class": input.retention_class.as_str(),
+        "book_id": opt_uuid(input.book_id),
+        "source_media_object_id": opt_uuid(input.source_media_object_id),
+        "source_bucket": input.source_bucket,
+        "source_object_key": input.source_object_key,
+        "checksum_sha256": input.checksum_sha256,
+        "encryption_status": input.encryption_status.as_str(),
+        "size_bytes": opt_i64(input.size_bytes),
+        "version_media_object_id": opt_uuid(input.version_media_object_id),
+    });
+    let env = envelope(ctx, OP_REGISTER, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let outcome = objects::record(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "evidence_id": outcome.object.evidence_id.to_string(),
+                    "version_id": outcome.version.version_id.to_string(),
+                    "deduplicated": outcome.deduplicated,
+                }),
+                vec![
+                    BusinessId {
+                        kind: "evidence_object".into(),
+                        id: outcome.object.evidence_id.to_string(),
+                    },
+                    BusinessId {
+                        kind: "evidence_version".into(),
+                        id: outcome.version.version_id.to_string(),
+                    },
+                ],
+                vec![
+                    effect(
+                        EFFECT_EVIDENCE_OBJECT,
+                        format!("evidence_object:{}", outcome.object.evidence_id),
+                        outcome.object.book_id,
+                        Some(outcome.version.version_id.to_string()),
+                    ),
+                    effect(
+                        EFFECT_EVIDENCE_VERSION,
+                        format!("evidence_version:{}", outcome.version.version_id),
+                        outcome.object.book_id,
+                        Some(outcome.version.version_id.to_string()),
+                    ),
+                ],
+            ))
+        })
+    })
+    .await
+}
+
+/// `evidence.append_version` — new bytes for an existing object.
+pub async fn append_version(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: AppendVersionInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "evidence_id": input.evidence_id.to_string(),
+        "content_checksum": input.content_checksum,
+        "size_bytes": opt_i64(input.size_bytes),
+        "media_object_id": opt_uuid(input.media_object_id),
+        "parser_name": opt_str(&input.parser_name),
+        "parser_version": opt_str(&input.parser_version),
+    });
+    let env = envelope(
+        ctx,
+        OP_APPEND_VERSION,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "evidence_object".into(),
+            resource_id: input.evidence_id.to_string(),
+            expected_version: None,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let outcome = versions::append(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "evidence_id": outcome.version.evidence_id.to_string(),
+                    "version_id": outcome.version.version_id.to_string(),
+                    "version_no": outcome.version.version_no,
+                    "deduplicated": outcome.deduplicated,
+                }),
+                vec![BusinessId {
+                    kind: "evidence_version".into(),
+                    id: outcome.version.version_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_EVIDENCE_VERSION,
+                    format!("evidence_version:{}", outcome.version.version_id),
+                    None,
+                    Some(outcome.version.version_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `evidence.link` — assert a typed provenance edge.
+pub async fn assert_link(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: LinkInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "evidence_id": input.evidence_id.to_string(),
+        "link_kind": input.link_kind.as_str(),
+        "target_kind": input.target_kind.as_str(),
+        "target_id": input.target_id.to_string(),
+        "effect_index": opt_i64(input.effect_index.map(i64::from)),
+    });
+    let env = envelope(
+        ctx,
+        OP_LINK,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "evidence_object".into(),
+            resource_id: input.evidence_id.to_string(),
+            expected_version: None,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let outcome = links::append(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "link_id": outcome.link.link_id.to_string(),
+                    "deduplicated": outcome.deduplicated,
+                }),
+                vec![BusinessId {
+                    kind: "evidence_link".into(),
+                    id: outcome.link.link_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_EVIDENCE_LINK,
+                    format!("evidence_link:{}", outcome.link.link_id),
+                    None,
+                    Some(outcome.link.link_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `evidence.verify_link` — the ASSERTED→VERIFIED transition.
+pub async fn verify_link(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: VerifyLinkInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "link_id": input.link_id.to_string(),
+    });
+    let env = envelope(
+        ctx,
+        OP_VERIFY_LINK,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "evidence_link".into(),
+            resource_id: input.link_id.to_string(),
+            expected_version: None,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let link = links::verify(tx, &inv.context, input.link_id)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "link_id": link.link_id.to_string(),
+                    "status": link.status.as_str(),
+                }),
+                vec![BusinessId {
+                    kind: "evidence_link".into(),
+                    id: link.link_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_EVIDENCE_LINK,
+                    format!("evidence_link:{}:verified", link.link_id),
+                    None,
+                    Some(link.link_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `evidence.set_hold` — legal-hold toggle under optimistic concurrency.
+pub async fn set_legal_hold(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: SetHoldInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "evidence_id": input.evidence_id.to_string(),
+        "legal_hold": input.legal_hold,
+        "expected_version": input.expected_version,
+    });
+    let env = envelope(
+        ctx,
+        OP_SET_HOLD,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "evidence_object".into(),
+            resource_id: input.evidence_id.to_string(),
+            expected_version: Some(input.expected_version as i64),
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let object = lifecycle::set_legal_hold(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "evidence_id": object.evidence_id.to_string(),
+                    "legal_hold": object.legal_hold,
+                    "row_version": object.row_version,
+                }),
+                vec![BusinessId {
+                    kind: "evidence_object".into(),
+                    id: object.evidence_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_LIFECYCLE,
+                    format!("evidence_hold:{}:{}", object.evidence_id, object.row_version),
+                    object.book_id,
+                    Some(object.evidence_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `evidence.redact` — apply the one-way redaction tombstone.
+pub async fn redact(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: RedactInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "evidence_id": input.evidence_id.to_string(),
+        "expected_version": input.expected_version,
+    });
+    let env = envelope(
+        ctx,
+        OP_REDACT,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "evidence_object".into(),
+            resource_id: input.evidence_id.to_string(),
+            expected_version: Some(input.expected_version as i64),
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let object = lifecycle::redact(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "evidence_id": object.evidence_id.to_string(),
+                    "redacted_at": opt_ts(object.redacted_at),
+                    "row_version": object.row_version,
+                }),
+                vec![BusinessId {
+                    kind: "evidence_object".into(),
+                    id: object.evidence_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_LIFECYCLE,
+                    format!("evidence_redact:{}:{}", object.evidence_id, object.row_version),
+                    object.book_id,
+                    Some(object.evidence_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `extraction.record` — parser/model output for a version.
+pub async fn record_extraction(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: RecordExtractionInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "evidence_version_id": input.evidence_version_id.to_string(),
+        "parser_name": input.parser_name,
+        "parser_version": input.parser_version,
+        "model_name": opt_str(&input.model_name),
+        "model_version": opt_str(&input.model_version),
+        "status": input.status.as_str(),
+    });
+    let env = envelope(ctx, OP_EXTRACTION_RECORD, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let outcome = extraction::record(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "run_id": outcome.run.run_id.to_string(),
+                    "deduplicated": outcome.deduplicated,
+                }),
+                vec![BusinessId {
+                    kind: "extraction_run".into(),
+                    id: outcome.run.run_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_EXTRACTION_RUN,
+                    format!("extraction_run:{}", outcome.run.run_id),
+                    None,
+                    Some(outcome.run.run_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+/// `extraction.review` — the single-shot human review (§9.6).
+pub async fn review_extraction(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    input: ReviewExtractionInput,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "run_id": input.run_id.to_string(),
+        "decision": input.decision.as_str(),
+    });
+    let env = envelope(
+        ctx,
+        OP_EXTRACTION_REVIEW,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "extraction_run".into(),
+            resource_id: input.run_id.to_string(),
+            expected_version: None,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let run = extraction::review(tx, &inv.context, &input)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "run_id": run.run_id.to_string(),
+                    "review_decision": run.review_decision.map(|d| d.as_str()),
+                }),
+                vec![BusinessId {
+                    kind: "extraction_run".into(),
+                    id: run.run_id.to_string(),
+                }],
+                vec![effect(
+                    EFFECT_EXTRACTION_RUN,
+                    format!("extraction_run:{}:review", run.run_id),
+                    None,
+                    Some(run.run_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Read paths — connection + binding fence, then the scope-checked query.
+
+async fn with_tenant_tx<T, F>(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    f: F,
+) -> Result<T, EvidenceError>
+where
+    T: 'static,
+    F: 'static
+        + Send
+        + for<'c> FnOnce(
+            &'c DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T, EvidenceError>> + Send + 'c>,
+        >,
+{
+    let target: Target = open_routing_target(registry, ctx.route()).await?;
+    let owned = ctx.clone();
+    routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            verify_execution_binding(tx, &owned).await?;
+            f(tx).await
+        })
+    })
+    .await
+}
+
+/// Scope-safe object fetch.
+pub async fn get_object(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+) -> Result<EvidenceObject, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move { objects::fetch_in_scope(tx, &owned, evidence_id).await })
+    })
+    .await
+}
+
+/// Entity-wide object listing — keyset pagination.
+pub async fn list_objects(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    document_type: Option<String>,
+    cursor: Option<String>,
+    limit: usize,
+) -> Result<ObjectPage, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            objects::list(
+                tx,
+                &owned,
+                document_type.as_deref(),
+                cursor.as_deref(),
+                limit,
+            )
+            .await
+        })
+    })
+    .await
+}
+
+/// Edges pointing at a target — "what justifies this object" (§9.7).
+pub async fn links_for_target(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    target_kind: TargetKind,
+    target_id: Uuid,
+    effect_index: Option<i32>,
+    cursor: Option<String>,
+    limit: usize,
+) -> Result<LinkEdgePage, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            links::for_target(
+                tx,
+                &owned,
+                target_kind,
+                target_id,
+                effect_index,
+                cursor.as_deref(),
+                limit,
+            )
+            .await
+        })
+    })
+    .await
+}
+
+/// Edges asserted by one evidence object — its forward provenance.
+pub async fn links_for_evidence(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+    cursor: Option<String>,
+    limit: usize,
+) -> Result<LinkPage, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            links::for_evidence(tx, &owned, evidence_id, cursor.as_deref(), limit).await
+        })
+    })
+    .await
+}
+
+/// Resolve one safe context reference (§9.8).
+pub async fn resolve_ref(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    reference: resolver::ContextRef,
+    include_snapshot: bool,
+) -> Result<ResolvedContextRef, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            resolver::resolve(tx, &owned, &reference, include_snapshot).await
+        })
+    })
+    .await
+}
+
+/// Order-preserving batch resolution — per-element outcomes.
+pub async fn resolve_refs(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    references: Vec<resolver::ContextRef>,
+    include_snapshot: bool,
+) -> Result<Vec<Result<ResolvedContextRef, EvidenceError>>, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            Ok(resolver::resolve_many(tx, &owned, &references, include_snapshot).await)
+        })
+    })
+    .await
+}
+
+/// The provenance chain behind a node (§9.7).
+pub async fn provenance_ancestors(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    kind: TargetKind,
+    id: Uuid,
+    max_depth: u32,
+    limit: usize,
+) -> Result<ProvenanceChain, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            provenance::ancestors(tx, &owned, kind, id, max_depth, limit).await
+        })
+    })
+    .await
+}
+
+/// What an evidence object flows into (§9.7).
+pub async fn provenance_descendants(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+    max_depth: u32,
+    limit: usize,
+) -> Result<ProvenanceChain, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            provenance::descendants(tx, &owned, evidence_id, max_depth, limit).await
+        })
+    })
+    .await
+}
+
+/// One object's versions — newest first.
+pub async fn list_versions(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+    cursor: Option<String>,
+    limit: usize,
+) -> Result<versions::VersionPage, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            versions::list(tx, &owned, evidence_id, cursor.as_deref(), limit).await
+        })
+    })
+    .await
+}
+
+/// Extraction runs for one object — newest first.
+pub async fn list_extraction_runs(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+    cursor: Option<String>,
+    limit: usize,
+) -> Result<extraction::RunPage, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            extraction::list_for_object(tx, &owned, evidence_id, cursor.as_deref(), limit).await
+        })
+    })
+    .await
+}
+
+/// Scope-checked extraction run fetch.
+pub async fn get_extraction_run(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    run_id: Uuid,
+) -> Result<ExtractionRun, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move { extraction::fetch_in_scope(tx, &owned, run_id).await })
+    })
+    .await
+}
+
+/// §9.5 minimization posture for one object.
+pub async fn deletion_eligibility(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+) -> Result<DeletionEligibility, EvidenceError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move { lifecycle::deletion_eligibility(tx, &owned, evidence_id).await })
+    })
+    .await
+}
