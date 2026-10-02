@@ -30,6 +30,7 @@ mod m20261002_000119_create_evidence_tables;
 mod m20261002_000120_create_workflow_tables;
 mod m20261002_000121_create_migration_tables;
 mod m20261002_000122_create_master_data_tables;
+mod m20261002_000123_widen_evidence_principal_kind_columns;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -65,6 +66,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261002_000120_create_workflow_tables::Migration),
             Box::new(m20261002_000121_create_migration_tables::Migration),
             Box::new(m20261002_000122_create_master_data_tables::Migration),
+            Box::new(m20261002_000123_widen_evidence_principal_kind_columns::Migration),
         ]
     }
 }

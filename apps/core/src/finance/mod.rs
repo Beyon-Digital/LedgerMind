@@ -5,6 +5,7 @@ pub mod authorization;
 pub mod commands;
 pub mod commercial;
 pub mod context;
+pub mod copilot;
 pub mod evidence;
 pub mod identity;
 pub mod jobs;
