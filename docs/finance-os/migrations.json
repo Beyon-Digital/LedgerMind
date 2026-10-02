@@ -4,8 +4,8 @@
     "global_catalog": {
       "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (global counter)",
-      "highest_allocated": "m20261002_000003_identity_directory",
-      "next_unallocated": "000004"
+      "highest_allocated": "m20261002_000004_create_authorization_claims",
+      "next_unallocated": "000005"
     },
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
@@ -33,6 +33,13 @@
       "id": "m20261002_000115_extend_legal_entity_profile_for_identity",
       "registry": "tenant_template",
       "task": "P03",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000004_create_authorization_claims",
+      "registry": "global_catalog",
+      "task": "P05",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }

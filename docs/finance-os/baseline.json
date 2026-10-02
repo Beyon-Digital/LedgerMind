@@ -14,7 +14,7 @@
     "note": "no active PRs; handoff's post-#57 foundation confirmed as remote HEAD"
   },
   "migration_heads": {
-    "global_catalog": "m20261002_000003_identity_directory",
+    "global_catalog": "m20261002_000004_create_authorization_claims",
     "tenant_template": "m20261002_000115_extend_legal_entity_profile_for_identity"
   },
   "toolchain": {
