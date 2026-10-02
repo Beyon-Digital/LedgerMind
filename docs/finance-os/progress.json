@@ -84,9 +84,16 @@
       }
     },
     "P06": {
-      "state": "in_progress",
-      "session": "devin-e76c7397b7654a739bf146f2a3f02f8e",
-      "branch": "devin/p06-command-kernel"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-64 + c8dcaac",
+        "commands": [
+          "finance_commands: 21/21 real-Postgres proofs (concurrent same-key linearization, byte-stable replay, mid-UoW atomicity, claim consume/deny)",
+          "default suite: 152 pass; clippy clean both manifests",
+          "schema_diff: pass (+3 command tables in fold-in)",
+          "CI green on PR #64 before merge"
+        ]
+      }
     }
   }
 }

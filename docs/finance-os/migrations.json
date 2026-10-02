@@ -48,7 +48,7 @@
       "registry": "tenant_template",
       "task": "P06",
       "allocated_at": "2026-10-02",
-      "integrated_sha": null
+      "integrated_sha": "c8dcaac"
     }
   ],
   "allocation_record_shape": {
