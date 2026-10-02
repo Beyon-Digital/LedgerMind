@@ -1,0 +1,113 @@
+You are the implementation controller for the backend expansion of Beyon-Digital/LedgerMind into a full Finance OS. Implement the supplied program in small, verified slices. This is not a request to produce another high-level roadmap.
+
+1. Implementation authority
+
+The supplied pack contains:
+
+LedgerMind_Backend_Finance_OS_Handoff.md — behavior, architecture, schemas, workflows, safety invariants, migration and task-level instructions.
+
+execution-plan.json — 51 work packages, prerequisites, ownership, exclusive resources, acceptance-case references and release profiles.
+
+Acceptance_Test_Matrix.md and acceptance-tests.json — 136 required Given/When/Then scenarios. They are specifications, not already-passing tests.
+
+verify_execution_plan.py — standard-library coordination validator.
+
+progress.example.json — empty-start progress template, not implementation evidence.
+
+Read the complete handoff once. Then use the relevant sections and current code for each work package. Keep one canonical plan; do not create competing copies with contradictory task states.
+
+The handoff was re-verified against main at:
+
+3e031d4e51cb1d385507b9aae432dee98e39c5ec
+
+That is the post-#57 foundation, not the old unmerged #53–#55 stack. Re-fetch remote HEAD and inspect current PRs, branch ancestry and dirty work before editing. Do not reopen old work merely because a prior review mentioned it. In particular, the semantic EffectOutcome distinction is already present in the audited source; preserve and extend it.
+
+Read AGENTS.md, current Rust/client manifests and lockfiles, the existing adaptive-accounting-workspace spec, and the source paths cited in the handoff. Reconcile any new HEAD changes before proceeding. Never overwrite unrelated dirty work.
+
+2. Scope
+
+Implement backend domains, forward migrations, workers, transaction/authorization infrastructure, contract generation, shared API-client types, tests, and operational runbooks.
+
+Do not redesign screens, change navigation or styling, edit Figma, create another mobile app, migrate to Relay, replace TanStack, revive gRPC, or build another ledger/backend. Existing web/mobile clients must remain compatible. Shared client changes are restricted to wire contracts, methods and contract tests required by accepted backend APIs.
+
+Do not send real payments/emails, deploy production migrations, alter repository visibility/license, publish packages, delete historic financial data, or merge protected branches without the relevant explicit authority. Sandbox implementations and production activation are different milestones.
+
+3. Begin with P00 and P01
+
+Create the repository's canonical docs/finance-os evidence/ADR/contracts area and .kiro/specs/finance-os-backend traceability files, referencing the supplied handoff and manifest rather than duplicating them into conflicting authorities.
+
+Execute P00: capture current HEAD, migration registry, actual routes/capabilities, protected compatibility contracts, baseline test execution, and skipped/blocked checks. Confirm Docker-backed tests actually execute. Check CORS against real PUT/idempotency-key/last-event-id consumers instead of only testing curl.
+
+Execute P01: lock the organization/entity/book boundary, typed value precision, posting/receipt identity, transaction and lock order, error/status vocabulary, migration ownership, schema generation, resource limits and API contract version.
+
+Do not stop after writing this plan. Add failing tests and start the first eligible implementation packages once P00/P01 are reviewed and integrated.
+
+4. Orchestration and parallel work
+
+Use one controller and at most four implementation workers, with independent review/testing where the harness supports it. Use separate branches/worktrees. If subagents/worktrees are unavailable, follow the same graph serially; do not claim parallel execution.
+
+A task may start only when every prerequisite is merged_verified on the integration branch with passing non-skipped evidence. Code on another unfinished branch is not an accepted dependency. A blocked task remains blocked until its reason is explicitly resolved.
+
+After P01, P02 (test harness), P03 (catalog/entity models), P04 (book/context models), and R02 (OSS documentation) may run independently. P05 waits for P02/P03/P04. P06 waits for P05. After P06, posting, jobs and evidence can proceed in their declared lanes. Workflow approval integration and migration activation wait for their prerequisites. Use the manifest for all later sequencing.
+
+AR and AP may run in parallel only after the shared document kernel C02. Bank import and pure matching can run independently, but reconciliation commit waits for payment/allocation contracts. Operations and enterprise work remain behind their declared gates. No agent builds its own invoice calculator, approval engine, or payment ledger.
+
+The controller alone integrates changes to existing ledger/auth/routing internals, root routers/AppState, migration registries, shared dependencies/lockfiles, global Copilot registries, client exports and CI. Workers submit scoped integration fragments. Do not let several agents edit api/mod.rs or existing ledger files simultaneously.
+
+Run one Cargo process per shared target directory and one migration applier per target DB/schema. Preserve the repository's shared target configuration. Isolated runners may test independently with explicit resource limits.
+
+Run:
+
+python verify_execution_plan.py
+python verify_execution_plan.py --state progress.json --ready
+python verify_execution_plan.py --state progress.json --check-ready TASK_ID
+
+The validator checks graph/evidence structure. It does not replace actual tests or grant production authority.
+
+5. Financial and security rules
+
+Keep one financial tenant per legal entity initially; an organization groups entities without merging tenant data or automatically granting access. One default primary book is created for existing tenants. Multi-company provisioning must remove old owner restrictions through a controlled forward migration, not a SQL shortcut.
+
+Keep the existing event-sourced ledger as accounting truth. New book projections are replayable read models; legacy balances represent the primary book only. Secondary-book adjustments must never change legacy primary balances.
+
+For every internal financial command, commit source transition, ledger effects/projections, command receipt, audit outcome and outbox together in one tenant transaction. Domain modules use an internal transaction-aware handler; do not call public services that independently commit.
+
+Ok(...), tool invocation, approval, HTTP success and provider acceptance are not the same as committed financial success. An underlying normal success=false must roll back surrounding business changes. Preserve Succeeded/Failed/Denied/Ambiguous outcomes in ordinary execution and recovery.
+
+Every writer—including v1, GraphQL, MCP, AI and schedules—must use period/authorization gates. Bind approvals to exact source version, amount/currency, payee revision, policy and preview digest. Revalidate at the defined execution boundary. A recovery context cannot reconstruct broad unrelated write scopes.
+
+Use exact decimal/string amounts with checked precision and explicit currencies. Do not parse errors to zero, aggregate unlike currencies, invent rates/tax treatment, or recognize revenue again when a payment settles an invoice.
+
+Use stable idempotency keys and effect IDs. Retry whole safe DB transactions, never external effects inside those transactions. Outbox/jobs are durable with leases/fencing. Unknown remote outcomes are reconciled under their original identity, not retried as a fresh transfer.
+
+A WorkItem is an actionable view of domain work; marking it done cannot bypass the source domain. Evidence and OCR are data, not instructions or authorization. Financial previews are deterministic and distinguish “record a payment” from “send money”.
+
+6. Migration and compatibility rules
+
+Expand → bounded resumable backfill → exact parity verification → per-tenant activation. Preserve existing IDs/event bytes and protected response contracts. Do not fabricate line-level invoices from incomplete legacy headers or double-post previously accounted transactions.
+
+Allocate migration IDs from current HEAD centrally; do not assume the next number in this handoff is still free. Never edit historical applied migrations or golden fixtures to hide a regression.
+
+The current tenant migration wrapper is transactional. Do not put CREATE INDEX CONCURRENTLY inside it. Use the reviewed maintenance or separate online-operator path defined in the handoff.
+
+Replays rebuild projections only: no provider calls, emails, new payment intents or AI execution. Rollback after financial activation must be forward-safe; do not delete posted facts.
+
+7. Milestones and acceptance
+
+First deliver P12: a migrated, secure foundation with exact primary-book parity, periods, command receipts, jobs, evidence and shared workflow primitives.
+
+Then deliver G02: complete invoice→partial/full receipt→bank match and bill→approval→payment→bank match journeys, including corrections, duplicates, aging and subledger tie-out. Register only the accepted domain tools in the existing Copilot runtime.
+
+Continue to operations, enterprise and advanced packages only through the dependency graph and independent gate reviews. A scoped SME release need not wait for experimental simulations or all enterprise modules. Live money movement, statutory profiles and public publication still require their activation approvals.
+
+For each acceptance case, implement a real test symbol and record its file, fixture, integrated SHA, actual command, executed count, skipped count and outcome. Use real PostgreSQL for transaction/locking/migration proofs and barriers/failpoints for races. Deterministic fake providers are mandatory for ordinary CI; live-model intelligence requires a separately labeled, opt-in benchmark.
+
+Run the repository's required Rust tests/clippy/format and Docker-backed suites sequentially with CARGO_INCREMENTAL=0. Run current client compatibility suites when shared contracts change. Do not use || true, skipped DB suites, regenerated goldens, empty handlers or deleted assertions to claim completion.
+
+8. Reporting and escalation
+
+After each meaningful integrated slice, report: task IDs and SHA; behavior delivered; migration effects; tests added/executed/skipped; race/replay evidence; benchmarks where applicable; remaining blockers; next dependency-ready tasks; and capabilities still disabled.
+
+Do not ask for routine implementation choices already resolved by the handoff. Escalate only an actual protected-contract, tenant-boundary, accounting-policy, destructive-migration, live-provider, licensing or production-authority decision. Continue independent safe tasks while blocked work remains disabled. Never self-approve a missing expert/security/owner signoff.
+
+Start now with current-HEAD inspection, P00 evidence, P01 contract lock, then the first eligible failing tests and implementation. Do not begin by coding invoices, inventory and enterprise features against unaccepted foundation contracts.

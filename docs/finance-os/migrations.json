@@ -1,0 +1,25 @@
+{
+  "purpose": "Central migration-ID allocation register. Only the controller edits this file. Workers author migration PROPOSALS in docs/finance-os/proposals/<TASK>/ and request IDs here; the controller integrates actual migration files serially at current integration HEAD. Never reuse an ID; never edit an applied migration (handoff §3.2, §18.1).",
+  "registries": {
+    "global_catalog": {
+      "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
+      "convention": "mYYYYMMDD_NNNNNN_<name> (global counter)",
+      "highest_allocated": "m20260921_000002_workspaces",
+      "next_unallocated": "000003"
+    },
+    "tenant_template": {
+      "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
+      "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
+      "highest_allocated": "m20260929_000113_ai_execution_receipts",
+      "next_unallocated": "000114"
+    }
+  },
+  "allocations": [],
+  "allocation_record_shape": {
+    "id": "mYYYYMMDD_NNNNNN_<name>",
+    "registry": "global_catalog|tenant_template",
+    "task": "P##/C##/K##/O##/E##/X##/A##/R##",
+    "allocated_at": "YYYY-MM-DD",
+    "integrated_sha": null
+  }
+}

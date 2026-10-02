@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
+  "tasks": {
+    "P00": {"state": "in_progress"},
+    "P01": {"state": "in_progress"}
+  }
+}

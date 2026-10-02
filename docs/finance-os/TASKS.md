@@ -1,0 +1,102 @@
+# Finance OS — Task Ledger (canonical)
+
+Single source of truth for work-package state. Mirrors `execution-plan.json`
+(the DAG) + `progress.json` (machine-readable state). **Only the controller**
+sets `merged_verified`. Update this file in the same PR as the work.
+
+States: `planned → ready → in_progress → review → merged_verified`
+(plus `blocked`, `deferred`). Only `merged_verified` satisfies a dependency.
+A gate task additionally needs explicit approval evidence (`gate_approval` in
+`progress.json` → `evidence`).
+
+Baseline: `3e031d4e51cb1d385507b9aae432dee98e39c5ec` (main, post-#57)
+Integration branch: `finance-os/integration` — all task PRs target it.
+
+Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-os/progress.json --ready`
+
+## Milestone gates
+
+| Gate | Meaning | Deps |
+|---|---|---|
+| P12 | Foundation accepted: migrated tenants, confinement, primary-book parity, periods, receipts, jobs, evidence, workflow | P02, P11, P08, P09 |
+| G02 | SME backend accepted: invoice→receipt→bank-match and bill→payment→bank-match journeys | C08, K03, K04, A02 |
+| O06 | Operations accepted: expenses/procurement/inventory/projects reuse kernels | O01, O04, O05 |
+| E08 | Enterprise accepted: FX, secondary books, schedules, intercompany, consolidation, close | E07, O06 |
+| R03 | Release readiness (scoped SME release may be reviewed after G02+R01+R02) | E08, R01, R02, X05, A03, X02, X03 |
+
+## Work packages
+
+| ID | Package | Lane | Deps | State | Branch/PR | Integrated SHA | Evidence |
+|----|---------|------|------|-------|-----------|----------------|----------|
+| P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | in_progress | finance-os/integration | — | baseline.json |
+| P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | in_progress | finance-os/integration | — | adr/, contracts/ |
+| P02 | Real-DB race, replay, fault-injection harness | verification | P01 | ready | — | — | — |
+| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | ready | — | — | — |
+| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | ready | — | — | — |
+| P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | planned | — | — | — |
+| P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |
+| P07 | Book-aware posting, period gate, legacy projection bridge | kernel | P06, P04 | planned | — | — | — |
+| P08 | Outbox/inbox, leased jobs, external-effect substrate | runtime | P06 | planned | — | — | — |
+| P09 | Evidence objects, provenance links, safe context refs | evidence | P06 | planned | — | — | — |
+| P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | planned | — | — | — |
+| P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | planned | — | — | — |
+| P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | planned | — | — | — |
+| C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | planned | — | — | — |
+| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
+| C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
+| C04 | AP + bill approval lifecycle | payables | C02 | planned | — | — | — |
+| C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | planned | — | — | — |
+| C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
+| C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
+| C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
+| K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | planned | — | — | — |
+| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | planned | — | — | — |
+| K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
+| K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
+| A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | planned | — | — | — |
+| A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | planned | — | — | — |
+| G02 | **SME end-to-end backend acceptance gate** | integration-review | C08, K03, K04, A02 | planned | — | — | — |
+| O01 | Employee expense approval + reimbursement | expenses | G02 | planned | — | — | — |
+| O02 | Procurement commitments + partial receipts | procurement | G02 | planned | — | — | — |
+| O03 | Inventory quantities, reservations, weighted-avg costing | inventory | G02 | planned | — | — | — |
+| O04 | Procurement/stock/bill 2-way + 3-way matching | operations-integration | O02, O03 | planned | — | — | — |
+| O05 | Projects, budgets, recurring schedules, commitments | projects | G02 | planned | — | — | — |
+| O06 | **Operational finance acceptance gate** | integration-review | O01, O04, O05 | planned | — | — | — |
+| E01 | FX settlement, stored rates, revaluation | fx | G02 | planned | — | — | — |
+| E02 | Secondary books + accounting-treatment projection | accounting-books | E01 | planned | — | — | — |
+| E03 | Assets, prepaids, accruals, gated lease profiles | schedules | O06, E02 | planned | — | — | — |
+| E04 | Contracts + bounded revenue-recognition profiles | revenue | O05, E02 | planned | — | — | — |
+| E05 | Intercompany saga + counterpart reconciliation | intercompany | E01 | planned | — | — | — |
+| E06 | Consolidation runs, source manifests, eliminations | consolidation | E05, E02 | planned | — | — | — |
+| E07 | Close, reopen, source-versioned control orchestration | close | E06, E03, E04 | planned | — | — | — |
+| E08 | **Enterprise backend acceptance gate** | integration-review | E07, O06 | planned | — | — | — |
+| X01 | Deterministic financial controls + observability | controls | G02 | planned | — | — | — |
+| X02 | Treasury + clearly separated cash forecasting | treasury | E01, O06, X01 | planned | — | — | — |
+| X03 | Temporal report snapshots + complete source lineage | temporal | G02, P09 | planned | — | — | — |
+| X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | planned | — | — | — |
+| X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
+| A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
+| R01 | Self-hosted/local operational + recovery readiness | operations | G02 | planned | — | — | — |
+| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | ready | — | — | — |
+| R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
+
+## Rules of engagement (summary — handoff §3 is normative)
+
+- One controller + at most 4 concurrent implementation lanes.
+- Separate branch per task off `finance-os/integration`; draft PR back to it.
+- Workers never edit controller-owned paths (`execution-plan.json` →
+  `controller_owned_paths`); they submit integration fragments under
+  `docs/finance-os/proposals/<TASK>/`.
+- Migration IDs are allocated by the controller via `migrations.json`; workers
+  author proposal migrations and request an ID.
+- `merged_verified` requires: reviewed code merged to `finance-os/integration`,
+  named tests passed on the integrated SHA, migration/replay evidence where
+  relevant, no required suite skipped, API matches locked contract.
+- Stop conditions (handoff §19.5) → state `blocked` + report; never disable a
+  failing test to proceed.
+
+## Progress log
+
+| Date (UTC) | Entry |
+|---|---|
+| 2026-10-02 | P00/P01 started by controller. Baseline `3e031d4`, no open PRs, clean tree. Missing from supplied pack: `Acceptance_Test_Matrix.md`, `acceptance-tests.json`, `verify_execution_plan.py`, `progress.example.json`, `execution-plan.json` — manifest + validator reconstructed from §25; per-package acceptance criteria in handoff §25 are authoritative until the matrix is supplied. |
