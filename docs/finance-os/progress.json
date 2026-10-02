@@ -156,6 +156,9 @@
         ],
         "result": "container 188/0/0 (8 migration proofs), default 160/0, clippy clean both manifests"
       }
+    },
+    "P12": {
+      "state": "in_progress"
     }
   }
 }
