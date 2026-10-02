@@ -149,7 +149,15 @@ pub async fn upsert_series(
         "requires_approval": spec.requires_approval,
         "is_active": spec.is_active,
     });
-    let env = envelope(ctx, OP_SERIES_UPSERT, idempotency_key, echo, None, None, None);
+    let env = envelope(
+        ctx,
+        OP_SERIES_UPSERT,
+        idempotency_key,
+        echo,
+        None,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let series = rows::upsert_series(tx, &inv.context.entity_id(), &spec)
@@ -217,7 +225,15 @@ pub async fn draft_document(
     spec: DraftSpec,
 ) -> Result<Execution, DocumentError> {
     require(ctx, draft_capability(spec.kind))?;
-    let env = envelope(ctx, OP_DRAFT, idempotency_key, draft_payload(&spec), None, None, None);
+    let env = envelope(
+        ctx,
+        OP_DRAFT,
+        idempotency_key,
+        draft_payload(&spec),
+        None,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let header = drafts::create_draft(tx, &inv.context, &inv, &spec)
@@ -254,8 +270,7 @@ pub async fn update_document(
 ) -> Result<Execution, DocumentError> {
     // Capability is checked inside the handler once the kind is known —
     // the cheap outer gate covers both side vocabularies.
-    if !ctx.has_capability(capability::INVOICE_DRAFT)
-        && !ctx.has_capability(capability::BILL_DRAFT)
+    if !ctx.has_capability(capability::INVOICE_DRAFT) && !ctx.has_capability(capability::BILL_DRAFT)
     {
         return Err(DocumentError::forbidden("capability:document:draft"));
     }
@@ -269,11 +284,8 @@ pub async fn update_document(
             let header = drafts::update_draft(tx, &inv.context, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;
-            require(
-                &inv.context,
-                draft_capability(header.kind),
-            )
-            .map_err(DocumentError::into_command)?;
+            require(&inv.context, draft_capability(header.kind))
+                .map_err(DocumentError::into_command)?;
             Ok(uow::succeeded(
                 serde_json::json!({
                     "header_id": header.header_id.to_string(),
@@ -300,8 +312,7 @@ pub async fn discard_document(
     idempotency_key: &str,
     spec: DiscardSpec,
 ) -> Result<Execution, DocumentError> {
-    if !ctx.has_capability(capability::INVOICE_DRAFT)
-        && !ctx.has_capability(capability::BILL_DRAFT)
+    if !ctx.has_capability(capability::INVOICE_DRAFT) && !ctx.has_capability(capability::BILL_DRAFT)
     {
         return Err(DocumentError::forbidden("capability:document:draft"));
     }
@@ -337,8 +348,7 @@ pub async fn issue_document(
     idempotency_key: &str,
     spec: IssueSpec,
 ) -> Result<Execution, DocumentError> {
-    if !ctx.has_capability(capability::INVOICE_ISSUE)
-        && !ctx.has_capability(capability::BILL_POST)
+    if !ctx.has_capability(capability::INVOICE_ISSUE) && !ctx.has_capability(capability::BILL_POST)
     {
         return Err(DocumentError::forbidden("capability:document:issue"));
     }
@@ -594,7 +604,9 @@ pub async fn cancel_replace(
     if !ctx.has_capability(capability::INVOICE_CORRECT)
         && !ctx.has_capability(capability::BILL_APPROVE)
     {
-        return Err(DocumentError::forbidden("capability:document:cancel_replace"));
+        return Err(DocumentError::forbidden(
+            "capability:document:cancel_replace",
+        ));
     }
     let echo = serde_json::json!({
         "original_document_id": spec.original_document_id.to_string(),
@@ -661,8 +673,7 @@ pub async fn fulfill_document(
     idempotency_key: &str,
     spec: FulfillSpec,
 ) -> Result<Execution, DocumentError> {
-    if !ctx.has_capability(capability::INVOICE_DRAFT)
-        && !ctx.has_capability(capability::BILL_DRAFT)
+    if !ctx.has_capability(capability::INVOICE_DRAFT) && !ctx.has_capability(capability::BILL_DRAFT)
     {
         return Err(DocumentError::forbidden("capability:document:fulfill"));
     }

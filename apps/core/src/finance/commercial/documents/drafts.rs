@@ -235,9 +235,7 @@ pub async fn preview(
             Some(code) => Some(
                 super::tax::load_tax_code(tx, code)
                     .await?
-                    .ok_or_else(|| {
-                        DocumentError::dependency(format!("tax_code_missing:{code}"))
-                    })?,
+                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),
             None => None,
         };

@@ -61,7 +61,12 @@ pub async fn void_document(
             beneficiary_revision: None,
         };
         let approval_row = crate::finance::workflow::approval::verify_binding(
-            tx, ctx, inv, &approval_id, &bound, &observed,
+            tx,
+            ctx,
+            inv,
+            &approval_id,
+            &bound,
+            &observed,
         )
         .await
         .map_err(DocumentError::from)?;
@@ -91,9 +96,16 @@ pub async fn void_document(
         let book = header
             .book_id
             .ok_or_else(|| DocumentError::dependency("void_book_missing"))?;
-        let (vjid, vjnum) =
-            posting::commit_journal(tx, inv, book, &spec.accounting_date, &description, mirror, "void-journal")
-                .await?;
+        let (vjid, vjnum) = posting::commit_journal(
+            tx,
+            inv,
+            book,
+            &spec.accounting_date,
+            &description,
+            mirror,
+            "void-journal",
+        )
+        .await?;
         (Some(vjid), Some(vjnum))
     } else {
         (None, None)
@@ -131,62 +143,58 @@ pub async fn create_correction_draft(
 ) -> Result<DocumentHeader, DocumentError> {
     let entity_id = ctx.entity_id();
 
-    let (kind, party_id, book_id, currency) =
-        if let Some(original_id) = spec.original_header_id {
-            let original = rows::get_header_for_update(tx, &entity_id, &original_id)
-                .await?
-                .ok_or_else(|| DocumentError::not_found("document", original_id))?;
-            if original.status != DocumentStatus::Issued {
-                return Err(DocumentError::forbidden(format!(
-                    "original_not_issued:{}",
-                    original.status.as_str()
-                )));
+    let (kind, party_id, book_id, currency) = if let Some(original_id) = spec.original_header_id {
+        let original = rows::get_header_for_update(tx, &entity_id, &original_id)
+            .await?
+            .ok_or_else(|| DocumentError::not_found("document", original_id))?;
+        if original.status != DocumentStatus::Issued {
+            return Err(DocumentError::forbidden(format!(
+                "original_not_issued:{}",
+                original.status.as_str()
+            )));
+        }
+        if let Some(v) = spec.expected_original_version {
+            if v != original.row_version {
+                return Err(DocumentError::version_conflict("document", original_id));
             }
-            if let Some(v) = spec.expected_original_version {
-                if v != original.row_version {
-                    return Err(DocumentError::version_conflict(
-                        "document",
-                        original_id,
-                    ));
-                }
-            }
-            let kind = original
-                .kind
-                .correction_kind()
-                .ok_or_else(|| DocumentError::forbidden("kind_not_correctable"))?;
-            (
-                kind,
-                original.party_id,
-                original.book_id,
-                original.currency.clone(),
-            )
-        } else {
-            // Independent credit/debit — kind is caller-specified.
-            let kind = spec
-                .correction_kind
-                .filter(|k| k.is_correction())
-                .ok_or_else(|| DocumentError::forbidden("correction_kind_required"))?;
-            let party = spec
-                .party_id
-                .ok_or_else(|| DocumentError::forbidden("party_required"))?;
-            let book = spec
-                .book_id
-                .ok_or_else(|| DocumentError::forbidden("book_required"))?;
-            let currency = spec
-                .currency
-                .clone()
-                .ok_or_else(|| DocumentError::forbidden("currency_required"))?;
-            if spec
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .map(str::is_empty)
-                .unwrap_or(true)
-            {
-                return Err(DocumentError::forbidden("independent_reason_required"));
-            }
-            (kind, Some(party), Some(book), currency)
-        };
+        }
+        let kind = original
+            .kind
+            .correction_kind()
+            .ok_or_else(|| DocumentError::forbidden("kind_not_correctable"))?;
+        (
+            kind,
+            original.party_id,
+            original.book_id,
+            original.currency.clone(),
+        )
+    } else {
+        // Independent credit/debit — kind is caller-specified.
+        let kind = spec
+            .correction_kind
+            .filter(|k| k.is_correction())
+            .ok_or_else(|| DocumentError::forbidden("correction_kind_required"))?;
+        let party = spec
+            .party_id
+            .ok_or_else(|| DocumentError::forbidden("party_required"))?;
+        let book = spec
+            .book_id
+            .ok_or_else(|| DocumentError::forbidden("book_required"))?;
+        let currency = spec
+            .currency
+            .clone()
+            .ok_or_else(|| DocumentError::forbidden("currency_required"))?;
+        if spec
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .map(str::is_empty)
+            .unwrap_or(true)
+        {
+            return Err(DocumentError::forbidden("independent_reason_required"));
+        }
+        (kind, Some(party), Some(book), currency)
+    };
 
     let header_id = digest::document_identity(
         &entity_id,
@@ -304,7 +312,14 @@ pub async fn insert_draft_line(
         .first()
         .ok_or_else(|| DocumentError::dependency("calc_line_missing"))?;
     rows::insert_line(
-        tx, entity_id, header_id, ordinal, spec, cl, &quantity, &unit_price,
+        tx,
+        entity_id,
+        header_id,
+        ordinal,
+        spec,
+        cl,
+        &quantity,
+        &unit_price,
         &discount_percent,
     )
     .await
@@ -357,7 +372,10 @@ pub async fn cancel_replace(
         doc_discount_amount: original_pre.doc_discount_amount.map(|d| d.to_string()),
         original_header_id: Some(original_pre.header_id),
         independent_credit_reason: None,
-        memo: spec.memo.clone().unwrap_or_else(|| original_pre.memo.clone()),
+        memo: spec
+            .memo
+            .clone()
+            .unwrap_or_else(|| original_pre.memo.clone()),
         source_channel: original_pre.source_channel.clone(),
         lines: Vec::new(),
     };

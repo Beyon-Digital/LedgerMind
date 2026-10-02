@@ -37,9 +37,8 @@ async fn account_number_of(
         ))
         .await
         .map_err(DocumentError::storage)?;
-    let row = row.ok_or_else(|| {
-        DocumentError::dependency(format!("account_missing:{account_id}"))
-    })?;
+    let row =
+        row.ok_or_else(|| DocumentError::dependency(format!("account_missing:{account_id}")))?;
     ru::req_str(&row, "account_number")
 }
 
@@ -54,11 +53,7 @@ async fn role_account_number(
         .await
         .map_err(|e| DocumentError::dependency(format!("{}:{}", e.code(), e.reason())))?
         .ok_or_else(|| {
-            DocumentError::dependency(format!(
-                "role_unmapped:{}:{}",
-                role.as_str(),
-                currency
-            ))
+            DocumentError::dependency(format!("role_unmapped:{}:{}", role.as_str(), currency))
         })?;
     account_number_of(tx, &id).await
 }
@@ -355,4 +350,3 @@ pub async fn commit_journal(
         .to_string();
     Ok((journal_id, journal_number))
 }
-

@@ -325,10 +325,7 @@ pub async fn insert_header_draft(
             spec.book_id.to_string().into(),
             temporary_ref.into(),
             spec.series_id.map(|v| v.to_string()).into(),
-            spec.due_date
-                .as_ref()
-                .map(|d| d.to_db_string())
-                .into(),
+            spec.due_date.as_ref().map(|d| d.to_db_string()).into(),
             spec.currency.clone().into(),
             spec.payment_terms_id.map(|v| v.to_string()).into(),
             spec.doc_discount_percent.clone().into(),
@@ -389,7 +386,7 @@ pub async fn update_draft_header(
         .await
         .map_err(DocumentError::storage)?;
     if res.rows_affected() == 0 {
-return Err(DocumentError::version_conflict("document", h.header_id));
+        return Err(DocumentError::version_conflict("document", h.header_id));
     }
     Ok(())
 }
@@ -467,7 +464,7 @@ pub async fn mark_issued(
         .await
         .map_err(DocumentError::storage)?;
     if res.rows_affected() == 0 {
-return Err(DocumentError::version_conflict("document", header_id));
+        return Err(DocumentError::version_conflict("document", header_id));
     }
     Ok(())
 }
@@ -505,7 +502,7 @@ pub async fn mark_void(
         .await
         .map_err(DocumentError::storage)?;
     if res.rows_affected() == 0 {
-return Err(DocumentError::version_conflict("document", header_id));
+        return Err(DocumentError::version_conflict("document", header_id));
     }
     Ok(())
 }
@@ -547,7 +544,7 @@ pub async fn delete_draft(
         .await
         .map_err(DocumentError::storage)?;
     if res.rows_affected() == 0 {
-return Err(DocumentError::version_conflict("document", header_id));
+        return Err(DocumentError::version_conflict("document", header_id));
     }
     Ok(())
 }
@@ -685,10 +682,12 @@ pub async fn insert_line(
             money(&calc.tax),
             money(&calc.gross),
             spec.tax_code.clone().into(),
-            calc.tax_mode_applied.map(|m| match m {
-                crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
-                crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
-            }).into(),
+            calc.tax_mode_applied
+                .map(|m| match m {
+                    crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
+                    crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
+                })
+                .into(),
             spec.uom_code.clone().into(),
             spec.source_line_ref.clone().into(),
             spec.dimension_set_id.map(|v| v.to_string()).into(),
@@ -986,7 +985,10 @@ pub async fn update_fulfillment(
     }
     .map_err(DocumentError::storage)?;
     if res.rows_affected() == 0 {
-return Err(DocumentError::version_conflict("fulfillment", f.fulfillment_id));
+        return Err(DocumentError::version_conflict(
+            "fulfillment",
+            f.fulfillment_id,
+        ));
     }
     Ok(())
 }

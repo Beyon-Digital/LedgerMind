@@ -11,11 +11,11 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
-use crate::finance::context::{self, AccountingDate};
 use crate::finance::context::books::get_book;
 use crate::finance::context::entity::get_entity_profile;
-use crate::finance::evidence::{self, types::RecordDocumentInput};
+use crate::finance::context::{self, AccountingDate};
 use crate::finance::evidence::types::{EncryptionStatus, OriginChannel, RetentionClass};
+use crate::finance::evidence::{self, types::RecordDocumentInput};
 use crate::finance::workflow::approval;
 use crate::finance::workflow::types::ObservedFacts;
 
@@ -57,9 +57,7 @@ async fn recalculate(
             Some(code) => Some(
                 super::tax::load_tax_code(tx, code)
                     .await?
-                    .ok_or_else(|| {
-                        DocumentError::dependency(format!("tax_code_missing:{code}"))
-                    })?,
+                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
             ),
             None => None,
         };
@@ -298,10 +296,9 @@ pub async fn issue_document(
             source_version: Some(header.row_version),
             beneficiary_revision: None,
         };
-        let approval_row =
-            approval::verify_binding(tx, ctx, inv, &approval_id, &bound, &observed)
-                .await
-                .map_err(DocumentError::from)?;
+        let approval_row = approval::verify_binding(tx, ctx, inv, &approval_id, &bound, &observed)
+            .await
+            .map_err(DocumentError::from)?;
         approval::consume_binding(tx, ctx, inv, &approval_row)
             .await
             .map_err(DocumentError::from)?;
@@ -310,13 +307,7 @@ pub async fn issue_document(
     // 6. Number allocation under the counter row lock — inside THIS tx,
     //    so a rollback releases the number (no false gap) and a void
     //    preserves it forever.
-    let fy_key = fiscal_year_key(
-        tx,
-        &series,
-        header.book_id,
-        &spec.accounting_date,
-    )
-    .await?;
+    let fy_key = fiscal_year_key(tx, &series, header.book_id, &spec.accounting_date).await?;
     let (document_number, sequence_number) =
         rows::allocate_number(tx, &series, &fy_key, &inv.command_id).await?;
 
@@ -411,15 +402,9 @@ pub async fn issue_document(
     // 9. Posting — the bridge commits journal + projections in this tx.
     let (journal_id, journal_number) = if header.kind.posts() {
         let book_id = header.book_id.expect("posting kind requires book");
-        let plan = posting::build_issue_plan(
-            tx,
-            &book_id,
-            header.kind,
-            &calc,
-            &lines,
-            &header.currency,
-        )
-        .await?;
+        let plan =
+            posting::build_issue_plan(tx, &book_id, header.kind, &calc, &lines, &header.currency)
+                .await?;
         let description = format!(
             "{} {} (document {})",
             header.kind.as_str(),
@@ -469,12 +454,7 @@ pub async fn issue_document(
     // 11. Post-issue artifacts: settlement schedule + fulfillment row +
     //     correction linkage. All same-transaction.
     if header.kind.posts() {
-        let (due_date, early_pct, early_before) = resolve_terms(
-            tx,
-            &header,
-            &issue_date,
-        )
-        .await?;
+        let (due_date, early_pct, early_before) = resolve_terms(tx, &header, &issue_date).await?;
         rows::insert_schedule(
             tx,
             &entity_id,
@@ -546,10 +526,10 @@ async fn resolve_terms(
     let due_days: i64 = super::rowutil::req_str(&row, "due_days")?
         .parse()
         .map_err(|_| DocumentError::dependency("due_days_decode"))?;
-    let pct: Option<Decimal> = super::rowutil::opt_str(&row, "discount_percent")?
-        .and_then(|v| v.parse().ok());
-    let discount_days: Option<i64> = super::rowutil::opt_str(&row, "discount_days")?
-        .and_then(|v| v.parse().ok());
+    let pct: Option<Decimal> =
+        super::rowutil::opt_str(&row, "discount_percent")?.and_then(|v| v.parse().ok());
+    let discount_days: Option<i64> =
+        super::rowutil::opt_str(&row, "discount_days")?.and_then(|v| v.parse().ok());
     let due = issue_date
         .naive()
         .checked_add_days(chrono::Days::new(due_days.max(0) as u64))
@@ -563,4 +543,3 @@ async fn resolve_terms(
     });
     Ok((due, pct.filter(|_| early_before.is_some()), early_before))
 }
-
