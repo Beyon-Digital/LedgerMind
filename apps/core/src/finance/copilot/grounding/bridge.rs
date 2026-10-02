@@ -28,14 +28,14 @@ use crate::copilot::conversations::types::ToolEffect;
 use crate::copilot::tools;
 use crate::db::DbRegistry;
 use crate::finance::authorization::{mint_claim, ClaimBinding, ResolvedExecutionContext};
+use crate::finance::commands::effects;
 use crate::finance::commands::envelope::{CommandEnvelope, PostingScope, SourceRef};
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::receipts;
-use crate::finance::commands::effects;
 use crate::finance::commands::types::{CommandReceipt, OutcomeKind, ReceiptState};
 use crate::finance::commands::uow::{self, Execution, Invocation};
-use crate::finance::context::{self, AccountingDate};
 use crate::finance::context::error as vocab;
+use crate::finance::context::{self, AccountingDate};
 use crate::finance::posting::plan;
 use crate::finance::posting::rows;
 use crate::finance::workflow::approval as workflow_approval;
@@ -459,8 +459,7 @@ pub async fn resolve_execution(
     ctx: &ResolvedExecutionContext,
     command_id: Uuid,
 ) -> Result<BridgedOutcome, CommandError> {
-    let target = crate::finance::authorization::open_routing_target(registry, ctx.route())
-        .await?;
+    let target = crate::finance::authorization::open_routing_target(registry, ctx.route()).await?;
     let owned = ctx.clone();
     crate::db::routing::with_tenant_connection(registry, target, move |tx| {
         Box::pin(async move {

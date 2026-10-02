@@ -19,11 +19,11 @@ use uuid::Uuid;
 use crate::db::cursor::{decode_keyset, encode_keyset};
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::digest::sha256_hex;
 use crate::finance::commands::envelope::{CommandEnvelope, SourceRef};
+use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution, Invocation};
-use crate::finance::commands::digest::sha256_hex;
-use crate::finance::commands::error::CommandError;
 use crate::finance::evidence::links;
 use crate::finance::evidence::objects;
 use crate::finance::evidence::types::{
@@ -85,7 +85,9 @@ pub async fn notes_for_scope(
     let mut n = 3;
     if let Some(book) = ctx.book_id() {
         n += 1;
-        sql.push_str(&format!(" AND (o.book_id IS NULL OR o.book_id = ${n}::uuid)"));
+        sql.push_str(&format!(
+            " AND (o.book_id IS NULL OR o.book_id = ${n}::uuid)"
+        ));
         params.push(book.into());
     }
     if let Some(raw) = cursor {
@@ -120,16 +122,15 @@ pub async fn notes_for_scope(
         let received_at: chrono::DateTime<chrono::Utc> = row.try_get("", "received_at")?;
         let detail: serde_json::Value = row.try_get("", "detail")?;
         // Per-note source citations — bounded by MAX_MEMORY_SOURCES.
-        let links_page = links::for_evidence(tx, ctx, evidence_id, None, MAX_MEMORY_SOURCES).await?;
+        let links_page =
+            links::for_evidence(tx, ctx, evidence_id, None, MAX_MEMORY_SOURCES).await?;
         let mut source_citations = Vec::new();
         let mut supersedes = None;
         for link in links_page.links {
             match link.link_kind {
-                LinkKind::DerivedFrom => source_citations.push(cite(
-                    link.target_kind,
-                    link.target_id,
-                    link.effect_index,
-                )),
+                LinkKind::DerivedFrom => {
+                    source_citations.push(cite(link.target_kind, link.target_id, link.effect_index))
+                }
                 LinkKind::Supersedes => {
                     supersedes = Some(cite(link.target_kind, link.target_id, link.effect_index));
                 }

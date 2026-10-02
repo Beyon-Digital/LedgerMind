@@ -51,7 +51,8 @@ where
         + 'static
         + for<'c> FnOnce(
             &'c DatabaseTransaction,
-        ) -> Pin<Box<dyn Future<Output = Result<T, GroundingError>> + Send + 'c>>,
+        )
+            -> Pin<Box<dyn Future<Output = Result<T, GroundingError>> + Send + 'c>>,
 {
     let target = open_routing_target(registry, ctx.route()).await?;
     let owned = ctx.clone();
@@ -142,8 +143,8 @@ fn object_fact(object: &EvidenceObject, version_label: Option<String>) -> Ground
 }
 
 fn ref_fact(resolved: &ResolvedContextRef) -> GroundedFact {
-    let memory = resolved.facts.get("document_type").and_then(|d| d.as_str())
-        == Some(MEMORY_DOCUMENT_TYPE);
+    let memory =
+        resolved.facts.get("document_type").and_then(|d| d.as_str()) == Some(MEMORY_DOCUMENT_TYPE);
     let mut currency = resolved
         .facts
         .get("currency")
@@ -182,9 +183,7 @@ fn journal_fact(
     journal: &crate::finance::posting::rows::BookJournal,
     lines: &[crate::finance::posting::rows::BookJournalLine],
 ) -> GroundedFact {
-    let currency = lines
-        .first()
-        .map(|l| l.functional_currency.clone());
+    let currency = lines.first().map(|l| l.functional_currency.clone());
     let line_json: Vec<serde_json::Value> = lines
         .iter()
         .map(|l| {
@@ -389,19 +388,14 @@ pub async fn ground(
             let (facts, unavailable) = read_tx(registry, ctx, move |tx| {
                 Box::pin(async move {
                     let ctx = &ctx_owned;
-                    let outcomes =
-                        resolver::resolve_many(tx, ctx, &references, true).await;
+                    let outcomes = resolver::resolve_many(tx, ctx, &references, true).await;
                     let mut facts = Vec::new();
                     let mut unavailable = Vec::new();
                     for (reference, outcome) in references.iter().zip(outcomes) {
                         match outcome {
                             Ok(resolved) => facts.push(ref_fact(&resolved)),
                             Err(err) => unavailable.push(UnavailableFact {
-                                reference: format!(
-                                    "{}:{}",
-                                    reference.kind.as_str(),
-                                    reference.id
-                                ),
+                                reference: format!("{}:{}", reference.kind.as_str(), reference.id),
                                 reason: format!("{}: {}", err.code(), err.reason()),
                             }),
                         }
@@ -487,9 +481,10 @@ pub async fn ground(
                                 kind: "provenance",
                                 citation,
                                 source,
-                                as_of: node.evidence.as_ref().map(|e| {
-                                    format_utc_isoformat(e.received_at)
-                                }),
+                                as_of: node
+                                    .evidence
+                                    .as_ref()
+                                    .map(|e| format_utc_isoformat(e.received_at)),
                                 date: None,
                                 currency: None,
                                 version_label: None,
@@ -539,10 +534,7 @@ pub async fn ground(
                     }
                     if let Some(bound) = ctx.book_id() {
                         if journal.book_id != bound {
-                            return Err(GroundingError::not_found(
-                                "book_journals",
-                                journal_id,
-                            ));
+                            return Err(GroundingError::not_found("book_journals", journal_id));
                         }
                     }
                     let lines = rows::journal_lines(tx, journal_id).await?;
@@ -569,7 +561,10 @@ pub async fn ground(
                     let ctx = &ctx_owned;
                     let (notes, next) =
                         memory::notes_for_scope(tx, ctx, &scope, cursor.as_deref(), limit).await?;
-                    let facts = notes.iter().map(super::memory::note_fact).collect::<Vec<_>>();
+                    let facts = notes
+                        .iter()
+                        .map(super::memory::note_fact)
+                        .collect::<Vec<_>>();
                     Ok((facts, next))
                 })
             })
@@ -587,5 +582,3 @@ pub async fn ground(
         }
     }
 }
-
-

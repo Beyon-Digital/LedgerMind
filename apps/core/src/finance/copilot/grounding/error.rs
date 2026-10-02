@@ -67,7 +67,11 @@ impl GroundingError {
 
     /// Transient storage/driver failure — the same request may be retried.
     pub fn retryable(reason: impl Into<String>) -> Self {
-        Self::new(vocab::RETRYABLE_CONFLICT, reason, "retry the identical request")
+        Self::new(
+            vocab::RETRYABLE_CONFLICT,
+            reason,
+            "retry the identical request",
+        )
     }
 
     /// A structural dependency (catalog, routing target) could not serve.
