@@ -30,9 +30,9 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 |----|---------|------|------|-------|-----------|----------------|----------|
 | P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | in_progress | finance-os/integration | — | baseline.json |
 | P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | in_progress | finance-os/integration | — | adr/, contracts/ |
-| P02 | Real-DB race, replay, fault-injection harness | verification | P01 | ready | — | — | — |
-| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | ready | — | — | — |
-| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | ready | — | — | — |
+| P02 | Real-DB race, replay, fault-injection harness | verification | P01 | in_progress | devin/p02-finance-harness (sess 3e9f2804) | — | — |
+| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | in_progress | devin/p03-identity-directory (sess fcef7454) | — | — |
+| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | in_progress | devin/p04-book-context (sess be2bd6b4) | — | — |
 | P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | planned | — | — | — |
 | P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |
 | P07 | Book-aware posting, period gate, legacy projection bridge | kernel | P06, P04 | planned | — | — | — |
@@ -77,7 +77,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
 | A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
 | R01 | Self-hosted/local operational + recovery readiness | operations | G02 | planned | — | — | — |
-| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | ready | — | — | — |
+| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | in_progress | devin/r02-oss-docs (sess c39629b1) | — | — |
 | R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
 
 ## Rules of engagement (summary — handoff §3 is normative)
@@ -99,4 +99,5 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
 | 2026-10-02 | P00/P01 started by controller. Baseline `3e031d4`, no open PRs, clean tree. Missing from supplied pack: `Acceptance_Test_Matrix.md`, `acceptance-tests.json`, `verify_execution_plan.py`, `progress.example.json`, `execution-plan.json` — manifest + validator reconstructed from §25; per-package acceptance criteria in handoff §25 are authoritative until the matrix is supplied. |

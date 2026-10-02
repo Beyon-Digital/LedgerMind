@@ -2,7 +2,31 @@
   "version": 1,
   "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
   "tasks": {
-    "P00": {"state": "in_progress"},
-    "P01": {"state": "in_progress"}
+    "P00": {
+      "state": "in_progress"
+    },
+    "P01": {
+      "state": "in_progress"
+    },
+    "P02": {
+      "state": "in_progress",
+      "session": "devin-3e9f2804ffc64669a26e70d7d4c7ca08",
+      "branch": "devin/p02-*"
+    },
+    "P03": {
+      "state": "in_progress",
+      "session": "devin-fcef74544baa41d995128f0ffb78f3a0",
+      "branch": "devin/p03-*"
+    },
+    "P04": {
+      "state": "in_progress",
+      "session": "devin-be2bd6b4e02646e0a1c5de6172c73c76",
+      "branch": "devin/p04-*"
+    },
+    "R02": {
+      "state": "in_progress",
+      "session": "devin-c39629b17e874bb4b874caed1e70190e",
+      "branch": "devin/r02-*"
+    }
   }
 }
