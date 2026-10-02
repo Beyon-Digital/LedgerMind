@@ -3,4 +3,5 @@
 //! first — parties + roles, catalog/terms/account-role mappings and the
 //! protected beneficiary-revision lifecycle.
 
+pub mod documents;
 pub mod master_data;
