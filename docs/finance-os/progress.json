@@ -3,10 +3,26 @@
   "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
   "tasks": {
     "P00": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "7789f21",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
+        ]
+      }
     },
     "P01": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "7789f21",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
+        ]
+      }
     },
     "P02": {
       "state": "in_progress",

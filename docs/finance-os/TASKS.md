@@ -28,8 +28,8 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | ID | Package | Lane | Deps | State | Branch/PR | Integrated SHA | Evidence |
 |----|---------|------|------|-------|-----------|----------------|----------|
-| P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | in_progress | finance-os/integration | — | baseline.json |
-| P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | in_progress | finance-os/integration | — | adr/, contracts/ |
+| P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | merged_verified | finance-os/integration | 7789f21 | baseline.json (122 unit + 39 real-DB, 0 skip; clippy clean) |
+| P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | merged_verified | finance-os/integration | 7789f21 | adr/ 0001-0009, contracts/v1, migrations.json |
 | P02 | Real-DB race, replay, fault-injection harness | verification | P01 | in_progress | devin/p02-finance-harness (sess 3e9f2804) | — | — |
 | P03 | Organization/entity directory + multi-company provisioning | identity | P01 | in_progress | devin/p03-identity-directory (sess fcef7454) | — | — |
 | P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | in_progress | devin/p04-book-context (sess be2bd6b4) | — | — |
@@ -100,4 +100,5 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | P00/P01 merged_verified on finance-os/integration @7789f21 — baseline suite executed: 122 unit + 39 real-DB tests, 0 failed, 0 skipped (Docker present); clippy clean both manifests; fmt drift (8 files) recorded as pre-existing gap.
 | 2026-10-02 | P00/P01 started by controller. Baseline `3e031d4`, no open PRs, clean tree. Missing from supplied pack: `Acceptance_Test_Matrix.md`, `acceptance-tests.json`, `verify_execution_plan.py`, `progress.example.json`, `execution-plan.json` — manifest + validator reconstructed from §25; per-package acceptance criteria in handoff §25 are authoritative until the matrix is supplied. |

@@ -15,7 +15,7 @@
   },
   "migration_heads": {
     "global_catalog": "m20260921_000002_workspaces (next: 000003)",
-    "tenant_template": "m20260929_000113_ai_execution_receipts (next: 000114 — do NOT assume; allocate via docs/finance-os/migrations.json)"
+    "tenant_template": "m20260929_000113_ai_execution_receipts (next: 000114 \u2014 do NOT assume; allocate via docs/finance-os/migrations.json)"
   },
   "toolchain": {
     "rustc": "1.97.1 (8bab26f4f 2026-07-14)",
@@ -35,19 +35,53 @@
     }
   },
   "routes_discovered": [
-    "/graphql", "/health", "/ws/chat", "/mcp", "/runtime-config.json", "/dev/token",
-    "/auth/tenants", "/auth/workspaces", "/auth/workspaces/{id}", "/auth/invitations/{token}/accept",
-    "/api/v1/accounts", "/api/v1/accounts/{number}", "/api/v1/contacts",
-    "/api/v1/journal-entries", "/api/v1/ledger", "/api/v1/ledger/{number}", "/api/v1/ledger/{number}/page",
+    "/graphql",
+    "/health",
+    "/ws/chat",
+    "/mcp",
+    "/runtime-config.json",
+    "/dev/token",
+    "/auth/tenants",
+    "/auth/workspaces",
+    "/auth/workspaces/{id}",
+    "/auth/invitations/{token}/accept",
+    "/api/v1/accounts",
+    "/api/v1/accounts/{number}",
+    "/api/v1/contacts",
+    "/api/v1/journal-entries",
+    "/api/v1/ledger",
+    "/api/v1/ledger/{number}",
+    "/api/v1/ledger/{number}/page",
     "/api/v1/overview",
-    "/api/v1/reports/trial-balance", "/api/v1/reports/income-statement", "/api/v1/reports/balance-sheet",
-    "/api/v1/tax/compute", "/api/v1/tax/post", "/api/v1/tax/report", "/api/v1/tax/resolve", "/api/v1/tax/packs",
-    "/api/v1/copilot/chat", "/api/v1/copilot/sessions/{id}", "/api/v1/copilot/suggest", "/api/v1/copilot/suggestions",
-    "/api/v1/copilot/conversations/{id}", "/api/v1/copilot/runs/{id}", "/api/v1/copilot/runs/{id}/cancel",
-    "/api/v1/copilot/runs/{id}/events", "/api/v1/copilot/tools", "/api/v1/copilot/tools/invoke",
-    "/api/v1/copilot/capabilities", "/api/v1/copilot/models",
-    "/api/v1/media/stats", "/api/v1/media/upload-url", "/api/v1/media/{id}", "/api/v1/media/{id}/download", "/api/v1/media/{id}/extract",
-    "/api/v1/local/session", "/api/v1/local/status", "/api/v1/local/cloud/connect", "/api/v1/local/cloud/disconnect"
+    "/api/v1/reports/trial-balance",
+    "/api/v1/reports/income-statement",
+    "/api/v1/reports/balance-sheet",
+    "/api/v1/tax/compute",
+    "/api/v1/tax/post",
+    "/api/v1/tax/report",
+    "/api/v1/tax/resolve",
+    "/api/v1/tax/packs",
+    "/api/v1/copilot/chat",
+    "/api/v1/copilot/sessions/{id}",
+    "/api/v1/copilot/suggest",
+    "/api/v1/copilot/suggestions",
+    "/api/v1/copilot/conversations/{id}",
+    "/api/v1/copilot/runs/{id}",
+    "/api/v1/copilot/runs/{id}/cancel",
+    "/api/v1/copilot/runs/{id}/events",
+    "/api/v1/copilot/tools",
+    "/api/v1/copilot/tools/invoke",
+    "/api/v1/copilot/capabilities",
+    "/api/v1/copilot/models",
+    "/api/v1/media/stats",
+    "/api/v1/media/upload-url",
+    "/api/v1/media/{id}",
+    "/api/v1/media/{id}/download",
+    "/api/v1/media/{id}/extract",
+    "/api/v1/local/session",
+    "/api/v1/local/status",
+    "/api/v1/local/cloud/connect",
+    "/api/v1/local/cloud/disconnect"
   ],
   "capabilities_implemented": [
     "native CQRS ledger (ledger/command.rs + projections, optimistic concurrency)",
@@ -64,20 +98,31 @@
     "frozen GraphQL contract + golden fixtures"
   ],
   "cors_audit": {
-    "allowed_methods": ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    "allowed_headers": ["authorization", "content-type", "x-tenant-context", "x-filename"],
-    "gap": "PUT missing though preferences exposes a PUT route; idempotency-key and last-event-id not allowed — must be added precisely for real consumers (handoff §1.1)",
+    "allowed_methods": [
+      "GET",
+      "POST",
+      "PATCH",
+      "DELETE",
+      "OPTIONS"
+    ],
+    "allowed_headers": [
+      "authorization",
+      "content-type",
+      "x-tenant-context",
+      "x-filename"
+    ],
+    "gap": "PUT missing though preferences exposes a PUT route; idempotency-key and last-event-id not allowed \u2014 must be added precisely for real consumers (handoff \u00a71.1)",
     "status": "confirmed at baseline apps/core/src/lib.rs:70-98"
   },
   "known_gaps": [
     "CORS missing PUT + idempotency-key + last-event-id (see cors_audit)",
-    "pre-existing cargo fmt --check drift in 8 files: src/bin/ledgermind_mcp.rs, copilot/conversations/runner.rs, copilot/engine.rs, local/embedded.rs, local/http.rs, local/mod.rs, ocr.rs — existing drift, not expansion-induced; fix separately, not inside a safety PR",
-    "with_tenant_connection commits on Ok — success=false inner results must become rollback domain errors (§1.1)",
-    "execution-id uniqueness: one business command must not reuse one identity for several book effects (§1.1)",
+    "pre-existing cargo fmt --check drift in 8 files: src/bin/ledgermind_mcp.rs, copilot/conversations/runner.rs, copilot/engine.rs, local/embedded.rs, local/http.rs, local/mod.rs, ocr.rs \u2014 existing drift, not expansion-induced; fix separately, not inside a safety PR",
+    "with_tenant_connection commits on Ok \u2014 success=false inner results must become rollback domain errors (\u00a71.1)",
+    "execution-id uniqueness: one business command must not reuse one identity for several book effects (\u00a71.1)",
     "no org/entity/book/period/dimension model yet (P03/P04)",
     "no command-receipt/outbox/jobs/evidence/workflow substrate yet (P06-P10)",
     "no AR/AP/payments/banking/reconciliation yet (C*/K* packages)",
-    "copilot domain tool set is small; contact/domain tools not registered (§1.1)"
+    "copilot domain tool set is small; contact/domain tools not registered (\u00a71.1)"
   ],
   "test_commands": {
     "unit": "cd apps/core && CARGO_INCREMENTAL=0 cargo test",
@@ -95,8 +140,30 @@
       "skipped": 0,
       "detail": "117 lib tests + 2 + 3 in additional test binaries; finished during P00 documentation"
     },
-    "cargo_test_container": {"status": "running", "note": "Docker available; results appended on completion"},
-    "clippy": {"status": "running"},
-    "fmt_check": {"exit": 1, "executed": true, "note": "fails on pre-existing drift in the 8 files listed in known_gaps — classified existing, not expansion-induced"}
+    "cargo_test_container": {
+      "status": "running",
+      "note": "Docker available; results appended on completion"
+    },
+    "clippy": {
+      "commands": [
+        "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+        "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
+      ],
+      "result": "clean both manifests"
+    },
+    "fmt_check": {
+      "exit": 1,
+      "executed": true,
+      "note": "fails on pre-existing drift in the 8 files listed in known_gaps \u2014 classified existing, not expansion-induced"
+    },
+    "container_tests": {
+      "command": "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+      "exit": 0,
+      "executed": 39,
+      "failed": 0,
+      "skipped": 0,
+      "docker": "available",
+      "suites": "commands,contacts,copilot_evals,copilot_integration,copilot_runs,cross_tenant,db_routing,perf_bench,reads,schema_diff,vault (all real-DB)"
+    }
   }
 }
