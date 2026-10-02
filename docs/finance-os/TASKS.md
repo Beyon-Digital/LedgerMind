@@ -53,7 +53,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
 | K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
-| A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | in_progress | devin-ee969b38 | — | — |
+| A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | merged_verified | devin-ee969b38 | pr-73 | be4fc20 |
 | A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | planned | — | — | — |
 | G02 | **SME end-to-end backend acceptance gate** | integration-review | C08, K03, K04, A02 | planned | — | — | — |
 | O01 | Employee expense approval + reimbursement | expenses | G02 | planned | — | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | A01 merged_verified (pr-73, +3615: grounding bridge, memory provenance, approval adapter; tenant 000123 widens evidence *_by_kind→VARCHAR(24)). PR #58 merged to main; integration even with main; new umbrella PR opens on next lane merge. |
 | 2026-10-02 | K02 merged_verified (pr-72, +3116, pure engine, no migrations). C02 (devin-b7152e37) + K01 (devin-b2c75733) spawned. In flight: A01, C02, K01. |
 | 2026-10-02 | A01 spawned (devin-ee969b38). Ready: C02, K01 — queued on SWE-2 cap (external workstreams holding slots). |
 | 2026-10-02 | C01 merged_verified via PR #71 + 2d9f9b1 — master data: multi-role parties (+roles/addresses/tax_ids/channels/terms), beneficiary details with revision chain (bank-detail change invalidates pending payment approvals via P10), catalog items/UoM/prices/account-role-mappings, legacy_contact_map (deterministic, no auto-merge — suspects become WorkItems). 12/12 proofs; first post-gate domain lane. Tenant migration 000122. |

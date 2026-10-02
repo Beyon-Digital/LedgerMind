@@ -197,7 +197,16 @@
       }
     },
     "A01": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-73 + be4fc20 + a7522bc",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
     },
     "C02": {
       "state": "in_progress"
