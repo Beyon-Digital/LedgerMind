@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000120_create_workflow_tables",
-      "next_unallocated": "000121"
+      "highest_allocated": "m20261002_000121_create_migration_tables",
+      "next_unallocated": "000122"
     }
   },
   "allocations": [
@@ -75,6 +75,13 @@
       "id": "m20261002_000120_create_workflow_tables",
       "registry": "tenant_template",
       "task": "P10",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": "9fcc3cb"
+    },
+    {
+      "id": "m20261002_000121_create_migration_tables",
+      "registry": "tenant_template",
+      "task": "P11",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }

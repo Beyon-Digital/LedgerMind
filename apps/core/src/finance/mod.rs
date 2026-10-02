@@ -7,5 +7,6 @@ pub mod context;
 pub mod evidence;
 pub mod identity;
 pub mod jobs;
+pub mod migration;
 pub mod posting;
 pub mod workflow;
