@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000117_create_posting_tables",
-      "next_unallocated": "000118"
+      "highest_allocated": "m20261002_000118_create_job_substrate_tables",
+      "next_unallocated": "000119"
     }
   },
   "allocations": [
@@ -54,6 +54,13 @@
       "id": "m20261002_000117_create_posting_tables",
       "registry": "tenant_template",
       "task": "P07",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": "c5a7e39"
+    },
+    {
+      "id": "m20261002_000118_create_job_substrate_tables",
+      "registry": "tenant_template",
+      "task": "P08",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }

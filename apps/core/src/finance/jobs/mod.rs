@@ -5,9 +5,9 @@
 //!
 //! - [`outbox`] — transactional outbox. `stage` writes the immutable event
 //!   + its delivery rows INSIDE the command UoW (the outbox is the
-//!   transport; `command_effects` is the ledger). `claim` leases
-//!   deliveries `FOR UPDATE SKIP LOCKED` in a short tx; the lease commits
-//!   before any external work.
+//!     transport; `command_effects` is the ledger). `claim` leases
+//!     deliveries `FOR UPDATE SKIP LOCKED` in a short tx; the lease commits
+//!     before any external work.
 //! - [`inbox`] — durable dedupe of consumed connector events:
 //!   `UNIQUE (connector_id, external_event_id)` linearizes; a replay
 //!   returns the stored receipt; a digest mismatch under an existing id is
@@ -49,13 +49,13 @@ mod rowutil;
 pub use dead::{list_open, resolve as resolve_dead_letter, NewDeadLetter};
 pub use effects::{NewExternalEffect, ReconcileAction};
 pub use error::JobsError;
-pub use inbox::{NewInboxMessage, RecordOutcome};
+pub use inbox::NewInboxMessage;
 pub use outbox::NewOutboxEvent;
-pub use queue::{EnqueueOutcome, NewJob};
+pub use queue::NewJob;
 pub use types::{
     ClaimSpec, DeadLetterRow, DeadLetterSource, DeliveryRow, DeliveryState, EffectState,
-    ExternalEffectRow, Failure, FailureClass, FinalizeKind, InboxRow, InboxState, JobRow, JobState,
-    Lease, RunReport,
+    EnqueueOutcome, ExternalEffectRow, Failure, FailureClass, FinalizeKind, InboxRow, InboxState,
+    JobRow, JobState, Lease, RecordOutcome, RunReport,
 };
 pub use worker::{
     drain_outbox_once, drive_effects_once, process_inbox_once, run_jobs_once, EffectAdapter,

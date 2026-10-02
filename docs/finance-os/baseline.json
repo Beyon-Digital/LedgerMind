@@ -15,7 +15,7 @@
   },
   "migration_heads": {
     "global_catalog": "m20261002_000004_create_authorization_claims",
-    "tenant_template": "m20261002_000117_create_posting_tables"
+    "tenant_template": "m20261002_000118_create_job_substrate_tables"
   },
   "toolchain": {
     "rustc": "1.97.1 (8bab26f4f 2026-07-14)",
