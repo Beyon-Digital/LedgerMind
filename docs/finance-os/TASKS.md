@@ -39,7 +39,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P08 | Outbox/inbox, leased jobs, external-effect substrate | runtime | P06 | planned | — | — | — |
 | P09 | Evidence objects, provenance links, safe context refs | evidence | P06 | planned | — | — | — |
 | P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | merged_verified | pr-68 + 9fcc3cb | container 180/0/0, default 160/0, clippy clean | 000120 |
-| P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | in_progress | devin-a8970b24 | — | — |
+| P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
 | P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | planned | — | — | — |
 | C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | planned | — | — | — |
 | C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | P11 merged_verified via PR #69 + 5d82482 — expand/backfill/verify/activate operator: per-tenant migration_operations ledger (P03 resume pattern), migration_event_map deterministic id claims (interrupted backfill resumes with zero duplicated postings), migration_parity_reports as §18.1.5 gate evidence, ReplayContext projection-only (no side effects), activation approval-bound + rollback non-destructive. Worker flagged real schema nit: P06 principal_kind VARCHAR(16) < SERVICE_PRINCIPAL(17) — widened additively to VARCHAR(24) inside its migration. 8/8 migration proofs. Tenant migration 000121. Next ready: P12 gate only. |
 | 2026-10-02 | P11 fanned out (migration-controller lane) — only ready task after P10; next gate P12 waits on it. Worker cap: 3 free slots. |
 | 2026-10-02 | P10 merged_verified via PR #68 + 9fcc3cb — workflow kernel: versioned policy sets (deterministic evaluation + explainable decision log), shared approval engine (digest+scope binding, SoD self-approval deny, expiry, terminal revoke), WorkItem single-owner claim under competition, action preview materialize→execute inside window + stale rejection. 11/11 workflow proofs. Tenant migration 000120; schema_diff fold-in +7 tables. Next ready per verifier: P11 only. |
 | 2026-10-02 | P09 merged_verified via PR #67 + a1e6e41 — evidence kernel: deterministic ids from content+scope, append-only provenance edges (SUPERSEDES/cycle-checked), cross-scope references fail closed without leaking existence, write-once payloads + redaction tombstone, keyset pagination, writes inside UoW. Tenant migration 000119. Wave 3 complete (P07/P08/P09).
