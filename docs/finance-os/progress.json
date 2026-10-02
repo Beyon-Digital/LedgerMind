@@ -69,6 +69,11 @@
           "docs-only; commands verified inside evidence.md"
         ]
       }
+    },
+    "P05": {
+      "state": "in_progress",
+      "session": "devin-8b0e674577084d3ab3281f3160b20f70",
+      "branch": "devin/p05-authorization"
     }
   }
 }
