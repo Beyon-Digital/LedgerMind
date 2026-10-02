@@ -82,6 +82,11 @@
         ],
         "notes": "linearization = entity_memberships FOR UPDATE (no cross-DB tx); DDL made idempotent (DO-block enum, IF NOT EXISTS) for bootstrap+module double-apply; canonical SQL at src/finance/authorization/migrations/catalog.sql"
       }
+    },
+    "P06": {
+      "state": "in_progress",
+      "session": "devin-e76c7397b7654a739bf146f2a3f02f8e",
+      "branch": "devin/p06-command-kernel"
     }
   }
 }
