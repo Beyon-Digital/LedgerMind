@@ -40,9 +40,14 @@
       "branch": "devin/p04-*"
     },
     "R02": {
-      "state": "in_progress",
-      "session": "devin-c39629b17e874bb4b874caed1e70190e",
-      "branch": "devin/r02-*"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "a9fe36b (merge 911e298)",
+        "commands": [
+          "git diff --stat \u2014 8 files, allowed paths only",
+          "docs-only; commands verified inside evidence.md"
+        ]
+      }
     }
   }
 }

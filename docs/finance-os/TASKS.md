@@ -77,7 +77,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
 | A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
 | R01 | Self-hosted/local operational + recovery readiness | operations | G02 | planned | — | — | — |
-| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | in_progress | devin/r02-oss-docs (sess c39629b1) | — | — |
+| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | merged_verified | devin/r02-oss-docs (PR #59) | a9fe36b | oss/ + proposals/R02 |
 | R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
 
 ## Rules of engagement (summary — handoff §3 is normative)
@@ -100,5 +100,6 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | R02 merged_verified @a9fe36b via PR #59 — OSS docs landed; 7 owner decisions escalated (license, visibility, security contact, DCO/CLA, node-forge, UNLICENSED intent).
 | 2026-10-02 | P00/P01 merged_verified on finance-os/integration @7789f21 — baseline suite executed: 122 unit + 39 real-DB tests, 0 failed, 0 skipped (Docker present); clippy clean both manifests; fmt drift (8 files) recorded as pre-existing gap.
 | 2026-10-02 | P00/P01 started by controller. Baseline `3e031d4`, no open PRs, clean tree. Missing from supplied pack: `Acceptance_Test_Matrix.md`, `acceptance-tests.json`, `verify_execution_plan.py`, `progress.example.json`, `execution-plan.json` — manifest + validator reconstructed from §25; per-package acceptance criteria in handoff §25 are authoritative until the matrix is supplied. |
