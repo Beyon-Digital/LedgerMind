@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000116_create_command_tables",
-      "next_unallocated": "000117"
+      "highest_allocated": "m20261002_000117_create_posting_tables",
+      "next_unallocated": "000118"
     }
   },
   "allocations": [
@@ -49,6 +49,13 @@
       "task": "P06",
       "allocated_at": "2026-10-02",
       "integrated_sha": "c8dcaac"
+    },
+    {
+      "id": "m20261002_000117_create_posting_tables",
+      "registry": "tenant_template",
+      "task": "P07",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
     }
   ],
   "allocation_record_shape": {

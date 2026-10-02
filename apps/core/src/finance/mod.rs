@@ -5,3 +5,4 @@ pub mod authorization;
 pub mod commands;
 pub mod context;
 pub mod identity;
+pub mod posting;

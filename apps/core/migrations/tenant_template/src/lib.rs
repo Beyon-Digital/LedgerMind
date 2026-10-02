@@ -24,6 +24,7 @@ mod m20260929_000113_ai_execution_receipts;
 mod m20261002_000114_create_finance_context_tables;
 mod m20261002_000115_extend_legal_entity_profile_for_identity;
 mod m20261002_000116_create_command_tables;
+mod m20261002_000117_create_posting_tables;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -53,6 +54,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261002_000114_create_finance_context_tables::Migration),
             Box::new(m20261002_000115_extend_legal_entity_profile_for_identity::Migration),
             Box::new(m20261002_000116_create_command_tables::Migration),
+            Box::new(m20261002_000117_create_posting_tables::Migration),
         ]
     }
 }
