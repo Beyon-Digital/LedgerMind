@@ -19,9 +19,7 @@ use crate::copilot::command_gate::{self, GateResult, ACTION_SCOPES};
 use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::grounding::{build_grounding, GroundingOptions};
 use crate::copilot::models::*;
-use crate::copilot::modules::{
-    self, ChatModule, ReconciliationModule, SuggestionModule,
-};
+use crate::copilot::modules::{self, ChatModule, ReconciliationModule, SuggestionModule};
 use crate::copilot::store;
 use crate::db::DbRegistry;
 

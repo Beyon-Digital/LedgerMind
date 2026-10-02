@@ -156,12 +156,18 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
         return Err(PackError("pack_id must not be empty".into()));
     }
     if pack.version.trim().is_empty() {
-        return Err(PackError(format!("pack {}: version must not be empty", pack.pack_id)));
+        return Err(PackError(format!(
+            "pack {}: version must not be empty",
+            pack.pack_id
+        )));
     }
     let roles: std::collections::HashSet<&str> =
         pack.account_roles.iter().map(|r| r.role.as_str()).collect();
     if roles.len() != pack.account_roles.len() {
-        return Err(PackError(format!("pack {}: duplicate account_role", pack.pack_id)));
+        return Err(PackError(format!(
+            "pack {}: duplicate account_role",
+            pack.pack_id
+        )));
     }
     for r in &pack.account_roles {
         if r.role.trim().is_empty()
@@ -186,10 +192,16 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
     let jurisdiction_ids: std::collections::HashSet<&str> =
         pack.jurisdictions.iter().map(|j| j.id.as_str()).collect();
     if jurisdiction_ids.len() != pack.jurisdictions.len() {
-        return Err(PackError(format!("pack {}: duplicate jurisdiction id", pack.pack_id)));
+        return Err(PackError(format!(
+            "pack {}: duplicate jurisdiction id",
+            pack.pack_id
+        )));
     }
     if pack.jurisdictions.is_empty() {
-        return Err(PackError(format!("pack {}: no jurisdictions", pack.pack_id)));
+        return Err(PackError(format!(
+            "pack {}: no jurisdictions",
+            pack.pack_id
+        )));
     }
     for j in &pack.jurisdictions {
         if j.codes.is_empty() {
@@ -295,7 +307,10 @@ pub fn materialize(
         let mut components = Vec::with_capacity(t.components.len());
         for c in &t.components {
             let role = pack.role(&c.account_role).ok_or_else(|| {
-                PackError(format!("pack {}: undeclared role '{}'", pack.pack_id, c.account_role))
+                PackError(format!(
+                    "pack {}: undeclared role '{}'",
+                    pack.pack_id, c.account_role
+                ))
             })?;
             let account_number = account_map
                 .get(&c.account_role)

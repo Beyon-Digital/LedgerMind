@@ -18,8 +18,8 @@ async fn main() {
                         .unwrap_or_else(|_| "core=info,tower=info".into()),
                 )
                 .init();
-            if let Err(e) = core_lib::local::run_server(&core_lib::local::LocalOptions::default())
-                .await
+            if let Err(e) =
+                core_lib::local::run_server(&core_lib::local::LocalOptions::default()).await
             {
                 eprintln!("local mode failed: {e}");
                 std::process::exit(1);

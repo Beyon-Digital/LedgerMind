@@ -65,11 +65,7 @@ async fn call(
     (status, json)
 }
 
-async fn provision(
-    registry: &core_lib::db::DbRegistry,
-    tenant: uuid::Uuid,
-    schema: &str,
-) {
+async fn provision(registry: &core_lib::db::DbRegistry, tenant: uuid::Uuid, schema: &str) {
     ConnectionTrait::execute_unprepared(
         &registry.catalog,
         &format!(
@@ -99,7 +95,12 @@ async fn contacts_crud_is_tenant_scoped() {
     create_database(&base_url, "contacts_global_catalog").await;
     create_database(&base_url, "contacts_tenant_pool").await;
 
-    let settings = settings_for(&host, port, "contacts_global_catalog", "contacts_tenant_pool");
+    let settings = settings_for(
+        &host,
+        port,
+        "contacts_global_catalog",
+        "contacts_tenant_pool",
+    );
     let registry = Arc::new(
         core_lib::db::DbRegistry::from_settings(&settings)
             .await

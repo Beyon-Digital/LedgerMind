@@ -10,9 +10,7 @@ mod common;
 
 use common::{create_database, settings_for, start_postgres};
 use core_lib::auth::TenantContext;
-use core_lib::copilot::engine::{
-    CopilotEngine, ProposeReconciliationRequest, SuggestionRequest,
-};
+use core_lib::copilot::engine::{CopilotEngine, ProposeReconciliationRequest, SuggestionRequest};
 use core_lib::copilot::models::*;
 use core_lib::copilot::{self, store};
 use rig::completion::AssistantContent;
@@ -79,7 +77,11 @@ impl Fixture {
     }
 
     async fn count(&self, table: &str) -> i64 {
-        let dedicated = self.registry.dedicated_tenant_pool_connection().await.unwrap();
+        let dedicated = self
+            .registry
+            .dedicated_tenant_pool_connection()
+            .await
+            .unwrap();
         let row = dedicated
             .query_one(Statement::from_string(
                 DbBackend::Postgres,
@@ -96,7 +98,11 @@ impl Fixture {
 
     /// Fingerprint of every ledger-mutation table (full content, not counts).
     async fn ledger_fingerprint(&self) -> Vec<String> {
-        let dedicated = self.registry.dedicated_tenant_pool_connection().await.unwrap();
+        let dedicated = self
+            .registry
+            .dedicated_tenant_pool_connection()
+            .await
+            .unwrap();
         let mut out = Vec::new();
         for table in ["events", "chart_of_accounts", "projected_ledger_entries"] {
             let rows = dedicated
@@ -159,7 +165,11 @@ impl Fixture {
         CopilotEngine::with_factories(
             Arc::clone(registry),
             Box::new(move || {
-                let lm = sug_slot.lock().unwrap().take().expect("one suggestion call");
+                let lm = sug_slot
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("one suggestion call");
                 core_lib::copilot::modules::SuggestionModule::with_lm(lm)
             }),
             Box::new(move || {
@@ -261,7 +271,11 @@ async fn gate_routes_acceptance_and_denies_wrong_scope() {
     assert_eq!(fx.count("events").await, 1);
 
     // The audit row is COMMAND_SUBMITTED referencing the operation.
-    let dedicated = fx.registry.dedicated_tenant_pool_connection().await.unwrap();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
     let audit_rows = dedicated
         .query_all(Statement::from_string(
             DbBackend::Postgres,
@@ -278,10 +292,11 @@ async fn gate_routes_acceptance_and_denies_wrong_scope() {
         ACTION_KIND_COMMAND_SUBMITTED
     );
     assert_eq!(
-        audit_rows[0].try_get::<String>("", "operation_ref").unwrap(),
+        audit_rows[0]
+            .try_get::<String>("", "operation_ref")
+            .unwrap(),
         "overrideAiReconciliation"
     );
-
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +318,11 @@ async fn advisory_output_leaves_ledger_tables_byte_identical() {
     let ctx = fx.ctx(&["ledger:read"]);
 
     // Seed ledger state so any write would be observable in the fingerprint.
-    let dedicated = fx.registry.dedicated_tenant_pool_connection().await.unwrap();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
     ConnectionTrait::execute_unprepared(
         &dedicated,
         &format!(
@@ -382,8 +401,7 @@ async fn malformed_model_output_persists_nothing() {
     let fx = setup("failclosed22").await;
     let ctx = fx.ctx(&["ledger:read"]);
 
-    let engine =
-        Fixture::engine_with_scripts(&fx.registry, &garbage_script(), &[], vec![]).await;
+    let engine = Fixture::engine_with_scripts(&fx.registry, &garbage_script(), &[], vec![]).await;
 
     let outcome = engine
         .suggest(

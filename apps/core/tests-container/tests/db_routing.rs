@@ -16,9 +16,12 @@ use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
 async fn exec(conn: &sea_orm::DatabaseConnection, sql: &str) {
-    ConnectionTrait::execute(conn, Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_string()))
-        .await
-        .expect("statement executes");
+    ConnectionTrait::execute(
+        conn,
+        Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_string()),
+    )
+    .await
+    .expect("statement executes");
 }
 
 #[tokio::test]
@@ -38,13 +41,20 @@ async fn cross_tenant_invisibility_and_bootstrap_idempotency() {
         .expect("registry");
 
     // --- Bootstrap twice: idempotent seed (Property 7) ----------------------
-    let first = core_lib::db::bootstrap(&registry).await.expect("bootstrap #1");
-    let second = core_lib::db::bootstrap(&registry).await.expect("bootstrap #2");
+    let first = core_lib::db::bootstrap(&registry)
+        .await
+        .expect("bootstrap #1");
+    let second = core_lib::db::bootstrap(&registry)
+        .await
+        .expect("bootstrap #2");
 
     assert!(first.success);
     assert!(second.success);
     assert_eq!(first.tenant_id, second.tenant_id, "seed row reused");
-    assert!(!second.created, "second run must not re-insert the seed row");
+    assert!(
+        !second.created,
+        "second run must not re-insert the seed row"
+    );
 
     let count_rows = ConnectionTrait::query_one(
         &registry.catalog,
@@ -73,10 +83,9 @@ async fn cross_tenant_invisibility_and_bootstrap_idempotency() {
             ),
         )
         .await;
-        let provisioned =
-            core_lib::db::provision_startup_pool_tenant(&registry, id, schema)
-                .await
-                .expect("provision");
+        let provisioned = core_lib::db::provision_startup_pool_tenant(&registry, id, schema)
+            .await
+            .expect("provision");
         assert!(provisioned.success);
     }
 
@@ -156,7 +165,10 @@ async fn cross_tenant_invisibility_and_bootstrap_idempotency() {
     let err = core_lib::db::routing::resolve_target(&registry, &garbage)
         .await
         .expect_err("non-uuid tenant must not resolve");
-    assert!(matches!(err, core_lib::errors::PersistenceError::TenantResolution(_)));
+    assert!(matches!(
+        err,
+        core_lib::errors::PersistenceError::TenantResolution(_)
+    ));
 
     // --- Silo routing errors (Requirement 6.2): null DSN never falls back ----
     let silo_broken = Uuid::new_v4();

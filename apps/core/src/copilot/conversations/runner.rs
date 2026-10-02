@@ -935,8 +935,7 @@ impl RunnerEngine {
             // outside the write's critical section. proposal.executed is
             // only truthful for a confirmed effect — a domain-rejected or
             // unproven dispatch never claims execution.
-            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded)
-            {
+            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded) {
                 let deduplicated = outcome
                     .as_ref()
                     .map(|inv| inv.deduplicated)
@@ -1567,12 +1566,8 @@ impl Spawned {
             }
             // Same truthfulness gate as the normal path: proposal.executed
             // only for a confirmed effect.
-            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded)
-            {
-                let deduplicated = outcome
-                    .as_ref()
-                    .map(|i| i.deduplicated)
-                    .unwrap_or(false);
+            if matches!(&outcome, Ok(inv) if inv.outcome() == tools::EffectOutcome::Succeeded) {
+                let deduplicated = outcome.as_ref().map(|i| i.deduplicated).unwrap_or(false);
                 emit(
                     &self.registry,
                     &self.ctx,

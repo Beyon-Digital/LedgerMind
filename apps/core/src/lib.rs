@@ -11,6 +11,7 @@ pub mod contacts;
 pub mod copilot;
 pub mod db;
 pub mod errors;
+pub mod finance;
 pub mod graphql;
 pub mod identifiers;
 pub mod ledger;

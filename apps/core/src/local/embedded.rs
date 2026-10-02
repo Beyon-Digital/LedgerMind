@@ -89,9 +89,7 @@ fn pick_port(requested: u16) -> Result<u16, LocalError> {
                 drop(listener);
                 requested
             })
-            .map_err(|e| {
-                LocalError::Config(format!("cannot bind 127.0.0.1:{requested}: {e}"))
-            })
+            .map_err(|e| LocalError::Config(format!("cannot bind 127.0.0.1:{requested}: {e}")))
     } else {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         Ok(listener.local_addr()?.port())
@@ -118,7 +116,9 @@ fn resolve_web_dir(data_dir: &Path, explicit: Option<PathBuf>) -> Option<PathBuf
     .into_iter()
     .flatten()
     .collect();
-    candidates.into_iter().find(|dir| dir.join("index.html").is_file())
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("index.html").is_file())
 }
 
 /// The embedded cluster's bootstrap superuser is fixed by
@@ -175,13 +175,7 @@ async fn init_data_plane(
     }
 
     let settings = Settings {
-        global_catalog: DbTarget::new(
-            "127.0.0.1",
-            pg_port,
-            "global_catalog",
-            username,
-            password,
-        ),
+        global_catalog: DbTarget::new("127.0.0.1", pg_port, "global_catalog", username, password),
         tenant_pool: DbTarget::new("127.0.0.1", pg_port, "tenant_pool", username, password),
     };
     let registry = Arc::new(
@@ -312,11 +306,7 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         issuer: super::LOCAL_ISSUER.to_string(),
         media_root,
     });
-    Ok(LocalRuntime {
-        ctx,
-        registry,
-        pg,
-    })
+    Ok(LocalRuntime { ctx, registry, pg })
 }
 
 /// Write `<data>/server.json` — the discovery file the `ledgermind-mcp`
@@ -358,10 +348,7 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
         ..(*runtime.ctx).clone()
     });
     runtime.ctx = Arc::clone(&ctx);
-    let app = crate::app_router_local(
-        Some(Arc::clone(&runtime.registry)),
-        Arc::clone(&ctx),
-    );
+    let app = crate::app_router_local(Some(Arc::clone(&runtime.registry)), Arc::clone(&ctx));
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await

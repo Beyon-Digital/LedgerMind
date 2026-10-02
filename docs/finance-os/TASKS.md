@@ -1,0 +1,124 @@
+# Finance OS — Task Ledger (canonical)
+
+Single source of truth for work-package state. Mirrors `execution-plan.json`
+(the DAG) + `progress.json` (machine-readable state). **Only the controller**
+sets `merged_verified`. Update this file in the same PR as the work.
+
+States: `planned → ready → in_progress → review → merged_verified`
+(plus `blocked`, `deferred`). Only `merged_verified` satisfies a dependency.
+A gate task additionally needs explicit approval evidence (`gate_approval` in
+`progress.json` → `evidence`).
+
+Baseline: `3e031d4e51cb1d385507b9aae432dee98e39c5ec` (main, post-#57)
+Integration branch: `finance-os/integration` — all task PRs target it.
+
+Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-os/progress.json --ready`
+
+## Milestone gates
+
+| Gate | Meaning | Deps |
+|---|---|---|
+| P12 | Foundation accepted: migrated tenants, confinement, primary-book parity, periods, receipts, jobs, evidence, workflow | P02, P11, P08, P09 |
+| G02 | SME backend accepted: invoice→receipt→bank-match and bill→payment→bank-match journeys | C08, K03, K04, A02 |
+| O06 | Operations accepted: expenses/procurement/inventory/projects reuse kernels | O01, O04, O05 |
+| E08 | Enterprise accepted: FX, secondary books, schedules, intercompany, consolidation, close | E07, O06 |
+| R03 | Release readiness (scoped SME release may be reviewed after G02+R01+R02) | E08, R01, R02, X05, A03, X02, X03 |
+
+## Work packages
+
+| ID | Package | Lane | Deps | State | Branch/PR | Integrated SHA | Evidence |
+|----|---------|------|------|-------|-----------|----------------|----------|
+| P00 | Re-baseline HEAD, protected contracts, real test execution | controller | — | merged_verified | finance-os/integration | 7789f21 | baseline.json (122 unit + 39 real-DB, 0 skip; clippy clean) |
+| P01 | Lock ADRs, schemas, error vocabulary, migration ownership | controller | P00 | merged_verified | finance-os/integration | 7789f21 | adr/ 0001-0009, contracts/v1, migrations.json |
+| P02 | Real-DB race, replay, fault-injection harness | verification | P01 | merged_verified | devin/p02-finance-harness (PR #60) | merged | harness/ + 18 tests, CI green |
+| P03 | Organization/entity directory + multi-company provisioning | identity | P01 | merged_verified | devin/p03-identity-directory (PR #62) | ef6297e | finance/identity + migrations 000003/000115 |
+| P04 | Book/calendar/dimension + exact value types | accounting-context | P01 | merged_verified | devin/p04-book-context (PR #61) | 762edba | finance/context + migration 000114; pub mod finance wired |
+| P05 | Trusted execution context + authorization compatibility | security | P03, P04, P02 | in_progress | — | — | — |
+| P06 | Command UoW, idempotency receipts, audit, effect identities | kernel | P05, P02 | planned | — | — | — |
+| P07 | Book-aware posting, period gate, legacy projection bridge | kernel | P06, P04 | planned | — | — | — |
+| P08 | Outbox/inbox, leased jobs, external-effect substrate | runtime | P06 | planned | — | — | — |
+| P09 | Evidence objects, provenance links, safe context refs | evidence | P06 | planned | — | — | — |
+| P10 | Policy, shared approval, WorkItem, action-preview engine | workflow | P06, P08, P09 | merged_verified | pr-68 + 9fcc3cb | container 180/0/0, default 160/0, clippy clean | 000120 |
+| P11 | Resumable legacy backfill + compatibility activation | migration-controller | P07, P10, P03 | merged_verified | pr-69 + 5d82482 | container 188/0/0, default 160/0, clippy clean | 000121 |
+| P12 | **Foundation acceptance gate** | integration-review | P02, P11, P08, P09 | merged_verified | pr-70 + 466b5ec | **ACCEPT** — independent re-run 160/0/0 + 188/0/0, boot+clients green | — |
+| C01 | Parties, roles, catalog, terms, beneficiary revisions | commercial | P12 | merged_verified | pr-71 + 2d9f9b1 | container 200/0/0, default 160/0, clippy clean | 000122 |
+| C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | planned | — | — | — |
+| C03 | AR + customer open-item lifecycle | receivables | C02 | planned | — | — | — |
+| C04 | AP + bill approval lifecycle | payables | C02 | planned | — | — | — |
+| C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | planned | — | — | — |
+| C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
+| C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
+| C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
+| K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | planned | — | — | — |
+| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
+| K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
+| K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
+| A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | in_progress | devin-ee969b38 | — | — |
+| A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | planned | — | — | — |
+| G02 | **SME end-to-end backend acceptance gate** | integration-review | C08, K03, K04, A02 | planned | — | — | — |
+| O01 | Employee expense approval + reimbursement | expenses | G02 | planned | — | — | — |
+| O02 | Procurement commitments + partial receipts | procurement | G02 | planned | — | — | — |
+| O03 | Inventory quantities, reservations, weighted-avg costing | inventory | G02 | planned | — | — | — |
+| O04 | Procurement/stock/bill 2-way + 3-way matching | operations-integration | O02, O03 | planned | — | — | — |
+| O05 | Projects, budgets, recurring schedules, commitments | projects | G02 | planned | — | — | — |
+| O06 | **Operational finance acceptance gate** | integration-review | O01, O04, O05 | planned | — | — | — |
+| E01 | FX settlement, stored rates, revaluation | fx | G02 | planned | — | — | — |
+| E02 | Secondary books + accounting-treatment projection | accounting-books | E01 | planned | — | — | — |
+| E03 | Assets, prepaids, accruals, gated lease profiles | schedules | O06, E02 | planned | — | — | — |
+| E04 | Contracts + bounded revenue-recognition profiles | revenue | O05, E02 | planned | — | — | — |
+| E05 | Intercompany saga + counterpart reconciliation | intercompany | E01 | planned | — | — | — |
+| E06 | Consolidation runs, source manifests, eliminations | consolidation | E05, E02 | planned | — | — | — |
+| E07 | Close, reopen, source-versioned control orchestration | close | E06, E03, E04 | planned | — | — | — |
+| E08 | **Enterprise backend acceptance gate** | integration-review | E07, O06 | planned | — | — | — |
+| X01 | Deterministic financial controls + observability | controls | G02 | planned | — | — | — |
+| X02 | Treasury + clearly separated cash forecasting | treasury | E01, O06, X01 | planned | — | — | — |
+| X03 | Temporal report snapshots + complete source lineage | temporal | G02, P09 | planned | — | — | — |
+| X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | planned | — | — | — |
+| X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
+| A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
+| R01 | Self-hosted/local operational + recovery readiness | operations | G02 | planned | — | — | — |
+| R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | merged_verified | devin/r02-oss-docs (PR #59) | a9fe36b | oss/ + proposals/R02 |
+| R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
+
+## Rules of engagement (summary — handoff §3 is normative)
+
+- One controller + at most 4 concurrent implementation lanes.
+- Separate branch per task off `finance-os/integration`; draft PR back to it.
+- Workers never edit controller-owned paths (`execution-plan.json` →
+  `controller_owned_paths`); they submit integration fragments under
+  `docs/finance-os/proposals/<TASK>/`.
+- Migration IDs are allocated by the controller via `migrations.json`; workers
+  author proposal migrations and request an ID.
+- `merged_verified` requires: reviewed code merged to `finance-os/integration`,
+  named tests passed on the integrated SHA, migration/replay evidence where
+  relevant, no required suite skipped, API matches locked contract.
+- Stop conditions (handoff §19.5) → state `blocked` + report; never disable a
+  failing test to proceed.
+
+## Progress log
+
+| Date (UTC) | Entry |
+|---|---|
+| 2026-10-02 | K02 merged_verified (pr-72, +3116, pure engine, no migrations). C02 (devin-b7152e37) + K01 (devin-b2c75733) spawned. In flight: A01, C02, K01. |
+| 2026-10-02 | A01 spawned (devin-ee969b38). Ready: C02, K01 — queued on SWE-2 cap (external workstreams holding slots). |
+| 2026-10-02 | C01 merged_verified via PR #71 + 2d9f9b1 — master data: multi-role parties (+roles/addresses/tax_ids/channels/terms), beneficiary details with revision chain (bank-detail change invalidates pending payment approvals via P10), catalog items/UoM/prices/account-role-mappings, legacy_contact_map (deterministic, no auto-merge — suspects become WorkItems). 12/12 proofs; first post-gate domain lane. Tenant migration 000122. |
+| 2026-10-02 | Domain wave started post-gate: C01 spawned (devin-5ae8ff37); K02 spawned (devin-63cade50); A01 queued on SWE-2 cap. fmt chore commit 1d05e62 normalized 66 drifted files (P12 recorded gap) — `cargo fmt --check` green. |
+| 2026-10-02 | **P12 GATE ACCEPTED** via PR #70 + 466b5ec — independent reviewer re-ran full §22.3 suite on 0e179d8 (160/0/0 default, 188/0/0 container, clippy clean, docker green), audited every lane's proofs for manufactured green (none), verified local boot + GraphQL/REST auth shape + bootstrap 000114–000121, web lint+vitest 276/276. Finding: fmt drift is 51 files (12 pre-existing + 39 finance/** from merged lanes) — chore fmt commit recommended, not a gate blocker. Foundation frozen-state ends; domain wave unblocks. |
+| 2026-10-02 | P12 fanned out (integration-review lane) — independent reviewer session: re-runs §22.3 suite, audits lane evidence, produces gate decision docs. Foundation frozen pending verdict. |
+| 2026-10-02 | P11 merged_verified via PR #69 + 5d82482 — expand/backfill/verify/activate operator: per-tenant migration_operations ledger (P03 resume pattern), migration_event_map deterministic id claims (interrupted backfill resumes with zero duplicated postings), migration_parity_reports as §18.1.5 gate evidence, ReplayContext projection-only (no side effects), activation approval-bound + rollback non-destructive. Worker flagged real schema nit: P06 principal_kind VARCHAR(16) < SERVICE_PRINCIPAL(17) — widened additively to VARCHAR(24) inside its migration. 8/8 migration proofs. Tenant migration 000121. Next ready: P12 gate only. |
+| 2026-10-02 | P11 fanned out (migration-controller lane) — only ready task after P10; next gate P12 waits on it. Worker cap: 3 free slots. |
+| 2026-10-02 | P10 merged_verified via PR #68 + 9fcc3cb — workflow kernel: versioned policy sets (deterministic evaluation + explainable decision log), shared approval engine (digest+scope binding, SoD self-approval deny, expiry, terminal revoke), WorkItem single-owner claim under competition, action preview materialize→execute inside window + stale rejection. 11/11 workflow proofs. Tenant migration 000120; schema_diff fold-in +7 tables. Next ready per verifier: P11 only. |
+| 2026-10-02 | P09 merged_verified via PR #67 + a1e6e41 — evidence kernel: deterministic ids from content+scope, append-only provenance edges (SUPERSEDES/cycle-checked), cross-scope references fail closed without leaking existence, write-once payloads + redaction tombstone, keyset pagination, writes inside UoW. Tenant migration 000119. Wave 3 complete (P07/P08/P09).
+| 2026-10-02 | P08 merged_verified via PR #66 + 653adfd — jobs substrate: leased jobs (SKIP LOCKED + fencing), outbox staged inside UoW + exactly-once drain, inbox dedupe/digest-conflict, external-effect chain with OUTCOME_UNKNOWN parking, durable dead-letters. Tenant migration 000118 (worker requested 117; P07 took it). Wiring fixes at integration: re-exports that reached through private `use` paths moved to types list, doc-lazy-continuation lint.
+| 2026-10-02 | P07 merged_verified via PR #65 + c5a7e39 — posting kernel: book-aware period gate (reject pre-write), UoW-atomic ledger call, 4-lane concurrent posting, FOR SHARE guard blocks period close, legacy-bridge projection parity zero-diff, first-posting currency stamp. Worker found+fixed a real deadlock (pre-locks accounts FOR UPDATE sorted-by-id). Migration 000117.
+| 2026-10-02 | P06 merged_verified via PR #64 + c8dcaac — command UoW kernel: envelope→digest→command identity, receipts (UNIQUE op+key, byte-stable replay), effects, audit in one tx; claim consume/withdraw bound to P05; recovery resolves committed truth or None (no fabricated failure). Tenant migration 000116 registered; schema_diff fold-in +3 tables. Wave 3 ready: P07/P08/P09.
+| 2026-10-02 | P05 merged_verified via PR #63 + 8477c58 — authorization kernel: claims minted on `entity_memberships` FOR UPDATE linearization (no cross-DB tx), per-channel adapters, global migration 000004. Controller made DDL idempotent (DO-block enum + IF NOT EXISTS) — registering the migration made bootstrap apply it, so module-side DDL double-applied. Canonical SQL at `src/finance/authorization/migrations/catalog.sql`; global head now 000004 / next free 000005. 14/14 authz proofs + 88/0/0 container suite. Next ready per verifier: P06 only.
+| 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | All four first-wave lanes merged_verified (P02,P03,P04,R02). P05 fanned out — only newly-ready task (P03+P04+P02 merged). Worker cap: 3 free slots until P06/P07/G-family deps land.
+| 2026-10-02 | P03 merged_verified via PR #62 — org/entity directory + resumable provisioning. Controller reconciled legal_entity_profile collision with P04 (P04's entity_id-PK table wins; P03 fragment became ALTER migration 000115 adding organization_id+legal_details; 3 code sites moved from singleton to entity_id semantics). Global migration 000003 registered. 152+71 tests green.
+| 2026-10-02 | CI caught a real P04 bug post-merge: `canonical_set_digest` deduped on dimension only (`.or_insert`), so same-dimension multi-value sets hashed differently under permutation. Fixed pair-wise dedupe in 8021f48 + persisted proptest regression seed. Ledger note: P04's merged_verified stands (fix landed on the same lane).
+| 2026-10-02 | P04 merged_verified via PR #61 — context/value foundation; controller integrated migration m20261002_000114 (tenant_template head → 000115), wired `pub mod finance`, extended schema_diff fold-in (+9 tables). 152 unit + container green.
+| 2026-10-02 | P02 merged_verified via PR #60 — real-DB race/replay/fault harness: 18 new proofs (barrier-driven, no sleeps), 127+52 tests green, CI green.
+| 2026-10-02 | R02 merged_verified @a9fe36b via PR #59 — OSS docs landed; 7 owner decisions escalated (license, visibility, security contact, DCO/CLA, node-forge, UNLICENSED intent).
+| 2026-10-02 | P00/P01 merged_verified on finance-os/integration @7789f21 — baseline suite executed: 122 unit + 39 real-DB tests, 0 failed, 0 skipped (Docker present); clippy clean both manifests; fmt drift (8 files) recorded as pre-existing gap.
+| 2026-10-02 | P00/P01 started by controller. Baseline `3e031d4`, no open PRs, clean tree. Missing from supplied pack: `Acceptance_Test_Matrix.md`, `acceptance-tests.json`, `verify_execution_plan.py`, `progress.example.json`, `execution-plan.json` — manifest + validator reconstructed from §25; per-package acceptance criteria in handoff §25 are authoritative until the matrix is supplied. |

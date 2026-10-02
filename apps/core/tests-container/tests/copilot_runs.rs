@@ -698,13 +698,11 @@ async fn oversized_ref_lists_are_rejected() {
     // Valid refs land on the stored message verbatim.
     let mut ok = request("hi");
     let id = uuid::Uuid::new_v4();
-    ok.context_refs = Some(vec![
-        core_lib::copilot::conversations::types::ContextRef {
-            kind: "media".to_string(),
-            id: id.to_string(),
-            label: None,
-        },
-    ]);
+    ok.context_refs = Some(vec![core_lib::copilot::conversations::types::ContextRef {
+        kind: "media".to_string(),
+        id: id.to_string(),
+        label: None,
+    }]);
     ok.attachment_ids = Some(vec![id]);
     let outcome = engine.start_run(&ctx, convo.id, ok).await;
     assert!(outcome.is_ok());
@@ -1668,7 +1666,11 @@ async fn gate_domain_rejection_never_settles_committed() {
         .expect("execution receipt");
     assert_eq!(execution.state, "failed", "domain rejection ≠ committed");
     assert_eq!(
-        execution.error.as_ref().and_then(|e| e.get("code")).and_then(|c| c.as_str()),
+        execution
+            .error
+            .as_ref()
+            .and_then(|e| e.get("code"))
+            .and_then(|c| c.as_str()),
         Some("domain_rejected")
     );
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)

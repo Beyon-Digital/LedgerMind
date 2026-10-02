@@ -1,0 +1,29 @@
+{
+  "contract_version": "finance-os-contracts/1.0.0",
+  "status": "locked",
+  "locked_by": "P01",
+  "locked_at": "2026-10-02",
+  "base_sha": "3e031d4e51cb1d385507b9aae432dee98e39c5ec",
+  "adrs": [
+    "0001-modular-monolith",
+    "0002-organization-entity-boundary",
+    "0003-one-accounting-truth",
+    "0004-contracts-before-modules",
+    "0005-deterministic-finance-constrained-ai",
+    "0006-no-global-exactly-once",
+    "0007-no-cross-database-transactions",
+    "0008-v2-api-surface",
+    "0009-feature-gated-advanced-scope"
+  ],
+  "documents": [
+    "error-vocabulary.md",
+    "precision-and-rounding.md",
+    "lock-order-and-transactions.md",
+    "api-surface.md",
+    "command-envelope.md",
+    "authorization-claims.md",
+    "approval-binding.md",
+    "capability-maturity.md"
+  ],
+  "change_control": "Any change bumps contract_version, lists dependent task IDs and migration impact, and is merged by the controller before dependent workers proceed (handoff §3.5)."
+}

@@ -156,10 +156,10 @@ fn engine(data_dir: Option<&Path>) -> Result<&'static ocrs::OcrEngine, OcrError>
         return Ok(engine);
     }
     let (det, rec) = model_paths(data_dir)?;
-    let detection = rten::Model::load_file(&det)
-        .map_err(|e| OcrError::Engine(format!("load {det:?}: {e}")))?;
-    let recognition = rten::Model::load_file(&rec)
-        .map_err(|e| OcrError::Engine(format!("load {rec:?}: {e}")))?;
+    let detection =
+        rten::Model::load_file(&det).map_err(|e| OcrError::Engine(format!("load {det:?}: {e}")))?;
+    let recognition =
+        rten::Model::load_file(&rec).map_err(|e| OcrError::Engine(format!("load {rec:?}: {e}")))?;
     let built = ocrs::OcrEngine::new(ocrs::OcrEngineParams {
         detection_model: Some(detection),
         recognition_model: Some(recognition),
@@ -248,9 +248,7 @@ pub async fn extract_media_text(
     };
     let payload = serde_json::to_vec(&sidecar).unwrap_or_default();
     // Cache write is best-effort: a storage failure must not lose the text.
-    let _ = backend
-        .put(&cache_key, "application/json", &payload)
-        .await;
+    let _ = backend.put(&cache_key, "application/json", &payload).await;
 
     Ok(Extraction {
         object,

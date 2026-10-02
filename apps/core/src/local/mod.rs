@@ -289,7 +289,10 @@ impl CloudSession {
 
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
         let path = data_dir.join("cloud-session.json");
-        write_secret(&path, &serde_json::to_string_pretty(self).unwrap_or_default())
+        write_secret(
+            &path,
+            &serde_json::to_string_pretty(self).unwrap_or_default(),
+        )
     }
 
     pub fn clear(data_dir: &Path) {
