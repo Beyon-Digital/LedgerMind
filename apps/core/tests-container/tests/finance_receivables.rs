@@ -2230,6 +2230,72 @@ async fn zero_gross_credit_note_issues_clean() {
     )
     .await;
     committed(&exec);
+    assert_eq!(
+        count_where(
+            &fx,
+            "commercial_document_credits",
+            &format!("WHERE credit_header_id = '{hid}'")
+        )
+        .await,
+        0
+    );
+
+    // A zero-gross correction of a real invoice also writes no link row
+    // and its receipt carries no credit-link effect (the row it would
+    // point at doesn't exist).
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s2",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (inv_hid, _item) = issued_item(&fx, "zcn-orig").await;
+    let exec = docs::correct_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "c-zcn",
+        dty::CorrectSpec {
+            original_header_id: Some(inv_hid),
+            expected_original_version: Some(2),
+            series_id: None,
+            reason: None,
+            accounting_date: post_date(),
+            issue_date: None,
+            lines: Some(vec![line("Courtesy", "1.00000000", "0.00000000", None)]),
+            party_id: None,
+            book_id: None,
+            currency: None,
+            correction_kind: None,
+            memo: None,
+            source_channel: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            approval_id: None,
+        },
+    )
+    .await;
+    let cn = committed_doc(exec);
+    let cn_id = cn["correction_header_id"].as_str().unwrap();
+    assert_eq!(
+        count_where(
+            &fx,
+            "commercial_document_credits",
+            &format!("WHERE credit_header_id = '{cn_id}'")
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_where(
+            &fx,
+            "command_effects",
+            "WHERE effect_kind = 'COMMERCIAL_CREDIT_LINK'"
+        )
+        .await,
+        0
+    );
     teardown(&fx).await;
 }
 
@@ -2318,6 +2384,95 @@ async fn void_settled_invoice_reverses_then_absorbs() {
         )
         .await,
         1
+    );
+    teardown(&fx).await;
+}
+
+/// Voiding an invoice with TWO standing allocations reverses both under
+/// one command identity — each reversal needs its own identity slot or
+/// the second insert PK-collides and the whole void rolls back.
+#[tokio::test]
+async fn void_multi_allocation_reverses_all() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-vmulti").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s1",
+        series(dty::DocumentKind::Invoice, "INV"),
+    )
+    .await
+    .unwrap();
+    let (hid, item) = issued_item(&fx, "vm").await;
+
+    let exec = apply(
+        &fx,
+        "a-vm1",
+        receipt("r-vm1", "2000.0000"),
+        vec![target(item, "2000.0000")],
+    )
+    .await;
+    committed(&exec);
+    let exec = apply(
+        &fx,
+        "a-vm2",
+        receipt("r-vm2", "1060.0000"),
+        vec![target(item, "1060.0000")],
+    )
+    .await;
+    committed(&exec);
+
+    let exec = docs::void_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "v-vm",
+        dty::VoidSpec {
+            header_id: hid,
+            expected_version: 2,
+            reason: "issued in error".into(),
+            accounting_date: post_date(),
+            book_id: Some(fx.book_id),
+            approval_id: None,
+        },
+    )
+    .await;
+    committed_doc(exec);
+
+    // Both consumed receipts returned to unapplied cash; the item closed.
+    let bal = query_value(
+        &fx,
+        &format!(
+            "SELECT lifecycle || '|' || close_kind || '|' || open_amount::text AS v \
+             FROM {} WHERE open_item_id = '{item}'",
+            fx.tenant.table("ar_open_items")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bal, "CLOSED|VOIDED|0.0000");
+    let residuals = query_value(
+        &fx,
+        &format!(
+            "SELECT string_agg(source_ref || '=' || residual::text || ':' || lifecycle, ',' ORDER BY source_ref) AS v \
+             FROM {} WHERE kind = 'RECEIPT' AND source_ref LIKE 'r-vm%'",
+            fx.tenant.table("ar_settlement_sources")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(residuals, "r-vm1=2000.0000:OPEN,r-vm2=1060.0000:OPEN");
+    assert_eq!(
+        count_where(
+            &fx,
+            "ar_allocation_events",
+            "WHERE kind = 'REVERSAL' AND reverses_allocation_id IS NOT NULL"
+        )
+        .await,
+        2
     );
     teardown(&fx).await;
 }

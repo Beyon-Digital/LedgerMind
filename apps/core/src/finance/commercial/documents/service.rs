@@ -643,12 +643,14 @@ pub async fn correct_document(
                     Some(jid.to_string()),
                 ));
             }
-            effects.push(effect(
-                EFFECT_CREDIT,
-                "credit-link:0".into(),
-                None,
-                Some(draft.header_id.to_string()),
-            ));
+            if issued.credit_link_created {
+                effects.push(effect(
+                    EFFECT_CREDIT,
+                    "credit-link:0".into(),
+                    None,
+                    Some(draft.header_id.to_string()),
+                ));
+            }
             Ok(uow::succeeded(
                 serde_json::json!({
                     "correction_header_id": draft.header_id.to_string(),

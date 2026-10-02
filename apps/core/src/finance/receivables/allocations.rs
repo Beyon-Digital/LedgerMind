@@ -579,7 +579,7 @@ pub async fn reverse(
             &spec.accounting_date,
             &description,
             mirror,
-            "writeoff-reversal-journal",
+            &format!("writeoff-reversal-journal:{}", allocation.allocation_id),
         )
         .await
         .map_err(ReceivableError::from)?;
@@ -588,7 +588,14 @@ pub async fn reverse(
         None
     };
 
-    let reversal_id = digest::allocation_identity(&inv.command_id, "reverse:0");
+    // The reversal identity derives from the target allocation, not a
+    // fixed slot: document voids reverse every standing allocation under
+    // one command, and a fixed `reverse:0` slot would PK-collide on the
+    // second reversal and roll the whole void back.
+    let reversal_id = digest::allocation_identity(
+        &inv.command_id,
+        &format!("reverse:{}", allocation.allocation_id),
+    );
     let mut seq = item.event_seq + 1;
     let alloc_seq = seq;
     seq += 1;
@@ -631,7 +638,10 @@ pub async fn reverse(
         }),
         Some(reversal_id),
         &inv.command_id,
-        &digest::item_event_identity(&inv.command_id, "unallocated:0"),
+        &digest::item_event_identity(
+            &inv.command_id,
+            &format!("unallocated:{}", allocation.allocation_id),
+        ),
     )
     .await?;
 

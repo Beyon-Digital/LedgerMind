@@ -42,6 +42,10 @@ pub struct IssueOutcome {
     pub net_total: Decimal,
     pub tax_total: Decimal,
     pub gross_total: Decimal,
+    /// Whether a `commercial_document_credits` link row was written —
+    /// zero-gross corrections skip it (`applied_amount` must be > 0), so
+    /// the caller can only claim the effect when the row exists.
+    pub credit_link_created: bool,
 }
 
 /// Load the draft's lines and re-run the shared calculator (the frozen
@@ -485,7 +489,8 @@ pub async fn issue_document(
     }
     let ordered: Decimal = lines.iter().map(|l| l.quantity).sum();
     rows::insert_fulfillment(tx, &entity_id, &header.header_id, &ordered).await?;
-    if header.kind.is_correction() && calc.gross_total > Decimal::ZERO {
+    let credit_link_created = header.kind.is_correction() && calc.gross_total > Decimal::ZERO;
+    if credit_link_created {
         rows::insert_credit_link(
             tx,
             &entity_id,
@@ -528,6 +533,7 @@ pub async fn issue_document(
         net_total: calc.net_total,
         tax_total: calc.tax_total,
         gross_total: calc.gross_total,
+        credit_link_created,
     })
 }
 
