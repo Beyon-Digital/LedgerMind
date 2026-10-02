@@ -50,7 +50,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | planned | — | — | — |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
 | K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | planned | — | — | — |
-| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | in_progress | devin-63cade50 | — | — |
+| K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
 | K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
 | A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | in_progress | devin-ee969b38 | — | — |
@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | K02 merged_verified (pr-72, +3116, pure engine, no migrations). C02 (devin-b7152e37) + K01 (devin-b2c75733) spawned. In flight: A01, C02, K01. |
 | 2026-10-02 | A01 spawned (devin-ee969b38). Ready: C02, K01 — queued on SWE-2 cap (external workstreams holding slots). |
 | 2026-10-02 | C01 merged_verified via PR #71 + 2d9f9b1 — master data: multi-role parties (+roles/addresses/tax_ids/channels/terms), beneficiary details with revision chain (bank-detail change invalidates pending payment approvals via P10), catalog items/UoM/prices/account-role-mappings, legacy_contact_map (deterministic, no auto-merge — suspects become WorkItems). 12/12 proofs; first post-gate domain lane. Tenant migration 000122. |
 | 2026-10-02 | Domain wave started post-gate: C01 spawned (devin-5ae8ff37); K02 spawned (devin-63cade50); A01 queued on SWE-2 cap. fmt chore commit 1d05e62 normalized 66 drifted files (P12 recorded gap) — `cargo fmt --check` green. |

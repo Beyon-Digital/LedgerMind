@@ -186,9 +186,23 @@
       }
     },
     "K02": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-72 + 2cc698e",
+        "commands": [
+          "cargo test",
+          "cargo clippy --all-targets -- -D warnings",
+          "cargo fmt --check"
+        ]
+      }
     },
     "A01": {
+      "state": "in_progress"
+    },
+    "C02": {
+      "state": "in_progress"
+    },
+    "K01": {
       "state": "in_progress"
     }
   }
