@@ -144,6 +144,37 @@ fn posting_scope(
     })
 }
 
+/// The book a posting-adjacent command declares on the envelope: an
+/// explicit spec book wins; otherwise the target header's own book — a
+/// `None` spec must not skip the period lock for the book the document
+/// actually posts to. Resolves with a short tenant read before the UoW
+/// claims the command (header `book_id` is immutable once drafted, so
+/// the pre-read can't go stale).
+async fn scope_book(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    header_id: Option<Uuid>,
+    declared: Option<Uuid>,
+) -> Result<Option<Uuid>, DocumentError> {
+    if declared.is_some() {
+        return Ok(declared);
+    }
+    let Some(id) = header_id else {
+        return Ok(None);
+    };
+    let entity_id = ctx.entity_id();
+    let target = crate::finance::authorization::resolve::open_routing_target(registry, ctx.route())
+        .await
+        .map_err(DocumentError::from)?;
+    crate::db::routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            let header = rows::get_header(tx, &entity_id, &id).await?;
+            Ok(header.and_then(|h| h.book_id))
+        })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // series
 // ---------------------------------------------------------------------------
@@ -388,7 +419,10 @@ pub async fn issue_document(
             resource_id: spec.header_id.to_string(),
             expected_version: Some(spec.expected_version),
         }),
-        posting_scope(spec.accounting_date, spec.book_id),
+        posting_scope(
+            spec.accounting_date,
+            scope_book(registry, ctx, Some(spec.header_id), spec.book_id).await?,
+        ),
         spec.approval_id,
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
@@ -475,7 +509,10 @@ pub async fn void_document(
             resource_id: spec.header_id.to_string(),
             expected_version: Some(spec.expected_version),
         }),
-        posting_scope(spec.accounting_date, spec.book_id),
+        posting_scope(
+            spec.accounting_date,
+            scope_book(registry, ctx, Some(spec.header_id), spec.book_id).await?,
+        ),
         spec.approval_id,
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
@@ -557,7 +594,10 @@ pub async fn correct_document(
             resource_id: id.to_string(),
             expected_version: spec.expected_original_version,
         }),
-        posting_scope(spec.accounting_date, spec.book_id),
+        posting_scope(
+            spec.accounting_date,
+            scope_book(registry, ctx, spec.original_header_id, spec.book_id).await?,
+        ),
         spec.approval_id,
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
@@ -657,12 +697,20 @@ pub async fn cancel_replace(
             resource_id: spec.original_document_id.to_string(),
             expected_version: Some(spec.expected_original_version),
         }),
-        posting_scope(spec.accounting_date, spec.book_id),
+        posting_scope(
+            spec.accounting_date,
+            scope_book(registry, ctx, Some(spec.original_document_id), spec.book_id).await?,
+        ),
         spec.approval_id,
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             require_kind_capability(tx, &inv, spec.original_document_id, correction_capability)
+                .await
+                .map_err(DocumentError::into_command)?;
+            // The replacement is a fresh *original-kind* issue —
+            // correction authority alone must not mint a new invoice/bill.
+            require_kind_capability(tx, &inv, spec.original_document_id, issue_capability)
                 .await
                 .map_err(DocumentError::into_command)?;
             let outcome = corrections::cancel_replace(tx, &inv.context, &inv, &spec)

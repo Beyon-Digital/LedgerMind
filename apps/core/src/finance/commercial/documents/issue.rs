@@ -399,6 +399,22 @@ pub async fn issue_document(
     .await
     .map_err(DocumentError::from)?;
 
+    // The evidence locator only carries digest + address — the canonical
+    // bytes themselves land transactionally in the snapshots table, the
+    // durable store `commercial-snapshots/…` resolves to.
+    rows::insert_snapshot(
+        tx,
+        &entity_id,
+        &header.header_id,
+        header.kind.as_str(),
+        &document_number,
+        &snapshot_digest,
+        &object_key,
+        &canonical,
+        &inv.command_id,
+    )
+    .await?;
+
     // 9. Posting — the bridge commits journal + projections in this tx.
     let (journal_id, journal_number) = if header.kind.posts() {
         let book_id = header.book_id.expect("posting kind requires book");

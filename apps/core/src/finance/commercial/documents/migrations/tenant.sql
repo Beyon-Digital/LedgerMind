@@ -590,3 +590,23 @@ DROP TRIGGER IF EXISTS commercial_document_fulfillments_guard
 CREATE TRIGGER commercial_document_fulfillments_guard BEFORE UPDATE OR DELETE
     ON commercial_document_fulfillments
     FOR EACH ROW EXECUTE FUNCTION commercial_fulfillment_guard();
+
+-- Issued-document snapshots: the durable store behind the
+-- `commercial-snapshots` evidence locator. `payload` is TEXT so the
+-- canonical bytes a digest was computed over are retrievable verbatim
+-- (JSONB would not preserve key order). Write-once: no UPDATE path —
+-- a header is issued at most once and the row is insert-only by use.
+CREATE TABLE IF NOT EXISTS commercial_document_snapshots (
+    header_id          UUID PRIMARY KEY REFERENCES commercial_headers_v2 (header_id),
+    entity_id          UUID NOT NULL,
+    document_kind      VARCHAR(32) NOT NULL,
+    document_number    VARCHAR(64) NOT NULL,
+    snapshot_digest    CHAR(64) NOT NULL,
+    object_key         VARCHAR(255) NOT NULL,
+    payload            TEXT NOT NULL,
+    issued_command_id  UUID NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (object_key)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_snapshots_entity
+    ON commercial_document_snapshots (entity_id, created_at);

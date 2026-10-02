@@ -121,6 +121,9 @@ pub async fn void_document(
         corrected_by,
     )
     .await?;
+    // The reversed journal settles the ledger side; the due schedule must
+    // leave OPEN too or the voided amount stays collectible.
+    rows::cancel_schedules(tx, &entity_id, &header.header_id).await?;
 
     Ok(VoidOutcome {
         header_id: header.header_id,

@@ -830,6 +830,64 @@ pub async fn insert_schedule(
     Ok(id)
 }
 
+/// Void flips the document's still-open schedule rows to CANCELLED — a
+/// voided document's original amount must not remain due for settlement.
+/// SETTLED rows are history and stay (the trigger makes them terminal).
+pub async fn cancel_schedules(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<(), DocumentError> {
+    tx.execute(ru::stmt(
+        "UPDATE commercial_document_schedules \
+         SET state = 'CANCELLED', row_version = row_version + 1, \
+             updated_at = NOW() \
+         WHERE header_id = $1::uuid AND entity_id = $2::uuid AND state = 'OPEN'",
+        vec![header_id.to_string().into(), entity_id.to_string().into()],
+    ))
+    .await
+    .map_err(DocumentError::storage)?;
+    Ok(())
+}
+
+/// Persist the issued snapshot's canonical bytes — the header/evidence
+/// locator (`source_object_key`) resolves to this row. `payload` is the
+/// exact canonical JSON text (not JSONB — byte order is part of the
+/// digest's contract).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_snapshot(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+    document_kind: &str,
+    document_number: &str,
+    snapshot_digest: &str,
+    object_key: &str,
+    payload: &str,
+    issued_command_id: &Uuid,
+) -> Result<(), DocumentError> {
+    tx.execute(ru::stmt(
+        "INSERT INTO commercial_document_snapshots \
+         (header_id, entity_id, document_kind, document_number, \
+          snapshot_digest, object_key, payload, issued_command_id) \
+         VALUES ($1::uuid, $2::uuid, $3::varchar, $4::varchar, \
+                 $5::char(64), $6::varchar, $7::text, $8::uuid)",
+        vec![
+            header_id.to_string().into(),
+            entity_id.to_string().into(),
+            document_kind.into(),
+            document_number.into(),
+            snapshot_digest.into(),
+            object_key.into(),
+            payload.into(),
+            issued_command_id.to_string().into(),
+        ],
+    ))
+    .await
+    .map_err(DocumentError::storage)?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_credit_link(
     tx: &DatabaseTransaction,

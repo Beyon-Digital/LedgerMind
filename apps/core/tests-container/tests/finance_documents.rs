@@ -605,11 +605,23 @@ async fn draft_issue_posts_atomically() {
     .unwrap();
     assert_eq!(due, "2026-07-15|3060.0000|2.500000");
 
-    // Evidence snapshot exists + fulfillment row seeded.
+    // Evidence snapshot exists + durable snapshot row holds the payload.
     assert_eq!(
         count_where(&fx, "evidence_objects", &format!("WHERE checksum_sha256 = '{}'", out["snapshot_digest"].as_str().unwrap())).await,
         1
     );
+    let snap = query_value(
+        &fx,
+        &format!(
+            "SELECT encode(sha256(convert_to('ledgermind/finance/commercial/document-snapshot/v1', 'UTF8') || decode('00', 'hex') || payload::bytea), 'hex') || '|' || length(payload)::text AS v \
+             FROM {} WHERE header_id = '{hid}'",
+            fx.tenant.table("commercial_document_snapshots")
+        ),
+    )
+    .await
+    .unwrap();
+    let snap_digest = snap.split('|').next().unwrap().to_string();
+    assert_eq!(snap_digest, out["snapshot_digest"].as_str().unwrap());
     assert_eq!(
         count_where(&fx, "commercial_document_fulfillments", &format!("WHERE header_id = '{hid}' AND state = 'NOT_STARTED'")).await,
         1
@@ -985,6 +997,16 @@ async fn corrections_void_and_cancel_replace() {
     .await
     .unwrap();
     assert_eq!(cn_status, "VOID:CN-2026-1");
+    // Void clears the due schedule — nothing left collectible.
+    assert_eq!(
+        count_where(
+            &fx,
+            "commercial_document_schedules",
+            &format!("WHERE header_id = '{cn_id}' AND state <> 'CANCELLED'")
+        )
+        .await,
+        0
+    );
 
     // Void again → FORBIDDEN (void ≠ re-void; guard + status gate).
     let exec = service::void_document(

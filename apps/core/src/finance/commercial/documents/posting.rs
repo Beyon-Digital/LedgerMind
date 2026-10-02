@@ -161,12 +161,15 @@ pub async fn build_issue_plan(
         DocumentSide::Payable => AccountRole::TaxReceivable,
     };
 
-    // Net amounts grouped per account (revenue/expense side), in
-    // account-number order for plan determinism.
-    let mut nets: BTreeMap<String, Decimal> = BTreeMap::new();
+    // Net amounts grouped per (account, dimension set) — merging across
+    // dimension sets would post dimensionless journals and lose the
+    // reporting axis (revenue/expense side, sorted for determinism).
+    let mut nets: BTreeMap<(String, Option<Uuid>), Decimal> = BTreeMap::new();
     for (cl, dl) in calc.lines.iter().zip(lines.iter()) {
         let account = resolve_line_account_number(tx, book_id, dl, side, currency).await?;
-        let entry = nets.entry(account).or_insert(Decimal::ZERO);
+        let entry = nets
+            .entry((account, dl.dimension_set_id))
+            .or_insert(Decimal::ZERO);
         *entry += cl.net;
     }
 
@@ -186,8 +189,8 @@ pub async fn build_issue_plan(
     };
     plan.push(journal_line(&control, &ctrl_dr, &ctrl_cr));
 
-    // Net-side lines grouped by account.
-    for (account, net) in &nets {
+    // Net-side lines grouped by (account, dimension set).
+    for ((account, dimension_set_id), net) in &nets {
         let (dr, cr) = if forward {
             match side {
                 DocumentSide::Receivable => (Decimal::ZERO, *net),
@@ -199,7 +202,11 @@ pub async fn build_issue_plan(
                 DocumentSide::Payable => (Decimal::ZERO, *net),
             }
         };
-        plan.push(journal_line(account, &dr, &cr));
+        let mut line = journal_line(account, &dr, &cr);
+        if let Some(dim) = dimension_set_id {
+            line["dimension_set_id"] = dim.to_string().into();
+        }
+        plan.push(line);
     }
 
     // One tax line per (document line, component) — `line_seq` ties the
@@ -225,12 +232,18 @@ pub async fn build_issue_plan(
                 }
             };
             let mut line = journal_line(&account, &dr, &cr);
+            if let Some(dim) = dl.dimension_set_id {
+                line["dimension_set_id"] = dim.to_string().into();
+            }
             line["currency"] = currency.into();
+            // `net` is the exclusive taxable base — for inclusive codes
+            // `tax_base` still carries the tax-inclusive amount, which
+            // would overstate the base on taxable-base reports.
             line["tax"] = tax_line_meta(
                 tax_direction,
                 &tax_code,
                 &comp.name,
-                &cl.tax_base,
+                &cl.net,
                 dl.ordinal,
                 None,
                 None,
