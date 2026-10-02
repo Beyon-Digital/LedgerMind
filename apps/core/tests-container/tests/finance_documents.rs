@@ -19,48 +19,11 @@ mod finance_harness;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-// ---- crate-path shims for the #[path]-included module ---------------------
-mod db {
-    pub use core_lib::db::*;
+// C02 is wired into core_lib — the suite exercises the canonical module
+// (its issue hook now materializes AR rows via finance::receivables).
+mod documents {
+    pub use core_lib::finance::commercial::documents::*;
 }
-mod errors {
-    pub use core_lib::errors::*;
-}
-mod render {
-    pub use core_lib::render::*;
-}
-mod tax {
-    pub use core_lib::tax::*;
-}
-mod finance {
-    pub mod context {
-        pub use core_lib::finance::context::*;
-    }
-    pub mod authorization {
-        pub use core_lib::finance::authorization::*;
-    }
-    pub mod commands {
-        pub use core_lib::finance::commands::*;
-    }
-    pub mod posting {
-        pub use core_lib::finance::posting::*;
-    }
-    pub mod evidence {
-        pub use core_lib::finance::evidence::*;
-    }
-    pub mod workflow {
-        pub use core_lib::finance::workflow::*;
-    }
-    pub mod commercial {
-        pub mod master_data {
-            pub use core_lib::finance::commercial::master_data::*;
-        }
-    }
-}
-
-#[allow(dead_code)]
-#[path = "../../src/finance/commercial/documents/mod.rs"]
-pub mod documents;
 
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, Statement};

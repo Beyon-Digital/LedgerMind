@@ -229,6 +229,16 @@ impl From<crate::finance::commercial::master_data::MasterDataError> for Document
     }
 }
 
+impl From<crate::finance::receivables::ReceivableError> for DocumentError {
+    fn from(e: crate::finance::receivables::ReceivableError) -> Self {
+        DocumentError::new(
+            e.code(),
+            format!("receivables:{}", e.reason()),
+            e.next_action(),
+        )
+    }
+}
+
 impl From<CommandError> for DocumentError {
     fn from(e: CommandError) -> Self {
         DocumentError::new(e.code(), format!("command:{}", e.reason()), e.next_action())

@@ -21,14 +21,14 @@ use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types::DocumentStatus;
 use crate::finance::commercial::master_data::account_roles;
 use crate::finance::commercial::master_data::types::AccountRole;
-use crate::finance::workflow::workitem;
 use crate::finance::workflow::types::NewWorkItem;
+use crate::finance::workflow::workitem;
 
 use super::allocations::WORKITEM_SOURCE_KIND;
 use super::digest;
 use super::error::ReceivableError;
-use super::rowutil as ru;
 use super::rows;
+use super::rowutil as ru;
 use super::types::*;
 
 pub struct WriteOffOutcome {
@@ -112,10 +112,7 @@ pub async fn write_off(
     )
     .await?
     .ok_or_else(|| {
-        ReceivableError::dependency(format!(
-            "role_unmapped:EXPENSE_DEFAULT:{}",
-            item.currency
-        ))
+        ReceivableError::dependency(format!("role_unmapped:EXPENSE_DEFAULT:{}", item.currency))
     })?;
     let expense_number = account_number_of(tx, &expense_account_id).await?;
 
@@ -558,7 +555,9 @@ pub async fn close(
     }
     let header = doc_rows::get_header(tx, &entity_id, &item.origin_header_id)
         .await?
-        .ok_or_else(|| ReceivableError::not_found("commercial_headers_v2", item.origin_header_id))?;
+        .ok_or_else(|| {
+            ReceivableError::not_found("commercial_headers_v2", item.origin_header_id)
+        })?;
     let voided = header.status == DocumentStatus::Void;
 
     let mut seq = item.event_seq;
@@ -593,13 +592,9 @@ pub async fn close(
             };
             let settlement = match rows::insert_settlement(tx, &settlement).await? {
                 Some(s) => s,
-                None => rows::get_settlement_for_update(
-                    tx,
-                    &entity_id,
-                    &settlement_id,
-                )
-                .await?
-                .ok_or_else(|| ReceivableError::dependency("void_absorb_missing"))?,
+                None => rows::get_settlement_for_update(tx, &entity_id, &settlement_id)
+                    .await?
+                    .ok_or_else(|| ReceivableError::dependency("void_absorb_missing"))?,
             };
             if settlement.lifecycle != SettlementLifecycle::Open
                 || settlement.residual != item.open_amount

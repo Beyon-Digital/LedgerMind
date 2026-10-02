@@ -12,5 +12,6 @@ pub mod identity;
 pub mod jobs;
 pub mod migration;
 pub mod posting;
+pub mod receivables;
 pub mod reconciliation;
 pub mod workflow;

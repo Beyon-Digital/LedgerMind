@@ -499,6 +499,20 @@ pub async fn issue_document(
         .await?;
     }
 
+    // 12. AR materialization — the open item (INVOICE) or the credit
+    //     settlement source (CREDIT_NOTE) lands in the same transaction
+    //     as the issue, so a rolled-back issue leaves no half-state
+    //     (FIN-005). The refresh picks up journal/number/snapshot facts
+    //     written by mark_issued.
+    if crate::finance::receivables::materializes(header.kind) {
+        let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
+            .await?
+            .expect("issued header must exist");
+        crate::finance::receivables::on_document_issued(tx, ctx, inv, &refreshed)
+            .await
+            .map_err(DocumentError::from)?;
+    }
+
     Ok(IssueOutcome {
         header_id: header.header_id,
         document_number,

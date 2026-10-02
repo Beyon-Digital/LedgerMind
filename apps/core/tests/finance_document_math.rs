@@ -34,6 +34,9 @@ mod finance {
     pub mod posting {
         pub use core_lib::finance::posting::*;
     }
+    pub mod receivables {
+        pub use core_lib::finance::receivables::*;
+    }
     pub mod jobs {}
     pub mod evidence {
         pub use core_lib::finance::evidence::*;

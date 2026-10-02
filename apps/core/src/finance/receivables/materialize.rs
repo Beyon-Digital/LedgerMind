@@ -22,9 +22,7 @@ use uuid::Uuid;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::rows as doc_rows;
-use crate::finance::commercial::documents::types::{
-    DocumentHeader, DocumentKind, DocumentStatus,
-};
+use crate::finance::commercial::documents::types::{DocumentHeader, DocumentKind, DocumentStatus};
 use crate::finance::commercial::master_data::account_roles;
 use crate::finance::commercial::master_data::types::AccountRole;
 
@@ -77,17 +75,15 @@ pub async fn materialize_header(
         )));
     }
     match header.kind {
-        DocumentKind::Invoice => {
-            materialize_invoice(tx, ctx, inv, header)
-                .await
-                .map(|result| MaterializeOutcome {
-                    header_id: header.header_id,
-                    kind: header.kind,
-                    open_item_id: result.map(|(id, _)| id),
-                    settlement_id: None,
-                    created: result.map(|(_, c)| c).unwrap_or(false),
-                })
-        }
+        DocumentKind::Invoice => materialize_invoice(tx, ctx, inv, header)
+            .await
+            .map(|result| MaterializeOutcome {
+                header_id: header.header_id,
+                kind: header.kind,
+                open_item_id: result.map(|(id, _)| id),
+                settlement_id: None,
+                created: result.map(|(_, c)| c).unwrap_or(false),
+            }),
         DocumentKind::CreditNote => {
             materialize_credit_note(tx, ctx, inv, header)
                 .await
@@ -102,9 +98,9 @@ pub async fn materialize_header(
         DocumentKind::Quote => Err(ReceivableError::forbidden(
             "quote_never_materializes:non_posting_kind",
         )),
-        DocumentKind::Bill | DocumentKind::DebitNote => Err(ReceivableError::forbidden(
-            "payable_side_out_of_scope:C04",
-        )),
+        DocumentKind::Bill | DocumentKind::DebitNote => {
+            Err(ReceivableError::forbidden("payable_side_out_of_scope:C04"))
+        }
     }
 }
 
@@ -161,16 +157,12 @@ async fn materialize_invoice(
         .ok_or_else(|| ReceivableError::dependency("schedule_missing"))?;
 
     // Control account through the role mapping — no name heuristics.
-    let control_account_id = account_roles::resolve_account(
-        tx,
-        book_id,
-        AccountRole::ArControl,
-        Some(&header.currency),
-    )
-    .await?
-    .ok_or_else(|| {
-        ReceivableError::dependency(format!("role_unmapped:AR_CONTROL:{}", header.currency))
-    })?;
+    let control_account_id =
+        account_roles::resolve_account(tx, book_id, AccountRole::ArControl, Some(&header.currency))
+            .await?
+            .ok_or_else(|| {
+                ReceivableError::dependency(format!("role_unmapped:AR_CONTROL:{}", header.currency))
+            })?;
     let control_account_number = account_number_of(tx, &control_account_id).await?;
 
     let open_item_id = digest::open_item_identity(&entity_id, &header.header_id);
@@ -248,11 +240,8 @@ async fn materialize_credit_note(
         .accounting_date
         .ok_or_else(|| ReceivableError::dependency("credit_posting_date_missing"))?;
     let source_ref = header.header_id.to_string();
-    let settlement_id = digest::settlement_identity(
-        &entity_id,
-        SettlementKind::CreditNote.as_str(),
-        &source_ref,
-    );
+    let settlement_id =
+        digest::settlement_identity(&entity_id, SettlementKind::CreditNote.as_str(), &source_ref);
     let s = SettlementSource {
         settlement_id,
         entity_id,

@@ -90,8 +90,7 @@ fn decode_item(row: &sea_orm::QueryResult) -> Result<OpenItem, ReceivableError> 
         settled_at: ru::ts(row, "settled_at"),
         closed_at: ru::ts(row, "closed_at"),
         closed_command_id: ru::opt_uuid(row, "closed_command_id")?,
-        close_kind: ru::opt_str(row, "close_kind")?
-            .and_then(|v| CloseKind::parse(&v)),
+        close_kind: ru::opt_str(row, "close_kind")?.and_then(|v| CloseKind::parse(&v)),
         created_command_id: ru::req_uuid(row, "created_command_id")?,
         created_at: ru::ts(row, "created_at"),
         updated_at: ru::ts(row, "updated_at"),
@@ -184,7 +183,11 @@ fn decode_event(row: &sea_orm::QueryResult) -> Result<OpenItemEvent, ReceivableE
             "WRITTEN_OFF" => ItemEventKind::WrittenOff,
             "CLOSED" => ItemEventKind::Closed,
             "REOPENED" => ItemEventKind::Reopened,
-            other => return Err(ReceivableError::dependency(format!("event_kind_decode:{other}"))),
+            other => {
+                return Err(ReceivableError::dependency(format!(
+                    "event_kind_decode:{other}"
+                )))
+            }
         },
         detail: ru::opt_json(row, "detail")?.unwrap_or(serde_json::Value::Null),
         allocation_id: ru::opt_uuid(row, "allocation_id")?,
@@ -297,9 +300,7 @@ pub async fn insert_open_item(
                 item.posted_date.to_db_string().into(),
                 item.due_date.to_db_string().into(),
                 item.early_discount_percent.map(|d| d.to_string()).into(),
-                item.early_discount_before
-                    .map(|d| d.to_db_string())
-                    .into(),
+                item.early_discount_before.map(|d| d.to_db_string()).into(),
                 item.control_account_id.to_string().into(),
                 item.control_account_number.clone().into(),
                 item.issue_journal_id.to_string().into(),
@@ -743,9 +744,7 @@ pub async fn list_open_items(
     entity_id: &Uuid,
     filter: &OpenItemFilter,
 ) -> Result<Vec<OpenItem>, ReceivableError> {
-    let mut sql = format!(
-        "SELECT {ITEM_COLUMNS} FROM ar_open_items WHERE entity_id = $1::uuid"
-    );
+    let mut sql = format!("SELECT {ITEM_COLUMNS} FROM ar_open_items WHERE entity_id = $1::uuid");
     let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
     if let Some(p) = filter.party_id {
         params.push(p.to_string().into());

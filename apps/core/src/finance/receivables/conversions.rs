@@ -40,9 +40,7 @@ pub async fn convert_quote(
     let entity_id = ctx.entity_id();
     let quote = doc_rows::get_header_for_update(tx, &entity_id, &spec.quote_header_id)
         .await?
-        .ok_or_else(|| {
-            ReceivableError::not_found("commercial_headers_v2", spec.quote_header_id)
-        })?;
+        .ok_or_else(|| ReceivableError::not_found("commercial_headers_v2", spec.quote_header_id))?;
     if quote.kind != DocumentKind::Quote {
         return Err(ReceivableError::forbidden(format!(
             "not_a_quote:{}",
@@ -68,9 +66,10 @@ pub async fn convert_quote(
         });
     }
 
-    let quote_number = quote.document_number.clone().unwrap_or_else(|| {
-        quote.temporary_ref.clone()
-    });
+    let quote_number = quote
+        .document_number
+        .clone()
+        .unwrap_or_else(|| quote.temporary_ref.clone());
 
     // Lines copy the quote's frozen rows — source_line_ref carries the
     // provenance pointer back to the quote line (§10.2).

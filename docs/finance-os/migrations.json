@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000126_create_commercial_document_snapshots",
-      "next_unallocated": "000127"
+      "highest_allocated": "m20261002_000127_create_finance_ar_lifecycle_v2",
+      "next_unallocated": "000128"
     }
   },
   "allocations": [
@@ -117,6 +117,13 @@
       "id": "m20261002_000126_create_commercial_document_snapshots",
       "registry": "tenant_template",
       "task": "C02",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000127_create_finance_ar_lifecycle_v2",
+      "registry": "tenant_template",
+      "task": "C03",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
     }

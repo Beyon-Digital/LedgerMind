@@ -232,7 +232,8 @@ pub async fn apply(
     }
 
     // Settlement first (stable lock order), then targets sorted by id.
-    let (mut settlement, mut settlement_created) = resolve_settlement(tx, ctx, inv, &spec.source).await?;
+    let (mut settlement, mut settlement_created) =
+        resolve_settlement(tx, ctx, inv, &spec.source).await?;
     if settlement.lifecycle == SettlementLifecycle::Reversed {
         return Err(ReceivableError::forbidden("settlement_reversed"));
     }
@@ -275,9 +276,7 @@ pub async fn apply(
                     &settlement.source_ref,
                 )
                 .await?
-                .ok_or_else(|| {
-                    ReceivableError::dependency("settlement_disappeared")
-                })?;
+                .ok_or_else(|| ReceivableError::dependency("settlement_disappeared"))?;
                 // Concurrent declaration with different material is a
                 // real conflict, not a race.
                 if won.declared_total != settlement.declared_total
@@ -293,8 +292,7 @@ pub async fn apply(
             }
         };
         // Only the insert's winner created the row.
-        settlement_created =
-            settlement.created_command_id == inv.command_id;
+        settlement_created = settlement.created_command_id == inv.command_id;
     }
 
     // Whole-batch validation before any write — a denied apply leaves
@@ -352,8 +350,7 @@ pub async fn apply(
     let mut applied = Vec::with_capacity(sorted_targets.len());
     let mut total = Decimal::ZERO;
     for (i, (target, item)) in sorted_targets.iter().zip(items.iter()).enumerate() {
-        let allocation_id =
-            digest::allocation_identity(&inv.command_id, &format!("apply:{i}"));
+        let allocation_id = digest::allocation_identity(&inv.command_id, &format!("apply:{i}"));
         let mut seq = item.event_seq + 1;
         let alloc_seq = seq;
         seq += 1; // the ALLOCATED item event takes the next ordinal
@@ -530,7 +527,9 @@ pub async fn reverse(
     // Lock order: settlement, then the item.
     let settlement = rows::get_settlement_for_update(tx, &entity_id, &allocation.settlement_id)
         .await?
-        .ok_or_else(|| ReceivableError::not_found("ar_settlement_sources", allocation.settlement_id))?;
+        .ok_or_else(|| {
+            ReceivableError::not_found("ar_settlement_sources", allocation.settlement_id)
+        })?;
     let item = rows::get_open_item_for_update(tx, &entity_id, &allocation.open_item_id)
         .await?
         .ok_or_else(|| ReceivableError::not_found("ar_open_items", allocation.open_item_id))?;

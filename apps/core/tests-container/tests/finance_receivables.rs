@@ -603,9 +603,12 @@ async fn materialize_at_issue_frozen_and_idempotent() {
     denied(&exec, "FORBIDDEN");
     assert_eq!(count_where(&fx, "ar_open_items", "").await, 0);
 
-    // Issue the real invoice → materialize.
+    // Issue the real invoice → the wired hook materializes the open item
+    // in the same transaction; the standalone command converges it
+    // idempotently (`created: false` — the row already exists).
     let (hid, v) = draft(&fx, "d-1", invoice_spec(&fx, fx.party_id)).await;
     let iout = issue(&fx, "i-1", hid, v).await;
+    assert_eq!(count_where(&fx, "ar_open_items", "").await, 1);
     let exec = service::materialize_open_item(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -615,7 +618,7 @@ async fn materialize_at_issue_frozen_and_idempotent() {
     .await;
     let out = committed(&exec);
     let item_id: Uuid = out["open_item_id"].as_str().unwrap().parse().unwrap();
-    assert!(out["created"].as_bool().unwrap());
+    assert!(!out["created"].as_bool().unwrap());
 
     // Frozen origin facts: gross 3060, Net-30 due 2026-07-15, 2.5% early
     // discount by 2026-06-25, AR control account, the issue journal.
@@ -956,6 +959,9 @@ async fn credit_note_applies_through_allocation() {
     let cn_id: Uuid = cn["correction_header_id"].as_str().unwrap().parse().unwrap();
     let journals_after_cn = count_where(&fx, "book_journals", "").await;
     assert_eq!(journals_after_cn, journals_before + 1, "CN posts its own journal");
+    // The wired issue hook materialized the credit's settlement source
+    // in the same transaction as the CN's journal.
+    assert_eq!(count_where(&fx, "ar_settlement_sources", "").await, 1);
 
     // Apply the credit: 1888 against 3060 → residual 1172.
     let exec = apply(
@@ -970,7 +976,7 @@ async fn credit_note_applies_through_allocation() {
     let out = committed(&exec);
     let settlement_id: Uuid = out["settlement_id"].as_str().unwrap().parse().unwrap();
     assert_eq!(out["allocations"][0]["open_amount"].as_str().unwrap(), "1172.0000");
-    assert!(out["settlement_created"].as_bool().unwrap());
+    assert!(!out["settlement_created"].as_bool().unwrap());
     assert_eq!(out["settlement_residual"].as_str().unwrap(), "0.0000");
 
     // No new journal — the credit's CR-AR posting already happened at

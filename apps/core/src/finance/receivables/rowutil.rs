@@ -44,7 +44,10 @@ pub fn opt_i64(row: &QueryResult, col: &str) -> Result<Option<i64>, ReceivableEr
         .transpose()
 }
 
-pub fn opt_json(row: &QueryResult, col: &str) -> Result<Option<serde_json::Value>, ReceivableError> {
+pub fn opt_json(
+    row: &QueryResult,
+    col: &str,
+) -> Result<Option<serde_json::Value>, ReceivableError> {
     Ok(opt_str(row, col)?.and_then(|v| serde_json::from_str(&v).ok()))
 }
 
