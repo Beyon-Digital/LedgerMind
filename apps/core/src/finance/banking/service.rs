@@ -53,9 +53,7 @@ pub const IMPORT_JOB_HANDLER: &str = "banking.import.process";
 const EFFECT_BANK_ACCOUNT: &str = "BANK_ACCOUNT";
 const EFFECT_BANK_IMPORT: &str = "BANK_IMPORT";
 const EFFECT_BANK_LINE: &str = "BANK_LINE";
-const EFFECT_JOB: &str = "JOB";
 const EFFECT_EVIDENCE: &str = "EVIDENCE_OBJECT";
-const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 
 fn envelope(
     ctx: &ResolvedExecutionContext,
