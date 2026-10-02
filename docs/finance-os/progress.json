@@ -235,14 +235,14 @@
     "C03": {
       "state": "merged_verified",
       "evidence": {
-        "integrated_sha": "pr-77 + merge + 3c62fad",
+        "integrated_sha": "pr-77 + merge + 3c62fad + review-3 50cec2e",
         "commands": [
           "cargo test",
           "cargo test --manifest-path tests-container/Cargo.toml",
           "cargo clippy --all-targets -- -D warnings (both manifests)",
           "cargo fmt --check"
         ],
-        "result": "container 231/0/0 (14 receivable proofs incl. wired-issue hook), default 195/0, clippy clean both manifests; tenant migration 000127"
+        "result": "container 251/0/0 (17 receivable proofs incl. wired-issue hook + void coordination), default 195/0, clippy clean both manifests; tenant migration 000127"
       }
     }
   }
