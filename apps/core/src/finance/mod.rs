@@ -4,6 +4,7 @@
 pub mod authorization;
 pub mod commands;
 pub mod context;
+pub mod evidence;
 pub mod identity;
 pub mod jobs;
 pub mod posting;
