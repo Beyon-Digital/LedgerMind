@@ -41,7 +41,7 @@
       "registry": "global_catalog",
       "task": "P05",
       "allocated_at": "2026-10-02",
-      "integrated_sha": null
+      "integrated_sha": "8477c58"
     }
   ],
   "allocation_record_shape": {

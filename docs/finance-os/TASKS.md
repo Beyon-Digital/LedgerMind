@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | P05 merged_verified via PR #63 + 8477c58 — authorization kernel: claims minted on `entity_memberships` FOR UPDATE linearization (no cross-DB tx), per-channel adapters, global migration 000004. Controller made DDL idempotent (DO-block enum + IF NOT EXISTS) — registering the migration made bootstrap apply it, so module-side DDL double-applied. Canonical SQL at `src/finance/authorization/migrations/catalog.sql`; global head now 000004 / next free 000005. 14/14 authz proofs + 88/0/0 container suite. Next ready per verifier: P06 only.
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
 | 2026-10-02 | All four first-wave lanes merged_verified (P02,P03,P04,R02). P05 fanned out — only newly-ready task (P03+P04+P02 merged). Worker cap: 3 free slots until P06/P07/G-family deps land.
 | 2026-10-02 | P03 merged_verified via PR #62 — org/entity directory + resumable provisioning. Controller reconciled legal_entity_profile collision with P04 (P04's entity_id-PK table wins; P03 fragment became ALTER migration 000115 adding organization_id+legal_details; 3 code sites moved from singleton to entity_id semantics). Global migration 000003 registered. 152+71 tests green.

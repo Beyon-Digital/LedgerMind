@@ -71,9 +71,17 @@
       }
     },
     "P05": {
-      "state": "in_progress",
-      "session": "devin-8b0e674577084d3ab3281f3160b20f70",
-      "branch": "devin/p05-authorization"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-63 9a64b0e + 8477c58",
+        "commands": [
+          "finance_authorization: 14/14 real-Postgres container proofs",
+          "full tests-container suite: 88 passed / 0 failed / 0 ignored",
+          "cargo test (default): pass; clippy clean on both manifests",
+          "schema_diff: pass; CI green on PR #63 before merge"
+        ],
+        "notes": "linearization = entity_memberships FOR UPDATE (no cross-DB tx); DDL made idempotent (DO-block enum, IF NOT EXISTS) for bootstrap+module double-apply; canonical SQL at src/finance/authorization/migrations/catalog.sql"
+      }
     }
   }
 }
