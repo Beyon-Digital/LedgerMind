@@ -100,6 +100,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | Date (UTC) | Entry |
 |---|---|
 | 2026-10-02 | P02/P03/P04/R02 fanned out to worker sessions (all on `finance-os/integration`); program PR #58 open (draft). Baseline container suite + clippy still running — P00 evidence appends on completion.
+| 2026-10-02 | CI caught a real P04 bug post-merge: `canonical_set_digest` deduped on dimension only (`.or_insert`), so same-dimension multi-value sets hashed differently under permutation. Fixed pair-wise dedupe in 8021f48 + persisted proptest regression seed. Ledger note: P04's merged_verified stands (fix landed on the same lane).
 | 2026-10-02 | P04 merged_verified via PR #61 — context/value foundation; controller integrated migration m20261002_000114 (tenant_template head → 000115), wired `pub mod finance`, extended schema_diff fold-in (+9 tables). 152 unit + container green.
 | 2026-10-02 | P02 merged_verified via PR #60 — real-DB race/replay/fault harness: 18 new proofs (barrier-driven, no sleeps), 127+52 tests green, CI green.
 | 2026-10-02 | R02 merged_verified @a9fe36b via PR #59 — OSS docs landed; 7 owner decisions escalated (license, visibility, security contact, DCO/CLA, node-forge, UNLICENSED intent).
