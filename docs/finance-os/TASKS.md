@@ -99,6 +99,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 
 | Date (UTC) | Entry |
 |---|---|
+| 2026-10-02 | K01 merged_verified (pr-74: staged CSV/OFX parsers, source-row dedupe claims, ambiguous rows → WorkItems, bank line commit without posting; tenant 000124 +4 tables). In flight: C02 only. |
 | 2026-10-02 | A01 merged_verified (pr-73, +3615: grounding bridge, memory provenance, approval adapter; tenant 000123 widens evidence *_by_kind→VARCHAR(24)). PR #58 merged to main; integration even with main; new umbrella PR opens on next lane merge. |
 | 2026-10-02 | K02 merged_verified (pr-72, +3116, pure engine, no migrations). C02 (devin-b7152e37) + K01 (devin-b2c75733) spawned. In flight: A01, C02, K01. |
 | 2026-10-02 | A01 spawned (devin-ee969b38). Ready: C02, K01 — queued on SWE-2 cap (external workstreams holding slots). |

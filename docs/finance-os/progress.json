@@ -212,7 +212,16 @@
       "state": "in_progress"
     },
     "K01": {
-      "state": "in_progress"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-74 + e1aa0f1..HEAD",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
     }
   }
 }
