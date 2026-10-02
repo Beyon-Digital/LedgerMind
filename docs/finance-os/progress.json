@@ -96,14 +96,28 @@
       }
     },
     "P07": {
-      "state": "in_progress",
-      "session": "devin-c5628225cd2b4ee19e4baa9a77046b76",
-      "branch": "devin/p07-posting"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-65 + c5a7e39",
+        "commands": [
+          "finance_posting: 14/14 real-Postgres proofs (closed-period pre-write reject, UoW rollback mid-ledger-call, 4-lane concurrent posting, FOR SHARE guard blocks close, legacy-bridge parity zero-diff)",
+          "tests-container: 120/0/0; default cargo test 156/0; clippy clean both manifests",
+          "schema_diff pass (+3 posting tables); CI green on PR #65 pre-merge"
+        ],
+        "notes": "worker found+fixed real deadlock: pre-locks accounts FOR UPDATE sorted-by-id before ledger call (contract sorted-aggregates tier); contract-impact.md documents it"
+      }
     },
     "P08": {
-      "state": "in_progress",
-      "session": "devin-5dcd4cc408194dd39159f575afaa2a4a",
-      "branch": "devin/p08-jobs"
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-66 + 653adfd",
+        "commands": [
+          "finance_jobs: 29/29 real-Postgres proofs (SKIP LOCKED claim, lease reclaim/fencing, exactly-once outbox drain, inbox dedupe+rejection, effect chain PREPARED->CONFIRMED w/ parked OUTCOME_UNKNOWN, dead-letter)",
+          "tests-container: 149/0/0; default 156/0; clippy clean both manifests",
+          "schema_diff pass (+6 substrate tables); CI green on PR #66 pre-merge"
+        ],
+        "notes": "controller fixes at wiring: re-exports pointed through private use paths (moved EnqueueOutcome/RecordOutcome to types list) + doc-lazy-continuation lint; worker requested 000117, allocated 000118 (P07 took 117)"
+      }
     },
     "P09": {
       "state": "in_progress",
