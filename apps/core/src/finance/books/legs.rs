@@ -39,7 +39,7 @@ use crate::ledger;
 use crate::render::format_money;
 
 use super::error::BooksError;
-use super::types::{SECONDARY_BOOK_JOURNAL_ENTRY, SourceLine, Treatment, TreatmentRule};
+use super::types::{SourceLine, Treatment, TreatmentRule, SECONDARY_BOOK_JOURNAL_ENTRY};
 
 /// One line of a [`BookPlan`] — resolved amounts in both representations:
 /// the transaction amounts stay in the source currency (or the book's own

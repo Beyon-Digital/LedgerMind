@@ -55,6 +55,7 @@ pub mod budget;
 pub mod ddl;
 pub mod digest;
 pub mod error;
+pub mod matching;
 pub mod orders;
 pub mod receipts;
 pub mod requisitions;

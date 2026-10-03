@@ -26,7 +26,7 @@ use super::error::BooksError;
 use super::legs::{self, BookPlan, LegOutcome};
 use super::store;
 use super::types::{
-    AdjustmentSpec, BatchSpec, MapStatus, TreatmentMap, TreatmentRule, effect_kind,
+    effect_kind, AdjustmentSpec, BatchSpec, MapStatus, TreatmentMap, TreatmentRule,
 };
 
 // ---------------------------------------------------------------------------

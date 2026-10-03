@@ -18,10 +18,8 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        db.execute_unprepared(include_str!(
-            "m20261003_000134_create_finance_fx.sql"
-        ))
-        .await?;
+        db.execute_unprepared(include_str!("m20261003_000134_create_finance_fx.sql"))
+            .await?;
         Ok(())
     }
 

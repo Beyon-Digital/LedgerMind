@@ -16,9 +16,7 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
-            .execute_unprepared(include_str!(
-                "m20261002_000119_create_evidence_tables.sql"
-            ))
+            .execute_unprepared(include_str!("m20261002_000119_create_evidence_tables.sql"))
             .await?;
         Ok(())
     }

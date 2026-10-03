@@ -131,6 +131,7 @@ type Availability = HashMap<Uuid, (ReceiptLineView, Decimal)>;
 /// The work-context for one apply: locked bill, bill lines, locked
 /// POs and their lines, and per-po-line availability.
 struct MatchCtx {
+    #[allow(dead_code)]
     entity_id: Uuid,
     bill: BillView,
     bill_lines: HashMap<Uuid, BillLineView>,

@@ -63,6 +63,7 @@ pub fn req_dec(row: &sea_orm::QueryResult, col: &str) -> Result<Decimal, Procure
         .map_err(|_| ProcurementError::dependency(format!("{col}:dec_decode")))
 }
 
+#[allow(dead_code)]
 pub fn opt_dec(row: &sea_orm::QueryResult, col: &str) -> Result<Option<Decimal>, ProcurementError> {
     match opt_str(row, col)? {
         Some(s) => s

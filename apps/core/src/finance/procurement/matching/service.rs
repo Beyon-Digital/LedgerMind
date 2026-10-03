@@ -141,6 +141,7 @@ fn line_json(l: &MatchLine) -> serde_json::Value {
     })
 }
 
+#[allow(dead_code)]
 fn consumption_json(c: &MatchConsumption) -> serde_json::Value {
     serde_json::json!({
         "consumption_id": c.consumption_id.to_string(),

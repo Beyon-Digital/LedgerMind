@@ -33,7 +33,7 @@ use crate::finance::workflow::types::ObservedFacts;
 use super::error::BooksError;
 use super::legs;
 use super::store;
-use super::types::{InitializeSpec, effect_kind};
+use super::types::{effect_kind, InitializeSpec};
 
 /// The bound-intent digest an approval must carry for `books.initialize` —
 /// the canonical payload, sha256. Callers compute it from

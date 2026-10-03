@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-use crate::db::DbRegistry;
 use crate::db::routing::{self, Target};
-use crate::finance::authorization::{ResolvedExecutionContext, capability, open_routing_target};
+use crate::db::DbRegistry;
+use crate::finance::authorization::{capability, open_routing_target, ResolvedExecutionContext};
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, PostingScope};
 use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::CurrencyCode;

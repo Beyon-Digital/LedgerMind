@@ -52,6 +52,14 @@ mod finance {
     pub mod workflow {
         pub use core_lib::finance::workflow::*;
     }
+    pub mod inventory {
+        #[allow(unused_imports)]
+        pub use core_lib::finance::inventory::*;
+    }
+    pub mod payables {
+        #[allow(unused_imports)]
+        pub use core_lib::finance::payables::*;
+    }
     pub mod commercial {
         pub mod master_data {
             pub use core_lib::finance::commercial::master_data::*;

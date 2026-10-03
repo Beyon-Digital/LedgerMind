@@ -18,7 +18,7 @@ use crate::finance::commands::uow::{self, Invocation};
 
 use super::error::BooksError;
 use super::store;
-use super::types::{MapActivateSpec, Treatment, TreatmentMapSpec, effect_kind};
+use super::types::{effect_kind, MapActivateSpec, Treatment, TreatmentMapSpec};
 
 /// Create a DRAFT treatment map + its rules. Book references must exist
 /// and belong to the entity (cross-entity rule targets are denied at

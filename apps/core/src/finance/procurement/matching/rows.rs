@@ -647,6 +647,7 @@ pub async fn insert_event(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub async fn list_events(
     tx: &DatabaseTransaction,
     match_id: &Uuid,

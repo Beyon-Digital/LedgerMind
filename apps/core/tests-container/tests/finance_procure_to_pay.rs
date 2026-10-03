@@ -73,15 +73,12 @@ mod finance {
 pub mod procurement;
 
 /// The matching subtree compiles as a child of `procurement`; inside it,
-/// `super::super::X` is the parent module. Included at the test crate
-/// root, `super::super` is this crate — so the three parent items the
-/// matching files reference are re-exported here and the file's
-/// `super::super::*` paths resolve identically to the post-wiring build.
+/// `super::super::X` is the parent module. The `procurement` include
+/// already loads it (post-wiring `pub mod matching;`), so it is
+/// re-exported at the crate root — `matching::X` paths and the files'
+/// `super::super::*` paths both resolve to the post-wiring positions.
 #[allow(unused_imports)]
-pub use procurement::{billing, error, types};
-#[allow(dead_code)]
-#[path = "../../src/finance/procurement/matching/mod.rs"]
-pub mod matching;
+pub use procurement::{billing, error, matching, types};
 
 use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, Statement};
