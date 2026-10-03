@@ -1,7 +1,9 @@
 # C04 — Evidence
 
 Real-Postgres proofs in `apps/core/tests-container/tests/finance_payables.rs`
-(testcontainers, `postgres:17`, Docker Engine 29.7.2; same byte-identical
+(testcontainers, `postgres:11-alpine` / PostgreSQL 11 — the tag
+`Postgres::default()` resolves to in testcontainers-modules 0.12.1; Docker
+Engine 29.7.2; same byte-identical
 `payables::ddl::TENANT_DDL` as the proposed migration
 `m20261002_000128_create_finance_ap_lifecycle_v2`). Every test drives the
 public service functions through the real `uow::execute` — receipts,
