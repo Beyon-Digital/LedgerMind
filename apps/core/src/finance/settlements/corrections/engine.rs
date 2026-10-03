@@ -21,10 +21,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::posting::commit_journal;
 use crate::finance::commercial::documents::rows as doc_rows;
 use crate::finance::commercial::documents::types as dty;
-use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::master_data::account_roles;
 use crate::finance::commercial::master_data::types::AccountRole;
 use crate::finance::context::AccountingDate;
@@ -32,14 +32,14 @@ use crate::finance::payables;
 use crate::finance::receivables;
 use crate::render::format_money;
 
+use crate::finance::settlements::corrections::rows as cor_rows;
+use crate::finance::settlements::corrections::types::*;
 use crate::finance::settlements::digest;
 use crate::finance::settlements::error::SettlementError;
 use crate::finance::settlements::payments::{self, PaymentOutcome};
-use crate::finance::settlements::rowutil as ru;
 use crate::finance::settlements::rows;
+use crate::finance::settlements::rowutil as ru;
 use crate::finance::settlements::types::*;
-use crate::finance::settlements::corrections::rows as cor_rows;
-use crate::finance::settlements::corrections::types::*;
 
 // ---------------------------------------------------------------------------
 // shared lookups (copied private from C05's payments.rs — this subtree may
@@ -114,7 +114,8 @@ async fn standing_allocations_ar(
     let mut standing: Vec<_> = all
         .into_iter()
         .filter(|e| {
-            e.kind == receivables::types::AllocationKind::Apply && !reversed.contains(&e.allocation_id)
+            e.kind == receivables::types::AllocationKind::Apply
+                && !reversed.contains(&e.allocation_id)
         })
         .collect();
     standing.sort_by_key(|e| e.open_item_id);
@@ -179,19 +180,17 @@ async fn reverse_standing_allocations(
                 .map_err(SettlementError::from)?;
                 residual = r.settlement_residual;
                 let journal_id = match payment {
-                    Some(p) => {
-                        Some(
-                            post_reversal_reclass(
-                                tx,
-                                inv,
-                                p,
-                                alloc.amount,
-                                alloc.allocation_id,
-                                drive.accounting_date,
-                            )
-                            .await?,
+                    Some(p) => Some(
+                        post_reversal_reclass(
+                            tx,
+                            inv,
+                            p,
+                            alloc.amount,
+                            alloc.allocation_id,
+                            drive.accounting_date,
                         )
-                    }
+                        .await?,
+                    ),
                     None => r.reversal_journal_id,
                 };
                 out.push(ReversedAllocation {
@@ -219,19 +218,17 @@ async fn reverse_standing_allocations(
                 .map_err(SettlementError::from)?;
                 residual = r.settlement_residual;
                 let journal_id = match payment {
-                    Some(p) => {
-                        Some(
-                            post_reversal_reclass(
-                                tx,
-                                inv,
-                                p,
-                                alloc.amount,
-                                alloc.allocation_id,
-                                drive.accounting_date,
-                            )
-                            .await?,
+                    Some(p) => Some(
+                        post_reversal_reclass(
+                            tx,
+                            inv,
+                            p,
+                            alloc.amount,
+                            alloc.allocation_id,
+                            drive.accounting_date,
                         )
-                    }
+                        .await?,
+                    ),
                     None => r.reversal_journal_id,
                 };
                 out.push(ReversedAllocation {
@@ -359,12 +356,22 @@ async fn post_money_mirror(
     let (_fid, funding) = funding_account(tx, &payment.funding_account_id).await?;
     let advance: String = match payment.settlement_side {
         SettlementSide::Ar => {
-            role_account(tx, &payment.book_id, AccountRole::CustomerAdvance, currency.as_str())
-                .await?
+            role_account(
+                tx,
+                &payment.book_id,
+                AccountRole::CustomerAdvance,
+                currency.as_str(),
+            )
+            .await?
         }
         SettlementSide::Ap => {
-            role_account(tx, &payment.book_id, AccountRole::VendorAdvance, currency.as_str())
-                .await?
+            role_account(
+                tx,
+                &payment.book_id,
+                AccountRole::VendorAdvance,
+                currency.as_str(),
+            )
+            .await?
         }
     };
     let lines = match payment.settlement_side {
@@ -449,7 +456,11 @@ pub async fn apply_credit(
             )
             .await
             .map_err(SettlementError::from)?;
-            let alloc_ids: Vec<Uuid> = outcome.allocations.iter().map(|a| a.allocation_id).collect();
+            let alloc_ids: Vec<Uuid> = outcome
+                .allocations
+                .iter()
+                .map(|a| a.allocation_id)
+                .collect();
             Ok(PaymentOutcome {
                 result: json!({
                     "settlement_id": outcome.settlement_id.to_string(),
@@ -494,7 +505,11 @@ pub async fn apply_credit(
             )
             .await
             .map_err(SettlementError::from)?;
-            let alloc_ids: Vec<Uuid> = outcome.allocations.iter().map(|a| a.allocation_id).collect();
+            let alloc_ids: Vec<Uuid> = outcome
+                .allocations
+                .iter()
+                .map(|a| a.allocation_id)
+                .collect();
             Ok(PaymentOutcome {
                 result: json!({
                     "settlement_id": outcome.settlement_id.to_string(),
@@ -722,15 +737,9 @@ pub async fn apply_refund(
         // The C05 reclass journal for each clawed allocation — the
         // payment record exists, so `payments::reverse` would have
         // posted it; keyed identically.
-        let reclass_jid = post_reversal_reclass(
-            tx,
-            inv,
-            &original,
-            *amount,
-            *alloc_id,
-            spec.accounting_date,
-        )
-        .await?;
+        let reclass_jid =
+            post_reversal_reclass(tx, inv, &original, *amount, *alloc_id, spec.accounting_date)
+                .await?;
         let journal_id = journal_id.or(Some(reclass_jid));
         claw_residual = residual_after;
         claw_reversal_ids.push(reversal_id);
@@ -750,9 +759,7 @@ pub async fn apply_refund(
     if !clawed.is_empty() {
         let fresh = rows::get_payment_for_update(tx, &original.payment_id)
             .await?
-            .ok_or_else(|| {
-                SettlementError::not_found("payment_records", original.payment_id)
-            })?;
+            .ok_or_else(|| SettlementError::not_found("payment_records", original.payment_id))?;
         let payment = rows::update_payment_unapplied(tx, &fresh, &claw_residual).await?;
         cor_rows::append_event(
             tx,

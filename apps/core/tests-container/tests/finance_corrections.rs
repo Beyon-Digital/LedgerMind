@@ -79,31 +79,21 @@ mod finance {
     }
     /// The settlements namespace the included sources see through
     /// `crate::finance::settlements::*`: the C05 subtree (included
-    /// byte-identical) plus the C06 lane, exactly like the post-wiring
-    /// crate after `pub mod corrections;` lands in `settlements/mod.rs`.
+    /// byte-identical) plus the C06 lane — `settlements_base`'s own
+    /// `pub mod corrections;` re-exports through the glob below, exactly
+    /// like the post-wiring crate.
     pub mod settlements {
         pub use crate::settlements_base::*;
-        pub mod corrections {
-            pub use crate::corrections_impl::*;
-        }
     }
 }
 
-/// The C05 settlements subtree — byte-identical include of the real
-/// `settlements/mod.rs`; its `crate::` paths resolve through the shims
+/// The settlements subtree — byte-identical include of the real
+/// `settlements/mod.rs` (whose `pub mod corrections;` loads the C06
+/// lane transitively); its `crate::` paths resolve through the shims
 /// above (as they did for the lane's own suite).
 #[allow(dead_code)]
 #[path = "../../src/finance/settlements/mod.rs"]
 pub mod settlements_base;
-
-/// The C06 corrections subtree — byte-identical include of
-/// `corrections/mod.rs`. All sibling references inside the lane are
-/// absolute `crate::finance::settlements::*` paths, so a flat mount
-/// works: `crate::finance::settlements` above re-exports this module as
-/// `corrections` alongside the C05 base.
-#[allow(dead_code)]
-#[path = "../../src/finance/settlements/corrections/mod.rs"]
-pub mod corrections_impl;
 
 /// Test-code alias: `settlements::x` resolves through the finance shim.
 use finance::settlements;

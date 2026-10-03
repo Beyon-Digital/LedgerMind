@@ -72,6 +72,12 @@ mod finance {
     pub mod payables {
         pub use core_lib::finance::payables::*;
     }
+    /// The included settlements tree (now carrying `corrections`) sees its
+    /// own siblings through `crate::finance::settlements::*` — map that to
+    /// the `#[path]`-included module below, like the post-wiring crate.
+    pub mod settlements {
+        pub use crate::settlements::*;
+    }
 }
 
 #[allow(dead_code)]

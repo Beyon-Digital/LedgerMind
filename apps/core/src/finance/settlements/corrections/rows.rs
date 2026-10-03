@@ -144,7 +144,11 @@ pub async fn linked_money_events(
     for r in &rows {
         let amount = Decimal::from_str_exact(&ru::req_str(r, "amount")?)
             .map_err(|_| SettlementError::dependency("amount_decode"))?;
-        out.push((ru::req_uuid(r, "payment_id")?, ru::req_str(r, "kind")?, amount));
+        out.push((
+            ru::req_uuid(r, "payment_id")?,
+            ru::req_str(r, "kind")?,
+            amount,
+        ));
     }
     Ok(out)
 }

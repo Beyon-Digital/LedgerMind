@@ -38,6 +38,7 @@ mod m20261002_000127_create_finance_ar_lifecycle_v2;
 mod m20261002_000128_create_finance_ap_lifecycle_v2;
 mod m20261002_000129_create_document_delivery;
 mod m20261003_000130_create_finance_settlements;
+mod m20261003_000131_create_settlement_corrections;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -81,6 +82,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261002_000128_create_finance_ap_lifecycle_v2::Migration),
             Box::new(m20261002_000129_create_document_delivery::Migration),
             Box::new(m20261003_000130_create_finance_settlements::Migration),
+            Box::new(m20261003_000131_create_settlement_corrections::Migration),
         ]
     }
 }

@@ -244,6 +244,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "policy_rules",
             "policy_sets",
             "prices",
+            "settlement_corrections",
             "tax_codes",
             "tax_postings",
             "tenant_documents",

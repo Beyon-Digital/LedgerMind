@@ -32,6 +32,7 @@
 //!   external transfer. Uncontrolled manual receipts raise a
 //!   `payments.duplicate_review` WorkItem instead of silent dedupe.
 
+pub mod corrections;
 pub mod ddl;
 pub mod digest;
 pub mod error;

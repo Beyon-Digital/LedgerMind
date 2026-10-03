@@ -12,9 +12,9 @@ use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution};
 use crate::render::format_money;
 
-use crate::finance::settlements::error::SettlementError;
 use crate::finance::settlements::corrections::engine;
 use crate::finance::settlements::corrections::types::*;
+use crate::finance::settlements::error::SettlementError;
 
 const EFFECT_CORRECTION: &str = "SETTLEMENT_CORRECTION";
 const EFFECT_ALLOCATION: &str = "ALLOCATION_EVENT";
@@ -184,12 +184,8 @@ pub async fn apply_credit(
     spec: CreditApplySpec,
 ) -> Result<Execution, SettlementError> {
     let (cap, header_id) = match &spec.source {
-        CreditSource::ArCreditNote { header_id } => {
-            (capability::INVOICE_CORRECT, *header_id)
-        }
-        CreditSource::ApDebitNote { header_id } => {
-            (capability::PAYMENT_RECORD, *header_id)
-        }
+        CreditSource::ArCreditNote { header_id } => (capability::INVOICE_CORRECT, *header_id),
+        CreditSource::ApDebitNote { header_id } => (capability::PAYMENT_RECORD, *header_id),
     };
     require(ctx, cap)?;
     let env = envelope(
@@ -302,8 +298,7 @@ pub async fn apply_refund(
                         .collect()
                 })
                 .unwrap_or_default();
-            let (bids, effects) =
-                money_effects(&money_outcome(&outcome), book, &clawback_journals);
+            let (bids, effects) = money_effects(&money_outcome(&outcome), book, &clawback_journals);
             Ok(uow::succeeded(outcome.result, bids, effects))
         })
     })
@@ -551,5 +546,3 @@ pub async fn unwind_credit(
     .await
     .map_err(SettlementError::from)
 }
-
-
