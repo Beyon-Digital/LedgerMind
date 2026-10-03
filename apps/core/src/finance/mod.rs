@@ -8,6 +8,7 @@ pub mod commercial;
 pub mod context;
 pub mod copilot;
 pub mod evidence;
+pub mod expenses;
 pub mod fx;
 pub mod identity;
 pub mod integrations;

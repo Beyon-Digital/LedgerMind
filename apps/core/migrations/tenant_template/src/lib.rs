@@ -42,6 +42,7 @@ mod m20261003_000131_create_settlement_corrections;
 mod m20261003_000132_create_finance_reconciliation;
 mod m20261003_000133_create_finance_psp_connectors;
 mod m20261003_000134_create_finance_fx;
+mod m20261003_000135_create_finance_expenses;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -89,6 +90,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261003_000132_create_finance_reconciliation::Migration),
             Box::new(m20261003_000133_create_finance_psp_connectors::Migration),
             Box::new(m20261003_000134_create_finance_fx::Migration),
+            Box::new(m20261003_000135_create_finance_expenses::Migration),
         ]
     }
 }

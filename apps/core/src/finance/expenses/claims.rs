@@ -1436,6 +1436,7 @@ pub async fn post(
                 accounting_date: spec.accounting_date,
                 issue_date: Some(claim.report_date),
                 approval_id: approval_pending.take(),
+                rate_version_id: None,
             },
         )
         .await
@@ -1477,6 +1478,7 @@ pub async fn post(
                 accounting_date: spec.accounting_date,
                 issue_date: Some(claim.report_date),
                 approval_id: approval_pending.take(),
+                rate_version_id: None,
             },
         )
         .await
