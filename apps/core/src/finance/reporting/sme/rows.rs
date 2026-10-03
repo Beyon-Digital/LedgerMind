@@ -557,11 +557,17 @@ pub async fn party_settlements(
         "s.party_id = $2::uuid".to_string(),
         // Settlement sources are UPDATEd (allocated totals, lifecycle,
         // COALESCE-fill on journal_id) — never DELETEd, and every fact
-        // column the report reads is insert-immutable. Proven via the
-        // issue journal, any money row's journal, or the event spine.
+        // column the report reads is insert-immutable. The witness must
+        // prove the SETTLEMENT existed at capture — `s.journal_id` is
+        // NOT a valid proof for note kinds (the settlement materializes
+        // lazily on first apply while the journal is the earlier
+        // document issue journal), so creation is proven by the
+        // `command_effects` row of `created_command_id` (written in the
+        // same commit as the settlement), with event/money rows as
+        // post-creation witnesses.
         format!(
-            "({journal} OR {payment} OR {event})",
-            journal = snap::journal_proof("s.journal_id", "s.entity_id", 3, 4),
+            "({create} OR {payment} OR {event})",
+            create = snap::creation_effect_proof("s.created_command_id", 3, 4),
             payment = snap::settlement_payment_proof("s.settlement_id", "s.entity_id", 3, 4),
             event = snap::event_proof(
                 allocations_table(side),
@@ -632,10 +638,12 @@ pub async fn book_settlements(
     let mut where_parts = vec![
         snap::entity_guard("s", 1),
         "s.book_id = $2::uuid".to_string(),
-        // same mutable-table witness contract as `party_settlements`.
+        // same mutable-table witness contract as `party_settlements` —
+        // `command_effects` on `created_command_id` proves creation for
+        // both issue-materialized and lazily-applied note settlements.
         format!(
-            "({journal} OR {payment} OR {event})",
-            journal = snap::journal_proof("s.journal_id", "s.entity_id", 3, 4),
+            "({create} OR {payment} OR {event})",
+            create = snap::creation_effect_proof("s.created_command_id", 3, 4),
             payment = snap::settlement_payment_proof("s.settlement_id", "s.entity_id", 3, 4),
             event = snap::event_proof(
                 allocations_table(side),
@@ -926,13 +934,16 @@ pub async fn settlement_releases(
     }
 
     // (c) journal-free closes — `corrections.payment.reverse` omits the
-    // mirror journal when the residual was already zero, and
-    // `settlement_corrections` carries no accounting_date column. The
-    // close instant is then approximated by the latest companion fact
-    // (allocation events + residual consumes) — the fold still clamps
-    // per-group so a later consume can't double-count. Settlements with
-    // no companions and no journal get no release — held residue
-    // stays, which is the conservative direction.
+    // mirror journal when the residual was already zero, so the close
+    // posts NO accounting-dated journal. The corrections row itself is
+    // the close fact: append-only, written in the closing transaction,
+    // and `created_at` is the deterministic close instant (a
+    // journal-free close has no ledger posting date by definition, so
+    // the UTC date of the close is the only honest instant). The date
+    // is never inferred from companion facts — earlier unapplies or
+    // consumes pre-date the close and would manufacture a premature
+    // release. Without a snapshot-visible corrections row there is no
+    // release at all: a pre-close replay keeps the residual held.
     let covered: std::collections::HashSet<Uuid> = out.iter().map(|r| r.settlement_id).collect();
     let uncovered: Vec<Uuid> = ids
         .iter()
@@ -947,26 +958,20 @@ pub async fn settlement_releases(
             .join(",");
         let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
         snap::push_visibility_params(&mut params, token);
-        params.push(entity_id.to_string().into());
-        snap::push_visibility_params(&mut params, token);
         let sql = format!(
-            "SELECT x.settlement_id::text AS settlement_id, \
-             MAX(x.accounting_date)::text AS accounting_date \
-             FROM ( \
-               SELECT e.settlement_id, e.accounting_date FROM {t_allocs} e \
-               WHERE {e_ent} AND e.settlement_id IN ({u_list}) AND {e_vis} \
-               UNION ALL \
-               SELECT p.settlement_id, p.accounting_date FROM payment_records p \
-               WHERE {p_ent} AND p.kind IN ('REFUND','CHARGEBACK') \
-                 AND p.settlement_id IN ({u_list}) AND {p_vis} \
-             ) x \
-             GROUP BY x.settlement_id",
-            t_allocs = allocations_table(side),
-            e_ent = snap::entity_guard("e", 1),
-            e_vis =
-                snap::visibility_bound("e", 2, 3, allocations_table(side), "allocation_id", false),
-            p_ent = snap::entity_guard("p", 4),
-            p_vis = snap::visibility_bound("p", 5, 6, "payment_records", "payment_id", false),
+            "SELECT c.settlement_id::text AS settlement_id, \
+             (MAX(c.created_at) AT TIME ZONE 'UTC')::date::text AS accounting_date, \
+             (SELECT c2.correction_id::text FROM settlement_corrections c2 \
+              WHERE c2.settlement_id = c.settlement_id AND c2.entity_id = c.entity_id \
+                AND c2.journal_id IS NULL \
+              ORDER BY c2.created_at DESC LIMIT 1) AS correction_id \
+             FROM settlement_corrections c \
+             WHERE {c_ent} AND c.settlement_id IN ({u_list}) \
+               AND c.journal_id IS NULL AND {c_vis} \
+             GROUP BY c.settlement_id, c.entity_id",
+            c_ent = snap::entity_guard("c", 1),
+            c_vis =
+                snap::visibility_bound("c", 2, 3, "settlement_corrections", "correction_id", false),
             u_list = u_list,
         );
         let rows = tx
@@ -978,7 +983,7 @@ pub async fn settlement_releases(
                 settlement_id: ru::req_uuid(r, "settlement_id")?,
                 date: ru::req_str(r, "accounting_date")?,
                 journal_id: None,
-                correction_id: None,
+                correction_id: ru::opt_uuid(r, "correction_id")?,
             });
         }
     }
@@ -1103,13 +1108,14 @@ pub async fn stamped_control_accounts(
 }
 
 /// The account each note settlement's issue journal booked the control
-/// leg to — joins settlement → its journal lines on the control side of
-/// the entry (a CREDIT_NOTE reduces AR control on the credit leg; a
-/// DEBIT_NOTE reduces AP control on the debit leg). Not constrained to
-/// the caller's account universe: a note journalled against a remapped
-/// or never-item-stamped account still surfaces here so the tie-out can
-/// widen the universe instead of silently dropping it. Ambiguity (more
-/// than one control-side account on one journal) resolves upstream.
+/// leg to — the document issue plan always writes the control line
+/// FIRST (`build_issue_plan`), so the control leg is the journal's
+/// `ordinal = 0` line; the sign column is kept only as a sanity gate
+/// (a CREDIT_NOTE reduces AR control on the credit leg; a DEBIT_NOTE
+/// reduces AP control on the debit leg). Not constrained to the
+/// caller's account universe: a note journalled against a remapped or
+/// never-item-stamped account still surfaces here so the tie-out can
+/// widen the universe instead of silently dropping it.
 #[allow(clippy::too_many_arguments)]
 pub async fn note_control_accounts(
     tx: &DatabaseTransaction,
@@ -1139,7 +1145,7 @@ pub async fn note_control_accounts(
          FROM {t_settle} s \
          JOIN book_journal_lines l ON l.journal_id = s.journal_id \
          WHERE {s_ent} AND s.settlement_id IN ({s_ids}) \
-           AND {l_vis} AND {side_col} > 0 \
+           AND {l_vis} AND l.ordinal = 0 AND {side_col} > 0 \
          GROUP BY s.settlement_id, l.account_id",
         t_settle = settlements_table(side),
         s_ent = snap::entity_guard("s", 1),

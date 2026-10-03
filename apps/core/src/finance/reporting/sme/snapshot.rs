@@ -273,6 +273,33 @@ pub fn event_proof(
     )
 }
 
+/// `EXISTS` proving a row's CREATION transaction committed: a
+/// `command_effects` row for the row's `created_command_id`. Effects
+/// are appended in the same commit as the business writes (handoff
+/// §6.4 step 10 — "effects + receipt + audit, same tx ... nothing is
+/// partial"), the table is insert-only, and the row carries no
+/// `entity_id` (command ids are globally unique). This is the witness
+/// for rows whose materialization may lag their linked journal: a
+/// credit-note settlement created lazily on first apply has
+/// `created_command_id` = the apply command, not the earlier issue
+/// command — so it is snapshot-visible exactly when its creation
+/// command is.
+pub fn creation_effect_proof(created_col: &str, xmax_idx: usize, xip_idx: usize) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM command_effects ce \
+         WHERE ce.command_id = {created_col} AND {vis})",
+        created_col = created_col,
+        vis = visibility_bound(
+            "ce",
+            xmax_idx,
+            xip_idx,
+            "command_effects",
+            "effect_id",
+            false
+        ),
+    )
+}
+
 /// `EXISTS` proving a settlement through one of its money rows: a
 /// `payment_records` row that itself carries a snapshot-visible journal.
 pub fn settlement_payment_proof(

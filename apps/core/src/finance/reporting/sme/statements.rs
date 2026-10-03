@@ -146,20 +146,11 @@ pub async fn run(
         .filter(|s| s.reversed_in_snapshot)
         .cloned()
         .collect();
-    let mut releases = rows::settlement_releases(tx, &entity_id, &token, side, &reversed).await?;
-    // Fallback: a settlement flagged REVERSED with no companion facts is
-    // a data smell — release at its own accounting_date so the position
-    // doesn't silently retain dead residual.
-    for s in &reversed {
-        if !releases.iter().any(|r| r.settlement_id == s.settlement_id) {
-            releases.push(SettlementRelease {
-                settlement_id: s.settlement_id,
-                date: s.accounting_date.clone(),
-                journal_id: None,
-                correction_id: None,
-            });
-        }
-    }
+    // Releases derive ONLY from snapshot-visible close facts — a
+    // settlement whose mutable lifecycle reads REVERSED but has no
+    // visible close fact simply isn't closed at this snapshot (held
+    // stays). Never manufacture a release from the mutable row itself.
+    let releases = rows::settlement_releases(tx, &entity_id, &token, side, &reversed).await?;
 
     let item_book: HashMap<Uuid, Uuid> =
         items.iter().map(|i| (i.open_item_id, i.book_id)).collect();

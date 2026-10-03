@@ -1168,6 +1168,122 @@ async fn sme_aging_paginates_and_replays_under_snapshot() {
     teardown(&fx).await;
 }
 
+/// A note settlement materialized lazily at apply-time must not leak
+/// into a snapshot captured between the note's issue journal and its
+/// first apply: the issue journal is snapshot-visible, but the
+/// settlement did not exist — only its `created_command_id` effects
+/// (written in the apply tx) can prove creation. Page 1 pins the
+/// snapshot; the apply lands between pages; page 2's replayed closing
+/// must carry the pre-apply position (held stays 0), while a fresh
+/// statement sees the settled 75. The lazy path is reached via
+/// `resolve_settlement` convergence — exercised by deleting the
+/// issue-time settlement row, which reproduces a note issued before
+/// the materialize hook existed.
+#[tokio::test]
+async fn sme_late_note_settlement_excluded_from_replay() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smestm-lazy").await else {
+        return;
+    };
+
+    let (hid, item) = issued_invoice(
+        &fx,
+        "ln1",
+        fx.customer_id,
+        "100.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    issued_invoice(
+        &fx,
+        "ln2",
+        fx.customer_id,
+        "30.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    // Issued BEFORE the snapshot — its issue journal is visible at the
+    // captured page-1 token — but no settlement exists yet.
+    let cn = issued_credit_note(&fx, "lnc1", hid, "25.00000000").await;
+    // Recreate the pre-materialize-hook shape: the settlement row is
+    // dropped so the first apply converges it lazily in ITS tx
+    // (`created_command_id` = the apply command, not the issue one).
+    // The append-only guard must be suspended inside the same pooled
+    // statement — `execute_unprepared` is one session per call.
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "SET session_replication_role = replica; \
+         DELETE FROM {} WHERE source_ref = '{}'; \
+         SET session_replication_role = DEFAULT;",
+        fx.tenant.table("ar_settlement_sources"),
+        cn
+    ))
+    .await
+    .expect("drop issue-time settlement");
+
+    let spec = sme::StatementSpec {
+        party_id: fx.customer_id,
+        from: d("2026-06-01"),
+        to: d("2026-06-30"),
+        book_id: Some(fx.book_id),
+        currency: None,
+        limit: 1,
+        cursor: None,
+    };
+    let p1 = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec.clone())
+        .await
+        .expect("page 1");
+    let cursor = p1["page"]["next_cursor"]
+        .as_str()
+        .expect("page 1 must paginate")
+        .to_string();
+
+    // Settlement materializes HERE — after the captured snapshot —
+    // stamped with the apply command's id, not the issue journal.
+    apply_credit(
+        &fx,
+        "ca-ln",
+        CreditApplySpec {
+            source: CreditSource::ArCreditNote { header_id: cn },
+            book_id: fx.book_id,
+            targets: vec![target(item, "25.0000")],
+        },
+    )
+    .await;
+
+    let mut spec2 = spec.clone();
+    spec2.cursor = Some(cursor);
+    spec2.limit = 200;
+    let p2 = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec2)
+        .await
+        .expect("page 2 replay");
+    let s2 = &p2["statements"].as_array().unwrap()[0];
+    assert_eq!(
+        json_dec(s2, "closing_balance"),
+        Decimal::from_str("130.0000").unwrap(),
+        "settlement created post-snapshot must stay invisible: {s2}"
+    );
+
+    // A fresh read sees the materialized settlement and its apply.
+    let full = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec)
+        .await
+        .expect("fresh statement");
+    let sf = &full["statements"].as_array().unwrap()[0];
+    assert_eq!(
+        json_dec(sf, "closing_balance"),
+        Decimal::from_str("105.0000").unwrap(),
+        "post-apply truth: {sf}"
+    );
+
+    teardown(&fx).await;
+}
+
 /// A cursor minted under one filter is a typed FORBIDDEN under another
 /// (§17.4 — the cursor pins report+filter identity).
 #[tokio::test]
@@ -2452,9 +2568,11 @@ async fn sme_control_tie_out_excludes_future_dated_notes() {
 
 /// Journal-free close: a settlement whose residual is fully drained
 /// before `payments.reverse` skips the mirror journal, so the
-/// corrections row carries `journal_id NULL` — the release date is then
-/// derived from the REVERSAL events (source (c)), and the released
-/// amount leaves `customer_advance_held` / lands as a statement line.
+/// corrections row carries `journal_id NULL` — the release is then
+/// dated by the corrections row itself (`created_at`, the only true
+/// close instant — never inferred from earlier companion activity),
+/// the residual leaves `customer_advance_held`, and the statement
+/// still emits the `SETTLEMENT_RELEASED` line + reconciles.
 #[tokio::test]
 async fn sme_releases_survive_journal_free_close() {
     if skip() {
@@ -2582,12 +2700,12 @@ async fn sme_releases_survive_journal_free_close() {
         "100.0000"
     );
 
-    // And the statement carries the release — dated by the event spine,
-    // not the settlement row's (mutable) lifecycle.
+    // And the statement carries the release — dated by the corrections
+    // row's `created_at` (today), never by earlier companions.
     let spec = sme::StatementSpec {
         party_id: fx.customer_id,
         from: d("2026-06-01"),
-        to: d("2026-06-30"),
+        to: d("2099-12-31"),
         book_id: Some(fx.book_id),
         currency: None,
         limit: 200,

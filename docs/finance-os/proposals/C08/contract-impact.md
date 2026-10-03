@@ -77,13 +77,20 @@ contracts (all in `snapshot.rs`):
   the replay reads the **current** row version plus an append-only
   WITNESS bound to the token (`journal_proof` — the issue/linked
   journal row; `event_proof` — an allocation event touching the row;
-  `settlement_payment_proof` — payments→journals via `settlement_id`).
+  `settlement_payment_proof` — payments→journals via `settlement_id`;
+  `creation_effect_proof` — the `command_effects` rows of the row's
+  `created_command_id`, written in the same commit as the row).
   A superseded version can never be resurrected under MVCC, so the
   witness is what makes replay deterministic: a row created
   post-snapshot (even backdated) has no snapshot-visible witness and
   stays excluded; a snapshot-era row updated or lock-marked afterwards
   still proves out with identical facts. Rows with no surviving
   witness drop conservatively — the report degrades, never invents.
+  For settlement sources specifically the witness must prove the
+  *settlement's* creation, not its document's: a note settlement's
+  `journal_id` is the earlier issue journal (materialization may be
+  lazy on first apply), so `creation_effect_proof` is the primary
+  arm for both party and book settlement reads.
 - **Deletable tables** (`commercial_headers_v2`,
   `account_role_mappings`): classic xmax arms — a lock-marked live row
   is conservatively dropped (never invented). `commercial_headers_v2`

@@ -41,7 +41,8 @@ fixture path itself is the truth source.
 | `sme_cursor_rejects_tampered_fields` | Cursor payload hardening: a minted cursor with tampered `k`/`f`/`o` (oversized, bad charset, negative) is `FORBIDDEN cursor_malformed` before it reaches SQL. |
 | `sme_control_tie_out_excludes_future_dated_notes` | `held_at` future-date guard: a settlement materializing after `as_of` contributes `0` held regardless of later activity — post-cutoff closes can't pre-release residue. |
 | `sme_control_tie_out_follows_note_journal_account` | Note-stamped control legs: remapping `AR_CONTROL` mid-history — the tie-out follows the account each note's issue journal actually stamped (per-note control legs), never the current mapping alone; ambiguity across >1 control leg is a `TypedGap`, not a guess. |
-| `sme_releases_survive_journal_free_close` | Journal-free closes: unapply → refund-consume → `payments.reverse` with residual 0 posts NO mirror journal (`journal_id NULL` on the corrections row). The release date derives from the settlement's companion facts (`settlement_releases` source (c)), held drops to 0 in the money snapshot, and the statement still emits the `SETTLEMENT_RELEASED` line + reconciles. |
+| `sme_releases_survive_journal_free_close` | Journal-free closes: unapply → refund-consume → `payments.reverse` with residual 0 posts NO mirror journal (`journal_id NULL` on the corrections row). The release is derived ONLY from the snapshot-visible close fact — the `settlement_corrections` row itself — dated by its `created_at` (the true close instant; never inferred from earlier companion facts). Held drops to 0 in the money snapshot and the statement still emits the `SETTLEMENT_RELEASED` line + reconciles. |
+| `sme_late_note_settlement_excluded_from_replay` | Lazy settlement materialization: a credit note issued pre-snapshot whose settlement row only exists from a later apply (pre-materialize-hook shape) must not leak into the pinned page-1 replay — its issue journal is snapshot-visible but `created_command_id`'s `command_effects` (the only creation witness) are not. Page 2 closing stays at the pre-apply position; a fresh read sees the settled total. |
 
 ## Suite results (2026-10-03, `devin/c08-sme-reporting`, post-review round)
 
@@ -52,9 +53,9 @@ fixture path itself is the truth source.
 - `docker info` — server reachable (29.7.2); `SKIP_DOCKER_TESTS`
   unset — nothing skipped.
 - `CARGO_INCREMENTAL=0 cargo test --manifest-path
-  tests-container/Cargo.toml` — **328 passed / 0 failed / 0 ignored**
+  tests-container/Cargo.toml` — **329 passed / 0 failed / 0 ignored**
   across 37 binaries; `finance_sme_reports` alone
-  **21 passed / 0 failed / 0 ignored**.
+  **22 passed / 0 failed / 0 ignored**.
 - `CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings`
   (apps/core) — **clean**.
 - `CARGO_INCREMENTAL=0 cargo clippy --manifest-path
