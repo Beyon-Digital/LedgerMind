@@ -239,6 +239,12 @@ impl From<crate::finance::receivables::ReceivableError> for DocumentError {
     }
 }
 
+impl From<crate::finance::fx::error::FxError> for DocumentError {
+    fn from(e: crate::finance::fx::error::FxError) -> Self {
+        DocumentError::new(e.code(), format!("fx:{}", e.reason()), e.next_action())
+    }
+}
+
 impl From<CommandError> for DocumentError {
     fn from(e: CommandError) -> Self {
         DocumentError::new(e.code(), format!("command:{}", e.reason()), e.next_action())

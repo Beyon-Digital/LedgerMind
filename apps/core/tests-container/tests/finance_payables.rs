@@ -1999,6 +1999,7 @@ async fn debit_note_settlement_applies_to_bill_item() {
             accounting_date: post_date(),
             issue_date: None,
             approval_id: None,
+            rate_version_id: None,
         },
     )
     .await;

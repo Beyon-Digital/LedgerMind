@@ -44,6 +44,9 @@ mod finance {
     pub mod workflow {
         pub use core_lib::finance::workflow::*;
     }
+    pub mod fx {
+        pub use core_lib::finance::fx::*;
+    }
     pub mod identity {}
     pub mod commercial {
         pub mod master_data {

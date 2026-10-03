@@ -625,6 +625,7 @@ pub async fn correct_document(
                     accounting_date: spec.accounting_date,
                     issue_date: spec.issue_date,
                     approval_id: spec.approval_id,
+                    rate_version_id: None,
                 },
             )
             .await

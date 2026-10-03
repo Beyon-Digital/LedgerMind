@@ -463,6 +463,7 @@ pub async fn cancel_replace(
             accounting_date: spec.accounting_date,
             issue_date: None,
             approval_id: spec.approval_id,
+            rate_version_id: None,
         },
     )
     .await?;

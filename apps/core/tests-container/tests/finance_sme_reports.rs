@@ -574,6 +574,7 @@ async fn issue_at(
             accounting_date: d(day),
             issue_date: None,
             approval_id: None,
+            rate_version_id: None,
         },
     )
     .await
@@ -2014,6 +2015,7 @@ async fn sme_report_snapshot_is_immune_to_concurrent_posting() {
                 accounting_date: d("2026-06-10"),
                 issue_date: None,
                 approval_id: None,
+                rate_version_id: None,
             },
         )
         .await

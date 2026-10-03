@@ -591,6 +591,7 @@ async fn issue_invoice(fx: &Fx, key: &str, party_id: Uuid) -> (Uuid, String) {
             accounting_date: context::AccountingDate::parse(POST_DATE).unwrap(),
             issue_date: None,
             approval_id: None,
+            rate_version_id: None,
         },
     )
     .await

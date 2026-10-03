@@ -592,6 +592,10 @@ pub struct IssueSpec {
     pub issue_date: Option<AccountingDate>,
     /// Bound approval id — set through the envelope, not the payload.
     pub approval_id: Option<Uuid>,
+    /// Optional FX rate-version pin for non-functional-currency posting
+    /// kinds — `None` resolves the effective stored rate at
+    /// `accounting_date`; a missing stored rate fails the issue.
+    pub rate_version_id: Option<Uuid>,
 }
 
 /// `commercial.document.void` input — posts the exact mirrored reversal

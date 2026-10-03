@@ -241,6 +241,8 @@ pub async fn issue_document(
         .await?
         .ok_or_else(|| DocumentError::dependency("entity_profile_missing"))?;
     let functional = profile.functional_currency.to_string();
+    let mut fx_bound: Option<crate::finance::fx::types::BoundRate> = None;
+    let mut fx_conv: Option<crate::finance::fx::issue::DocumentConversion> = None;
     if header.kind.posts() {
         let book_id = header
             .book_id
@@ -259,13 +261,26 @@ pub async fn issue_document(
         if book.lifecycle != context::books::BookLifecycle::Active {
             return Err(DocumentError::forbidden("book_not_active"));
         }
-        // E01: until FX provenance lands, posting kinds issue in the
-        // functional currency only.
+        // Foreign-currency posting binds a stored rate version — a
+        // missing stored rate fails the issue (no 1:1 fallback and no
+        // replay-time refetch). The bound rate feeds the functional
+        // journal legs and the open item's FX carry.
         if header.currency != functional {
-            return Err(DocumentError::rate_required(format!(
-                "document_currency:{}_vs_functional:{}",
-                header.currency, functional
-            )));
+            let document_currency = context::values::CurrencyCode::parse(&header.currency)
+                .map_err(|e| DocumentError::dependency(format!("document_currency:{e}")))?;
+            let functional_currency = context::values::CurrencyCode::parse(&functional)
+                .map_err(|e| DocumentError::dependency(format!("functional_currency:{e}")))?;
+            fx_bound = Some(
+                crate::finance::fx::rates::require_bound(
+                    tx,
+                    &entity_id,
+                    &document_currency,
+                    &functional_currency,
+                    spec.rate_version_id,
+                    &spec.accounting_date,
+                )
+                .await?,
+            );
         }
     }
 
@@ -422,9 +437,29 @@ pub async fn issue_document(
     // 9. Posting — the bridge commits journal + projections in this tx.
     let (journal_id, journal_number) = if header.kind.posts() {
         let book_id = header.book_id.expect("posting kind requires book");
-        let plan =
+        let plan = if let Some(bound) = &fx_bound {
+            let conv = crate::finance::fx::issue::convert_document(
+                &calc,
+                bound.rate.base,
+                bound,
+                Uuid::new_v4(),
+            )
+            .map_err(DocumentError::from)?;
+            let plan = posting::build_issue_plan(
+                tx,
+                &book_id,
+                header.kind,
+                &conv.calc,
+                &lines,
+                &functional,
+            )
+            .await?;
+            fx_conv = Some(conv);
+            plan
+        } else {
             posting::build_issue_plan(tx, &book_id, header.kind, &calc, &lines, &header.currency)
-                .await?;
+                .await?
+        };
         let description = format!(
             "{} {} (document {})",
             header.kind.as_str(),
@@ -441,6 +476,12 @@ pub async fn issue_document(
             "journal",
         )
         .await?;
+        if let Some(bound) = &fx_bound {
+            fx_conv = Some(
+                crate::finance::fx::issue::convert_document(&calc, bound.rate.base, bound, jid)
+                    .map_err(DocumentError::from)?,
+            );
+        }
         (Some(jid), Some(jnum))
     } else {
         (None, None)
@@ -513,9 +554,19 @@ pub async fn issue_document(
         let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
             .await?
             .expect("issued header must exist");
-        crate::finance::receivables::on_document_issued(tx, ctx, inv, &refreshed)
+        let outcome = crate::finance::receivables::on_document_issued(tx, ctx, inv, &refreshed)
             .await
             .map_err(DocumentError::from)?;
+        bind_issue_carry(
+            tx,
+            inv,
+            &header,
+            &fx_bound,
+            &fx_conv,
+            outcome.open_item_id,
+            spec,
+        )
+        .await?;
     }
 
     // 13. AP materialization — payable open item (BILL) / debit-note
@@ -524,9 +575,19 @@ pub async fn issue_document(
         let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
             .await?
             .expect("issued header must exist");
-        crate::finance::payables::on_document_issued(tx, ctx, inv, &refreshed)
+        let outcome = crate::finance::payables::on_document_issued(tx, ctx, inv, &refreshed)
             .await
             .map_err(DocumentError::from)?;
+        bind_issue_carry(
+            tx,
+            inv,
+            &header,
+            &fx_bound,
+            &fx_conv,
+            outcome.and_then(|o| o.open_item_id),
+            spec,
+        )
+        .await?;
     }
 
     Ok(IssueOutcome {
@@ -546,6 +607,36 @@ pub async fn issue_document(
         gross_total: calc.gross_total,
         credit_link_created,
     })
+}
+
+/// Carries the ISSUE conversion onto the materialized open item so
+/// settlement and revaluation legs inherit this document's bound rate.
+/// No-op unless the document both bound a rate and produced an item.
+async fn bind_issue_carry(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    header: &DocumentHeader,
+    bound: &Option<crate::finance::fx::types::BoundRate>,
+    conv: &Option<crate::finance::fx::issue::DocumentConversion>,
+    open_item_id: Option<Uuid>,
+    spec: &IssueSpec,
+) -> Result<(), DocumentError> {
+    let (Some(bound), Some(conv), Some(item_id)) = (bound, conv, open_item_id) else {
+        return Ok(());
+    };
+    let book_id = header.book_id.expect("fx-bound document posts to a book");
+    crate::finance::fx::carry::bind_issue(
+        tx,
+        inv,
+        &book_id,
+        bound,
+        conv,
+        &item_id,
+        &header.header_id,
+        &spec.accounting_date,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Due date + optional early-settlement discount from the payment terms

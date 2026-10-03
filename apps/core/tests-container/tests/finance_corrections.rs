@@ -629,6 +629,7 @@ async fn issue(fx: &Fx, key: &str, header_id: Uuid, version: i64) -> serde_json:
             accounting_date: post_date(),
             issue_date: None,
             approval_id: None,
+            rate_version_id: None,
         },
     )
     .await

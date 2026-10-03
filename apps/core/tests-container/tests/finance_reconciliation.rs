@@ -964,6 +964,7 @@ async fn issued_invoice_item(fx: &Fx, tag: &str) -> (Uuid, Uuid) {
             accounting_date: post_date(),
             issue_date: None,
             approval_id: None,
+            rate_version_id: None,
         },
     )
     .await

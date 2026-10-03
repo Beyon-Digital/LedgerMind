@@ -888,6 +888,7 @@ pub async fn post(
             accounting_date: spec.accounting_date,
             issue_date: Some(bill.vendor_invoice_date),
             approval_id: Some(approval_id),
+            rate_version_id: None,
         },
     )
     .await
