@@ -257,6 +257,19 @@
         ],
         "result": "container 269/0/0 (17 payable proofs incl. wired-issue hook, SoD/approval binding, dup conflicts, beneficiary staleness, holds, write-off+reversal, void-absorb, vendor statement), default 195/0, clippy clean both manifests; tenant migration 000128"
       }
+    },
+    "C07": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-79 + merge + 9b14254",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 280/0/0 (11 delivery proofs: deterministic content-addressed render, atomic dispatch, crash-mid-delivery reclaim dedupe, retry same number, dead-letter→WorkItem→requeue, delivery failure never reverses invoice), default 195/0, clippy clean both manifests; tenant migration 000129"
+      }
     }
   }
 }
