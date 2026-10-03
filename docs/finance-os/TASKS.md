@@ -54,7 +54,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | merged_verified | pr-82 + merge e86679b + wiring e12fd7b | container 318/0/0, default 195/0, clippy clean | 000132 |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | merged_verified | pr-84 + wiring 7e1bb28 | container 349/0/0, default 195/0, clippy+fmt clean | 000133 |
 | A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | merged_verified | devin-ee969b38 | pr-73 | be4fc20 |
-| A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | planned | — | — | — |
+| A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | in_progress | worker 0205c89e | — | — |
 | G02 | **SME end-to-end backend acceptance gate** | integration-review | C08, K03, K04, A02 | planned | — | — | — |
 | O01 | Employee expense approval + reimbursement | expenses | G02 | planned | — | — | — |
 | O02 | Procurement commitments + partial receipts | procurement | G02 | planned | — | — | — |
