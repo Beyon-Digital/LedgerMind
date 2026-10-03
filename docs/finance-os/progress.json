@@ -505,7 +505,7 @@
     "X05": {
       "state": "merged_verified",
       "evidence": {
-        "integrated_sha": "HEAD",
+        "integrated_sha": "bcb1c35",
         "commands": [
           "finance_extensions 19/0/0",
           "schema_diff 1/0/0",
