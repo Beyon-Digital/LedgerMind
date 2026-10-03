@@ -3,6 +3,7 @@
 
 pub mod authorization;
 pub mod banking;
+pub mod books;
 pub mod commands;
 pub mod commercial;
 pub mod context;
