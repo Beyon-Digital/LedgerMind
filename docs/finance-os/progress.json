@@ -375,6 +375,32 @@
           "finance_fx 8/0/0, finance_documents 17/0/0, finance_receivables 18/0/0, finance_payables 6/0/0"
         ]
       }
+    },
+    "O01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "d370587",
+        "commands": [
+          "finance_expenses 8/0/0",
+          "finance_payables 17/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
+    },
+    "O02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "d5b0619",
+        "commands": [
+          "finance_procurement 26/0/0",
+          "finance_payables 17/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
     }
   }
 }
