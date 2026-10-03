@@ -489,6 +489,18 @@
           "cargo fmt --check clean"
         ]
       }
+    },
+    "O06": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "525266e",
+        "commands": [
+          "gate ACCEPT \u2014 re-ran: 196/0/0 default, 485/0/0 container 51 binaries zero-skip, fmt+clippy clean",
+          "journeys 15 proven + 2 covered-by-composition, 0 GAPs, 0 blocking findings"
+        ],
+        "gate_approval": "ACCEPT",
+        "result": "non-blocking: O-1 mark_paid unwired adapter hook (matches no-Registry finding), O-2 AP-direction match covered by direction-agnostic engine"
+      }
     }
   }
 }
