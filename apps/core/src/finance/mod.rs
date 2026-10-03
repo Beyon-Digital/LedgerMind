@@ -13,6 +13,7 @@ pub mod expenses;
 pub mod fx;
 pub mod identity;
 pub mod integrations;
+pub mod intercompany;
 pub mod inventory;
 pub mod jobs;
 pub mod migration;

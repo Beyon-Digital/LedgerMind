@@ -46,6 +46,7 @@ mod m20261003_000135_create_finance_expenses;
 mod m20261003_000136_create_finance_procurement;
 mod m20261003_000137_create_finance_inventory;
 mod m20261003_000138_create_finance_books;
+mod m20261003_000139_create_finance_intercompany;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -97,6 +98,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261003_000136_create_finance_procurement::Migration),
             Box::new(m20261003_000137_create_finance_inventory::Migration),
             Box::new(m20261003_000138_create_finance_books::Migration),
+            Box::new(m20261003_000139_create_finance_intercompany::Migration),
         ]
     }
 }

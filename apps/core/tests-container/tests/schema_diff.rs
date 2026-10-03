@@ -235,6 +235,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "fx_rates",
             "fx_revaluation_lines",
             "fx_revaluation_runs",
+            "ic_operations",
             "inbox_messages",
             "inv_costing_policies",
             "inv_item_uom_conversions",
