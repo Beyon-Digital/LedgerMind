@@ -38,6 +38,7 @@ pub fn opt_enum<T>(
     }
 }
 
+#[allow(dead_code)]
 pub fn opt_uuid(s: Option<String>, what: &str) -> Result<Option<Uuid>, ExtensionError> {
     s.as_deref()
         .map(|v| {
@@ -67,6 +68,7 @@ pub fn opt_i64(row: &QueryResult, col: &str) -> Result<Option<i64>, ExtensionErr
         .map_err(ExtensionError::storage)
 }
 
+#[allow(dead_code)]
 pub fn opt_bool(row: &QueryResult, col: &str) -> Result<Option<bool>, ExtensionError> {
     row.try_get::<Option<bool>>("", col)
         .map_err(ExtensionError::storage)
@@ -87,6 +89,7 @@ pub fn opt_ts(row: &QueryResult, col: &str) -> Result<Option<DateTime<Utc>>, Ext
 }
 
 /// `timestamptz` bind value — rendered ISO, cast `::timestamptz` in SQL.
+#[allow(dead_code)]
 pub fn ts_param(v: Option<DateTime<Utc>>) -> sea_orm::Value {
     match v {
         Some(t) => t.to_rfc3339().into(),
@@ -103,6 +106,7 @@ pub fn json_bound(v: &serde_json::Value, what: &str) -> Result<String, Extension
 }
 
 /// Bound a `varchar(n)` input — refuses empty/oversize tokens.
+#[allow(dead_code)]
 pub fn token(s: &str, what: &str, max: usize) -> Result<String, ExtensionError> {
     let t = s.trim();
     if t.is_empty() || t.len() > max {

@@ -501,6 +501,18 @@
         "gate_approval": "ACCEPT",
         "result": "non-blocking: O-1 mark_paid unwired adapter hook (matches no-Registry finding), O-2 AP-direction match covered by direction-agnostic engine"
       }
+    },
+    "X05": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "HEAD",
+        "commands": [
+          "finance_extensions 19/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
     }
   }
 }

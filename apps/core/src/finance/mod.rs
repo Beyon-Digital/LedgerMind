@@ -12,6 +12,7 @@ pub mod controls;
 pub mod copilot;
 pub mod evidence;
 pub mod expenses;
+pub mod extensions;
 pub mod fx;
 pub mod identity;
 pub mod integrations;
