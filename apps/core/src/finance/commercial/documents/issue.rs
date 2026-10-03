@@ -518,6 +518,17 @@ pub async fn issue_document(
             .map_err(DocumentError::from)?;
     }
 
+    // 13. AP materialization — payable open item (BILL) / debit-note
+    //     settlement source (DEBIT_NOTE) in the same transaction.
+    if crate::finance::payables::materializes(header.kind) {
+        let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
+            .await?
+            .expect("issued header must exist");
+        crate::finance::payables::on_document_issued(tx, ctx, inv, &refreshed)
+            .await
+            .map_err(DocumentError::from)?;
+    }
+
     Ok(IssueOutcome {
         header_id: header.header_id,
         document_number,

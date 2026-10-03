@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod identity;
 pub mod jobs;
 pub mod migration;
+pub mod payables;
 pub mod posting;
 pub mod receivables;
 pub mod reconciliation;

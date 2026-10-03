@@ -171,9 +171,7 @@ async fn resolve_settlement(
             // already exists.
             let header = doc_rows::get_header_for_update(tx, &entity_id, debit_header_id)
                 .await?
-                .ok_or_else(|| {
-                    PayableError::not_found("commercial_headers_v2", debit_header_id)
-                })?;
+                .ok_or_else(|| PayableError::not_found("commercial_headers_v2", debit_header_id))?;
             if header.status != DocumentStatus::Issued {
                 return Err(PayableError::forbidden(format!(
                     "debit_note_not_issued:{}",
