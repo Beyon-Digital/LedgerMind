@@ -28,7 +28,9 @@ pub async fn ignore(
     sessions::require_entity(&session, inv)?;
     let sl = rows::fetch_session_line(tx, spec.session_id, spec.bank_line_id)
         .await?
-        .ok_or_else(|| ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id)))?;
+        .ok_or_else(|| {
+            ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id))
+        })?;
     if sl.resolution != LineResolution::Pending {
         return Err(ReconError::forbidden(format!(
             "line_already_resolved:{}",
@@ -38,8 +40,14 @@ pub async fn ignore(
     let line = rows::fetch_bank_line(tx, session.entity_id, spec.bank_line_id, true)
         .await?
         .ok_or_else(|| ReconError::not_found("bank_statement_lines", spec.bank_line_id))?;
-    rows::resolve_bank_line(tx, session.entity_id, spec.bank_line_id, line.row_version, "IGNORED")
-        .await?;
+    rows::resolve_bank_line(
+        tx,
+        session.entity_id,
+        spec.bank_line_id,
+        line.row_version,
+        "IGNORED",
+    )
+    .await?;
     let (by_kind, by_id) = (
         inv.context.principal().kind_str().to_string(),
         inv.context.principal().id(),
@@ -96,7 +104,9 @@ pub async fn park(
     sessions::require_entity(&session, inv)?;
     let sl = rows::fetch_session_line(tx, spec.session_id, spec.bank_line_id)
         .await?
-        .ok_or_else(|| ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id)))?;
+        .ok_or_else(|| {
+            ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id))
+        })?;
     if sl.resolution != LineResolution::Pending {
         return Err(ReconError::forbidden(format!(
             "line_already_resolved:{}",
@@ -106,8 +116,14 @@ pub async fn park(
     let line = rows::fetch_bank_line(tx, session.entity_id, spec.bank_line_id, true)
         .await?
         .ok_or_else(|| ReconError::not_found("bank_statement_lines", spec.bank_line_id))?;
-    rows::resolve_bank_line(tx, session.entity_id, spec.bank_line_id, line.row_version, "EXCLUDED")
-        .await?;
+    rows::resolve_bank_line(
+        tx,
+        session.entity_id,
+        spec.bank_line_id,
+        line.row_version,
+        "EXCLUDED",
+    )
+    .await?;
     let (by_kind, by_id) = (
         inv.context.principal().kind_str().to_string(),
         inv.context.principal().id(),

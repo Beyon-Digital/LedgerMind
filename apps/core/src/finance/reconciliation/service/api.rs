@@ -135,7 +135,9 @@ pub async fn open_session(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = sessions::open(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = sessions::open(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             let session_id: Uuid = result["session_id"]
                 .as_str()
                 .and_then(|s| s.parse().ok())
@@ -189,7 +191,9 @@ pub async fn generate_candidates_command(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = matches::generate(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = matches::generate(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_SESSION, spec.session_id)],
@@ -234,7 +238,9 @@ pub async fn confirm_match(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = matches::confirm(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = matches::confirm(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_MATCH, spec.match_id)],
@@ -277,7 +283,9 @@ pub async fn reject_match(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = matches::reject(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = matches::reject(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_MATCH, spec.match_id)],
@@ -336,7 +344,9 @@ pub async fn commit_match(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = matches::commit(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = matches::commit(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             let mut bids = vec![bid(EFFECT_MATCH, spec.match_id)];
             let mut effects = vec![effect(
                 EFFECT_MATCH,
@@ -414,7 +424,9 @@ pub async fn reverse_match(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = matches::reverse(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = matches::reverse(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_MATCH, spec.match_id)],
@@ -463,7 +475,9 @@ pub async fn ignore_line(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = lines::ignore(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = lines::ignore(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_SESSION, spec.session_id)],
@@ -508,7 +522,9 @@ pub async fn park_line(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = lines::park(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = lines::park(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             let wi = result
                 .get("work_item_id")
                 .and_then(|v| v.as_str())
@@ -573,7 +589,9 @@ pub async fn record_adjustment(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = adjustments::record(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = adjustments::record(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             let adjustment_id = result
                 .get("adjustment_id")
                 .and_then(|v| v.as_str())
@@ -638,7 +656,9 @@ pub async fn close_session(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let result = sessions::close(tx, &inv, &spec).await.map_err(ReconError::into_command)?;
+            let result = sessions::close(tx, &inv, &spec)
+                .await
+                .map_err(ReconError::into_command)?;
             Ok(uow::succeeded(
                 result,
                 vec![bid(EFFECT_SESSION, spec.session_id)],

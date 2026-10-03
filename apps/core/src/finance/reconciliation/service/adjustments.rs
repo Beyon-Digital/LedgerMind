@@ -18,8 +18,8 @@ use super::error::ReconError;
 use super::rows;
 use super::sessions;
 use super::types::*;
-use crate::finance::commercial::documents::posting as doc_posting;
 use crate::finance::commands::uow::Invocation;
+use crate::finance::commercial::documents::posting as doc_posting;
 use crate::finance::context::AccountingDate;
 use crate::finance::workflow::approval;
 use crate::finance::workflow::types::ObservedFacts;
@@ -84,7 +84,9 @@ pub async fn record(
 
     let sl = rows::fetch_session_line(tx, spec.session_id, spec.bank_line_id)
         .await?
-        .ok_or_else(|| ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id)))?;
+        .ok_or_else(|| {
+            ReconError::forbidden(format!("line_not_in_session:{}", spec.bank_line_id))
+        })?;
     if sl.resolution != LineResolution::Pending {
         return Err(ReconError::forbidden(format!(
             "line_already_resolved:{}",
@@ -103,8 +105,7 @@ pub async fn record(
         // per currency, not a plug.
         return Err(ReconError::forbidden("adjustment_currency_mismatch"));
     }
-    let counterpart_number =
-        rows::account_number(tx, spec.counterpart_account_id).await?;
+    let counterpart_number = rows::account_number(tx, spec.counterpart_account_id).await?;
     let account = rows::lock_account(tx, session.entity_id, session.bank_account_id)
         .await?
         .ok_or_else(|| ReconError::not_found("bank_accounts", session.bank_account_id))?;
@@ -219,7 +220,11 @@ pub async fn record(
         inv,
         session.book_id,
         &AccountingDate::from_naive(accounting_date),
-        &format!("recon adjustment {} — {}", spec.classification.as_str(), spec.reason.trim()),
+        &format!(
+            "recon adjustment {} — {}",
+            spec.classification.as_str(),
+            spec.reason.trim()
+        ),
         lines,
         &svc_digest::adjustment_journal_key(&adjustment_id),
     )
@@ -227,13 +232,7 @@ pub async fn record(
     rows::stamp_adjustment_journal(tx, adjustment_id, journal_id, &journal_number).await?;
 
     // The line resolves — it carries an explicit book-side explanation.
-    rows::consume_bank_line(
-        tx,
-        session.entity_id,
-        spec.bank_line_id,
-        line.row_version,
-    )
-    .await?;
+    rows::consume_bank_line(tx, session.entity_id, spec.bank_line_id, line.row_version).await?;
     rows::resolve_session_line(
         tx,
         spec.session_id,

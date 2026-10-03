@@ -33,14 +33,12 @@ pub fn bank_line_ref(bank_line_id: Uuid) -> SubjectRef {
 /// Subject ref for an AR open item — the `ar:` prefix disambiguates from
 /// the AP side inside the shared `open_item` kind.
 pub fn ar_item_ref(open_item_id: Uuid) -> SubjectRef {
-    SubjectRef::new(SubjectKind::OpenItem, format!("ar:{open_item_id}"))
-        .expect("ar_item_ref")
+    SubjectRef::new(SubjectKind::OpenItem, format!("ar:{open_item_id}")).expect("ar_item_ref")
 }
 
 /// Subject ref for an AP open item.
 pub fn ap_item_ref(open_item_id: Uuid) -> SubjectRef {
-    SubjectRef::new(SubjectKind::OpenItem, format!("ap:{open_item_id}"))
-        .expect("ap_item_ref")
+    SubjectRef::new(SubjectKind::OpenItem, format!("ap:{open_item_id}")).expect("ap_item_ref")
 }
 
 /// Subject ref for a posted payment record — the link-match right side.
@@ -193,14 +191,12 @@ impl LockedSubject {
     pub fn canonical(&self) -> String {
         match self {
             LockedSubject::BankLine(r) => bank_line_ref(r.bank_line_id).canonical(),
-            LockedSubject::OpenItem(r) => {
-                if r.ar_side {
-                    ar_item_ref(r.open_item_id)
-                } else {
-                    ap_item_ref(r.open_item_id)
-                }
-                .canonical()
+            LockedSubject::OpenItem(r) => if r.ar_side {
+                ar_item_ref(r.open_item_id)
+            } else {
+                ap_item_ref(r.open_item_id)
             }
+            .canonical(),
             LockedSubject::Payment(r) => payment_ref(r.payment_id).canonical(),
         }
     }
@@ -251,7 +247,9 @@ pub async fn lock_subjects(
                 return Err(ReconError::feature_unavailable("subject:book.journal_line"));
             }
             SubjectKind::Other(t) => {
-                return Err(ReconError::feature_unavailable(&format!("subject:other.{t}")));
+                return Err(ReconError::feature_unavailable(&format!(
+                    "subject:other.{t}"
+                )));
             }
         }
     }

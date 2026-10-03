@@ -42,8 +42,7 @@ fn decode_session(row: &sea_orm::QueryResult) -> Result<SessionRow, ReconError> 
             .ok_or_else(|| ReconError::dependency("decode:session.status"))?,
         lines_total: req_i64(row, "lines_total")?,
         lines_resolved: req_i64(row, "lines_resolved")?,
-        checkpoint: opt_json(opt_str(row, "checkpoint")?)
-            .unwrap_or_else(|| serde_json::json!({})),
+        checkpoint: opt_json(opt_str(row, "checkpoint")?).unwrap_or_else(|| serde_json::json!({})),
         checkpoint_seq: req_i64(row, "checkpoint_seq")?,
         conclusion: opt_json(opt_str(row, "conclusion")?),
         opened_command_id: req_uuid(opt_str(row, "opened_command_id")?, "opened_command_id")?,
@@ -306,9 +305,7 @@ pub async fn fetch_session_line(
     bank_line_id: Uuid,
 ) -> Result<Option<SessionLineRow>, ReconError> {
     tx.query_one(stmt(
-        &format!(
-            "{SESSION_LINE_SELECT} WHERE session_id = $1::uuid AND bank_line_id = $2::uuid"
-        ),
+        &format!("{SESSION_LINE_SELECT} WHERE session_id = $1::uuid AND bank_line_id = $2::uuid"),
         vec![
             session_id.to_string().into(),
             bank_line_id.to_string().into(),
@@ -326,9 +323,7 @@ pub async fn fetch_session_lines(
 ) -> Result<Vec<SessionLineRow>, ReconError> {
     let rows = tx
         .query_all(stmt(
-            &format!(
-                "{SESSION_LINE_SELECT} WHERE session_id = $1::uuid ORDER BY bank_line_id"
-            ),
+            &format!("{SESSION_LINE_SELECT} WHERE session_id = $1::uuid ORDER BY bank_line_id"),
             vec![session_id.to_string().into()],
         ))
         .await?;
@@ -414,7 +409,10 @@ pub async fn resolve_session_line(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("recon_session_lines", bank_line_id));
+        return Err(ReconError::version_conflict(
+            "recon_session_lines",
+            bank_line_id,
+        ));
     }
     Ok(())
 }
@@ -448,7 +446,10 @@ pub async fn release_session_line(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("recon_session_lines", bank_line_id));
+        return Err(ReconError::version_conflict(
+            "recon_session_lines",
+            bank_line_id,
+        ));
     }
     Ok(())
 }
@@ -496,9 +497,7 @@ pub async fn fetch_bank_line(
 ) -> Result<Option<BankLineRow>, ReconError> {
     let lock = if for_update { " FOR UPDATE" } else { "" };
     tx.query_one(stmt(
-        &format!(
-            "{BANK_LINE_SELECT} WHERE entity_id = $1::uuid AND bank_line_id = $2::uuid{lock}"
-        ),
+        &format!("{BANK_LINE_SELECT} WHERE entity_id = $1::uuid AND bank_line_id = $2::uuid{lock}"),
         vec![
             entity_id.to_string().into(),
             bank_line_id.to_string().into(),
@@ -584,7 +583,10 @@ pub async fn consume_bank_line(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("bank_statement_lines", bank_line_id));
+        return Err(ReconError::version_conflict(
+            "bank_statement_lines",
+            bank_line_id,
+        ));
     }
     Ok(())
 }
@@ -610,7 +612,10 @@ pub async fn release_bank_line(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("bank_statement_lines", bank_line_id));
+        return Err(ReconError::version_conflict(
+            "bank_statement_lines",
+            bank_line_id,
+        ));
     }
     Ok(())
 }
@@ -640,7 +645,10 @@ pub async fn resolve_bank_line(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("bank_statement_lines", bank_line_id));
+        return Err(ReconError::version_conflict(
+            "bank_statement_lines",
+            bank_line_id,
+        ));
     }
     Ok(())
 }
@@ -653,10 +661,7 @@ const OPEN_ITEM_COLS: &str = "open_item_id::text, entity_id::text, party_id::tex
        document_number, currency::text, original_amount::text, open_amount::text, \
        posted_date::text, due_date::text, lifecycle::text, row_version";
 
-fn decode_open_item(
-    row: &sea_orm::QueryResult,
-    ar_side: bool,
-) -> Result<OpenItemRow, ReconError> {
+fn decode_open_item(row: &sea_orm::QueryResult, ar_side: bool) -> Result<OpenItemRow, ReconError> {
     Ok(OpenItemRow {
         ar_side,
         open_item_id: req_uuid(opt_str(row, "open_item_id")?, "open_item_id")?,
@@ -732,13 +737,20 @@ pub async fn lock_open_item(
     ar_side: bool,
     open_item_id: Uuid,
 ) -> Result<Option<OpenItemRow>, ReconError> {
-    let table = if ar_side { "ar_open_items" } else { "ap_open_items" };
+    let table = if ar_side {
+        "ar_open_items"
+    } else {
+        "ap_open_items"
+    };
     tx.query_one(stmt(
         &format!(
             "SELECT {OPEN_ITEM_COLS} FROM {table} \
              WHERE entity_id = $1::uuid AND open_item_id = $2::uuid FOR UPDATE"
         ),
-        vec![entity_id.to_string().into(), open_item_id.to_string().into()],
+        vec![
+            entity_id.to_string().into(),
+            open_item_id.to_string().into(),
+        ],
     ))
     .await?
     .map(|r| decode_open_item(&r, ar_side))
@@ -887,7 +899,8 @@ fn decode_match(row: &sea_orm::QueryResult) -> Result<MatchRow, ReconError> {
     })
 }
 
-const MATCH_SELECT: &str = "SELECT match_id::text, entity_id::text, session_id::text, candidate_id, \
+const MATCH_SELECT: &str =
+    "SELECT match_id::text, entity_id::text, session_id::text, candidate_id, \
        rule::text, policy_id, policy_version, policy::text, allocations::text, \
        difference::text, state::text, produced::text, linked_payment_id::text, \
        committed_command_id::text, reversed_at, row_version \
@@ -939,9 +952,7 @@ pub async fn session_matches(
     };
     let rows = tx
         .query_all(stmt(
-            &format!(
-                "{MATCH_SELECT} WHERE session_id = $1::uuid{filter} ORDER BY match_id"
-            ),
+            &format!("{MATCH_SELECT} WHERE session_id = $1::uuid{filter} ORDER BY match_id"),
             vec![session_id.to_string().into()],
         ))
         .await?;
@@ -1396,7 +1407,10 @@ pub async fn stamp_adjustment_journal(
         ))
         .await?;
     if res.rows_affected() == 0 {
-        return Err(ReconError::version_conflict("recon_adjustments", adjustment_id));
+        return Err(ReconError::version_conflict(
+            "recon_adjustments",
+            adjustment_id,
+        ));
     }
     Ok(())
 }

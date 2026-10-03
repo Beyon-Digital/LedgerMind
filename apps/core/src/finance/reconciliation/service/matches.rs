@@ -29,8 +29,8 @@ use uuid::Uuid;
 
 use super::digest as svc_digest;
 use super::error::ReconError;
-use super::rowutil::{opt_str, opt_uuid, stmt};
 use super::rows;
+use super::rowutil::{opt_str, opt_uuid, stmt};
 use super::sessions;
 use super::subjects::{self, LockedSubject};
 use super::types::*;
@@ -41,7 +41,9 @@ use crate::finance::reconciliation::engine::candidates::{
 };
 use crate::finance::reconciliation::engine::generate::generate_candidates;
 use crate::finance::reconciliation::engine::policy::TolerancePolicy;
-use crate::finance::reconciliation::engine::types::{MatchRule, ReconciliationSubject, Side, SubjectKind, SubjectRef};
+use crate::finance::reconciliation::engine::types::{
+    MatchRule, ReconciliationSubject, Side, SubjectKind, SubjectRef,
+};
 use crate::finance::reconciliation::engine::validate::validate_match;
 use crate::finance::settlements::payments;
 use crate::finance::settlements::types::{
@@ -195,8 +197,7 @@ fn parse_allocations(v: &serde_json::Value) -> Result<Vec<AllocMember>, ReconErr
                 .map_err(|_| bad())
         };
         out.push(AllocMember {
-            subject_ref: SubjectRef::new(kind, id.to_string())
-                .map_err(ReconError::from)?,
+            subject_ref: SubjectRef::new(kind, id.to_string()).map_err(ReconError::from)?,
             side,
             amount: num("amount")?,
             currency: a
@@ -244,9 +245,7 @@ fn rebuild_candidate(m: &MatchRow) -> Result<MatchCandidate, ReconError> {
         )
         .map_err(ReconError::from)?;
         let amount = Money::new(member.amount, cur).map_err(ReconError::from)?;
-        allocs.push(
-            MatchAllocation::new(&subject, member.side, amount).map_err(ReconError::from)?,
-        );
+        allocs.push(MatchAllocation::new(&subject, member.side, amount).map_err(ReconError::from)?);
     }
     let rule = rule_from_code(&m.rule)
         .ok_or_else(|| ReconError::dependency(format!("decode:rule:{}", m.rule)))?;
@@ -318,10 +317,7 @@ pub async fn generate(
 
     // Right slice currencies = the session's live currencies (account
     // currency always present — a currency-less window still binds).
-    let mut currencies: BTreeSet<String> = left_rows
-        .iter()
-        .map(|l| l.currency.clone())
-        .collect();
+    let mut currencies: BTreeSet<String> = left_rows.iter().map(|l| l.currency.clone()).collect();
     currencies.insert(session.currency.clone());
     let currencies: Vec<String> = currencies.into_iter().collect();
     let horizon = spec.policy.date_window_days() as i64 + 30;
@@ -452,10 +448,7 @@ pub async fn generate(
 /// Shared pre-commit revalidation used by `confirm` (advisory — drift is
 /// reported but the proposal stands until commit re-checks it) and by
 /// tests that want the same error the commit path would produce.
-fn advisory_revalidate(
-    m: &MatchRow,
-    current: &[LockedSubject],
-) -> Result<(), ReconError> {
+fn advisory_revalidate(m: &MatchRow, current: &[LockedSubject]) -> Result<(), ReconError> {
     let candidate = rebuild_candidate(m)?;
     let policy = parse_policy(&m.policy)?;
     let mut left = Vec::new();
@@ -466,12 +459,7 @@ fn advisory_revalidate(
             _ => right.push(locked.subject()?),
         }
     }
-    let model = CandidateSet::new(
-        &m.policy_id,
-        &m.policy_version,
-        vec![candidate],
-        vec![],
-    );
+    let model = CandidateSet::new(&m.policy_id, &m.policy_version, vec![candidate], vec![]);
     validate_match(&model, &m.candidate_id, &left, &right, &policy)?;
     Ok(())
 }
@@ -602,7 +590,10 @@ struct MemberSplit {
     right: Vec<LockedSubject>,
 }
 
-fn split_members(locked: Vec<LockedSubject>, members: &[AllocMember]) -> Result<MemberSplit, ReconError> {
+fn split_members(
+    locked: Vec<LockedSubject>,
+    members: &[AllocMember],
+) -> Result<MemberSplit, ReconError> {
     let mut left = Vec::new();
     let mut right = Vec::new();
     for l in locked {
@@ -635,10 +626,7 @@ fn member_amount(members: &[AllocMember], canonical: &str) -> Result<Decimal, Re
 /// each at the line's remaining money — the honest drive of
 /// `payments::record` (an over-covered item keeps its residual open; an
 /// over-paying line parks the leftover as unapplied advance).
-fn targets_for_line(
-    right_allocs: &[(Uuid, Decimal)],
-    line_amount: Decimal,
-) -> Vec<PaymentTarget> {
+fn targets_for_line(right_allocs: &[(Uuid, Decimal)], line_amount: Decimal) -> Vec<PaymentTarget> {
     let mut remaining = line_amount;
     let mut targets = Vec::new();
     for (item_id, alloc_amount) in right_allocs {
@@ -697,10 +685,9 @@ pub async fn commit(
         };
         let sl = rows::fetch_session_line(tx, session.session_id, line.bank_line_id)
             .await?
-            .ok_or_else(|| ReconError::forbidden(format!(
-                "line_not_in_session:{}",
-                line.bank_line_id
-            )))?;
+            .ok_or_else(|| {
+                ReconError::forbidden(format!("line_not_in_session:{}", line.bank_line_id))
+            })?;
         if sl.resolution != LineResolution::Pending {
             return Err(ReconError::forbidden(format!(
                 "line_already_resolved:{}",
@@ -721,16 +708,25 @@ pub async fn commit(
     // Full validation under the pinned policy inside the lock set.
     let candidate = rebuild_candidate(&m)?;
     let policy = parse_policy(&m.policy)?;
-    let left_subjects: Vec<ReconciliationSubject> = left
-        .iter()
-        .map(|l| l.subject())
-        .collect::<Result<_, _>>()?;
+    let left_subjects: Vec<ReconciliationSubject> =
+        left.iter().map(|l| l.subject()).collect::<Result<_, _>>()?;
     let right_subjects: Vec<ReconciliationSubject> = right
         .iter()
         .map(|r| r.subject())
         .collect::<Result<_, _>>()?;
-    let model = CandidateSet::new(&m.policy_id, &m.policy_version, vec![candidate.clone()], vec![]);
-    let validated = validate_match(&model, &m.candidate_id, &left_subjects, &right_subjects, &policy)?;
+    let model = CandidateSet::new(
+        &m.policy_id,
+        &m.policy_version,
+        vec![candidate.clone()],
+        vec![],
+    );
+    let validated = validate_match(
+        &model,
+        &m.candidate_id,
+        &left_subjects,
+        &right_subjects,
+        &policy,
+    )?;
 
     // Classify the right side.
     let right_items: Vec<&OpenItemRow> = right
@@ -761,13 +757,7 @@ pub async fn commit(
         let LockedSubject::BankLine(line) = l else {
             return Err(ReconError::dependency("left_decode"));
         };
-        rows::consume_bank_line(
-            tx,
-            session.entity_id,
-            line.bank_line_id,
-            line.row_version,
-        )
-        .await?;
+        rows::consume_bank_line(tx, session.entity_id, line.bank_line_id, line.row_version).await?;
         rows::resolve_session_line(
             tx,
             session.session_id,
@@ -785,13 +775,8 @@ pub async fn commit(
     }
 
     // Supersede every sibling proposal touching a consumed line.
-    let superseded = rows::supersede_overlapping(
-        tx,
-        session.session_id,
-        spec.match_id,
-        &line_ids,
-    )
-    .await?;
+    let superseded =
+        rows::supersede_overlapping(tx, session.session_id, spec.match_id, &line_ids).await?;
     let (by_kind, by_id) = (
         inv.context.principal().kind_str().to_string(),
         inv.context.principal().id(),
@@ -913,10 +898,14 @@ async fn produce_payments(
             return Err(ReconError::dependency("left_decode"));
         };
         if ar_side && line.direction != "CREDIT" {
-            return Err(ReconError::forbidden("direction_mismatch:ar_item_debit_line"));
+            return Err(ReconError::forbidden(
+                "direction_mismatch:ar_item_debit_line",
+            ));
         }
         if !ar_side && line.direction != "DEBIT" {
-            return Err(ReconError::forbidden("direction_mismatch:ap_item_credit_line"));
+            return Err(ReconError::forbidden(
+                "direction_mismatch:ap_item_credit_line",
+            ));
         }
     }
     let account = rows::lock_account(tx, session.entity_id, session.bank_account_id)
@@ -1161,8 +1150,14 @@ pub async fn reverse(
             .await?
             .ok_or_else(|| ReconError::not_found("bank_statement_lines", *line_id))?;
         rows::release_bank_line(tx, session.entity_id, *line_id, line.row_version).await?;
-        rows::release_session_line(tx, session.session_id, *line_id, spec.match_id, inv.command_id)
-            .await?;
+        rows::release_session_line(
+            tx,
+            session.session_id,
+            *line_id,
+            spec.match_id,
+            inv.command_id,
+        )
+        .await?;
     }
 
     rows::reverse_match_row(
@@ -1215,5 +1210,3 @@ pub async fn reverse(
         "checkpoint": checkpoint,
     }))
 }
-
-

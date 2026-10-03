@@ -25,12 +25,11 @@ pub fn opt_uuid(
     what: &str,
 ) -> Result<Option<uuid::Uuid>, crate::finance::reconciliation::service::error::ReconError> {
     match s {
-        Some(v) => v
-            .parse()
-            .map(Some)
-            .map_err(|_| crate::finance::reconciliation::service::error::ReconError::dependency(
-                format!("decode:{what}"),
-            )),
+        Some(v) => v.parse().map(Some).map_err(|_| {
+            crate::finance::reconciliation::service::error::ReconError::dependency(format!(
+                "decode:{what}"
+            ))
+        }),
         None => Ok(None),
     }
 }

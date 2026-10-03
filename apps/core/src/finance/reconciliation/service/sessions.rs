@@ -28,21 +28,16 @@ pub(crate) async fn require_open_session(
         .ok_or_else(|| ReconError::not_found("recon_sessions", session_id))?;
     match session.status {
         SessionStatus::Open => Ok(session),
-        SessionStatus::Closed => {
-            Err(ReconError::forbidden(format!("session_closed:{session_id}")))
-        }
-        SessionStatus::Stale => {
-            Err(ReconError::forbidden(format!("session_stale:{session_id}")))
-        }
+        SessionStatus::Closed => Err(ReconError::forbidden(format!(
+            "session_closed:{session_id}"
+        ))),
+        SessionStatus::Stale => Err(ReconError::forbidden(format!("session_stale:{session_id}"))),
     }
 }
 
 /// Entity binding — every session command enforces it so a session id
 /// minted under one entity can never be driven from another.
-pub(crate) fn require_entity(
-    session: &SessionRow,
-    inv: &Invocation,
-) -> Result<(), ReconError> {
+pub(crate) fn require_entity(session: &SessionRow, inv: &Invocation) -> Result<(), ReconError> {
     if session.entity_id != inv.context.entity_id() {
         return Err(ReconError::forbidden(format!(
             "session_entity_mismatch:{}",
@@ -155,10 +150,7 @@ pub async fn open(
         &spec.window_start.to_db_string(),
         &spec.window_end.to_db_string(),
     );
-    let (by_kind, by_id) = (
-        ctx.principal().kind_str().to_string(),
-        ctx.principal().id(),
-    );
+    let (by_kind, by_id) = (ctx.principal().kind_str().to_string(), ctx.principal().id());
 
     if let Some(existing) = rows::fetch_session(tx, session_id).await? {
         // Same deterministic identity → replay the open (the caller's
@@ -167,12 +159,14 @@ pub async fn open(
             && existing.closing_balance == spec.closing_balance
             && existing.statement_reference.as_deref() == spec.statement_reference.as_deref();
         if !same {
-            return Err(ReconError::idempotency_conflict("recon_sessions", session_id));
+            return Err(ReconError::idempotency_conflict(
+                "recon_sessions",
+                session_id,
+            ));
         }
         return Ok(session_json(&existing, None));
     }
-    if let Some(other) =
-        rows::open_session_for_account(tx, entity_id, spec.bank_account_id).await?
+    if let Some(other) = rows::open_session_for_account(tx, entity_id, spec.bank_account_id).await?
     {
         // A different window's session holds the account — deterministic
         // conflict (the unique index would also catch a race the lock
@@ -302,9 +296,7 @@ pub async fn close(
         }
     }
     if pending > 0 {
-        return Err(ReconError::forbidden(format!(
-            "unresolved_lines:{pending}"
-        )));
+        return Err(ReconError::forbidden(format!("unresolved_lines:{pending}")));
     }
     // The balance tie reads the membership snapshot (one consistent
     // snapshot — session lines carry the signed amount + currency).
