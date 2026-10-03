@@ -21,8 +21,8 @@ CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --al
 | Suite | Executed | Failed | Skipped |
 |---|---|---|---|
 | `cargo test` (lib + tests/* + doc-tests) | 196 | 0 | 0 |
-| `tests-container --test finance_controls` (real Postgres) | 12 | 0 | 0 |
-| `tests-container` full suite | see final tally below | | |
+| `tests-container` FULL suite (`--no-fail-fast`, 47 binaries, real Postgres) | 450 | 0 | 0 |
+| `tests-container --test finance_controls` | 12 | 0 | 0 |
 | `clippy --all-targets -D warnings` (lib) | pass | — | — |
 | `clippy tests-container --all-targets -D warnings` | pass | — | — |
 
@@ -33,6 +33,16 @@ import ordering plus the controller-owned migration sources
 `m20261003_000138`) — pre-existing drift, zero diffs in lane files
 (`src/finance/controls/**`, `tests-container/tests/finance_controls.rs`,
 `docs/finance-os/proposals/X01/**`).
+
+Note on run history: a first full-suite pass (fail-fast, without
+`--no-fail-fast`) observed one transient failure —
+`finance_receivables::concurrent_allocations_linearize_without_drift`
+lost a race to a real `ar_settlement_sources_pkey` collision inside its
+own concurrency probe and aborted the run before later binaries. The
+same test passes solo and inside the `--no-fail-fast` full run above
+(18/18). The probe lives in the receivables lane's merged code; X01
+touches nothing it queries. Recording it here as a flake candidate for
+the controller, not silently rerunning.
 
 ## What the container proofs cover (tests/x01_* in `finance_controls.rs`)
 
