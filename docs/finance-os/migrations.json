@@ -10,8 +10,8 @@
   "tenant_template": {
    "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
    "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-   "highest_allocated": "m20261003_000131_create_settlement_corrections",
-   "next_unallocated": "000132"
+   "highest_allocated": "m20261003_000132_create_finance_reconciliation",
+   "next_unallocated": "000133"
   }
  },
  "allocations": [
@@ -154,6 +154,13 @@
    "task": "C06",
    "allocated_at": "2026-10-03",
    "integrated_sha": "3bd1e72"
+  },
+  {
+   "id": "m20261003_000132_create_finance_reconciliation",
+   "registry": "tenant_template",
+   "task": "K03",
+   "allocated_at": "2026-10-03",
+   "integrated_sha": "e12fd7b"
   }
  ],
  "allocation_record_shape": {

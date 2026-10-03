@@ -297,8 +297,16 @@
    }
   },
   "K03": {
-   "state": "in_progress",
-   "worker": "d707d237e9c24e7d9e2abdfb61da1109"
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "pr-82 + merge e86679b + wiring e12fd7b",
+    "commands": [
+     "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
+     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 318/0/0 (11/11 finance_reconciliation)",
+     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+     "cargo fmt --check -> clean"
+    ]
+   }
   }
  }
 }
