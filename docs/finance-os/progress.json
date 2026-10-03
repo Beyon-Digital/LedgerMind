@@ -513,6 +513,18 @@
           "cargo fmt --check clean"
         ]
       }
+    },
+    "E04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "c2e079c",
+        "commands": [
+          "finance_revenue 14/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
     }
   }
 }
