@@ -418,14 +418,12 @@ pub async fn evaluate(
                             format!("{}#v{}", subject.dedupe_key, finding.finding_version);
                         spec.source_version = Some(finding.finding_version);
                         let (item, _deduped) = workitem::create(tx, ctx, &spec).await?;
-                        findings::link_work_item(tx, finding.finding_id, item.work_item_id)
-                            .await?;
+                        findings::link_work_item(tx, finding.finding_id, item.work_item_id).await?;
                     } else if finding.work_item_id.is_none() {
                         let spec =
                             work_item_for(def, subject, evaluation_id, Some(policy.revision));
                         let (item, _deduped) = workitem::create(tx, ctx, &spec).await?;
-                        findings::link_work_item(tx, finding.finding_id, item.work_item_id)
-                            .await?;
+                        findings::link_work_item(tx, finding.finding_id, item.work_item_id).await?;
                     }
                 }
             }
@@ -512,7 +510,10 @@ async fn work_item_terminal(
         .await?;
     let Some(row) = row else { return Ok(false) };
     let st = req_str(&row, "st")?;
-    Ok(matches!(st.as_str(), "RESOLVED" | "DISMISSED" | "SUPERSEDED"))
+    Ok(matches!(
+        st.as_str(),
+        "RESOLVED" | "DISMISSED" | "SUPERSEDED"
+    ))
 }
 
 /// Resolve the finding's WorkItem — the item closes because NEW source

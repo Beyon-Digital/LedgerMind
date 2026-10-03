@@ -8,6 +8,7 @@ pub mod commands;
 pub mod commercial;
 pub mod consolidation;
 pub mod context;
+pub mod controls;
 pub mod copilot;
 pub mod evidence;
 pub mod expenses;

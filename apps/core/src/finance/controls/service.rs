@@ -169,6 +169,7 @@ fn finding_view(f: &FindingRow, control_key: &str) -> Value {
     })
 }
 
+#[allow(dead_code)]
 fn definition_json(d: &DefinitionView) -> Value {
     json!({
         "control_id": d.control_id.to_string(),
