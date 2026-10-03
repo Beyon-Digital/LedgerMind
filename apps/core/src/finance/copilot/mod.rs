@@ -8,3 +8,4 @@
 //! this module only reads its tool contract.
 
 pub mod grounding;
+pub mod sme;

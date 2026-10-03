@@ -238,5 +238,8 @@ pub enum ToolOutcome {
     Preview(PreviewArtifact),
     /// The tool ran but the requested slice is unavailable — a valid
     /// answer, never an error and never invention (§16.1).
-    Unavailable { reference: String, reason: String },
+    Unavailable {
+        reference: String,
+        reason: String,
+    },
 }

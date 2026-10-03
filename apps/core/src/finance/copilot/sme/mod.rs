@@ -52,9 +52,8 @@ pub async fn invoke(
     tool_id: &str,
     args: &serde_json::Value,
 ) -> Result<ToolOutcome, SmeToolError> {
-    let contract = contract(tool_id).ok_or_else(|| {
-        SmeToolError::feature_unavailable(format!("unknown_tool:{tool_id}"))
-    })?;
+    let contract = contract(tool_id)
+        .ok_or_else(|| SmeToolError::feature_unavailable(format!("unknown_tool:{tool_id}")))?;
     if !contract.modes.contains(&mode) {
         return Err(SmeToolError::forbidden(format!(
             "mode_denied:{mode}:{tool_id}"

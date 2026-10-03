@@ -26,9 +26,7 @@ use crate::finance::workflow::{service as workflow_service, types as wtypes};
 use crate::render::format_money;
 
 use super::error::SmeToolError;
-use super::reads::{
-    opt_date, opt_str, opt_uuid, read_tx, req_date, req_str, req_uuid,
-};
+use super::reads::{opt_date, opt_str, opt_uuid, read_tx, req_date, req_str, req_uuid};
 use super::types::{PreviewArtifact, ToolOutcome};
 
 // ---------------------------------------------------------------------------
@@ -85,7 +83,9 @@ fn parse_channel(s: &str) -> Result<PaymentChannel, SmeToolError> {
         "EDI" => Ok(PaymentChannel::Edi),
         "PORTAL" => Ok(PaymentChannel::Portal),
         "SANDBOX" => Ok(PaymentChannel::Sandbox),
-        other => Err(SmeToolError::forbidden(format!("args_invalid:channel:{other}"))),
+        other => Err(SmeToolError::forbidden(format!(
+            "args_invalid:channel:{other}"
+        ))),
     }
 }
 
@@ -162,8 +162,7 @@ async fn materialize_preview(
         },
         payload,
     );
-    let idem_key =
-        idem_arg.unwrap_or_else(|| format!("sme-preview-{}", &bound_digest[..24]));
+    let idem_key = idem_arg.unwrap_or_else(|| format!("sme-preview-{}", &bound_digest[..24]));
     let exec = workflow_service::create_preview(
         registry,
         ctx,
@@ -309,7 +308,9 @@ pub async fn preview_record(
     // it); the payload's book is the spec's — arg or ctx-derived.
     let payload_book = match (ctx.book_id(), arg_book) {
         (Some(b), Some(a)) if a != b => {
-            return Err(SmeToolError::forbidden(format!("book_mismatch:{a}:ctx={b}")))
+            return Err(SmeToolError::forbidden(format!(
+                "book_mismatch:{a}:ctx={b}"
+            )))
         }
         (Some(b), _) => b,
         (None, Some(b)) => b,
@@ -331,8 +332,7 @@ pub async fn preview_record(
 
     let entity = ctx.entity_id();
     let cur_tx = currency.clone();
-    let ((preflight, resolved, party, envelope_target), _at) =
-        read_tx(registry, ctx, move |tx| {
+    let ((preflight, resolved, party, envelope_target), _at) = read_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             let mut resolved: Vec<ResolvedTarget> = Vec::new();
             let mut party_acc = spec_party;
@@ -358,10 +358,7 @@ pub async fn preview_record(
                         if bill.row_version != exp {
                             bail_unavailable!(unavailable(
                                 format!("bill:{b}"),
-                                format!(
-                                    "stale_version:expected={exp}:actual={}",
-                                    bill.row_version
-                                ),
+                                format!("stale_version:expected={exp}:actual={}", bill.row_version),
                             ));
                         }
                     }
@@ -401,24 +398,22 @@ pub async fn preview_record(
                             .map(ItemView::from)
                     };
                     let Some(item) = item else {
-                        bail_unavailable!(unavailable(
-                            format!("open_item:{o}"),
-                            "resource_absent"
-                        ));
+                        bail_unavailable!(unavailable(format!("open_item:{o}"), "resource_absent"));
                     };
                     if let Some(exp) = expected {
                         if item.row_version != exp {
                             bail_unavailable!(unavailable(
                                 format!("open_item:{o}"),
-                                format!(
-                                    "stale_version:expected={exp}:actual={}",
-                                    item.row_version
-                                ),
+                                format!("stale_version:expected={exp}:actual={}", item.row_version),
                             ));
                         }
                     }
                     let rv = item.row_version;
-                    let kind = if payable { "ap_open_items" } else { "ar_open_items" };
+                    let kind = if payable {
+                        "ap_open_items"
+                    } else {
+                        "ar_open_items"
+                    };
                     (
                         item,
                         format!("open_item:{o}"),
@@ -505,9 +500,7 @@ pub async fn preview_record(
             return Ok(ToolOutcome::Unavailable { reference, reason })
         }
         (Preflight::Ready, Some(p)) => p,
-        (Preflight::Ready, None) => {
-            return Err(SmeToolError::forbidden("args_missing:party_id"))
-        }
+        (Preflight::Ready, None) => return Err(SmeToolError::forbidden("args_missing:party_id")),
     };
 
     // The echo `record_payload` produces for the domain command —
@@ -623,7 +616,11 @@ pub async fn preview_confirm_match(
     let idem = opt_str(args, "idempotency_key")?;
     let entity = ctx.entity_id();
     let (m_row, _at) = read_tx(registry, ctx, move |tx| {
-        Box::pin(async move { recon_rows::fetch_match(tx, match_id).await.map_err(SmeToolError::from) })
+        Box::pin(async move {
+            recon_rows::fetch_match(tx, match_id)
+                .await
+                .map_err(SmeToolError::from)
+        })
     })
     .await?;
     let Some(m) = m_row else {

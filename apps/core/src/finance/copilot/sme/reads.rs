@@ -76,14 +76,20 @@ where
 // contract check before dispatch (`args_unknown:*`).
 // ---------------------------------------------------------------------------
 
-pub(crate) fn req_str<'a>(args: &'a serde_json::Value, name: &str) -> Result<&'a str, SmeToolError> {
+pub(crate) fn req_str<'a>(
+    args: &'a serde_json::Value,
+    name: &str,
+) -> Result<&'a str, SmeToolError> {
     args.get(name)
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| SmeToolError::forbidden(format!("args_missing:{name}")))
 }
 
-pub(crate) fn opt_str(args: &serde_json::Value, name: &str) -> Result<Option<String>, SmeToolError> {
+pub(crate) fn opt_str(
+    args: &serde_json::Value,
+    name: &str,
+) -> Result<Option<String>, SmeToolError> {
     match args.get(name) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(v) => v
@@ -95,8 +101,7 @@ pub(crate) fn opt_str(args: &serde_json::Value, name: &str) -> Result<Option<Str
 
 pub(crate) fn req_uuid(args: &serde_json::Value, name: &str) -> Result<Uuid, SmeToolError> {
     let raw = req_str(args, name)?;
-    Uuid::parse_str(raw)
-        .map_err(|_| SmeToolError::forbidden(format!("args_invalid:{name}:{raw}")))
+    Uuid::parse_str(raw).map_err(|_| SmeToolError::forbidden(format!("args_invalid:{name}:{raw}")))
 }
 
 pub(crate) fn opt_uuid(args: &serde_json::Value, name: &str) -> Result<Option<Uuid>, SmeToolError> {
@@ -108,7 +113,10 @@ pub(crate) fn opt_uuid(args: &serde_json::Value, name: &str) -> Result<Option<Uu
     }
 }
 
-pub(crate) fn req_date(args: &serde_json::Value, name: &str) -> Result<AccountingDate, SmeToolError> {
+pub(crate) fn req_date(
+    args: &serde_json::Value,
+    name: &str,
+) -> Result<AccountingDate, SmeToolError> {
     let raw = req_str(args, name)?;
     AccountingDate::parse(raw)
         .map_err(|_| SmeToolError::forbidden(format!("args_invalid:{name}:{raw}")))
@@ -126,10 +134,7 @@ pub(crate) fn opt_date(
     }
 }
 
-fn i64_list(
-    args: &serde_json::Value,
-    name: &str,
-) -> Result<Option<Vec<i64>>, SmeToolError> {
+fn i64_list(args: &serde_json::Value, name: &str) -> Result<Option<Vec<i64>>, SmeToolError> {
     match args.get(name) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::Array(items)) => items
@@ -198,10 +203,7 @@ fn answer(
 fn push_gaps(unavailable: &mut Vec<UnavailableEntry>, report: &serde_json::Value) {
     if let Some(gaps) = report.get("gaps").and_then(|g| g.as_array()) {
         for g in gaps {
-            let scope = g
-                .get("scope")
-                .and_then(|v| v.as_str())
-                .unwrap_or("report");
+            let scope = g.get("scope").and_then(|v| v.as_str()).unwrap_or("report");
             let reason = g
                 .get("reason")
                 .and_then(|v| v.as_str())
@@ -352,7 +354,10 @@ pub async fn statement(
                 .map(str::to_string);
             facts.push(SmeFact {
                 kind: "statement_summary",
-                citation: format!("stmt:{party:.8}:{book:.8}:{}", cur.clone().unwrap_or_default()),
+                citation: format!(
+                    "stmt:{party:.8}:{book:.8}:{}",
+                    cur.clone().unwrap_or_default()
+                ),
                 source: json!({
                     "service": report["report"].clone(),
                     "spec": {"party_id": party.to_string(),
@@ -611,11 +616,8 @@ pub async fn cash_movement(
                                WHERE entity_id = $1::uuid AND recon_status = 'QUEUED' \
                                  AND booking_date BETWEEN $2::date AND $3::date"
                     .to_string();
-                let mut params: Vec<sea_orm::Value> = vec![
-                    entity.to_string().into(),
-                    from_db.into(),
-                    to_db.into(),
-                ];
+                let mut params: Vec<sea_orm::Value> =
+                    vec![entity.to_string().into(), from_db.into(), to_db.into()];
                 if let Some(c) = cur {
                     params.push(c.into());
                     sql.push_str(&format!(" AND currency = ${}", params.len()));
@@ -705,8 +707,8 @@ pub async fn unmatched_bank_items(
             let (d, i) = c
                 .split_once('|')
                 .ok_or_else(|| SmeToolError::forbidden("cursor_malformed"))?;
-            let id = Uuid::parse_str(i)
-                .map_err(|_| SmeToolError::forbidden("cursor_malformed:id"))?;
+            let id =
+                Uuid::parse_str(i).map_err(|_| SmeToolError::forbidden("cursor_malformed:id"))?;
             AccountingDate::parse(d)
                 .map_err(|_| SmeToolError::forbidden("cursor_malformed:date"))
                 .map(|d| (d, id))
@@ -837,8 +839,9 @@ pub async fn open_items(
         "AR" | "RECEIVABLE" => {
             let lifecycle = lifecycle_raw
                 .map(|l| {
-                    receivables::types::OpenItemLifecycle::parse(&l)
-                        .ok_or_else(|| SmeToolError::forbidden(format!("args_invalid:lifecycle:{l}")))
+                    receivables::types::OpenItemLifecycle::parse(&l).ok_or_else(|| {
+                        SmeToolError::forbidden(format!("args_invalid:lifecycle:{l}"))
+                    })
                 })
                 .transpose()?;
             let (items, next) = receivables::service::list_open_items(
@@ -894,8 +897,9 @@ pub async fn open_items(
         "AP" | "PAYABLE" => {
             let lifecycle = lifecycle_raw
                 .map(|l| {
-                    payables::types::OpenItemLifecycle::parse(&l)
-                        .ok_or_else(|| SmeToolError::forbidden(format!("args_invalid:lifecycle:{l}")))
+                    payables::types::OpenItemLifecycle::parse(&l).ok_or_else(|| {
+                        SmeToolError::forbidden(format!("args_invalid:lifecycle:{l}"))
+                    })
                 })
                 .transpose()?;
             let (items, next) = payables::service::list_open_items(
@@ -947,7 +951,9 @@ pub async fn open_items(
                 has_more,
             ))
         }
-        other => Err(SmeToolError::forbidden(format!("args_invalid:side:{other}"))),
+        other => Err(SmeToolError::forbidden(format!(
+            "args_invalid:side:{other}"
+        ))),
     }
 }
 
@@ -969,9 +975,7 @@ pub async fn document_status(
         Box::pin(async move {
             let mut facts = Vec::new();
             let unavailable = Vec::new();
-            let Some(header) =
-                documents::rows::get_header(tx, &entity, &header_id).await?
-            else {
+            let Some(header) = documents::rows::get_header(tx, &entity, &header_id).await? else {
                 return Ok((facts, unavailable));
             };
             let kind = header.kind;
@@ -1008,10 +1012,9 @@ pub async fn document_status(
                 match kind {
                     documents::types::DocumentKind::Invoice
                     | documents::types::DocumentKind::CreditNote => {
-                        if let Some(item) = receivables::rows::get_open_item_by_header(
-                            tx, &entity, &header_id,
-                        )
-                        .await?
+                        if let Some(item) =
+                            receivables::rows::get_open_item_by_header(tx, &entity, &header_id)
+                                .await?
                         {
                             facts.push(open_item_ar(&item));
                         }
@@ -1023,10 +1026,8 @@ pub async fn document_status(
                         {
                             facts.push(bill_fact(&bill));
                         }
-                        if let Some(item) = payables::rows::get_open_item_by_header(
-                            tx, &entity, &header_id,
-                        )
-                        .await?
+                        if let Some(item) =
+                            payables::rows::get_open_item_by_header(tx, &entity, &header_id).await?
                         {
                             facts.push(open_item_ap(&item));
                         }
@@ -1147,9 +1148,7 @@ pub async fn bill_status(
             };
             facts.push(bill_fact(&bill));
             if let Some(item_id) = bill.open_item_id {
-                if let Some(item) =
-                    payables::rows::get_open_item(tx, &entity, &item_id).await?
-                {
+                if let Some(item) = payables::rows::get_open_item(tx, &entity, &item_id).await? {
                     facts.push(open_item_ap(&item));
                 }
             }
