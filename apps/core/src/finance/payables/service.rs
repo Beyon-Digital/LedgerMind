@@ -1206,8 +1206,7 @@ pub async fn vendor_statement(
                 },
             )
             .await?;
-            let settlements =
-                rows::list_settlements_for_party(tx, &entity_id, &party_id).await?;
+            let settlements = rows::list_settlements_for_party(tx, &entity_id, &party_id).await?;
             Ok(VendorStatement { items, settlements })
         })
     })

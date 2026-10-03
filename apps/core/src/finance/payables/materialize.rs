@@ -25,9 +25,7 @@ use uuid::Uuid;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::rows as doc_rows;
-use crate::finance::commercial::documents::types::{
-    DocumentHeader, DocumentKind, DocumentStatus,
-};
+use crate::finance::commercial::documents::types::{DocumentHeader, DocumentKind, DocumentStatus};
 use crate::finance::commercial::master_data::account_roles;
 use crate::finance::commercial::master_data::types::AccountRole;
 
@@ -82,15 +80,17 @@ pub async fn materialize_header(
         )));
     }
     match header.kind {
-        DocumentKind::Bill => materialize_bill(tx, ctx, inv, header)
-            .await
-            .map(|result| MaterializeOutcome {
-                header_id: header.header_id,
-                kind: header.kind,
-                open_item_id: result.map(|(id, _)| id),
-                settlement_id: None,
-                created: result.map(|(_, c)| c).unwrap_or(false),
-            }),
+        DocumentKind::Bill => {
+            materialize_bill(tx, ctx, inv, header)
+                .await
+                .map(|result| MaterializeOutcome {
+                    header_id: header.header_id,
+                    kind: header.kind,
+                    open_item_id: result.map(|(id, _)| id),
+                    settlement_id: None,
+                    created: result.map(|(_, c)| c).unwrap_or(false),
+                })
+        }
         DocumentKind::DebitNote => {
             materialize_debit_note(tx, ctx, inv, header)
                 .await
@@ -105,9 +105,9 @@ pub async fn materialize_header(
         DocumentKind::Quote => Err(PayableError::forbidden(
             "quote_never_materializes:non_posting_kind",
         )),
-        DocumentKind::Invoice | DocumentKind::CreditNote => Err(PayableError::forbidden(
-            "receivable_side_out_of_scope:C03",
-        )),
+        DocumentKind::Invoice | DocumentKind::CreditNote => {
+            Err(PayableError::forbidden("receivable_side_out_of_scope:C03"))
+        }
     }
 }
 

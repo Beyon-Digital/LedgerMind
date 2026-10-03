@@ -29,9 +29,7 @@ pub fn req_uuid(row: &QueryResult, col: &str) -> Result<Uuid, PayableError> {
 pub fn opt_uuid(row: &QueryResult, col: &str) -> Result<Option<Uuid>, PayableError> {
     opt_str(row, col)?
         .as_deref()
-        .map(|v| {
-            Uuid::parse_str(v).map_err(|_| PayableError::dependency(format!("{col}_decode")))
-        })
+        .map(|v| Uuid::parse_str(v).map_err(|_| PayableError::dependency(format!("{col}_decode"))))
         .transpose()
 }
 
@@ -44,10 +42,7 @@ pub fn opt_i64(row: &QueryResult, col: &str) -> Result<Option<i64>, PayableError
         .transpose()
 }
 
-pub fn opt_json(
-    row: &QueryResult,
-    col: &str,
-) -> Result<Option<serde_json::Value>, PayableError> {
+pub fn opt_json(row: &QueryResult, col: &str) -> Result<Option<serde_json::Value>, PayableError> {
     Ok(opt_str(row, col)?.and_then(|v| serde_json::from_str(&v).ok()))
 }
 

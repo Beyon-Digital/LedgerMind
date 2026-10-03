@@ -123,7 +123,11 @@ fn decode_bill_event(row: &sea_orm::QueryResult) -> Result<BillEvent, PayableErr
             "REJECTED" => BillEventKind::Rejected,
             "POSTED" => BillEventKind::Posted,
             "CANCELLED" => BillEventKind::Cancelled,
-            other => return Err(PayableError::dependency(format!("event_kind_decode:{other}"))),
+            other => {
+                return Err(PayableError::dependency(format!(
+                    "event_kind_decode:{other}"
+                )))
+            }
         },
         detail: ru::opt_json(row, "detail")?.unwrap_or(serde_json::Value::Null),
         command_id: ru::req_uuid(row, "command_id")?,
@@ -289,7 +293,11 @@ fn decode_event(row: &sea_orm::QueryResult) -> Result<OpenItemEvent, PayableErro
             "WRITTEN_OFF" => ItemEventKind::WrittenOff,
             "CLOSED" => ItemEventKind::Closed,
             "REOPENED" => ItemEventKind::Reopened,
-            other => return Err(PayableError::dependency(format!("event_kind_decode:{other}"))),
+            other => {
+                return Err(PayableError::dependency(format!(
+                    "event_kind_decode:{other}"
+                )))
+            }
         },
         detail: ru::opt_json(row, "detail")?.unwrap_or(serde_json::Value::Null),
         allocation_id: ru::opt_uuid(row, "allocation_id")?,
@@ -479,7 +487,10 @@ pub async fn list_duplicate_candidates(
 /// Insert the bill; `Ok(None)` on a natural-key race
 /// ((entity, party, ref_norm, ref_serial) or (entity, header_id)) — the
 /// caller re-reads under FOR UPDATE.
-pub async fn insert_bill(tx: &DatabaseTransaction, bill: &Bill) -> Result<Option<Bill>, PayableError> {
+pub async fn insert_bill(
+    tx: &DatabaseTransaction,
+    bill: &Bill,
+) -> Result<Option<Bill>, PayableError> {
     let row = tx
         .query_one(ru::stmt(
             &format!(
@@ -685,7 +696,11 @@ pub async fn list_bills(
 
 /// Keyset cursor for the next bills page.
 pub fn bill_cursor(bill: &Bill) -> String {
-    format!("{}|{}", bill.vendor_invoice_date.to_db_string(), bill.bill_id)
+    format!(
+        "{}|{}",
+        bill.vendor_invoice_date.to_db_string(),
+        bill.bill_id
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -746,7 +761,10 @@ pub async fn get_open_item_by_header(
                 "SELECT {ITEM_COLUMNS} FROM ap_open_items \
                  WHERE entity_id = $1::uuid AND origin_header_id = $2::uuid"
             ),
-            vec![entity_id.to_string().into(), origin_header_id.to_string().into()],
+            vec![
+                entity_id.to_string().into(),
+                origin_header_id.to_string().into(),
+            ],
         ))
         .await
         .map_err(PayableError::storage)?;

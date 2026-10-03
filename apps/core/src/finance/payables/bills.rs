@@ -29,9 +29,7 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget};
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::rows as doc_rows;
-use crate::finance::commercial::documents::types::{
-    DocumentKind, DocumentStatus, IssueSpec,
-};
+use crate::finance::commercial::documents::types::{DocumentKind, DocumentStatus, IssueSpec};
 use crate::finance::commercial::documents::{drafts, issue};
 use crate::finance::commercial::master_data::beneficiaries;
 use crate::finance::commercial::master_data::parties;
@@ -59,8 +57,7 @@ const APPROVAL_TTL_SECS: i64 = 7 * 24 * 3600;
 const DUP_WINDOW_DAYS: i32 = 7;
 
 /// Channel vocabulary the intake accepts (mirrors `source_channel`).
-pub const RECEIVED_CHANNELS: &[&str] =
-    &["API", "EMAIL", "SCAN", "BATCH_IMPORT", "EDI", "PORTAL"];
+pub const RECEIVED_CHANNELS: &[&str] = &["API", "EMAIL", "SCAN", "BATCH_IMPORT", "EDI", "PORTAL"];
 
 // ---------------------------------------------------------------------------
 // The bound post intent — submit and post construct the IDENTICAL
@@ -277,10 +274,14 @@ pub async fn register(
     if rows::insert_bill(tx, &bill).await?.is_none() {
         // The (party, ref_norm, serial=0) or header natural key exists —
         // dedupe/conflict resolution under the locked anchor row.
-        if let Some(header_bill) = rows::get_bill_by_header(tx, &entity_id, &spec.header_id).await? {
+        if let Some(header_bill) = rows::get_bill_by_header(tx, &entity_id, &spec.header_id).await?
+        {
             // Same header already registered — replay converges.
             if header_bill.vendor_ref_norm != vendor_ref_norm {
-                return Err(PayableError::idempotency_conflict("ap_bills", header_bill.bill_id));
+                return Err(PayableError::idempotency_conflict(
+                    "ap_bills",
+                    header_bill.bill_id,
+                ));
             }
             return Ok(RegisterOutcome {
                 bill: Some(header_bill),
@@ -364,12 +365,7 @@ pub async fn register(
         // Reviewer-driven override — the collision registers anyway at
         // the next serial, flagged OVERRIDDEN against the anchor.
         let group = rows::list_bills_by_ref(tx, &entity_id, &party_id, &vendor_ref_norm).await?;
-        let serial = group
-            .iter()
-            .map(|b| b.ref_serial)
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let serial = group.iter().map(|b| b.ref_serial).max().unwrap_or(0) + 1;
         bill.ref_serial = serial;
         bill.bill_id = digest::bill_identity(&entity_id, &party_id, &vendor_ref_norm, serial);
         bill.duplicate_state = DuplicateState::Overridden;
@@ -580,7 +576,10 @@ pub async fn submit(
     // Re-request bumps the nonce only when the previous approval is
     // terminal; a live REQUESTED/APPROVED approval dedupes onto it.
     let prior_terminal = match bill.approval_id {
-        Some(prior) => match approval::get(tx, &prior).await.map_err(PayableError::from)? {
+        Some(prior) => match approval::get(tx, &prior)
+            .await
+            .map_err(PayableError::from)?
+        {
             Some(row) => matches!(
                 row.state,
                 ApprovalState::Rejected | ApprovalState::Expired | ApprovalState::Revoked
@@ -837,7 +836,10 @@ pub async fn post(
         .map_err(PayableError::from)?
         .ok_or_else(|| PayableError::dependency("bill_header_missing"))?;
     if header.row_version != spec.expected_version {
-        return Err(PayableError::version_conflict("commercial_headers_v2", bill.header_id));
+        return Err(PayableError::version_conflict(
+            "commercial_headers_v2",
+            bill.header_id,
+        ));
     }
 
     // 1. The lane's own binding check — the digest of this exact post
@@ -964,8 +966,10 @@ pub async fn cancel(
                 .get("id")
                 .and_then(|v| v.as_str())
                 .and_then(|s| Uuid::parse_str(s).ok());
-            if matches!(row.state, ApprovalState::Requested | ApprovalState::Approved)
-                && requester == Some(ctx.principal().id())
+            if matches!(
+                row.state,
+                ApprovalState::Requested | ApprovalState::Approved
+            ) && requester == Some(ctx.principal().id())
             {
                 approval::revoke(tx, ctx, inv, &approval_id, Some("bill cancelled"))
                     .await
@@ -1055,8 +1059,10 @@ pub async fn resolve_duplicate(
                     .get("id")
                     .and_then(|v| v.as_str())
                     .and_then(|s| Uuid::parse_str(s).ok());
-                if matches!(row.state, ApprovalState::Requested | ApprovalState::Approved)
-                    && requester == Some(ctx.principal().id())
+                if matches!(
+                    row.state,
+                    ApprovalState::Requested | ApprovalState::Approved
+                ) && requester == Some(ctx.principal().id())
                 {
                     approval::revoke(tx, ctx, inv, &approval_id, Some("duplicate confirmed"))
                         .await

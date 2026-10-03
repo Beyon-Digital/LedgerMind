@@ -201,7 +201,11 @@ impl From<crate::finance::posting::PostingError> for PayableError {
 
 impl From<crate::finance::workflow::WorkflowError> for PayableError {
     fn from(e: crate::finance::workflow::WorkflowError) -> Self {
-        PayableError::new(e.code(), format!("workflow:{}", e.reason()), e.next_action())
+        PayableError::new(
+            e.code(),
+            format!("workflow:{}", e.reason()),
+            e.next_action(),
+        )
     }
 }
 
@@ -245,9 +249,7 @@ impl From<crate::finance::authorization::AuthorizationError> for PayableError {
 
 // The issue hook returns failures into C02's error surface; the impl
 // lives here so the documents crate stays lane-free until wiring.
-impl From<PayableError>
-    for crate::finance::commercial::documents::error::DocumentError
-{
+impl From<PayableError> for crate::finance::commercial::documents::error::DocumentError {
     fn from(e: PayableError) -> Self {
         Self::new(
             e.code(),
