@@ -440,6 +440,55 @@
           "cargo fmt --check clean"
         ]
       }
+    },
+    "O04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "287cfe8",
+        "commands": [
+          "finance_procure_to_pay 14/0/0",
+          "finance_procurement 26/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
+    },
+    "O05": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "766b1ad",
+        "commands": [
+          "finance_projects 13/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
+    },
+    "E06": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "71a22f6",
+        "commands": [
+          "finance_consolidation 8/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
+    },
+    "X01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "fcdba9f",
+        "commands": [
+          "finance_controls 12/0/0",
+          "schema_diff 1/0/0",
+          "clippy -D warnings clean",
+          "cargo fmt --check clean"
+        ]
+      }
     }
   }
 }
