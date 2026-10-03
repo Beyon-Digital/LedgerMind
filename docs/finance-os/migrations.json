@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261003_000144_create_finance_extensions",
-      "next_unallocated": "000145",
+      "highest_allocated": "m20261003_000145_create_finance_revenue",
+      "next_unallocated": "000146",
       "allocations": [
         {
           "id": "m20261003_000133_create_finance_psp_connectors",
@@ -82,6 +82,12 @@
         {
           "id": "m20261003_000144_create_finance_extensions",
           "task": "X05",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000145_create_finance_revenue",
+          "task": "E04",
           "allocated_by": "controller",
           "date": "2026-10-03"
         }
@@ -317,6 +323,13 @@
       "id": "m20261003_000144_create_finance_extensions",
       "registry": "tenant_template",
       "task": "X05",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000145_create_finance_revenue",
+      "registry": "tenant_template",
+      "task": "E04",
       "allocated_at": "2026-10-03",
       "integrated_sha": null
     }
