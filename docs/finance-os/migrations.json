@@ -1,152 +1,166 @@
 {
-  "purpose": "Central migration-ID allocation register. Only the controller edits this file. Workers author migration PROPOSALS in docs/finance-os/proposals/<TASK>/ and request IDs here; the controller integrates actual migration files serially at current integration HEAD. Never reuse an ID; never edit an applied migration (handoff \u00a73.2, \u00a718.1).",
-  "registries": {
-    "global_catalog": {
-      "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
-      "convention": "mYYYYMMDD_NNNNNN_<name> (global counter)",
-      "highest_allocated": "m20261002_000004_create_authorization_claims",
-      "next_unallocated": "000005"
-    },
-    "tenant_template": {
-      "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
-      "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261003_000130_create_finance_settlements",
-      "next_unallocated": "000131"
-    }
+ "purpose": "Central migration-ID allocation register. Only the controller edits this file. Workers author migration PROPOSALS in docs/finance-os/proposals/<TASK>/ and request IDs here; the controller integrates actual migration files serially at current integration HEAD. Never reuse an ID; never edit an applied migration (handoff \u00a73.2, \u00a718.1).",
+ "registries": {
+  "global_catalog": {
+   "registry_file": "apps/core/migrations/global_catalog/src/lib.rs",
+   "convention": "mYYYYMMDD_NNNNNN_<name> (global counter)",
+   "highest_allocated": "m20261002_000004_create_authorization_claims",
+   "next_unallocated": "000005"
   },
-  "allocations": [
-    {
-      "id": "m20261002_000114_create_finance_context_tables",
-      "registry": "tenant_template",
-      "task": "P04",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000003_identity_directory",
-      "registry": "global_catalog",
-      "task": "P03",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000115_extend_legal_entity_profile_for_identity",
-      "registry": "tenant_template",
-      "task": "P03",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000004_create_authorization_claims",
-      "registry": "global_catalog",
-      "task": "P05",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "8477c58"
-    },
-    {
-      "id": "m20261002_000116_create_command_tables",
-      "registry": "tenant_template",
-      "task": "P06",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "c8dcaac"
-    },
-    {
-      "id": "m20261002_000117_create_posting_tables",
-      "registry": "tenant_template",
-      "task": "P07",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "c5a7e39"
-    },
-    {
-      "id": "m20261002_000118_create_job_substrate_tables",
-      "registry": "tenant_template",
-      "task": "P08",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "653adfd"
-    },
-    {
-      "id": "m20261002_000119_create_evidence_tables",
-      "registry": "tenant_template",
-      "task": "P09",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "a1e6e41"
-    },
-    {
-      "id": "m20261002_000120_create_workflow_tables",
-      "registry": "tenant_template",
-      "task": "P10",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "9fcc3cb"
-    },
-    {
-      "id": "m20261002_000121_create_migration_tables",
-      "registry": "tenant_template",
-      "task": "P11",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "5d82482"
-    },
-    {
-      "id": "m20261002_000122_create_master_data_tables",
-      "registry": "tenant_template",
-      "task": "C01",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000123_widen_evidence_principal_kind_columns",
-      "registry": "tenant_template",
-      "task": "P11",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000124_create_banking_tables",
-      "registry": "tenant_template",
-      "task": "K01",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000125_create_commercial_documents_v2",
-      "registry": "tenant_template",
-      "task": "C02",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000126_create_commercial_document_snapshots",
-      "registry": "tenant_template",
-      "task": "C02",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000127_create_finance_ar_lifecycle_v2",
-      "registry": "tenant_template",
-      "task": "C03",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": null
-    },
-    {
-      "id": "m20261002_000128_create_finance_ap_lifecycle_v2",
-      "registry": "tenant_template",
-      "task": "C04",
-      "allocated_at": "2026-10-02",
-      "integrated_sha": "db2746b"
-    },
-    {
-      "id": "m20261002_000129_create_document_delivery",
-      "registry": "tenant_template",
-      "task": "C07",
-      "allocated_at": "2026-10-03",
-      "integrated_sha": "9b14254"
-    }
-  ],
-  "allocation_record_shape": {
-    "id": "mYYYYMMDD_NNNNNN_<name>",
-    "registry": "global_catalog|tenant_template",
-    "task": "P##/C##/K##/O##/E##/X##/A##/R##",
-    "allocated_at": "YYYY-MM-DD",
-    "integrated_sha": null
+  "tenant_template": {
+   "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
+   "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
+   "highest_allocated": "m20261003_000131_create_settlement_corrections",
+   "next_unallocated": "000132"
   }
+ },
+ "allocations": [
+  {
+   "id": "m20261002_000114_create_finance_context_tables",
+   "registry": "tenant_template",
+   "task": "P04",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000003_identity_directory",
+   "registry": "global_catalog",
+   "task": "P03",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000115_extend_legal_entity_profile_for_identity",
+   "registry": "tenant_template",
+   "task": "P03",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000004_create_authorization_claims",
+   "registry": "global_catalog",
+   "task": "P05",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "8477c58"
+  },
+  {
+   "id": "m20261002_000116_create_command_tables",
+   "registry": "tenant_template",
+   "task": "P06",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "c8dcaac"
+  },
+  {
+   "id": "m20261002_000117_create_posting_tables",
+   "registry": "tenant_template",
+   "task": "P07",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "c5a7e39"
+  },
+  {
+   "id": "m20261002_000118_create_job_substrate_tables",
+   "registry": "tenant_template",
+   "task": "P08",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "653adfd"
+  },
+  {
+   "id": "m20261002_000119_create_evidence_tables",
+   "registry": "tenant_template",
+   "task": "P09",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "a1e6e41"
+  },
+  {
+   "id": "m20261002_000120_create_workflow_tables",
+   "registry": "tenant_template",
+   "task": "P10",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "9fcc3cb"
+  },
+  {
+   "id": "m20261002_000121_create_migration_tables",
+   "registry": "tenant_template",
+   "task": "P11",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "5d82482"
+  },
+  {
+   "id": "m20261002_000122_create_master_data_tables",
+   "registry": "tenant_template",
+   "task": "C01",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000123_widen_evidence_principal_kind_columns",
+   "registry": "tenant_template",
+   "task": "P11",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000124_create_banking_tables",
+   "registry": "tenant_template",
+   "task": "K01",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000125_create_commercial_documents_v2",
+   "registry": "tenant_template",
+   "task": "C02",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000126_create_commercial_document_snapshots",
+   "registry": "tenant_template",
+   "task": "C02",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000127_create_finance_ar_lifecycle_v2",
+   "registry": "tenant_template",
+   "task": "C03",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": null
+  },
+  {
+   "id": "m20261002_000128_create_finance_ap_lifecycle_v2",
+   "registry": "tenant_template",
+   "task": "C04",
+   "allocated_at": "2026-10-02",
+   "integrated_sha": "db2746b"
+  },
+  {
+   "id": "m20261002_000129_create_document_delivery",
+   "registry": "tenant_template",
+   "task": "C07",
+   "allocated_at": "2026-10-03",
+   "integrated_sha": "9b14254"
+  },
+  {
+   "id": "m20261003_000130_create_finance_settlements",
+   "registry": "tenant_template",
+   "task": "C05",
+   "allocated_at": "2026-10-03",
+   "integrated_sha": "acfd719"
+  },
+  {
+   "id": "m20261003_000131_create_settlement_corrections",
+   "registry": "tenant_template",
+   "task": "C06",
+   "allocated_at": "2026-10-03",
+   "integrated_sha": "3bd1e72"
+  }
+ ],
+ "allocation_record_shape": {
+  "id": "mYYYYMMDD_NNNNNN_<name>",
+  "registry": "global_catalog|tenant_template",
+  "task": "P##/C##/K##/O##/E##/X##/A##/R##",
+  "allocated_at": "YYYY-MM-DD",
+  "integrated_sha": null
+ }
 }
