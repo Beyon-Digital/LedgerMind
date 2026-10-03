@@ -1040,17 +1040,20 @@ async fn complete_run_eliminates_matched_pair_and_preserves_drilldown() {
     .unwrap();
     assert_eq!(heads_before_b, heads_after_b);
     assert_eq!(count_before_c, count_after_c);
-    // And no cons_* tables exist on the source planes at all.
+    // And nothing is written to cons_* tables on the source planes at all:
+    // the template applies the schema to every tenant, so the invariant is
+    // zero rows on the subsidiary plane, not table absence.
     let cons_on_b = conn_b
         .query_one(Statement::from_string(
             sea_orm::DbBackend::Postgres,
-            "SELECT to_regclass('cons_journals')::text AS v".to_string(),
+            "SELECT count(*)::text AS v FROM cons_journals".to_string(),
         ))
         .await
-        .expect("regclass");
-    assert!(cons_on_b
-        .and_then(|r| r.try_get::<String>("", "v").ok())
-        .is_none());
+        .expect("count");
+    assert_eq!(
+        cons_on_b.and_then(|r| r.try_get::<String>("", "v").ok()),
+        Some("0".to_string())
+    );
 }
 
 // ===========================================================================

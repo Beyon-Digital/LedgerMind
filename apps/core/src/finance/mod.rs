@@ -6,6 +6,7 @@ pub mod banking;
 pub mod books;
 pub mod commands;
 pub mod commercial;
+pub mod consolidation;
 pub mod context;
 pub mod copilot;
 pub mod evidence;
