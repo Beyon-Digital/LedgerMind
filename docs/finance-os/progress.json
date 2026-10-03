@@ -361,6 +361,20 @@
         "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/G02/)",
         "gate_approval": "ACCEPT \u2014 independent reviewer devin-c34ff8e0 (implemented no SME-wave code); verdict docs/finance-os/verification/G02/decision.md @ 0aa79ad"
       }
+    },
+    "E01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "3f52765",
+        "commands": [
+          "cargo fmt --check (clean, edited files)",
+          "cargo test --lib -> 125/0/0",
+          "cargo clippy --all-targets -D warnings (clean)",
+          "cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -D warnings (clean)",
+          "cargo test --manifest-path tests-container/Cargo.toml -> 366/0/0 executed, 0 skipped",
+          "finance_fx 8/0/0, finance_documents 17/0/0, finance_receivables 18/0/0, finance_payables 6/0/0"
+        ]
+      }
     }
   }
 }
