@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000127_create_finance_ar_lifecycle_v2",
-      "next_unallocated": "000128"
+      "highest_allocated": "m20261002_000129_create_document_delivery",
+      "next_unallocated": "000130"
     }
   },
   "allocations": [
@@ -126,6 +126,20 @@
       "task": "C03",
       "allocated_at": "2026-10-02",
       "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000128_create_finance_ap_lifecycle_v2",
+      "registry": "tenant_template",
+      "task": "C04",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": "db2746b"
+    },
+    {
+      "id": "m20261002_000129_create_document_delivery",
+      "registry": "tenant_template",
+      "task": "C07",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": "9b14254"
     }
   ],
   "allocation_record_shape": {
