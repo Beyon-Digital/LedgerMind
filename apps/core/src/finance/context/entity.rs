@@ -240,6 +240,27 @@ pub(crate) async fn set_primary_book(
     Ok(())
 }
 
+/// `FOR KEY SHARE` on the profile row — the posting lane's lock when it is
+/// NOT stamping `first_posted_at`. Every posting takes a profile lock at the
+/// same order position (this, or the stamp's `FOR UPDATE`), so the
+/// `book_journals.entity_id` FK share-check after the head advance always
+/// finds the row already held by this transaction.
+pub async fn lock_profile_key_share(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+) -> Result<(), ContextError> {
+    let row = tx
+        .query_one(Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT entity_id FROM legal_entity_profile \
+             WHERE entity_id = $1::uuid FOR KEY SHARE",
+            [entity_id.to_string().into()],
+        ))
+        .await?;
+    row.ok_or_else(|| ContextError::not_found("legal_entity_profile", entity_id))?;
+    Ok(())
+}
+
 async fn lock_profile_for_update(
     tx: &DatabaseTransaction,
     entity_id: Uuid,

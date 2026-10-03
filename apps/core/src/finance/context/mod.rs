@@ -34,8 +34,8 @@ pub use dimensions::{
     DimensionDefinition, DimensionSet, DimensionSetMember, DimensionValue,
 };
 pub use entity::{
-    create_entity_profile, get_entity_profile, record_first_posting, set_functional_currency,
-    LegalEntityProfile, NewEntityProfile,
+    create_entity_profile, get_entity_profile, lock_profile_key_share, record_first_posting,
+    set_functional_currency, LegalEntityProfile, NewEntityProfile,
 };
 pub use error::{ContextError, ValueError};
 pub use values::{
