@@ -1,348 +1,366 @@
 {
- "version": 1,
- "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
- "tasks": {
-  "P00": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "7789f21",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
-    ]
-   }
-  },
-  "P01": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "7789f21",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
-    ]
-   }
-  },
-  "P02": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "890a2f4 (merge fa5386b)",
-    "commands": [
-     "cargo test -> 127/0/0",
-     "tests-container -> 52/0/0 (docker present)",
-     "clippy x2 clean",
-     "CI: Check and build core green"
-    ]
-   }
-  },
-  "P03": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-62 + ef6297e",
-    "commands": [
-     "cargo test -> 152/0/0",
-     "tests-container -> 71/0/0 incl. 12 new identity tests",
-     "clippy x2 clean",
-     "CI green on PR #62"
-    ]
-   }
-  },
-  "P04": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-61 + 762edba",
-    "commands": [
-     "cargo test -> 152/0/0 (25 new unit/property)",
-     "tests-container finance_context 7/7 + schema_diff green",
-     "clippy x2 clean",
-     "CI: Check and build core green on PR #61"
-    ]
-   }
-  },
-  "R02": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "a9fe36b (merge 911e298)",
-    "commands": [
-     "git diff --stat \u2014 8 files, allowed paths only",
-     "docs-only; commands verified inside evidence.md"
-    ]
-   }
-  },
-  "P05": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-63 9a64b0e + 8477c58",
-    "commands": [
-     "finance_authorization: 14/14 real-Postgres container proofs",
-     "full tests-container suite: 88 passed / 0 failed / 0 ignored",
-     "cargo test (default): pass; clippy clean on both manifests",
-     "schema_diff: pass; CI green on PR #63 before merge"
-    ],
-    "notes": "linearization = entity_memberships FOR UPDATE (no cross-DB tx); DDL made idempotent (DO-block enum, IF NOT EXISTS) for bootstrap+module double-apply; canonical SQL at src/finance/authorization/migrations/catalog.sql"
-   }
-  },
-  "P06": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-64 + c8dcaac",
-    "commands": [
-     "finance_commands: 21/21 real-Postgres proofs (concurrent same-key linearization, byte-stable replay, mid-UoW atomicity, claim consume/deny)",
-     "default suite: 152 pass; clippy clean both manifests",
-     "schema_diff: pass (+3 command tables in fold-in)",
-     "CI green on PR #64 before merge"
-    ]
-   }
-  },
-  "P07": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-65 + c5a7e39",
-    "commands": [
-     "finance_posting: 14/14 real-Postgres proofs (closed-period pre-write reject, UoW rollback mid-ledger-call, 4-lane concurrent posting, FOR SHARE guard blocks close, legacy-bridge parity zero-diff)",
-     "tests-container: 120/0/0; default cargo test 156/0; clippy clean both manifests",
-     "schema_diff pass (+3 posting tables); CI green on PR #65 pre-merge"
-    ],
-    "notes": "worker found+fixed real deadlock: pre-locks accounts FOR UPDATE sorted-by-id before ledger call (contract sorted-aggregates tier); contract-impact.md documents it"
-   }
-  },
-  "P08": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-66 + 653adfd",
-    "commands": [
-     "finance_jobs: 29/29 real-Postgres proofs (SKIP LOCKED claim, lease reclaim/fencing, exactly-once outbox drain, inbox dedupe+rejection, effect chain PREPARED->CONFIRMED w/ parked OUTCOME_UNKNOWN, dead-letter)",
-     "tests-container: 149/0/0; default 156/0; clippy clean both manifests",
-     "schema_diff pass (+6 substrate tables); CI green on PR #66 pre-merge"
-    ],
-    "notes": "controller fixes at wiring: re-exports pointed through private use paths (moved EnqueueOutcome/RecordOutcome to types list) + doc-lazy-continuation lint; worker requested 000117, allocated 000118 (P07 took 117)"
-   }
-  },
-  "P09": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-67 + a1e6e41",
-    "commands": [
-     "finance_evidence: 20/20 real-Postgres proofs (content-derived ids dedupe per scope, append-only typed edges, cross-scope fail-closed no-oracle, write-once payloads, supersedes chains + cycle rejection, keyset pagination, writes inside UoW)",
-     "tests-container: 169/0/0; default 160/0; clippy clean both manifests",
-     "schema_diff pass (+4 evidence tables); CI green on PR #67 pre-merge"
-    ],
-    "notes": "worker requested 000117; allocated 000119 (117/118 taken by P07/P08). COMMAND_EFFECT links addressed as command_id+detail.effect_index"
-   }
-  },
-  "P10": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-68 + 9fcc3cb",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
-     "CARGO_INCREMENTAL=0 cargo test",
-     "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
-     "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
-    ],
-    "result": "container 180/0/0, default 160/0, clippy clean both manifests"
-   }
-  },
-  "P11": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-69 + 5d82482",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
-     "CARGO_INCREMENTAL=0 cargo test",
-     "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
-     "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
-    ],
-    "result": "container 188/0/0 (8 migration proofs), default 160/0, clippy clean both manifests"
-   }
-  },
-  "P12": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-70 + 466b5ec",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
-     "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
-     "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings",
-     "independent re-run on 0e179d8: 160/0/0 default, 188/0/0 container, clippy clean, /health 200, web lint+vitest 276/276"
-    ],
-    "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/P12/)",
-    "gate_approval": "ACCEPT \u2014 independent reviewer devin-feabd8ec (implemented no foundation code); verdict docs/finance-os/verification/P12/decision.md @ 466b5ec"
-   }
-  },
-  "C01": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-71 + 2d9f9b1",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
-     "CARGO_INCREMENTAL=0 cargo test",
-     "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
-     "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
-    ],
-    "result": "container 200/0/0 (12 party proofs), default 160/0, clippy clean both manifests"
-   }
-  },
-  "K02": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-72 + 2cc698e",
-    "commands": [
-     "cargo test",
-     "cargo clippy --all-targets -- -D warnings",
-     "cargo fmt --check"
-    ]
-   }
-  },
-  "A01": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-73 + be4fc20 + a7522bc",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ]
-   }
-  },
-  "C02": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-76 + 570702e + e369ece + 9ed128c + 83174a2",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ]
-   }
-  },
-  "K01": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-74 + 5a3acb8 + f0e3223",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ]
-   }
-  },
-  "C03": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-77 + merge + 3c62fad + review-3 50cec2e + review-4 db35ee0",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ],
-    "result": "container 252/0/0 (18 receivable proofs incl. wired-issue hook + void coordination), default 195/0, clippy clean both manifests; tenant migration 000127"
-   }
-  },
-  "C04": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-78 + merge + db2746b",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ],
-    "result": "container 269/0/0 (17 payable proofs incl. wired-issue hook, SoD/approval binding, dup conflicts, beneficiary staleness, holds, write-off+reversal, void-absorb, vendor statement), default 195/0, clippy clean both manifests; tenant migration 000128"
-   }
-  },
-  "C07": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-79 + merge + 9b14254",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ],
-    "result": "container 280/0/0 (11 delivery proofs: deterministic content-addressed render, atomic dispatch, crash-mid-delivery reclaim dedupe, retry same number, dead-letter\u2192WorkItem\u2192requeue, delivery failure never reverses invoice), default 195/0, clippy clean both manifests; tenant migration 000129"
-   }
-  },
-  "C05": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-80 + merge + acfd719",
-    "commands": [
-     "cargo test",
-     "cargo test --manifest-path tests-container/Cargo.toml",
-     "cargo clippy --all-targets -- -D warnings (both manifests)",
-     "cargo fmt --check"
-    ],
-    "result": "container 293/0/0 (13 settlement proofs: receipt/payment record, unapplied apply, allocation reverse, refund, chargeback, prepare/approve/release, provider dedupe, concurrent applies linearize), default 195/0, clippy clean both manifests; tenant migration 000130. Also fixed latent P07 posting deadlock: every lane now locks the entity profile at the same order position (FOR UPDATE when stamping, FOR KEY SHARE otherwise) so the book_journals.entity_id FK share-check after the head advance never forms a cycle \u2014 race test 6/6 green."
-   }
-  },
-  "C06": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-81 + merge ee81785 + wiring 3bd1e72",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 307/0/0 (14/14 finance_corrections)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
-     "cargo fmt --check -> clean"
-    ]
-   }
-  },
-  "K03": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-82 + merge e86679b + wiring e12fd7b",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 318/0/0 (11/11 finance_reconciliation)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
-     "cargo fmt --check -> clean"
-    ]
-   }
-  },
-  "C08": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-83/pr-84 merges + wiring 7e1bb28",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 349/0/0 (13/13 finance_sme_reports, 18/18 finance_provider_payments)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
-     "cargo fmt --check -> clean"
-    ]
-   }
-  },
-  "K04": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-83/pr-84 merges + wiring 7e1bb28",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
-     "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 349/0/0 (13/13 finance_sme_reports, 18/18 finance_provider_payments)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
-     "cargo fmt --check -> clean"
-    ]
-   }
-  },
-  "A02": {
-   "state": "merged_verified",
-   "evidence": {
-    "integrated_sha": "pr-85 merge 06c8d09 + wiring 48c0e06",
-    "commands": [
-     "CARGO_INCREMENTAL=0 cargo test -> 125/0/0 (lib; tool_registry rows incl. copilot:write scope)",
-     "worker container run: 358/0/0 (13/13 finance_agent_sme incl. 5/5 evals)",
-     "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
-     "cargo fmt --check -> clean"
-    ]
-   }
+  "version": 1,
+  "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
+  "tasks": {
+    "P00": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "7789f21",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
+        ]
+      }
+    },
+    "P01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "7789f21",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 122/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 39/0/0 (docker present)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean"
+        ]
+      }
+    },
+    "P02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "890a2f4 (merge fa5386b)",
+        "commands": [
+          "cargo test -> 127/0/0",
+          "tests-container -> 52/0/0 (docker present)",
+          "clippy x2 clean",
+          "CI: Check and build core green"
+        ]
+      }
+    },
+    "P03": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-62 + ef6297e",
+        "commands": [
+          "cargo test -> 152/0/0",
+          "tests-container -> 71/0/0 incl. 12 new identity tests",
+          "clippy x2 clean",
+          "CI green on PR #62"
+        ]
+      }
+    },
+    "P04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-61 + 762edba",
+        "commands": [
+          "cargo test -> 152/0/0 (25 new unit/property)",
+          "tests-container finance_context 7/7 + schema_diff green",
+          "clippy x2 clean",
+          "CI: Check and build core green on PR #61"
+        ]
+      }
+    },
+    "R02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "a9fe36b (merge 911e298)",
+        "commands": [
+          "git diff --stat \u2014 8 files, allowed paths only",
+          "docs-only; commands verified inside evidence.md"
+        ]
+      }
+    },
+    "P05": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-63 9a64b0e + 8477c58",
+        "commands": [
+          "finance_authorization: 14/14 real-Postgres container proofs",
+          "full tests-container suite: 88 passed / 0 failed / 0 ignored",
+          "cargo test (default): pass; clippy clean on both manifests",
+          "schema_diff: pass; CI green on PR #63 before merge"
+        ],
+        "notes": "linearization = entity_memberships FOR UPDATE (no cross-DB tx); DDL made idempotent (DO-block enum, IF NOT EXISTS) for bootstrap+module double-apply; canonical SQL at src/finance/authorization/migrations/catalog.sql"
+      }
+    },
+    "P06": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-64 + c8dcaac",
+        "commands": [
+          "finance_commands: 21/21 real-Postgres proofs (concurrent same-key linearization, byte-stable replay, mid-UoW atomicity, claim consume/deny)",
+          "default suite: 152 pass; clippy clean both manifests",
+          "schema_diff: pass (+3 command tables in fold-in)",
+          "CI green on PR #64 before merge"
+        ]
+      }
+    },
+    "P07": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-65 + c5a7e39",
+        "commands": [
+          "finance_posting: 14/14 real-Postgres proofs (closed-period pre-write reject, UoW rollback mid-ledger-call, 4-lane concurrent posting, FOR SHARE guard blocks close, legacy-bridge parity zero-diff)",
+          "tests-container: 120/0/0; default cargo test 156/0; clippy clean both manifests",
+          "schema_diff pass (+3 posting tables); CI green on PR #65 pre-merge"
+        ],
+        "notes": "worker found+fixed real deadlock: pre-locks accounts FOR UPDATE sorted-by-id before ledger call (contract sorted-aggregates tier); contract-impact.md documents it"
+      }
+    },
+    "P08": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-66 + 653adfd",
+        "commands": [
+          "finance_jobs: 29/29 real-Postgres proofs (SKIP LOCKED claim, lease reclaim/fencing, exactly-once outbox drain, inbox dedupe+rejection, effect chain PREPARED->CONFIRMED w/ parked OUTCOME_UNKNOWN, dead-letter)",
+          "tests-container: 149/0/0; default 156/0; clippy clean both manifests",
+          "schema_diff pass (+6 substrate tables); CI green on PR #66 pre-merge"
+        ],
+        "notes": "controller fixes at wiring: re-exports pointed through private use paths (moved EnqueueOutcome/RecordOutcome to types list) + doc-lazy-continuation lint; worker requested 000117, allocated 000118 (P07 took 117)"
+      }
+    },
+    "P09": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-67 + a1e6e41",
+        "commands": [
+          "finance_evidence: 20/20 real-Postgres proofs (content-derived ids dedupe per scope, append-only typed edges, cross-scope fail-closed no-oracle, write-once payloads, supersedes chains + cycle rejection, keyset pagination, writes inside UoW)",
+          "tests-container: 169/0/0; default 160/0; clippy clean both manifests",
+          "schema_diff pass (+4 evidence tables); CI green on PR #67 pre-merge"
+        ],
+        "notes": "worker requested 000117; allocated 000119 (117/118 taken by P07/P08). COMMAND_EFFECT links addressed as command_id+detail.effect_index"
+      }
+    },
+    "P10": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-68 + 9fcc3cb",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
+        ],
+        "result": "container 180/0/0, default 160/0, clippy clean both manifests"
+      }
+    },
+    "P11": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-69 + 5d82482",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
+        ],
+        "result": "container 188/0/0 (8 migration proofs), default 160/0, clippy clean both manifests"
+      }
+    },
+    "P12": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-70 + 466b5ec",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings",
+          "independent re-run on 0e179d8: 160/0/0 default, 188/0/0 container, clippy clean, /health 200, web lint+vitest 276/276"
+        ],
+        "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/P12/)",
+        "gate_approval": "ACCEPT \u2014 independent reviewer devin-feabd8ec (implemented no foundation code); verdict docs/finance-os/verification/P12/decision.md @ 466b5ec"
+      }
+    },
+    "C01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-71 + 2d9f9b1",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml",
+          "CARGO_INCREMENTAL=0 cargo test",
+          "CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings",
+          "CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
+        ],
+        "result": "container 200/0/0 (12 party proofs), default 160/0, clippy clean both manifests"
+      }
+    },
+    "K02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-72 + 2cc698e",
+        "commands": [
+          "cargo test",
+          "cargo clippy --all-targets -- -D warnings",
+          "cargo fmt --check"
+        ]
+      }
+    },
+    "A01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-73 + be4fc20 + a7522bc",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
+    },
+    "C02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-76 + 570702e + e369ece + 9ed128c + 83174a2",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
+    },
+    "K01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-74 + 5a3acb8 + f0e3223",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ]
+      }
+    },
+    "C03": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-77 + merge + 3c62fad + review-3 50cec2e + review-4 db35ee0",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 252/0/0 (18 receivable proofs incl. wired-issue hook + void coordination), default 195/0, clippy clean both manifests; tenant migration 000127"
+      }
+    },
+    "C04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-78 + merge + db2746b",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 269/0/0 (17 payable proofs incl. wired-issue hook, SoD/approval binding, dup conflicts, beneficiary staleness, holds, write-off+reversal, void-absorb, vendor statement), default 195/0, clippy clean both manifests; tenant migration 000128"
+      }
+    },
+    "C07": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-79 + merge + 9b14254",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 280/0/0 (11 delivery proofs: deterministic content-addressed render, atomic dispatch, crash-mid-delivery reclaim dedupe, retry same number, dead-letter\u2192WorkItem\u2192requeue, delivery failure never reverses invoice), default 195/0, clippy clean both manifests; tenant migration 000129"
+      }
+    },
+    "C05": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-80 + merge + acfd719",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 293/0/0 (13 settlement proofs: receipt/payment record, unapplied apply, allocation reverse, refund, chargeback, prepare/approve/release, provider dedupe, concurrent applies linearize), default 195/0, clippy clean both manifests; tenant migration 000130. Also fixed latent P07 posting deadlock: every lane now locks the entity profile at the same order position (FOR UPDATE when stamping, FOR KEY SHARE otherwise) so the book_journals.entity_id FK share-check after the head advance never forms a cycle \u2014 race test 6/6 green."
+      }
+    },
+    "C06": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-81 + merge ee81785 + wiring 3bd1e72",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 307/0/0 (14/14 finance_corrections)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+          "cargo fmt --check -> clean"
+        ]
+      }
+    },
+    "K03": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-82 + merge e86679b + wiring e12fd7b",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 318/0/0 (11/11 finance_reconciliation)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+          "cargo fmt --check -> clean"
+        ]
+      }
+    },
+    "C08": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-83/pr-84 merges + wiring 7e1bb28",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 349/0/0 (13/13 finance_sme_reports, 18/18 finance_provider_payments)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+          "cargo fmt --check -> clean"
+        ]
+      }
+    },
+    "K04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-83/pr-84 merges + wiring 7e1bb28",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 195/0/0",
+          "CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml -> 349/0/0 (13/13 finance_sme_reports, 18/18 finance_provider_payments)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+          "cargo fmt --check -> clean"
+        ]
+      }
+    },
+    "A02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-85 merge 06c8d09 + wiring 48c0e06",
+        "commands": [
+          "CARGO_INCREMENTAL=0 cargo test -> 125/0/0 (lib; tool_registry rows incl. copilot:write scope)",
+          "worker container run: 358/0/0 (13/13 finance_agent_sme incl. 5/5 evals)",
+          "cargo clippy --all-targets -- -D warnings (both manifests) -> clean",
+          "cargo fmt --check -> clean"
+        ]
+      }
+    },
+    "G02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "0aa79ad",
+        "commands": [
+          "cargo fmt --check (clean)",
+          "cargo test -> 195/0/0",
+          "cargo clippy --all-targets -D warnings (clean)",
+          "docker info (ok)",
+          "cargo test --manifest-path tests-container/Cargo.toml -> 358/0/0 executed, 0 skipped",
+          "cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -D warnings (clean)",
+          "web lint clean; vitest 276/276; GraphQL golden parity 2/0/0",
+          "journey-trace.md: both 11 journeys link-by-link, zero GAPs; independent-review.md: no manufactured green"
+        ],
+        "result": "GATE ACCEPTED \u2014 independent reviewer verdict ACCEPT, zero blocking findings (docs/finance-os/verification/G02/)",
+        "gate_approval": "ACCEPT \u2014 independent reviewer devin-c34ff8e0 (implemented no SME-wave code); verdict docs/finance-os/verification/G02/decision.md @ 0aa79ad"
+      }
+    }
   }
- }
 }
