@@ -25,8 +25,8 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::Invocation;
-use crate::finance::jobs::{effects, inbox, NewInboxMessage, ReconcileAction};
 use crate::finance::jobs::types::{Failure, FailureClass, Lease, RecordOutcome};
+use crate::finance::jobs::{effects, inbox, NewInboxMessage, ReconcileAction};
 use crate::finance::settlements::rowutil;
 use crate::finance::settlements::{payments as st_payments, types as st};
 use crate::finance::workflow::{workitem, NewWorkItem};
@@ -304,10 +304,15 @@ pub async fn receive(
                     }),
                 )
                 .await?;
-                (json!({
-                    "outcome": "parked_unprocessable",
-                    "work_item_id": wi.to_string(),
-                }), None, Some(wi), None)
+                (
+                    json!({
+                        "outcome": "parked_unprocessable",
+                        "work_item_id": wi.to_string(),
+                    }),
+                    None,
+                    Some(wi),
+                    None,
+                )
             }
         };
 
@@ -342,10 +347,7 @@ async fn normalize_and_apply(
     conn: &ConnectionRow,
     envelope: &serde_json::Value,
     spec: &WebhookSpec,
-) -> Result<
-    Option<(serde_json::Value, Option<Uuid>, Option<Uuid>, Option<Uuid>)>,
-    ProviderError,
-> {
+) -> Result<Option<(serde_json::Value, Option<Uuid>, Option<Uuid>, Option<Uuid>)>, ProviderError> {
     let kind_str = envelope["type"].as_str().unwrap_or_default();
     let kind = match ProviderEventKind::from_type(kind_str) {
         Some(k) => k,
@@ -357,25 +359,27 @@ async fn normalize_and_apply(
         .as_str()
         .and_then(|s| s.parse::<rust_decimal::Decimal>().ok());
     let currency = data["currency"].as_str().map(|s| s.to_string());
-    let occurred_at = DateTime::<Utc>::from_timestamp(spec.timestamp, 0)
-        .unwrap_or_else(Utc::now);
+    let occurred_at = DateTime::<Utc>::from_timestamp(spec.timestamp, 0).unwrap_or_else(Utc::now);
 
     // Resolve the dispatch — provider_ref first (authoritative), then
     // the intent id the sandbox echoes back.
     let dispatch = match &provider_ref {
         Some(pref) => {
-            rows::get_dispatch_by_provider_ref(tx, ctx.entity_id(), conn.connection_id, pref).await?
+            rows::get_dispatch_by_provider_ref(tx, ctx.entity_id(), conn.connection_id, pref)
+                .await?
         }
         None => None,
     };
     let dispatch = match dispatch {
         Some(d) => Some(d),
         None => {
-            match data["intent_id"].as_str().and_then(|s| s.parse::<Uuid>().ok()) {
-                Some(iid) => {
-                    rows::get_dispatch_by_intent(tx, ctx.entity_id(), iid).await?
-                        .filter(|d| d.connection_id == conn.connection_id)
-                }
+            match data["intent_id"]
+                .as_str()
+                .and_then(|s| s.parse::<Uuid>().ok())
+            {
+                Some(iid) => rows::get_dispatch_by_intent(tx, ctx.entity_id(), iid)
+                    .await?
+                    .filter(|d| d.connection_id == conn.connection_id),
                 None => None,
             }
         }
@@ -423,10 +427,7 @@ async fn normalize_and_apply(
                 ctx,
                 "psp.event.material_mismatch",
                 "material_mismatch",
-                digest::work_item_key::material_mismatch(
-                    &d.dispatch_id,
-                    &spec.external_event_id,
-                ),
+                digest::work_item_key::material_mismatch(&d.dispatch_id, &spec.external_event_id),
                 Some(d.dispatch_id.to_string()),
                 json!({
                     "dispatch_id": d.dispatch_id.to_string(),
@@ -547,15 +548,7 @@ async fn normalize_and_apply(
 
     // Apply the typed transition — the money moves only here.
     let d = dispatch.unwrap();
-    let (payment_id, final_outcome) = apply_transition(
-        tx,
-        ctx,
-        inv,
-        conn,
-        &d,
-        &inserted,
-    )
-    .await?;
+    let (payment_id, final_outcome) = apply_transition(tx, ctx, inv, conn, &d, &inserted).await?;
 
     Ok(Some((
         json!({
@@ -632,26 +625,14 @@ async fn apply_transition(
                 &conn.connection_key,
                 &ev.provider_event_id,
             ));
-            let outcome = st_payments::record(
-                tx,
-                ctx,
-                inv,
-                st::PaymentKind::Payment,
-                &spec,
-            )
-            .await
-            .map_err(ProviderError::from)?;
+            let outcome = st_payments::record(tx, ctx, inv, st::PaymentKind::Payment, &spec)
+                .await
+                .map_err(ProviderError::from)?;
             let payment_id = outcome.payment_id;
             // Link the payment onto the intent + dispatch in the same tx.
             link_payment(tx, ctx, d, payment_id).await?;
-            let d2 = rows::transition_dispatch(
-                tx,
-                d,
-                DispatchState::Settled,
-                Some(payment_id),
-                1,
-            )
-            .await?;
+            let d2 = rows::transition_dispatch(tx, d, DispatchState::Settled, Some(payment_id), 1)
+                .await?;
             if d.reconciliation == Some(DispatchReconciliation::Parked) {
                 // The real webhook resolved the park itself.
                 rows::set_reconciliation(tx, &d2, DispatchReconciliation::Reconciled).await?;
@@ -757,7 +738,10 @@ async fn link_payment(
         "UPDATE payment_records SET intent_id = $2::uuid, updated_at = NOW(), \
          row_version = row_version + 1 \
          WHERE payment_id = $1::uuid",
-        vec![payment_id.to_string().into(), d.intent_id.to_string().into()],
+        vec![
+            payment_id.to_string().into(),
+            d.intent_id.to_string().into(),
+        ],
     ))
     .await
     .map_err(ProviderError::storage)?;

@@ -68,8 +68,7 @@ fn opt_decimal(row: &sea_orm::QueryResult, col: &str) -> Result<Option<Decimal>,
 }
 
 fn req_decimal(row: &sea_orm::QueryResult, col: &str) -> Result<Decimal, ProviderError> {
-    opt_decimal(row, col)?
-        .ok_or_else(|| ProviderError::dependency(format!("decode:{col}")))
+    opt_decimal(row, col)?.ok_or_else(|| ProviderError::dependency(format!("decode:{col}")))
 }
 
 fn req_ts(row: &sea_orm::QueryResult, col: &str) -> Result<DateTime<Utc>, ProviderError> {
@@ -98,7 +97,10 @@ fn opt_date(
     }
 }
 
-fn opt_json(row: &sea_orm::QueryResult, col: &str) -> Result<Option<serde_json::Value>, ProviderError> {
+fn opt_json(
+    row: &sea_orm::QueryResult,
+    col: &str,
+) -> Result<Option<serde_json::Value>, ProviderError> {
     match ru::opt_str(row, col)? {
         Some(s) => serde_json::from_str(&s)
             .map(Some)
@@ -145,7 +147,8 @@ pub async fn insert_connection(
     connector_impl: &str,
     command_id: Uuid,
 ) -> Result<ConnectionRow, ProviderError> {
-    let connection_id = super::digest::connection_id(&entity_id, &spec.provider, &spec.connection_key);
+    let connection_id =
+        super::digest::connection_id(&entity_id, &spec.provider, &spec.connection_key);
     let status = match spec.mode {
         ConnectionMode::Sandbox => ConnectionStatus::Active,
         ConnectionMode::Live => ConnectionStatus::PendingActivation,
@@ -180,9 +183,10 @@ pub async fn insert_connection(
     match row {
         Some(r) => decode_connection(&r),
         None => {
-            let existing = get_connection_by_key(tx, entity_id, &spec.provider, &spec.connection_key)
-                .await?
-                .ok_or_else(|| ProviderError::dependency("connection_claim_race"))?;
+            let existing =
+                get_connection_by_key(tx, entity_id, &spec.provider, &spec.connection_key)
+                    .await?
+                    .ok_or_else(|| ProviderError::dependency("connection_claim_race"))?;
             Ok(existing)
         }
     }
@@ -288,10 +292,8 @@ fn decode_dispatch(row: &sea_orm::QueryResult) -> Result<DispatchRow, ProviderEr
             .and_then(|s| DispatchReconciliation::parse(&s)),
         payment_id: ru::opt_uuid(row, "payment_id")?,
         lease_owner: ru::opt_str(row, "lease_owner")?,
-        fencing: ru::opt_str(row, "fencing")?
-            .and_then(|s| s.parse::<i64>().ok()),
-        lease_ms: ru::opt_str(row, "lease_ms")?
-            .and_then(|s| s.parse::<i64>().ok()),
+        fencing: ru::opt_str(row, "fencing")?.and_then(|s| s.parse::<i64>().ok()),
+        lease_ms: ru::opt_str(row, "lease_ms")?.and_then(|s| s.parse::<i64>().ok()),
         submission_attempts: ru::req_str(row, "submission_attempts")?
             .parse()
             .map_err(|_| ProviderError::dependency("decode:submission_attempts"))?,
@@ -746,11 +748,9 @@ pub async fn land_report(
         ))
         .await
         .map_err(ProviderError::storage)?;
-    row.map(|x| decode_report(&x))
-        .transpose()?
-        .ok_or_else(|| {
-            ProviderError::version_conflict("provider_settlement_reports", r.report_row_id)
-        })
+    row.map(|x| decode_report(&x)).transpose()?.ok_or_else(|| {
+        ProviderError::version_conflict("provider_settlement_reports", r.report_row_id)
+    })
 }
 
 fn decode_line(row: &sea_orm::QueryResult) -> Result<SettlementLineRow, ProviderError> {

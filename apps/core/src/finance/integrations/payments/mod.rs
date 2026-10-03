@@ -32,8 +32,8 @@
 //!   the typed error surface;
 //! - `ddl` — the tenant DDL (`include_str!` of `migrations/tenant.sql`).
 
-pub mod connector;
 pub mod connections;
+pub mod connector;
 pub mod ddl;
 pub mod digest;
 pub mod dispatch;
@@ -46,22 +46,20 @@ pub mod types;
 pub mod webhooks;
 
 pub use connector::{
-    ConnectorDescriptor, PaymentConnector, ScriptedSandboxConnector, SettlementEntry,
-    SettlementEntryKind, EntryDirection, SettlementReport, SettlementQuery, SignedWebhook,
-    SubmitOutcome, SubmitRequest, ProviderPaymentStatus, ProviderStatus,
-    sandbox_webhook, sign_webhook, verify_webhook,
+    sandbox_webhook, sign_webhook, verify_webhook, ConnectorDescriptor, EntryDirection,
+    PaymentConnector, ProviderPaymentStatus, ProviderStatus, ScriptedSandboxConnector,
+    SettlementEntry, SettlementEntryKind, SettlementQuery, SettlementReport, SignedWebhook,
+    SubmitOutcome, SubmitRequest,
 };
 pub use error::ProviderError;
 pub use service::{
-    activate_connection, attest_dispatch, land_settlement, open_connection,
-    pull_settlement, receive_webhook, reconcile_dispatch, request_activation,
-    submit_dispatch,
+    activate_connection, attest_dispatch, land_settlement, open_connection, pull_settlement,
+    receive_webhook, reconcile_dispatch, request_activation, submit_dispatch,
 };
 pub use types::{
-    command, queue, ActivateSpec, AttestSpec, AttestedOutcome, ConnectionMode,
-    ConnectionRow, ConnectionStatus, DispatchRow, DispatchReconciliation, DispatchSpec,
-    DispatchState, EventApply, LineStatus, OpenConnectionSpec, ProviderEventKind,
-    ProviderEventRow, ReconcileSpec, ReportStatus, RequestActivationSpec,
-    SettlementLandSpec, SettlementLineKind, SettlementLineRow, SettlementPullSpec,
-    SettlementReportRow, WebhookSpec, CONTRACT_V1,
+    command, queue, ActivateSpec, AttestSpec, AttestedOutcome, ConnectionMode, ConnectionRow,
+    ConnectionStatus, DispatchReconciliation, DispatchRow, DispatchSpec, DispatchState, EventApply,
+    LineStatus, OpenConnectionSpec, ProviderEventKind, ProviderEventRow, ReconcileSpec,
+    ReportStatus, RequestActivationSpec, SettlementLandSpec, SettlementLineKind, SettlementLineRow,
+    SettlementPullSpec, SettlementReportRow, WebhookSpec, CONTRACT_V1,
 };

@@ -90,9 +90,7 @@ fn report_digest(report: &SettlementReport) -> String {
             "{}|{}|{}",
             report.provider_report_id,
             report.generated_at,
-            crate::finance::commands::digest::canonical_json(
-                &serde_json::Value::Array(entries)
-            )
+            crate::finance::commands::digest::canonical_json(&serde_json::Value::Array(entries))
         )
         .as_bytes(),
     )
@@ -153,11 +151,8 @@ pub async fn pull(
         return Err(ProviderError::forbidden("report_shape_invalid"));
     }
     let content_sha256 = report_digest(&report);
-    let report_row_id = digest::report_row_id(
-        &entity,
-        &conn.connection_id,
-        &report.provider_report_id,
-    );
+    let report_row_id =
+        digest::report_row_id(&entity, &conn.connection_id, &report.provider_report_id);
 
     // Claim the report identity.
     if let Some(existing) =
@@ -188,9 +183,7 @@ pub async fn pull(
                     blocked_reasons: json!([]),
                     evidence_refs: json!([]),
                     required: false,
-                    dedupe_key: digest::work_item_key::report_conflict(
-                        &existing.report_row_id,
-                    ),
+                    dedupe_key: digest::work_item_key::report_conflict(&existing.report_row_id),
                 },
             )
             .await
@@ -289,12 +282,8 @@ pub async fn pull(
                 super::connector::SettlementEntryKind::Fee => SettlementLineKind::Fee,
                 super::connector::SettlementEntryKind::Charge => SettlementLineKind::Charge,
                 super::connector::SettlementEntryKind::Refund => SettlementLineKind::Refund,
-                super::connector::SettlementEntryKind::Chargeback => {
-                    SettlementLineKind::Chargeback
-                }
-                super::connector::SettlementEntryKind::Adjustment => {
-                    SettlementLineKind::Adjustment
-                }
+                super::connector::SettlementEntryKind::Chargeback => SettlementLineKind::Chargeback,
+                super::connector::SettlementEntryKind::Adjustment => SettlementLineKind::Adjustment,
             },
             direction: entry.direction.as_str().to_string(),
             amount,
@@ -315,14 +304,9 @@ pub async fn pull(
             None => {
                 // `(entity, connection, provider_ref)` already claimed —
                 // same material dedupes, different material conflicts.
-                let prior = rows::get_line_by_ref(
-                    tx,
-                    entity,
-                    conn.connection_id,
-                    &provider_ref,
-                )
-                .await?
-                .ok_or_else(|| ProviderError::dependency("line_claim_race"))?;
+                let prior = rows::get_line_by_ref(tx, entity, conn.connection_id, &provider_ref)
+                    .await?
+                    .ok_or_else(|| ProviderError::dependency("line_claim_race"))?;
                 if prior.material_digest == material {
                     deduped += 1;
                 } else {
@@ -436,7 +420,9 @@ pub async fn land(
     let report = rows::get_report_for_update(tx, spec.report_row_id)
         .await?
         .filter(|r| r.entity_id == entity)
-        .ok_or_else(|| ProviderError::not_found("provider_settlement_reports", spec.report_row_id))?;
+        .ok_or_else(|| {
+            ProviderError::not_found("provider_settlement_reports", spec.report_row_id)
+        })?;
     match report.status {
         ReportStatus::Landed => {
             return Ok(SettlementOutcome {
@@ -549,4 +535,3 @@ pub async fn land(
         denied_reason: None,
     })
 }
-

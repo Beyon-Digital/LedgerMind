@@ -16,5 +16,6 @@ pub mod payables;
 pub mod posting;
 pub mod receivables;
 pub mod reconciliation;
+pub mod reporting;
 pub mod settlements;
 pub mod workflow;

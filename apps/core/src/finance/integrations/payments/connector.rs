@@ -279,10 +279,7 @@ impl ScriptedSandboxConnector {
                     "webhook".to_string(),
                 ],
                 modes: vec!["SANDBOX".to_string(), "LIVE".to_string()],
-                required_credentials: vec![
-                    "api_key".to_string(),
-                    "webhook_secret".to_string(),
-                ],
+                required_credentials: vec!["api_key".to_string(), "webhook_secret".to_string()],
                 auth_method: "bearer_api_key".to_string(),
                 webhook_verifier: "sha256-ts-v1".to_string(),
                 dedupe_strategy: "provider_event_id+provider_idempotency_key".to_string(),

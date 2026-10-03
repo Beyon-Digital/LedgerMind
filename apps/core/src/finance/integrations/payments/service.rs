@@ -112,13 +112,19 @@ pub async fn open_connection(
         "mode": spec.mode.as_str(),
         "bank_account_id": spec.bank_account_id.to_string(),
     });
-    let env = envelope(ctx, command::CONNECTION_OPEN, idempotency_key, payload, None, None);
+    let env = envelope(
+        ctx,
+        command::CONNECTION_OPEN,
+        idempotency_key,
+        payload,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let (conn, deduped) =
-                connections::open(tx, &inv.context, &inv, &spec.provider, &spec)
-                    .await
-                    .map_err(ProviderError::into_command)?;
+            let (conn, deduped) = connections::open(tx, &inv.context, &inv, &spec.provider, &spec)
+                .await
+                .map_err(ProviderError::into_command)?;
             let result = serde_json::json!({
                 "connection_id": conn.connection_id.to_string(),
                 "provider": conn.provider,
@@ -187,7 +193,12 @@ pub async fn request_activation(
                         None,
                         Some(spec.connection_id.to_string()),
                     ),
-                    effect("APPROVAL", "approval:0".into(), None, Some(approval_id.to_string())),
+                    effect(
+                        "APPROVAL",
+                        "approval:0".into(),
+                        None,
+                        Some(approval_id.to_string()),
+                    ),
                 ],
             ))
         })
@@ -265,7 +276,14 @@ pub async fn submit_dispatch(
         "intent_id": spec.intent_id.to_string(),
         "connection_key": spec.connection_key,
     });
-    let env = envelope(ctx, command::DISPATCH_SUBMIT, idempotency_key, payload, None, None);
+    let env = envelope(
+        ctx,
+        command::DISPATCH_SUBMIT,
+        idempotency_key,
+        payload,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let outcome = dispatch::submit(tx, &inv.context, &inv, &spec, &connector)
@@ -339,7 +357,14 @@ pub async fn receive_webhook(
         // The raw body is digest-bound; its contents land on the event row.
         "raw_sha256": digest::sha256_bytes_hex(spec.raw.as_bytes()),
     });
-    let env = envelope(ctx, command::WEBHOOK_RECEIVE, idempotency_key, payload, None, None);
+    let env = envelope(
+        ctx,
+        command::WEBHOOK_RECEIVE,
+        idempotency_key,
+        payload,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let outcome = webhooks::receive(tx, &inv.context, &inv, &spec)
@@ -535,7 +560,14 @@ pub async fn pull_settlement(
         "window_from": spec.window_from.to_db_string(),
         "window_to": spec.window_to.to_db_string(),
     });
-    let env = envelope(ctx, command::SETTLEMENT_PULL, idempotency_key, payload, None, None);
+    let env = envelope(
+        ctx,
+        command::SETTLEMENT_PULL,
+        idempotency_key,
+        payload,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let outcome = settlement::pull(tx, &inv.context, &inv, &spec, &connector)
@@ -580,7 +612,14 @@ pub async fn land_settlement(
 ) -> Result<Execution, ProviderError> {
     require(ctx, capability::BANK_IMPORT)?;
     let payload = serde_json::json!({ "report_row_id": spec.report_row_id.to_string() });
-    let env = envelope(ctx, command::SETTLEMENT_LAND, idempotency_key, payload, None, None);
+    let env = envelope(
+        ctx,
+        command::SETTLEMENT_LAND,
+        idempotency_key,
+        payload,
+        None,
+        None,
+    );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let outcome = settlement::land(tx, &inv.context, &inv, &spec)

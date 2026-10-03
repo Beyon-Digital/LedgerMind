@@ -17,7 +17,9 @@ use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::Invocation;
-use crate::finance::workflow::{approval, workitem, ApprovalStepDecision, NewApproval, NewWorkItem};
+use crate::finance::workflow::{
+    approval, workitem, ApprovalStepDecision, NewApproval, NewWorkItem,
+};
 
 use super::digest;
 use super::error::ProviderError;
@@ -232,16 +234,10 @@ pub async fn activate(
         source_version: Some(conn.row_version),
         beneficiary_revision: None,
     };
-    let approval_row = approval::verify_binding(
-        tx,
-        ctx,
-        inv,
-        &spec.approval_id,
-        &bound_digest,
-        &observed,
-    )
-    .await
-    .map_err(ProviderError::from)?;
+    let approval_row =
+        approval::verify_binding(tx, ctx, inv, &spec.approval_id, &bound_digest, &observed)
+            .await
+            .map_err(ProviderError::from)?;
     approval::consume_binding(tx, ctx, inv, &approval_row)
         .await
         .map_err(ProviderError::from)?;

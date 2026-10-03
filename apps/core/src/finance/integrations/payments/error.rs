@@ -76,7 +76,11 @@ impl ProviderError {
         Self::new("OUTCOME_UNKNOWN", reason, "reconcile_dispatch")
     }
     pub fn storage(e: sea_orm::DbErr) -> Self {
-        Self::new("DEPENDENCY_UNAVAILABLE", format!("db:{e}"), "retry_or_escalate")
+        Self::new(
+            "DEPENDENCY_UNAVAILABLE",
+            format!("db:{e}"),
+            "retry_or_escalate",
+        )
     }
     /// Fold into the command substrate's error type — the UoW converts
     /// this into a DENIED/FAILED receipt.

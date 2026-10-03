@@ -122,11 +122,11 @@ async fn claim_effect(
         .await
         .map_err(ProviderError::storage)?;
     match row {
-        Some(r) => Ok(Some(
-            rowutil::req_str(&r, "fencing")?
-                .parse()
-                .map_err(|_| ProviderError::dependency("decode:fencing"))?,
-        )),
+        Some(r) => {
+            Ok(Some(rowutil::req_str(&r, "fencing")?.parse().map_err(
+                |_| ProviderError::dependency("decode:fencing"),
+            )?))
+        }
         None => Ok(None),
     }
 }
@@ -177,10 +177,7 @@ pub async fn park_dispatch_work_item(
             priority: 80,
             due_at: None,
             queue: queue::PAYABLES.to_string(),
-            available_actions: json!([
-                "psp.dispatch.reconcile",
-                "psp.dispatch.attest",
-            ]),
+            available_actions: json!(["psp.dispatch.reconcile", "psp.dispatch.attest",]),
             blocked_reasons: json!([]),
             evidence_refs: json!([]),
             required: false,
@@ -298,16 +295,10 @@ pub async fn submit(
         source_version: None,
         beneficiary_revision: Some(intent.beneficiary_revision),
     };
-    let approval_row = approval::verify_binding(
-        tx,
-        ctx,
-        inv,
-        &approval_id,
-        &intent.intent_digest,
-        &observed,
-    )
-    .await
-    .map_err(ProviderError::from)?;
+    let approval_row =
+        approval::verify_binding(tx, ctx, inv, &approval_id, &intent.intent_digest, &observed)
+            .await
+            .map_err(ProviderError::from)?;
 
     // Cancel the staged release effect — this dispatch takes over the
     // intent's external authority, so nothing else can fire it.
@@ -528,8 +519,7 @@ async fn apply_submit_outcome(
                         rows::insert_dispatch(tx, &d).await?
                     } else {
                         let d = rows::clear_dispatch_lease(tx, &d).await?;
-                        rows::set_reconciliation(tx, &d, DispatchReconciliation::Parked)
-                            .await?
+                        rows::set_reconciliation(tx, &d, DispatchReconciliation::Parked).await?
                     };
                     let wi = park_dispatch_work_item(
                         tx,

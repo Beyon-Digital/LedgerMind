@@ -87,16 +87,8 @@ pub async fn reconcile(
                 .clone()
                 .or(d.provider_ref.clone())
                 .unwrap_or_else(|| settle_event_id.clone());
-            let payment_id = finalize_settled(
-                tx,
-                ctx,
-                inv,
-                &conn,
-                &d,
-                &provider_ref,
-                &settle_event_id,
-            )
-            .await?;
+            let payment_id =
+                finalize_settled(tx, ctx, inv, &conn, &d, &provider_ref, &settle_event_id).await?;
             Ok(RecoverOutcome {
                 result: json!({
                     "dispatch_id": d.dispatch_id.to_string(),
@@ -160,10 +152,7 @@ pub async fn reconcile(
                     blocked_reasons: json!([]),
                     evidence_refs: json!([]),
                     required: false,
-                    dedupe_key: format!(
-                        "psp-dispatch-not-found:{}",
-                        d.dispatch_id
-                    ),
+                    dedupe_key: format!("psp-dispatch-not-found:{}", d.dispatch_id),
                 },
             )
             .await
@@ -220,9 +209,11 @@ pub async fn attest(
     };
     let (code_reason, amount, currency) = match &spec.outcome {
         AttestedOutcome::Settled { .. } => (None, Some(d.amount), Some(d.currency.clone())),
-        AttestedOutcome::Failed { code, reason } => {
-            (Some(format!("{code}:{reason}")), Some(d.amount), Some(d.currency.clone()))
-        }
+        AttestedOutcome::Failed { code, reason } => (
+            Some(format!("{code}:{reason}")),
+            Some(d.amount),
+            Some(d.currency.clone()),
+        ),
     };
     let ev = ProviderEventRow {
         provider_event_row_id: digest::provider_event_row_id(
@@ -257,17 +248,12 @@ pub async fn attest(
         .ok_or_else(|| ProviderError::idempotency_conflict("attestation_event_exists"))?;
 
     match spec.outcome {
-        AttestedOutcome::Settled { ref provider_ref, ref settle_event_id } => {
-            let payment_id = finalize_settled(
-                tx,
-                ctx,
-                inv,
-                &conn,
-                &d,
-                provider_ref,
-                settle_event_id,
-            )
-            .await?;
+        AttestedOutcome::Settled {
+            ref provider_ref,
+            ref settle_event_id,
+        } => {
+            let payment_id =
+                finalize_settled(tx, ctx, inv, &conn, &d, provider_ref, settle_event_id).await?;
             Ok(RecoverOutcome {
                 result: json!({
                     "dispatch_id": d.dispatch_id.to_string(),
@@ -281,21 +267,22 @@ pub async fn attest(
                 denied_reason: None,
             })
         }
-        AttestedOutcome::Failed { ref code, ref reason } => {
-            finalize_failed(
-                tx,
-                ctx,
-                &d,
-                &format!("attest:{}", spec.attestation_ref),
-                code.clone(),
-                reason.clone(),
-            )
-            .await
-            .map(|mut o| {
-                o.result["attestation_ref"] = json!(spec.attestation_ref);
-                o
-            })
-        }
+        AttestedOutcome::Failed {
+            ref code,
+            ref reason,
+        } => finalize_failed(
+            tx,
+            ctx,
+            &d,
+            &format!("attest:{}", spec.attestation_ref),
+            code.clone(),
+            reason.clone(),
+        )
+        .await
+        .map(|mut o| {
+            o.result["attestation_ref"] = json!(spec.attestation_ref);
+            o
+        }),
     }
 }
 
@@ -406,7 +393,10 @@ async fn tx_execute_link(
         "UPDATE payment_records SET intent_id = $2::uuid, updated_at = NOW(), \
          row_version = row_version + 1 \
          WHERE payment_id = $1::uuid",
-        vec![payment_id.to_string().into(), d.intent_id.to_string().into()],
+        vec![
+            payment_id.to_string().into(),
+            d.intent_id.to_string().into(),
+        ],
     ))
     .await
     .map_err(ProviderError::storage)?;

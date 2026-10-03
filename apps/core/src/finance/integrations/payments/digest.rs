@@ -52,11 +52,7 @@ pub fn provider_event_row_id(
 }
 
 /// `provider_settlement_reports` row id.
-pub fn report_row_id(
-    entity_id: &Uuid,
-    connection_id: &Uuid,
-    provider_report_id: &str,
-) -> Uuid {
+pub fn report_row_id(entity_id: &Uuid, connection_id: &Uuid, provider_report_id: &str) -> Uuid {
     id(
         "psp-settlement-report",
         &format!("{entity_id}:{connection_id}:{provider_report_id}"),

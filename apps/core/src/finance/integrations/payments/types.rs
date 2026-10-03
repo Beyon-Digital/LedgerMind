@@ -274,13 +274,11 @@ pub struct DispatchRow {
 impl DispatchRow {
     pub fn lease(&self) -> Option<crate::finance::jobs::Lease> {
         match (&self.lease_owner, self.fencing, self.lease_ms) {
-            (Some(owner), Some(fencing), Some(lease_ms)) => {
-                Some(crate::finance::jobs::Lease {
-                    owner: owner.clone(),
-                    fencing,
-                    lease_ms,
-                })
-            }
+            (Some(owner), Some(fencing), Some(lease_ms)) => Some(crate::finance::jobs::Lease {
+                owner: owner.clone(),
+                fencing,
+                lease_ms,
+            }),
             _ => None,
         }
     }

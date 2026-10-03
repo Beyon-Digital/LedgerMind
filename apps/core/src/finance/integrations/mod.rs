@@ -3,3 +3,4 @@
 //! work package (see `docs/finance-os/proposals/`).
 
 pub mod document_delivery;
+pub mod payments;
