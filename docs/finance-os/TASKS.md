@@ -46,12 +46,12 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | C03 | AR + customer open-item lifecycle | receivables | C02 | merged_verified | pr-77 + merge + 3c62fad + review-3 50cec2e + review-4 db35ee0 | container 252/0/0, default 195/0, clippy clean | 000127 |
 | C04 | AP + bill approval lifecycle | payables | C02 | merged_verified | pr-78 + merge + db2746b | container 269/0/0, default 195/0, clippy clean | 000128 |
 | C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | merged_verified | pr-80 + merge + acfd719 | container 293/0/0, default 195/0, clippy clean | 000130 |
-| C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
+| C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | in_progress | worker c0e9f78c | — | — |
 | C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | merged_verified | pr-79 + merge + 9b14254 | container 280/0/0, default 195/0, clippy clean | 000129 |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |
 | K01 | Bank accounts, staged statement parsers, deduped imports | banking | C01 | merged_verified | pr-74 + 5a3acb8 + f0e3223 | container 214/0/0, default 167/0, clippy clean | 000124 |
 | K02 | Bounded reconciliation candidate/match engine | reconciliation | P12 | merged_verified | devin-63cade50 | pr-72 | 2cc698e |
-| K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | planned | — | — | — |
+| K03 | Reconciliation commit, sessions, non-dup adjustments | reconciliation | K01, K02, C05 | in_progress | worker d707d237 | — | — |
 | K04 | Sandbox PSP settlement/payment connector contracts | integrations | K03, C07 | planned | — | — | — |
 | A01 | Evidence-grounded Copilot + shared approval adapter | copilot | P12 | merged_verified | devin-ee969b38 | pr-73 | be4fc20 |
 | A02 | SME domain tools, action previews, deterministic evals | copilot | A01, C08, K03 | planned | — | — | — |

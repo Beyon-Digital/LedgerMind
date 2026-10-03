@@ -283,6 +283,14 @@
         ],
         "result": "container 293/0/0 (13 settlement proofs: receipt/payment record, unapplied apply, allocation reverse, refund, chargeback, prepare/approve/release, provider dedupe, concurrent applies linearize), default 195/0, clippy clean both manifests; tenant migration 000130. Also fixed latent P07 posting deadlock: every lane now locks the entity profile at the same order position (FOR UPDATE when stamping, FOR KEY SHARE otherwise) so the book_journals.entity_id FK share-check after the head advance never forms a cycle \u2014 race test 6/6 green."
       }
+    },
+    "C06": {
+      "state": "in_progress",
+      "worker": "c0e9f78c505445f9a69cd99f413fb7ef"
+    },
+    "K03": {
+      "state": "in_progress",
+      "worker": "d707d237e9c24e7d9e2abdfb61da1109"
     }
   }
 }
