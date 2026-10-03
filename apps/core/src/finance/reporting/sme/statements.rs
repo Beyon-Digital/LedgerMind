@@ -42,32 +42,23 @@ fn report_name(side: ReportSide) -> &'static str {
     }
 }
 
-/// Day-internal sort rank — documents materialize before settlements,
-/// releases last.
-fn class_rank(k: &StatementLineKind) -> u8 {
-    match k {
-        StatementLineKind::DocumentIssued => 0,
-        StatementLineKind::SettlementDeclared => 1,
-        StatementLineKind::AllocationApplied => 2,
-        StatementLineKind::AllocationReversed => 3,
-        StatementLineKind::SettlementConsumed => 4,
-        StatementLineKind::SettlementReleased => 5,
-    }
-}
-
-/// Intermediate line record — `(date, rank, sort_ref)` is the keyset
-/// key; `sort_ref` is the fact's identity uuid rendered as text.
+/// Intermediate line record — `(date, rank, group, sort_ref)` is the
+/// global keyset key; `sort_ref` is the fact's identity uuid rendered
+/// as text and `group` the `(book|currency)` statement it belongs to —
+/// merged across groups the key stays unique, so one shared cursor
+/// walks every statement's stream without skipping.
 struct Pending {
     line: StatementLine,
     rank: u8,
     sort_ref: String,
+    group: String,
 }
 
 impl Pending {
     fn key(&self) -> String {
         format!(
-            "{}|{}|{}",
-            self.line.accounting_date, self.rank, self.sort_ref
+            "{}|{}|{}|{}",
+            self.line.accounting_date, self.rank, self.group, self.sort_ref
         )
     }
 }
@@ -149,7 +140,7 @@ pub async fn run(
     let item_ids: Vec<Uuid> = items.iter().map(|i| i.open_item_id).collect();
     let settlement_ids: Vec<Uuid> = settlements.iter().map(|s| s.settlement_id).collect();
     let allocs = rows::allocations_for(tx, side, &entity_id, &token, &item_ids, true).await?;
-    let consumes = rows::settlement_consumes(tx, &entity_id, &token, &settlement_ids).await?;
+    let consumes = rows::settlement_consumes(tx, side, &entity_id, &token, &settlement_ids).await?;
     let reversed: Vec<EvSettlement> = settlements
         .iter()
         .filter(|s| s.reversed_in_snapshot)
@@ -238,8 +229,9 @@ pub async fn run(
 
     let limit = spec.limit.clamp(1, 200);
     let mut statements = Vec::new();
+    let mut merged: Vec<(usize, Pending)> = Vec::new();
     for ((book, currency), g) in groups {
-        statements.push(build_statement(
+        let (statement, pending) = build_statement(
             book,
             &currency,
             &spec.party_id,
@@ -249,33 +241,44 @@ pub async fn run(
             g,
             &releases,
             last_key.as_deref(),
-            limit,
-        ));
+        );
+        let idx = statements.len();
+        merged.extend(pending.into_iter().map(|p| (idx, p)));
+        statements.push(statement);
     }
 
-    // Page/merge invariants: one next_cursor for the whole report — the
-    // heaviest statement drives pagination; the caller re-issues with
-    // the cursor and every statement's line stream continues under the
-    // same snapshot.
-    let has_more = statements.iter().any(|s| s.has_more);
-    let next_cursor = if has_more {
-        let last = statements
-            .iter()
-            .filter_map(|s| s.lines.last().map(statement_line_key))
-            .max();
-        let lines_emitted = statements.iter().map(|s| s.lines.len() as i64).sum::<i64>();
-        last.map(|k| {
-            cursor::encode(&CursorToken {
-                report: report_name(side).to_string(),
-                filter_fp: filter_fp.clone(),
-                snapshot: token.clone(),
-                last_key: k,
-                offset_hint: offset_hint + lines_emitted,
-            })
-        })
+    // Page/merge invariants: ONE global keyset over the union of every
+    // (book, currency) line stream — the composite key's group segment
+    // keeps currencies separated inside the order, and the shared limit
+    // guarantees every unemitted pending sorts strictly after the last
+    // emitted one (a per-statement cursor would strand earlier-sorting
+    // lines in the other groups).
+    merged.sort_by_key(|a| a.1.key());
+    let has_more = merged.len() as i64 > limit;
+    let emit_upto = merged.len().min(limit as usize);
+    let last_emitted_key = if has_more {
+        merged.get(emit_upto - 1).map(|(_, p)| p.key())
     } else {
         None
     };
+    let mut emitted_per: Vec<usize> = vec![0; statements.len()];
+    for (idx, p) in merged.drain(..emit_upto) {
+        statements[idx].lines.push(p.line);
+        emitted_per[idx] += 1;
+    }
+    for (idx, s) in statements.iter_mut().enumerate() {
+        s.has_more = s.line_count > emitted_per[idx] as i64;
+    }
+    let lines_emitted = emitted_per.iter().sum::<usize>() as i64;
+    let next_cursor = last_emitted_key.map(|k| {
+        cursor::encode(&CursorToken {
+            report: report_name(side).to_string(),
+            filter_fp: filter_fp.clone(),
+            snapshot: token.clone(),
+            last_key: k,
+            offset_hint: offset_hint + lines_emitted,
+        })
+    });
 
     Ok(render(&StatementReport {
         read_cutoff: cutoff,
@@ -297,21 +300,6 @@ struct Group {
     consumes: Vec<EvConsume>,
 }
 
-/// The key a statement line sorts and cursors under.
-fn statement_line_key(l: &StatementLine) -> String {
-    format!(
-        "{}|{}|{}",
-        l.accounting_date,
-        class_rank(&l.kind),
-        l.open_item_id
-            .or(l.settlement_id)
-            .or(l.allocation_id)
-            .or(l.payment_id)
-            .map(|u| u.to_string())
-            .unwrap_or_default()
-    )
-}
-
 /// Build one (book, currency) statement: folds, lines, paging.
 #[allow(clippy::too_many_arguments)]
 fn build_statement(
@@ -324,8 +312,7 @@ fn build_statement(
     g: Group,
     releases: &[SettlementRelease],
     last_key: Option<&str>,
-    limit: i64,
-) -> PartyStatement {
+) -> (PartyStatement, Vec<Pending>) {
     let item_set: HashMap<Uuid, &EvItem> = g.items.iter().map(|i| (i.open_item_id, i)).collect();
     let settle_set: HashMap<Uuid, &EvSettlement> =
         g.settlements.iter().map(|s| (s.settlement_id, s)).collect();
@@ -334,8 +321,18 @@ fn build_statement(
     let net_to = fold::applies_net(&g.allocs, to);
     let net_settle_open = fold::applies_net_by_settlement(&g.allocs, open_at);
     let net_settle_to = fold::applies_net_by_settlement(&g.allocs, to);
-    let rel_by_settle: HashMap<Uuid, &SettlementRelease> =
-        releases.iter().map(|r| (r.settlement_id, r)).collect();
+    // Held outlives every companion fact: a close dated before its own
+    // settlement's last apply/reversal/consume must not release early —
+    // the effective instant is the latest companion date.
+    let rel_by_settle: HashMap<Uuid, SettlementRelease> = releases
+        .iter()
+        .map(|r| {
+            (
+                r.settlement_id,
+                fold::clamped_release(r, &g.allocs, &g.consumes),
+            )
+        })
+        .collect();
 
     let consumed_open = consume_sum(&g.consumes, open_at);
     let consumed_to = consume_sum(&g.consumes, to);
@@ -366,7 +363,7 @@ fn build_statement(
                 *consumed_open
                     .get(&s.settlement_id)
                     .unwrap_or(&Decimal::ZERO),
-                rel_by_settle.get(&s.settlement_id).copied(),
+                rel_by_settle.get(&s.settlement_id),
                 open_at,
             )
         })
@@ -382,7 +379,7 @@ fn build_statement(
                     .get(&s.settlement_id)
                     .unwrap_or(&Decimal::ZERO),
                 *consumed_to.get(&s.settlement_id).unwrap_or(&Decimal::ZERO),
-                rel_by_settle.get(&s.settlement_id).copied(),
+                rel_by_settle.get(&s.settlement_id),
                 to,
             )
         })
@@ -391,9 +388,13 @@ fn build_statement(
     let closing = items_to - held_to;
 
     // Lines — in-range position deltas + narrative allocation rows.
+    // The range is INCLUSIVE of `from`: opening folds `<= open_at`
+    // (`from` − 1), so a document posted exactly on `from` must appear
+    // as a line or the statement can never reconcile.
+    let group = format!("{book}|{currency}");
     let mut pending: Vec<Pending> = Vec::new();
     for i in &g.items {
-        if fold::date_le(&i.posted_date, from) || fold::date_lt(to, &i.posted_date) {
+        if fold::date_lt(&i.posted_date, from) || fold::date_lt(to, &i.posted_date) {
             continue;
         }
         pending.push(Pending {
@@ -412,10 +413,11 @@ fn build_statement(
             },
             rank: 0,
             sort_ref: i.open_item_id.to_string(),
+            group: group.clone(),
         });
     }
     for s in &g.settlements {
-        if fold::date_le(&s.accounting_date, from) || fold::date_lt(to, &s.accounting_date) {
+        if fold::date_lt(&s.accounting_date, from) || fold::date_lt(to, &s.accounting_date) {
             continue;
         }
         pending.push(Pending {
@@ -434,10 +436,11 @@ fn build_statement(
             },
             rank: 1,
             sort_ref: s.settlement_id.to_string(),
+            group: group.clone(),
         });
     }
     for e in &g.allocs {
-        if fold::date_le(&e.accounting_date, from) || fold::date_lt(to, &e.accounting_date) {
+        if fold::date_lt(&e.accounting_date, from) || fold::date_lt(to, &e.accounting_date) {
             continue;
         }
         let item = item_set.get(&e.open_item_id);
@@ -465,10 +468,11 @@ fn build_statement(
             },
             rank: if e.is_apply { 2 } else { 3 },
             sort_ref: e.allocation_id.to_string(),
+            group: group.clone(),
         });
     }
     for c in &g.consumes {
-        if fold::date_le(&c.accounting_date, from) || fold::date_lt(to, &c.accounting_date) {
+        if fold::date_lt(&c.accounting_date, from) || fold::date_lt(to, &c.accounting_date) {
             continue;
         }
         pending.push(Pending {
@@ -487,6 +491,7 @@ fn build_statement(
             },
             rank: 4,
             sort_ref: c.payment_id.to_string(),
+            group: group.clone(),
         });
     }
     // Releases only for this group's settlements.
@@ -494,7 +499,7 @@ fn build_statement(
         let Some(rel) = rel_by_settle.get(&s.settlement_id) else {
             continue;
         };
-        if fold::date_le(&rel.date, from) || fold::date_lt(to, &rel.date) {
+        if fold::date_lt(&rel.date, from) || fold::date_lt(to, &rel.date) {
             continue;
         }
         // Held standing at the release instant — fold to the release
@@ -524,34 +529,35 @@ fn build_statement(
             },
             rank: 5,
             sort_ref: s.settlement_id.to_string(),
+            group: group.clone(),
         });
     }
 
     pending.sort_by_key(|a| a.key());
-    let mut lines: Vec<StatementLine> = pending
+    let pending: Vec<Pending> = pending
         .into_iter()
         .filter(|p| last_key.map(|k| p.key().as_str() > k).unwrap_or(true))
-        .map(|p| p.line)
         .collect();
-    let line_count = lines.len() as i64;
-    let has_more = lines.len() as i64 > limit;
-    lines.truncate(limit as usize);
+    let line_count = pending.len() as i64;
 
-    PartyStatement {
-        party_id: *party_id,
-        book_id: book,
-        currency: currency.to_string(),
-        opening_balance: opening,
-        closing_balance: closing,
-        lines,
-        components: PositionComponents {
-            items_residual: items_to,
-            settlements_held: held_to,
+    (
+        PartyStatement {
+            party_id: *party_id,
+            book_id: book,
+            currency: currency.to_string(),
+            opening_balance: opening,
+            closing_balance: closing,
+            lines: Vec::new(),
+            components: PositionComponents {
+                items_residual: items_to,
+                settlements_held: held_to,
+            },
+            line_count,
+            next_cursor: None,
+            has_more: false,
         },
-        line_count,
-        next_cursor: None,
-        has_more,
-    }
+        pending,
+    )
 }
 
 fn consume_sum(consumes: &[EvConsume], cutoff: &str) -> HashMap<Uuid, Decimal> {

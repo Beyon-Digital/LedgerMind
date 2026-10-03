@@ -219,12 +219,36 @@ pub mod cursor {
             .as_str()
             .and_then(SnapshotToken::parse)
             .ok_or(DecodeErr::Malformed)?;
+        // Field-level validation — decoded values reach SQL casts and
+        // keyset comparisons, so anything outside the emitted alphabet
+        // (`key = date|rank|group|uuid`, `r`/`f` short ascii tokens,
+        // `o` a small counter) is a malformed cursor, not a storage
+        // error.
+        let report = v["r"].as_str().unwrap_or_default();
+        let filter_fp = v["f"].as_str().unwrap_or_default();
+        let last_key = v["k"].as_str().unwrap_or_default();
+        let offset_hint = v["o"].as_i64().unwrap_or(-1);
+        let key_chars = |s: &str| {
+            s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "|._:-".contains(c))
+        };
+        if report.len() > 128
+            || filter_fp.len() > 128
+            || !key_chars(report)
+            || !key_chars(filter_fp)
+            || last_key.is_empty()
+            || last_key.len() > 512
+            || !key_chars(last_key)
+            || !(0..=1_000_000_000).contains(&offset_hint)
+        {
+            return Err(DecodeErr::Malformed);
+        }
         Ok(CursorToken {
-            report: v["r"].as_str().unwrap_or_default().to_string(),
-            filter_fp: v["f"].as_str().unwrap_or_default().to_string(),
+            report: report.to_string(),
+            filter_fp: filter_fp.to_string(),
             snapshot: snap,
-            last_key: v["k"].as_str().unwrap_or_default().to_string(),
-            offset_hint: v["o"].as_i64().unwrap_or(0),
+            last_key: last_key.to_string(),
+            offset_hint,
         })
     }
 

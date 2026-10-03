@@ -184,7 +184,8 @@ pub fn residual_at(item: &EvItem, applies_net: Decimal) -> Decimal {
 
 /// Settlement residual held at `as_of` — `declared − applies_net −
 /// consumed`, or `0` once released (terminal `REVERSED` at/before the
-/// cutoff).
+/// cutoff). A settlement whose own `accounting_date` post-dates the
+/// cutoff hasn't materialized yet — `0`, regardless of later activity.
 pub fn held_at(
     s: &EvSettlement,
     applies_net: Decimal,
@@ -192,12 +193,48 @@ pub fn held_at(
     release: Option<&SettlementRelease>,
     as_of: &str,
 ) -> Decimal {
+    if s.accounting_date.as_str() > as_of {
+        return Decimal::ZERO;
+    }
     if let Some(r) = release {
         if r.date.as_str() <= as_of {
             return Decimal::ZERO;
         }
     }
     s.declared_total - applies_net - consumed
+}
+
+/// The effective release instant — the close's own date, clamped to at
+/// least the latest companion fact (applies, reversals and consumes can
+/// be back- or forward-dated relative to the closing journal). Held
+/// must outlive every companion or the release credit and a
+/// later-dated companion would double-count the same residual.
+pub fn clamped_release(
+    release: &SettlementRelease,
+    allocs: &[EvAlloc],
+    consumes: &[EvConsume],
+) -> SettlementRelease {
+    let mut date = release.date.clone();
+    for e in allocs
+        .iter()
+        .filter(|e| e.settlement_id == release.settlement_id)
+    {
+        if e.accounting_date.as_str() > date.as_str() {
+            date = e.accounting_date.clone();
+        }
+    }
+    for c in consumes
+        .iter()
+        .filter(|c| c.settlement_id == release.settlement_id)
+    {
+        if c.accounting_date.as_str() > date.as_str() {
+            date = c.accounting_date.clone();
+        }
+    }
+    SettlementRelease {
+        date,
+        ..release.clone()
+    }
 }
 
 /// What the release line releases — the residual standing immediately

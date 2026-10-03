@@ -18,6 +18,7 @@
 
 use sea_orm::DatabaseTransaction;
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
@@ -34,6 +35,23 @@ fn require(ctx: &ResolvedExecutionContext, cap: &str) -> Result<(), SmeReportErr
         return Err(SmeReportError::forbidden(format!("capability:{cap}")));
     }
     Ok(())
+}
+
+/// Resolve the report's book scope: `spec.book_id` narrows a read, but
+/// a book-bound context can only ever read its own book — a spec naming
+/// a different book is FORBIDDEN, never silently swapped for the bound
+/// one (that would let a book-scoped reader walk into another book).
+fn resolve_book(
+    ctx: &ResolvedExecutionContext,
+    spec_book: Option<Uuid>,
+) -> Result<Option<Uuid>, SmeReportError> {
+    match (ctx.book_id(), spec_book) {
+        (Some(bound), Some(given)) if bound != given => {
+            Err(SmeReportError::forbidden("book_scope_mismatch"))
+        }
+        (Some(bound), _) => Ok(Some(bound)),
+        (None, given) => Ok(given),
+    }
 }
 
 /// The lane's transaction wrapper — `REPEATABLE READ, READ ONLY` pinned
@@ -103,7 +121,7 @@ pub async fn ar_aging(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec.book_id.or_else(|| ctx.book_id());
+    let book_id = resolve_book(ctx, spec.book_id)?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             super::aging::run(
@@ -127,7 +145,7 @@ pub async fn ap_aging(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec.book_id.or_else(|| ctx.book_id());
+    let book_id = resolve_book(ctx, spec.book_id)?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             super::aging::run(
@@ -151,7 +169,7 @@ pub async fn customer_statement(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec.book_id.or_else(|| ctx.book_id());
+    let book_id = resolve_book(ctx, spec.book_id)?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             super::statements::run(
@@ -175,7 +193,7 @@ pub async fn vendor_statement(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec.book_id.or_else(|| ctx.book_id());
+    let book_id = resolve_book(ctx, spec.book_id)?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move {
             super::statements::run(
@@ -199,9 +217,7 @@ pub async fn control_tie_out(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec
-        .book_id
-        .or_else(|| ctx.book_id())
+    let book_id = resolve_book(ctx, spec.book_id)?
         .ok_or_else(|| SmeReportError::forbidden("book_scope_required"))?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move { super::tieout::run(tx, entity_id, book_id, spec).await })
@@ -217,9 +233,7 @@ pub async fn money_snapshot(
 ) -> Result<serde_json::Value, SmeReportError> {
     require(ctx, capability::PARTY_READ)?;
     let entity_id = ctx.entity_id();
-    let book_id = spec
-        .book_id
-        .or_else(|| ctx.book_id())
+    let book_id = resolve_book(ctx, spec.book_id)?
         .ok_or_else(|| SmeReportError::forbidden("book_scope_required"))?;
     with_snapshot_tx(registry, ctx, move |tx| {
         Box::pin(async move { super::money::run(tx, entity_id, book_id, spec).await })

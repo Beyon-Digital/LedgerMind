@@ -207,6 +207,91 @@ pub fn push_visibility_params(params: &mut Vec<sea_orm::Value>, token: &Snapshot
     );
 }
 
+// ---------------------------------------------------------------------------
+// mutable-header reads — current version + append-only existence proof
+// ---------------------------------------------------------------------------
+//
+// `ar_/ap_open_items`, `ar_/ap_settlement_sources` and `payment_records`
+// are never DELETEd, but they ARE UPDATEd (allocated totals, lifecycle,
+// dispute fields — never the columns reports read: every report column
+// on these tables is insert-immutable). A later transaction cannot
+// resurrect a superseded version — its `xmin` filter would drop the
+// updated row outright (exactly the failure `visibility_bound` produced
+// on replay: a payment between pages vanished the item).
+//
+// So mutable tables replay differently: read the *currently* visible
+// version (immutable facts are version-independent) and require an
+// append-only WITNESS proving the row already existed at the captured
+// snapshot — its issue journal or an allocation event touching it,
+// each bound by [`visibility_bound`]. A post-snapshot-created row
+// (even a backdated one) has no snapshot-visible witness and stays
+// excluded; a snapshot-era row updated or lock-marked afterwards still
+// proves out and contributes identical facts.
+//
+// Rows with no surviving witness are excluded conservatively — the
+// report degrades to a gap, never invents facts.
+
+/// `EXISTS` over `book_journals` bound to the snapshot — the witness a
+/// mutable row was materialized before the cutoff. `journal_expr` is
+/// the SQL expression naming the candidate journal id
+/// (`i.issue_journal_id`, `s.journal_id`, …) and `entity_expr` the
+/// outer row's entity column for the entity cross-check.
+pub fn journal_proof(
+    journal_expr: &str,
+    entity_expr: &str,
+    xmax_idx: usize,
+    xip_idx: usize,
+) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM book_journals jp \
+         WHERE jp.id = {journal_expr} AND jp.entity_id = {entity_expr} AND {vis})",
+        journal_expr = journal_expr,
+        entity_expr = entity_expr,
+        vis = visibility_bound("jp", xmax_idx, xip_idx, "book_journals", "id", false),
+    )
+}
+
+/// `EXISTS` over an append-only event table bound to the snapshot —
+/// secondary witness for rows whose journal link can be NULL (unapplied
+/// cash before its first money journal, journal-less consume rows).
+pub fn event_proof(
+    table: &str,
+    link_col: &str,
+    link_expr: &str,
+    entity_expr: &str,
+    xmax_idx: usize,
+    xip_idx: usize,
+) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM {table} pe \
+         WHERE pe.{link_col} = {link_expr} AND pe.entity_id = {entity_expr} AND {vis})",
+        table = table,
+        link_col = link_col,
+        link_expr = link_expr,
+        entity_expr = entity_expr,
+        vis = visibility_bound("pe", xmax_idx, xip_idx, table, "allocation_id", false),
+    )
+}
+
+/// `EXISTS` proving a settlement through one of its money rows: a
+/// `payment_records` row that itself carries a snapshot-visible journal.
+pub fn settlement_payment_proof(
+    settlement_expr: &str,
+    entity_expr: &str,
+    xmax_idx: usize,
+    xip_idx: usize,
+) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM payment_records ps \
+         JOIN book_journals pj ON pj.id = ps.journal_id AND pj.entity_id = ps.entity_id \
+         WHERE ps.settlement_id = {settlement_expr} AND ps.entity_id = {entity_expr} \
+           AND {vis})",
+        settlement_expr = settlement_expr,
+        entity_expr = entity_expr,
+        vis = visibility_bound("pj", xmax_idx, xip_idx, "book_journals", "id", false),
+    )
+}
+
 /// JSON rendering of a read cutoff for report payloads.
 pub fn cutoff_json(cutoff: &ReadCutoff) -> serde_json::Value {
     json!({

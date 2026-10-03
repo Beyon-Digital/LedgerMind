@@ -75,10 +75,13 @@ pub async fn run(
         }
         let mut universe: Vec<Uuid> = account_numbers.keys().copied().collect();
 
-        // 2) currencies in scope for this side: distinct currencies over
-        //    items folded + settlements + journal lines; the spec's
-        //    currency filter narrows to a singleton.
-        let items = rows::items_fold_all(
+        // 2) currencies in scope for this side — the union of every
+        //    currency the subledger touched, including closed items and
+        //    note settlements: a fully-paid invoice's postings still
+        //    reconcile, and a note-only currency still deserves its
+        //    account-mapping check. `include_zero` lifts the
+        //    residual>0 gate for the universe pass.
+        let item_groups = rows::items_residual_groups(
             tx,
             side,
             &entity_id,
@@ -87,10 +90,82 @@ pub async fn run(
             None,
             spec.currency.as_deref(),
             &as_of,
+            None,
+            true,
         )
         .await?;
-        let currencies: std::collections::BTreeSet<String> =
-            items.iter().map(|(i, _)| i.currency.clone()).collect();
+        let mut currencies: std::collections::BTreeSet<String> =
+            item_groups.iter().map(|(c, _, _, _)| c.clone()).collect();
+
+        // note-kind settlements — folded before the universe is fixed
+        // so note-stamped control accounts and note currencies widen it.
+        let note_kind = rows::note_settlement_kind(side);
+        // party=None (whole-book fold) → settlements via a dedicated
+        // read (items can't reach note-kind sources, so fetch per book).
+        let notes = rows::book_settlements(
+            tx,
+            side,
+            &entity_id,
+            &token,
+            &book_id,
+            spec.currency.as_deref(),
+            Some(note_kind),
+        )
+        .await?;
+        for s in &notes {
+            currencies.insert(s.currency.clone());
+        }
+        let settlement_ids: Vec<Uuid> = notes.iter().map(|s| s.settlement_id).collect();
+        // Control-side legs of each note's issue journal — unbounded by
+        // the universe: a note journalled against a remapped or
+        // never-item-stamped account widens the universe instead of
+        // vanishing. Ambiguous journals (>1 control-side account) emit
+        // a typed gap rather than a guessed attribution.
+        let note_accounts =
+            rows::note_control_accounts(tx, side, &entity_id, &token, &settlement_ids).await?;
+        // Ambiguity resolution prefers legs already stamped on items —
+        // the subledger's own choice — and never guesses otherwise.
+        let stamped: std::collections::HashSet<Uuid> = universe.iter().copied().collect();
+        let mut legs_by: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for (sid, account) in &note_accounts {
+            legs_by.entry(*sid).or_default().push(*account);
+            if !universe.contains(account) {
+                universe.push(*account);
+                account_numbers.entry(*account).or_default();
+            }
+        }
+        let mut note_account: HashMap<Uuid, Uuid> = HashMap::new();
+        for (sid, legs) in &legs_by {
+            let attributed = match legs.len() {
+                1 => Some(legs[0]),
+                _ => {
+                    let preferred: Vec<Uuid> = legs
+                        .iter()
+                        .copied()
+                        .filter(|a| stamped.contains(a))
+                        .collect();
+                    match preferred.len() {
+                        1 => Some(preferred[0]),
+                        _ => {
+                            gaps.push(TypedGap {
+                                side: Some(side),
+                                currency: notes
+                                    .iter()
+                                    .find(|n| n.settlement_id == *sid)
+                                    .map(|n| n.currency.clone()),
+                                role: role.as_str().to_string(),
+                                scope: "control_tie_out.note_control_leg".to_string(),
+                                reason: format!("ambiguous_control_leg:{sid}"),
+                            });
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(a) = attributed {
+                note_account.insert(*sid, a);
+            }
+        }
 
         // mapped account per currency — unmapped role = typed gap.
         let mut mapped_for: HashMap<String, Uuid> = HashMap::new();
@@ -100,6 +175,7 @@ pub async fn run(
                     mapped_for.insert(c.clone(), a);
                     if !universe.contains(&a) {
                         universe.push(a);
+                        account_numbers.entry(a).or_default();
                     }
                 }
                 None => gaps.push(TypedGap {
@@ -131,36 +207,30 @@ pub async fn run(
             .map(|(a, c, b, f, n)| ((a, c), (b, f, n)))
             .collect();
 
-        // 4) subledger residual per (account, currency).
+        // 4) subledger residual per (account, currency) — grouped
+        //    SQL-side; the report never pulls one row per item.
         let mut residual_by: HashMap<(Uuid, String), Decimal> = HashMap::new();
-        for (i, residual) in &items {
-            *residual_by
-                .entry((i.control_account_id, i.currency.clone()))
-                .or_default() += residual;
-        }
-
-        // 5) note-kind settlements held, attributed to the account their
-        //    issue journal's control leg touched.
-        let note_kind = rows::note_settlement_kind(side);
-        let mut note_ids: Vec<Uuid> = Vec::new();
-        let mut note_rows: HashMap<Uuid, (Decimal, String)> = HashMap::new();
-        // party=None (whole-book fold) → settlements via a dedicated
-        // read (items can't reach note-kind sources, so fetch per book).
-        let notes = rows::book_settlements(
+        for (account, cur, residual) in rows::items_residual_by_account(
             tx,
             side,
             &entity_id,
             &token,
-            &book_id,
+            Some(book_id),
             spec.currency.as_deref(),
-            Some(note_kind),
+            &as_of,
         )
-        .await?;
-        let settlement_ids: Vec<Uuid> = notes.iter().map(|s| s.settlement_id).collect();
+        .await?
+        {
+            *residual_by.entry((account, cur)).or_default() += residual;
+        }
+
+        // 5) note-kind settlements held, attributed to the account their
+        //    issue journal's control leg touched.
         let note_allocs =
             rows::allocations_for(tx, side, &entity_id, &token, &settlement_ids, false).await?;
         let net_settle = fold::applies_net_by_settlement(&note_allocs, &as_of);
-        let consumed = rows::settlement_consumes(tx, &entity_id, &token, &settlement_ids).await?;
+        let consumed =
+            rows::settlement_consumes(tx, side, &entity_id, &token, &settlement_ids).await?;
         let mut consumed_at: HashMap<Uuid, Decimal> = HashMap::new();
         for c in &consumed {
             if fold::date_le(&c.accounting_date, &as_of) {
@@ -173,8 +243,15 @@ pub async fn run(
             .cloned()
             .collect();
         let releases = rows::settlement_releases(tx, &entity_id, &token, side, &reversed).await?;
-        let rel_by: HashMap<Uuid, &super::fold::SettlementRelease> =
-            releases.iter().map(|r| (r.settlement_id, r)).collect();
+        let rel_by: HashMap<Uuid, super::fold::SettlementRelease> = releases
+            .iter()
+            .map(|r| {
+                (
+                    r.settlement_id,
+                    fold::clamped_release(r, &note_allocs, &consumed),
+                )
+            })
+            .collect();
         let mut note_held: HashMap<Uuid, Decimal> = HashMap::new();
         let mut note_currency: HashMap<Uuid, String> = HashMap::new();
         for s in &notes {
@@ -182,18 +259,14 @@ pub async fn run(
                 s,
                 *net_settle.get(&s.settlement_id).unwrap_or(&Decimal::ZERO),
                 *consumed_at.get(&s.settlement_id).unwrap_or(&Decimal::ZERO),
-                rel_by.get(&s.settlement_id).copied(),
+                rel_by.get(&s.settlement_id),
                 &as_of,
             );
             note_held.insert(s.settlement_id, held);
             note_currency.insert(s.settlement_id, s.currency.clone());
-            note_ids.push(s.settlement_id);
-            note_rows.insert(s.settlement_id, (held, s.currency.clone()));
         }
-        let note_accounts =
-            rows::note_control_accounts(tx, side, &entity_id, &token, &note_ids, &universe).await?;
         let mut held_by: HashMap<(Uuid, String), Decimal> = HashMap::new();
-        for (sid, account) in &note_accounts {
+        for (sid, account) in &note_account {
             let cur = note_currency.get(sid).cloned().unwrap_or_default();
             *held_by.entry((*account, cur)).or_default() += note_held[sid];
         }

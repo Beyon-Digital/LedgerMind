@@ -61,19 +61,35 @@ the affected figure is omitted — never a substituted account (proven by
 ## MVCC replay bound — the one subtlety reviewers should check
 
 Paged replays can't reuse the capture tx, so each table read binds the
-token's `xmin:xmax:xip` replay in SQL:
+token's `xmin:xmax:xip` replay in SQL. Three table classes get three
+contracts (all in `snapshot.rs`):
 
-- **Append-only tables** (open items, settlement sources, allocation
-  events, journals/lines, payment_records, corrections, chart): an
-  `xmax` stamp is a lock mark or a supersede, never a real delete —
-  the bound keeps the row version iff **no newer same-PK version is
-  visible at the snapshot** (`NOT EXISTS` arm). This is what keeps a
-  `FOR UPDATE`-locked allocation event (the clawback path locks the
-  apply it reverses) readable while still collapsing superseded
-  versions.
+- **Append-only tables** (allocation events, journals/lines,
+  corrections, chart): an `xmax` stamp is a lock mark or a supersede,
+  never a real delete — the bound keeps the row version iff **no
+  newer same-PK version is visible at the snapshot** (`NOT EXISTS`
+  arm). This is what keeps a `FOR UPDATE`-locked allocation event (the
+  clawback path locks the apply it reverses) readable while still
+  collapsing superseded versions.
+- **Mutable fact tables** (`ar_/ap_open_items`,
+  `ar_/ap_settlement_sources`, `payment_records`): never DELETEd but
+  UPDATEd — and every report column on them is *insert-immutable*, so
+  the replay reads the **current** row version plus an append-only
+  WITNESS bound to the token (`journal_proof` — the issue/linked
+  journal row; `event_proof` — an allocation event touching the row;
+  `settlement_payment_proof` — payments→journals via `settlement_id`).
+  A superseded version can never be resurrected under MVCC, so the
+  witness is what makes replay deterministic: a row created
+  post-snapshot (even backdated) has no snapshot-visible witness and
+  stays excluded; a snapshot-era row updated or lock-marked afterwards
+  still proves out with identical facts. Rows with no surviving
+  witness drop conservatively — the report degrades, never invents.
 - **Deletable tables** (`commercial_headers_v2`,
-  `account_role_mappings`): genuine deletes exist, so the bound uses
-  the classic xmax arms — a lock-marked live row is conservatively
-  dropped (never invented).
+  `account_role_mappings`): classic xmax arms — a lock-marked live row
+  is conservatively dropped (never invented). `commercial_headers_v2`
+  is also used as an *unbound pointer read* where it only carries a
+  `void_journal_id` — the journal's own bound decides visibility.
 
-Both forms are documented + justified in `snapshot::visibility_bound`.
+Both bound forms are documented + justified in
+`snapshot::visibility_bound`; the witness helpers in
+`snapshot::{journal_proof,event_proof,settlement_payment_proof}`.

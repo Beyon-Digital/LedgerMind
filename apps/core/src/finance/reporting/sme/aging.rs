@@ -75,7 +75,8 @@ pub async fn run(
     };
 
     // Page + totals — two statements (rows bounded by `limit`, totals by
-    // one grouped whole-filter pass).
+    // one grouped whole-filter pass folded SQL-side: the result is
+    // `currencies × buckets` rows, never one row per item).
     let lim = spec.limit.clamp(1, 200);
     let page = rows::items_page(
         tx,
@@ -90,7 +91,7 @@ pub async fn run(
         Some(lim + 1),
     )
     .await?;
-    let all = rows::items_fold_all(
+    let grouped = rows::items_residual_groups(
         tx,
         side,
         &entity_id,
@@ -99,6 +100,8 @@ pub async fn run(
         spec.party_id,
         spec.currency.as_deref(),
         &as_of,
+        Some(&bounds),
+        false,
     )
     .await?;
 
@@ -133,18 +136,14 @@ pub async fn run(
 
     // Per-currency bucket totals — never a cross-currency sum.
     let mut totals: BTreeMap<String, AgingTotals> = BTreeMap::new();
-    for (item, residual) in &all {
-        let days = fold::days_overdue(&item.due_date, &as_of);
-        let bucket = fold::bucket_index(days, &bounds);
-        let entry = totals
-            .entry(item.currency.clone())
-            .or_insert_with(|| AgingTotals {
-                currency: item.currency.clone(),
-                bucket_totals: vec![Decimal::ZERO; labels.len()],
-                item_count: 0,
-            });
-        entry.bucket_totals[bucket] += residual;
-        entry.item_count += 1;
+    for (cur, bkt, sum, n) in &grouped {
+        let entry = totals.entry(cur.clone()).or_insert_with(|| AgingTotals {
+            currency: cur.clone(),
+            bucket_totals: vec![Decimal::ZERO; labels.len()],
+            item_count: 0,
+        });
+        entry.bucket_totals[*bkt.min(&(labels.len() - 1))] += sum;
+        entry.item_count += n;
     }
 
     let next_cursor = match (has_more, last) {

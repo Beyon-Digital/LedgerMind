@@ -30,7 +30,20 @@ fixture path itself is the truth source.
 | `sme_reports_never_cross_currencies` | §20/currency separation: a planted EUR open item next to USD items yields two independent currency groups — USD total `100.0000`, EUR `50.0000`, never a merged `150` — plus functional equivalents only where stored postings exist. |
 | `sme_reports_require_capability` | Capability gate: a reader with `ledger:read` scope succeeds; a membership lacking the scope gets `FORBIDDEN` `capability:party:read`. |
 
-## Suite results (2026-10-03, `devin/c08-sme-reporting`)
+### Review-round regression proofs (Devin Review findings → fixes)
+
+| Proof | What it shows |
+|---|---|
+| `sme_aging_replay_survives_item_updates` | The mutable-table witness contract: every `ar_open_items` row is superseded by a concurrent UPDATE between pages (guard-legal `row_version+1`) — page 2 under the replayed bound still emits the snapshot-era item. A naive xmin-bound loses it outright; superseded versions can never be resurrected, so witnesses (issue journal / allocation event, both append-only) are the only deterministic proof. |
+| `sme_statement_includes_from_day_lines` | Statement range is inclusive of `from`: lines dated exactly on `from` emit, the opening balance folds `<= from−1` only — previously `from`-dated lines were double-counted (once in opening, once as lines). |
+| `sme_statement_pages_across_groups_and_ranks` | Multi-group keyset: a party with USD+EUR books under `limit` — the merged stream interleaves groups strictly by `date|rank|group|sort_ref`, `has_more` is per-statement, page 2 resumes exactly at the last emitted key across all groups. |
+| `sme_reports_book_scope_cannot_be_broadened` | `resolve_book`: a spec `book_id` that differs from the context-bound book gets `FORBIDDEN book_scope_mismatch` — the bound scope can never be widened by report args. |
+| `sme_cursor_rejects_tampered_fields` | Cursor payload hardening: a minted cursor with tampered `k`/`f`/`o` (oversized, bad charset, negative) is `FORBIDDEN cursor_malformed` before it reaches SQL. |
+| `sme_control_tie_out_excludes_future_dated_notes` | `held_at` future-date guard: a settlement materializing after `as_of` contributes `0` held regardless of later activity — post-cutoff closes can't pre-release residue. |
+| `sme_control_tie_out_follows_note_journal_account` | Note-stamped control legs: remapping `AR_CONTROL` mid-history — the tie-out follows the account each note's issue journal actually stamped (per-note control legs), never the current mapping alone; ambiguity across >1 control leg is a `TypedGap`, not a guess. |
+| `sme_releases_survive_journal_free_close` | Journal-free closes: unapply → refund-consume → `payments.reverse` with residual 0 posts NO mirror journal (`journal_id NULL` on the corrections row). The release date derives from the settlement's companion facts (`settlement_releases` source (c)), held drops to 0 in the money snapshot, and the statement still emits the `SETTLEMENT_RELEASED` line + reconciles. |
+
+## Suite results (2026-10-03, `devin/c08-sme-reporting`, post-review round)
 
 - `cd apps/core && CARGO_INCREMENTAL=0 cargo test` — **195 passed / 0
   failed / 0 ignored** (10 binaries; the lane isn't wired into
@@ -39,34 +52,41 @@ fixture path itself is the truth source.
 - `docker info` — server reachable (29.7.2); `SKIP_DOCKER_TESTS`
   unset — nothing skipped.
 - `CARGO_INCREMENTAL=0 cargo test --manifest-path
-  tests-container/Cargo.toml` — **320 passed / 0 failed / 0 ignored**
+  tests-container/Cargo.toml` — **328 passed / 0 failed / 0 ignored**
   across 37 binaries; `finance_sme_reports` alone
-  **13 passed / 0 failed / 0 ignored**.
+  **21 passed / 0 failed / 0 ignored**.
 - `CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings`
   (apps/core) — **clean**.
 - `CARGO_INCREMENTAL=0 cargo clippy --manifest-path
   tests-container/Cargo.toml --all-targets -- -D warnings` —
   **clean**.
-- `cargo fmt --check` (apps/core) — **clean**. The C08 files are
-  rustfmt-clean; note `cargo fmt --check` inside `tests-container`
-  reports ~944 lines of pre-existing style drift in OTHER lanes' test
-  files (untouched — outside this lane's allowed paths; the only
-  check that covers C08 sources is the `#[path]`-include, which is
-  clean).
+- `cargo fmt --check` (apps/core) — **clean**; the C08 sme sources +
+  lane test file are verified via `rustfmt --edition 2021 --check`
+  through the `#[path]`-include (the only fmt surface covering them —
+  `cargo fmt` skips the unwired subtree). ~944 lines of pre-existing
+  style drift in OTHER lanes' test files remain untouched (outside
+  this lane's allowed paths).
 
 ## Snapshot replay — the MVCC bound reviewers should check
 
-Paged reports replay the capture snapshot inside fresh transactions by
-binding `xmin`/`xmax` system columns (see `contract-impact.md` for the
-two bound forms). Live debugging during development proved the subtlety
-the bound encodes: a settlement claw-back `SELECT … FOR UPDATE`s the
-apply event it reverses, stamping `xmax` with a *lock* mark — under a
-naive `xmax`-bound the apply row vanishes (statements lose a line,
-residual folds over-count). Heap flag bits aren't SQL-readable, so the
-bound discriminates supersede-vs-lock structurally: on append-only
-tables (no `DELETE` path exists) a version dies only when a *newer*
-same-PK version is visible at the snapshot; on the two tables with real
-deletes (`commercial_headers_v2`, `account_role_mappings`) the classic
-xmax arms apply and lock-marked rows degrade conservatively. Verified
-end-to-end by the reconciling statements and the concurrent-posting
-test above.
+Paged reports replay the capture snapshot inside fresh transactions.
+Three table classes, three contracts (see `contract-impact.md`):
+
+- **Append-only tables** bind `xmin`/`xmax` with a supersede-vs-lock
+  discrimination — a version dies only when a *newer* same-PK version
+  is visible at the snapshot (a settlement claw-back `SELECT … FOR
+  UPDATE`s the apply it reverses, stamping `xmax` with a *lock* mark —
+  a naive bound loses the line).
+- **Mutable fact tables** (`ar_/ap_open_items`,
+  `ar_/ap_settlement_sources`, `payment_records`) are UPDATEd — a
+  superseded version can never be resurrected, so reads take the
+  **current** row version (every report column on them is
+  insert-immutable) plus an append-only WITNESS bound to the token:
+  `journal_proof`, `event_proof`, or `settlement_payment_proof`. Rows
+  whose only witnesses post-date the snapshot are excluded —
+  conservative, never wrong. Proven by
+  `sme_aging_replay_survives_item_updates`.
+- **Deletable tables** (`commercial_headers_v2`,
+  `account_role_mappings`) keep classic xmax arms; the header is also
+  used as an unbound `void_journal_id` pointer read where the
+  journal's bound decides.

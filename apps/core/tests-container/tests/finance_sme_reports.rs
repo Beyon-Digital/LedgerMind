@@ -119,7 +119,9 @@ use finance_harness::barriers::RaceGate;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 use settlements::corrections::service as corr;
-use settlements::corrections::types::{CreditApplySpec, CreditSource, RefundApplySpec};
+use settlements::corrections::types::{
+    CreditApplySpec, CreditSource, PaymentReverseSpec, RefundApplySpec,
+};
 use settlements::service as base_service;
 use settlements::types as base_types;
 
@@ -829,6 +831,84 @@ fn json_dec(v: &serde_json::Value, path: &str) -> Decimal {
         cur = &cur[p];
     }
     Decimal::from_str(cur.as_str().expect(path)).unwrap()
+}
+
+/// Plant a non-functional-currency open item — a DRAFT header (drafts
+/// carry any currency) backs a planted `ar_open_items` row, and a real
+/// `book_journals` row stands in as its issue journal: snapshot
+/// replays prove item existence through that journal, so a dangling id
+/// would silently vanish under a cursor (exactly what the append-only
+/// witness contract guards against).
+async fn plant_eur_item(fx: &Fx, tag: &str, amount: &str, posted: &str, due: &str) -> Uuid {
+    let (eur_header, _v) = draft(
+        fx,
+        &format!("d-eur-{tag}"),
+        dty::DraftSpec {
+            kind: dty::DocumentKind::Invoice,
+            party_id: fx.customer_id,
+            book_id: fx.book_id,
+            series_id: None,
+            currency: "EUR".into(),
+            payment_terms_id: None,
+            due_date: Some(d(due)),
+            original_header_id: None,
+            independent_credit_reason: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            memo: "eur item".into(),
+            source_channel: "API".into(),
+            lines: vec![line("SVC", "1.00000000", amount, None)],
+        },
+    )
+    .await;
+    let pool = fx.harness.pool_conn().await;
+    let period: String = query_value(
+        fx,
+        &format!(
+            "SELECT id::text AS v FROM {} WHERE name = '2026-06'",
+            fx.tenant.table("fiscal_periods")
+        ),
+    )
+    .await
+    .unwrap();
+    let journal = Uuid::new_v4();
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {} (id, book_id, entity_id, fiscal_period_id, head_seq, accounting_date, \
+         description, source_event_id, command_id) \
+         SELECT '{}', '{}', '{}', '{}'::uuid, \
+                COALESCE(MAX(head_seq),0)+1, '{posted}', 'eur issue', '{}', '{}' \
+         FROM {}",
+        fx.tenant.table("book_journals"),
+        journal,
+        fx.book_id,
+        fx.entity_id,
+        period,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        fx.tenant.table("book_journals"),
+    ))
+    .await
+    .expect("plant eur journal");
+    let item = Uuid::new_v4();
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {} (open_item_id, entity_id, origin_header_id, party_id, book_id, \
+         document_number, currency, original_amount, posted_date, due_date, \
+         control_account_id, control_account_number, issue_journal_id, snapshot_digest, \
+         lifecycle, open_amount, created_command_id) \
+         SELECT '{item}', '{}', '{}', '{}', '{}', 'EUR-{tag}', 'EUR', {amount}, '{posted}', \
+                '{due}', a.id, a.account_number, '{journal}', 'planted-eur', 'OPEN', {amount}, '{}' \
+         FROM {} a WHERE a.account_number = '1200'",
+        fx.tenant.table("ar_open_items"),
+        fx.entity_id,
+        eur_header,
+        fx.customer_id,
+        fx.book_id,
+        Uuid::new_v4(),
+        fx.tenant.table("chart_of_accounts"),
+    ))
+    .await
+    .expect("plant eur item");
+    item
 }
 
 // ---------------------------------------------------------------------------
@@ -1608,51 +1688,9 @@ async fn sme_reports_never_cross_currencies() {
     .await;
 
     // Issued posting kinds are functional-currency only until E01 FX
-    // provenance lands, so the EUR leg is planted the same way the
-    // tie-out suite plants an unbacked journal: a DRAFT header (drafts
-    // carry any currency) backs a planted `ar_open_items` row.
-    let (eur_header, _v) = draft(
-        &fx,
-        "d-eur1",
-        dty::DraftSpec {
-            kind: dty::DocumentKind::Invoice,
-            party_id: fx.customer_id,
-            book_id: fx.book_id,
-            series_id: None,
-            currency: "EUR".into(),
-            payment_terms_id: None,
-            due_date: Some(d("2026-06-30")),
-            original_header_id: None,
-            independent_credit_reason: None,
-            doc_discount_percent: None,
-            doc_discount_amount: None,
-            memo: "eur item".into(),
-            source_channel: "API".into(),
-            lines: vec![line("SVC", "1.00000000", "50.00000000", None)],
-        },
-    )
-    .await;
-    let pool = fx.harness.pool_conn().await;
-    pool.execute_unprepared(&format!(
-        "INSERT INTO {} (open_item_id, entity_id, origin_header_id, party_id, book_id, \
-         document_number, currency, original_amount, posted_date, due_date, \
-         control_account_id, control_account_number, issue_journal_id, snapshot_digest, \
-         lifecycle, open_amount, created_command_id) \
-         SELECT '{}', '{}', '{}', '{}', '{}', 'EUR-1', 'EUR', 50.0000, '2026-06-10', \
-                '2026-06-30', a.id, a.account_number, '{}', 'planted-eur', 'OPEN', 50.0000, '{}' \
-         FROM {} a WHERE a.account_number = '1200'",
-        fx.tenant.table("ar_open_items"),
-        Uuid::new_v4(),
-        fx.entity_id,
-        eur_header,
-        fx.customer_id,
-        fx.book_id,
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        fx.tenant.table("chart_of_accounts"),
-    ))
-    .await
-    .expect("plant eur item");
+    // provenance lands, so the EUR leg is planted via the shared helper
+    // (draft header + real issue journal + open item).
+    plant_eur_item(&fx, "eur1", "50.00000000", "2026-06-10", "2026-06-30").await;
 
     let out = sme::ar_aging(
         &fx.harness.registry,
@@ -1945,6 +1983,635 @@ async fn sme_reports_require_capability() {
         .expect_err("no capability → FORBIDDEN");
     assert_eq!(err.code(), "FORBIDDEN");
     assert_eq!(err.reason(), "capability:party:read");
+
+    teardown(&fx).await;
+}
+
+// ---------------------------------------------------------------------------
+// review-round regression proofs — page-replay, cursor hygiene, scope
+// ---------------------------------------------------------------------------
+
+/// A document posted exactly on `from` is an in-range line, never part
+/// of the opening balance — the range is [from, to] inclusive and the
+/// opening folds strictly before `from`.
+#[tokio::test]
+async fn sme_statement_includes_from_day_lines() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smestm-fd").await else {
+        return;
+    };
+
+    issued_invoice(
+        &fx,
+        "fd1",
+        fx.customer_id,
+        "80.00000000",
+        "USD",
+        "2026-06-15",
+        "2026-07-15",
+    )
+    .await;
+
+    let spec = sme::StatementSpec {
+        party_id: fx.customer_id,
+        from: d("2026-06-15"),
+        to: d("2026-06-30"),
+        book_id: Some(fx.book_id),
+        currency: None,
+        limit: 200,
+        cursor: None,
+    };
+    let stmt = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec)
+        .await
+        .expect("statement");
+    let s = &stmt["statements"].as_array().unwrap()[0];
+    assert_eq!(s["opening_balance"].as_str().unwrap(), "0.0000");
+    let kinds: Vec<&str> = s["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["DOCUMENT_ISSUED"],
+        "from-day document must materialize as a line: {:?}",
+        s["lines"]
+    );
+    assert_eq!(
+        json_dec(s, "closing_balance"),
+        Decimal::from_str("80.0000").unwrap()
+    );
+
+    teardown(&fx).await;
+}
+
+/// One merged cursor walks every (book, currency) stream — a page whose
+/// last emitted line is a same-day allocation in the USD group must not
+/// strand the EUR stream or duplicate the USD tail.
+#[tokio::test]
+async fn sme_statement_pages_across_groups_and_ranks() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smestm-mix").await else {
+        return;
+    };
+
+    let (_hid, item) = issued_invoice(
+        &fx,
+        "mx1",
+        fx.customer_id,
+        "10.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    record_receipt(
+        &fx,
+        "rcpt-mx",
+        receipt_spec_at(
+            &fx,
+            "RCT-MX",
+            "4.0000",
+            "USD",
+            "2026-06-10",
+            vec![target(item, "4.0000")],
+        ),
+    )
+    .await;
+    plant_eur_item(&fx, "mxe", "7.00000000", "2026-06-10", "2026-07-10").await;
+
+    // Page size 1 forces every kind-boundary through the cursor —
+    // document (rank 0), settlement declare (1), apply (2), the planted
+    // EUR document (0, own group). Expect 4 lines across pages.
+    let mut cursor: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
+    let mut statements_seen: Vec<String> = Vec::new();
+    for _ in 0..8 {
+        let spec = sme::StatementSpec {
+            party_id: fx.customer_id,
+            from: d("2026-06-01"),
+            to: d("2026-06-30"),
+            book_id: Some(fx.book_id),
+            currency: None,
+            limit: 1,
+            cursor,
+        };
+        let stmt = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec)
+            .await
+            .expect("statement page");
+        for s in stmt["statements"].as_array().unwrap() {
+            let ccy = s["currency"].as_str().unwrap();
+            for l in s["lines"].as_array().unwrap() {
+                seen.push(format!("{ccy}:{}", l["kind"].as_str().unwrap()));
+            }
+            if !statements_seen.contains(&ccy.to_string()) {
+                statements_seen.push(ccy.to_string());
+            }
+        }
+        match stmt["page"]["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            "EUR:DOCUMENT_ISSUED".to_string(),
+            "USD:ALLOCATION_APPLIED".to_string(),
+            "USD:DOCUMENT_ISSUED".to_string(),
+            "USD:SETTLEMENT_DECLARED".to_string(),
+        ],
+        "merged walk must emit each line exactly once: {seen:?}"
+    );
+    assert_eq!(
+        seen.iter().collect::<std::collections::HashSet<_>>().len(),
+        4
+    );
+
+    teardown(&fx).await;
+}
+
+/// Mutable-table replay: `ar_open_items` rows are UPDATEd by every
+/// allocation — a post-snapshot UPDATE supersedes the row version the
+/// cursor saw, and page 2+ must still reproduce the snapshot's set
+/// (existence is proven through the append-only issue journal, not the
+/// row's xmin).
+#[tokio::test]
+async fn sme_aging_replay_survives_item_updates() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smear-upd").await else {
+        return;
+    };
+
+    let mut ids = Vec::new();
+    for (tag, due) in [
+        ("u1", "2026-05-01"),
+        ("u2", "2026-05-05"),
+        ("u3", "2026-05-10"),
+    ] {
+        let (_, item) = issued_invoice(
+            &fx,
+            tag,
+            fx.customer_id,
+            "10.00000000",
+            "USD",
+            "2026-06-01",
+            due,
+        )
+        .await;
+        ids.push(item);
+    }
+
+    let mut spec = aging_spec(&fx, "2026-06-30");
+    spec.limit = 1;
+    let p1 = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, spec.clone())
+        .await
+        .expect("page 1");
+    assert_eq!(p1["rows"].as_array().unwrap().len(), 1);
+    let cursor = p1["page"]["next_cursor"].as_str().unwrap().to_string();
+
+    // Supersede every open-item version — a concurrent writer between
+    // pages (the guard trigger requires the row_version increment). A
+    // naive xmin-bound replay would see these rows vanish.
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "UPDATE {} SET allocated_total = allocated_total, \
+         row_version = row_version + 1, updated_at = now()",
+        fx.tenant.table("ar_open_items")
+    ))
+    .await
+    .expect("supersede items");
+
+    let mut spec2 = aging_spec(&fx, "2026-06-30");
+    spec2.cursor = Some(cursor);
+    spec2.limit = 1;
+    let p2 = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, spec2)
+        .await
+        .expect("page 2 replays under the snapshot");
+    let seen_p2: Vec<String> = p2["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["open_item_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        seen_p2.len(),
+        1,
+        "page 2 must emit the next item even after the UPDATE supersede"
+    );
+    let cursor2 = p2["page"]["next_cursor"].as_str().unwrap().to_string();
+    let mut spec3 = aging_spec(&fx, "2026-06-30");
+    spec3.cursor = Some(cursor2);
+    spec3.limit = 1;
+    let p3 = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, spec3)
+        .await
+        .expect("page 3");
+    let total: usize =
+        p1["rows"].as_array().unwrap().len() + seen_p2.len() + p3["rows"].as_array().unwrap().len();
+    assert_eq!(
+        total, 3,
+        "superseded versions still replay deterministically"
+    );
+    assert!(!p3["page"]["has_more"].as_bool().unwrap());
+
+    teardown(&fx).await;
+}
+
+/// Field-tampered cursors fail closed: empty key, negative offset, or a
+/// control char in the key are `cursor_malformed`, never a panic or a
+/// storage error.
+#[tokio::test]
+async fn sme_cursor_rejects_tampered_fields() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smear-tmp").await else {
+        return;
+    };
+
+    for (tag, due) in [("t1", "2026-05-01"), ("t2", "2026-05-05")] {
+        issued_invoice(
+            &fx,
+            tag,
+            fx.customer_id,
+            "10.00000000",
+            "USD",
+            "2026-06-01",
+            due,
+        )
+        .await;
+    }
+    let mut spec = aging_spec(&fx, "2026-06-30");
+    spec.limit = 1;
+    let p1 = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, spec)
+        .await
+        .expect("page 1");
+    let cursor = p1["page"]["next_cursor"].as_str().unwrap().to_string();
+    let tok = sme::types::cursor::decode(&cursor).expect("minted cursor decodes");
+
+    for (label, mutate) in [
+        (
+            "empty key",
+            Box::new(|t: &mut sme::types::CursorToken| t.last_key.clear())
+                as Box<dyn Fn(&mut sme::types::CursorToken)>,
+        ),
+        (
+            "negative offset",
+            Box::new(|t: &mut sme::types::CursorToken| t.offset_hint = -3)
+                as Box<dyn Fn(&mut sme::types::CursorToken)>,
+        ),
+        (
+            "control char in key",
+            Box::new(|t: &mut sme::types::CursorToken| t.last_key.push('\u{0001}'))
+                as Box<dyn Fn(&mut sme::types::CursorToken)>,
+        ),
+    ] {
+        let mut tampered = tok.clone();
+        mutate(&mut tampered);
+        let mut bad = aging_spec(&fx, "2026-06-30");
+        bad.limit = 1;
+        bad.cursor = Some(sme::types::cursor::encode(&tampered));
+        let err = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, bad)
+            .await
+            .expect_err("tampered cursor must fail closed");
+        assert_eq!(err.code(), "FORBIDDEN", "{label}");
+        assert!(err.reason().contains("cursor"), "{label}: {err:?}");
+    }
+
+    teardown(&fx).await;
+}
+
+/// A book-bound context cannot widen its scope through the spec: naming
+/// a different book is FORBIDDEN, never silently swapped.
+#[tokio::test]
+async fn sme_reports_book_scope_cannot_be_broadened() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smescope").await else {
+        return;
+    };
+
+    let mut spec = aging_spec(&fx, "2026-06-30");
+    spec.book_id = Some(Uuid::new_v4());
+    let err = sme::ar_aging(&fx.harness.registry, &fx.reader_ctx, spec)
+        .await
+        .expect_err("spec.book_id ≠ bound book must be FORBIDDEN");
+    assert_eq!(err.code(), "FORBIDDEN");
+    assert_eq!(err.reason(), "book_scope_mismatch");
+
+    teardown(&fx).await;
+}
+
+/// A note settlement's held residue lands on the account its issue
+/// journal actually booked — a remapped control account still reconciles
+/// because the tie-out widens its universe from the journal legs.
+#[tokio::test]
+async fn sme_control_tie_out_follows_note_journal_account() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smetie-note").await else {
+        return;
+    };
+
+    // Invoice on the seeded AR control (1200), then remap the role to a
+    // second account and issue an unapplied credit note — its journal
+    // credits the NEW account, which never stamped an item.
+    let (_hid, _item) = issued_invoice(
+        &fx,
+        "n1",
+        fx.customer_id,
+        "100.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {} (account_number, account_name, account_type, current_balance, is_active) \
+         VALUES ('1299','AR control (remapped)','ASSET',0,true)",
+        fx.tenant.table("chart_of_accounts")
+    ))
+    .await
+    .expect("seed remapped account");
+    pool.execute_unprepared(&format!(
+        "UPDATE {} m SET account_id = (SELECT id FROM {} WHERE account_number = '1299') \
+         WHERE m.account_role = 'AR_CONTROL'",
+        fx.tenant.table("account_role_mappings"),
+        fx.tenant.table("chart_of_accounts"),
+    ))
+    .await
+    .expect("remap ar control");
+    let cn = issued_credit_note(&fx, "n1", _hid, "25.00000000").await;
+    let _ = cn;
+
+    let out = sme::control_tie_out(
+        &fx.harness.registry,
+        &fx.reader_ctx,
+        sme::TieOutSpec {
+            as_of: d("2026-06-30"),
+            book_id: Some(fx.book_id),
+            currency: None,
+        },
+    )
+    .await
+    .expect("tie-out");
+    let rows = out["rows"].as_array().unwrap();
+    let remapped = rows
+        .iter()
+        .find(|r| r["account_number"].as_str() == Some("1299"))
+        .expect("note-stamped account must appear: {rows:?}");
+    assert_eq!(remapped["gl_balance"].as_str().unwrap(), "-25.0000");
+    assert_eq!(remapped["settlement_held"].as_str().unwrap(), "25.0000");
+    assert_eq!(remapped["difference"].as_str().unwrap(), "0.0000");
+    assert!(out["clean"].as_bool().unwrap(), "{out}");
+
+    teardown(&fx).await;
+}
+
+/// A credit note whose journal posts after the cutoff must not hold
+/// residue in the as-of tie-out — `held_at` is cutoff-guarded by the
+/// settlement's own accounting_date.
+#[tokio::test]
+async fn sme_control_tie_out_excludes_future_dated_notes() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smetie-fut").await else {
+        return;
+    };
+
+    let (_hid, _item) = issued_invoice(
+        &fx,
+        "f1",
+        fx.customer_id,
+        "100.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    // Future-dated note: draft now, issue at 07-15 (post-cutoff).
+    let (cn_h, cn_v) = draft(
+        &fx,
+        "d-cn-fut",
+        dty::DraftSpec {
+            kind: dty::DocumentKind::CreditNote,
+            party_id: fx.customer_id,
+            book_id: fx.book_id,
+            series_id: None,
+            currency: "USD".into(),
+            payment_terms_id: Some(fx.terms_id),
+            due_date: None,
+            original_header_id: Some(_hid),
+            independent_credit_reason: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            memo: "future cn".into(),
+            source_channel: "API".into(),
+            lines: vec![line("Credit", "1.00000000", "30.00000000", None)],
+        },
+    )
+    .await;
+    issue_at(&fx, "i-cn-fut", cn_h, cn_v, "2026-07-15").await;
+
+    let out = sme::control_tie_out(
+        &fx.harness.registry,
+        &fx.reader_ctx,
+        sme::TieOutSpec {
+            as_of: d("2026-06-30"),
+            book_id: Some(fx.book_id),
+            currency: None,
+        },
+    )
+    .await
+    .expect("tie-out");
+    let ar = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["side"].as_str().unwrap() == "AR")
+        .expect("AR row");
+    assert_eq!(ar["gl_balance"].as_str().unwrap(), "100.0000");
+    assert_eq!(ar["settlement_held"].as_str().unwrap(), "0.0000");
+    assert_eq!(ar["difference"].as_str().unwrap(), "0.0000");
+    assert!(out["clean"].as_bool().unwrap(), "{out}");
+
+    teardown(&fx).await;
+}
+
+/// Journal-free close: a settlement whose residual is fully drained
+/// before `payments.reverse` skips the mirror journal, so the
+/// corrections row carries `journal_id NULL` — the release date is then
+/// derived from the REVERSAL events (source (c)), and the released
+/// amount leaves `customer_advance_held` / lands as a statement line.
+#[tokio::test]
+async fn sme_releases_survive_journal_free_close() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smemoney-rev").await else {
+        return;
+    };
+
+    let (_hid, item) = issued_invoice(
+        &fx,
+        "jr1",
+        fx.customer_id,
+        "100.00000000",
+        "USD",
+        "2026-06-10",
+        "2026-07-10",
+    )
+    .await;
+    let receipt = record_receipt(
+        &fx,
+        "rcpt-jr",
+        receipt_spec_at(
+            &fx,
+            "RCT-JR",
+            "40.0000",
+            "USD",
+            "2026-06-12",
+            vec![target(item, "40.0000")],
+        ),
+    )
+    .await;
+    let payment_id: Uuid = receipt["payment_id"].as_str().unwrap().parse().unwrap();
+    let alloc_id: Uuid = query_value(
+        &fx,
+        &format!(
+            "SELECT allocation_id::text AS v FROM {} WHERE open_item_id = '{item}' \
+             AND kind = 'APPLY'",
+            fx.tenant.table("ar_allocation_events")
+        ),
+    )
+    .await
+    .unwrap()
+    .parse()
+    .unwrap();
+
+    // Unapply (frees residual 40), refund the parked cash out (consumes
+    // it), then reverse the payment — nothing is left to mirror, so the
+    // close is journal-free.
+    let exec = base_service::reverse_allocation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "unapp-jr",
+        base_types::ReverseSpec {
+            allocation_id: alloc_id,
+            book_id: fx.book_id,
+            accounting_date: d("2026-06-18"),
+        },
+    )
+    .await
+    .expect("reverse allocation");
+    committed(&exec);
+    let exec = base_service::record_refund(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "rf-jr",
+        base_types::RefundSpec {
+            original_payment_id: payment_id,
+            book_id: fx.book_id,
+            source_ref: "RF-JR".into(),
+            amount: Decimal::from_str_exact("40.0000").unwrap(),
+            accounting_date: d("2026-06-19"),
+            evidence_id: None,
+            reason: Some("returned".into()),
+        },
+    )
+    .await
+    .expect("refund command");
+    committed(&exec);
+    let exec = corr::reverse_payment(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "rev-jr",
+        PaymentReverseSpec {
+            payment_id,
+            book_id: fx.book_id,
+            accounting_date: d("2026-06-25"),
+            reason: Some("recorded in error".into()),
+            evidence_id: None,
+        },
+    )
+    .await
+    .expect("reverse command");
+    let rr = committed(&exec);
+    assert!(
+        rr["mirror_journal_id"].is_null(),
+        "drained residual must close journal-free: {rr}"
+    );
+
+    // The money snapshot must not retain the released residual.
+    let out = sme::money_snapshot(
+        &fx.harness.registry,
+        &fx.reader_ctx,
+        sme::MoneySnapshotSpec {
+            as_of: d("2026-06-30"),
+            book_id: Some(fx.book_id),
+            currency: None,
+        },
+    )
+    .await
+    .expect("money snapshot");
+    let figs = out["figures"].as_array().unwrap();
+    let fig = |key: &str| {
+        figs.iter()
+            .find(|f| f["key"].as_str() == Some(key) && f["currency"].as_str() == Some("USD"))
+            .unwrap_or_else(|| panic!("figure {key} missing: {figs:?}"))
+    };
+    assert_eq!(
+        fig("customer_advance_held")["amount"].as_str().unwrap(),
+        "0.0000",
+        "released residual must not stay held: {out}"
+    );
+    assert_eq!(
+        fig("ar_outstanding")["amount"].as_str().unwrap(),
+        "100.0000"
+    );
+
+    // And the statement carries the release — dated by the event spine,
+    // not the settlement row's (mutable) lifecycle.
+    let spec = sme::StatementSpec {
+        party_id: fx.customer_id,
+        from: d("2026-06-01"),
+        to: d("2026-06-30"),
+        book_id: Some(fx.book_id),
+        currency: None,
+        limit: 200,
+        cursor: None,
+    };
+    let stmt = sme::customer_statement(&fx.harness.registry, &fx.reader_ctx, spec)
+        .await
+        .expect("statement");
+    let s = &stmt["statements"].as_array().unwrap()[0];
+    let lines = s["lines"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["kind"].as_str() == Some("SETTLEMENT_RELEASED")),
+        "journal-free close must still emit the release line: {lines:?}"
+    );
+    let sum: Decimal = lines
+        .iter()
+        .map(|l| Decimal::from_str(l["amount"].as_str().unwrap()).unwrap())
+        .sum();
+    assert_eq!(
+        json_dec(s, "opening_balance") + sum,
+        json_dec(s, "closing_balance")
+    );
 
     teardown(&fx).await;
 }

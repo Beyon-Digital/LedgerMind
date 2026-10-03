@@ -44,13 +44,15 @@ pub async fn run(
     let mut gaps: Vec<TypedGap> = Vec::new();
 
     // ---- subledger folds (one grouped pass per side) ----------------
+    // SQL-side grouping keeps the projection bounded: residual + overdue
+    // split land as (currency × overdue) rows, never one row per item.
     let mut ar_residual: HashMap<String, Decimal> = HashMap::new();
     let mut ar_overdue: HashMap<String, Decimal> = HashMap::new();
     let mut ap_residual: HashMap<String, Decimal> = HashMap::new();
     let mut ap_overdue: HashMap<String, Decimal> = HashMap::new();
     let mut item_counts: HashMap<(ReportSide, String), i64> = HashMap::new();
     for side in [ReportSide::Receivable, ReportSide::Payable] {
-        let items = rows::items_fold_all(
+        let grouped = rows::items_residual_groups(
             tx,
             side,
             &entity_id,
@@ -59,29 +61,29 @@ pub async fn run(
             None,
             spec.currency.as_deref(),
             &as_of,
+            None,
+            false,
         )
         .await?;
-        for (i, residual) in &items {
-            let overdue = fold::days_overdue(&i.due_date, &as_of) > 0;
-            match side {
-                ReportSide::Receivable => {
-                    *ar_residual.entry(i.currency.clone()).or_default() += residual;
-                    if overdue {
-                        *ar_overdue.entry(i.currency.clone()).or_default() += residual;
-                    }
-                }
-                ReportSide::Payable => {
-                    *ap_residual.entry(i.currency.clone()).or_default() += residual;
-                    if overdue {
-                        *ap_overdue.entry(i.currency.clone()).or_default() += residual;
-                    }
-                }
+        for (cur, bkt, sum, n) in grouped {
+            let (residual_map, overdue_map) = match side {
+                ReportSide::Receivable => (&mut ar_residual, &mut ar_overdue),
+                ReportSide::Payable => (&mut ap_residual, &mut ap_overdue),
+            };
+            *residual_map.entry(cur.clone()).or_default() += sum;
+            if bkt == 1 {
+                *overdue_map.entry(cur.clone()).or_default() += sum;
             }
-            *item_counts.entry((side, i.currency.clone())).or_insert(0) += 1;
+            *item_counts.entry((side, cur)).or_insert(0) += n;
         }
     }
 
     // ---- settlement-held totals per (side, currency) ----------------
+    // `reversed_in_snapshot` only accelerates the release lookup: a
+    // settlement reversed after the captured snapshot finds no visible
+    // release facts and keeps its held residual — the snapshot decides,
+    // not the flag.
+
     // Parked cash (receipt/payment kind) backs the advance accounts;
     // note-kind held is a distinct figure — it lives inside control.
     let mut cash_held: HashMap<(ReportSide, String), Decimal> = HashMap::new();
@@ -101,7 +103,7 @@ pub async fn run(
         let ids: Vec<Uuid> = settlements.iter().map(|s| s.settlement_id).collect();
         let allocs = rows::allocations_for(tx, side, &entity_id, &token, &ids, false).await?;
         let net = fold::applies_net_by_settlement(&allocs, &as_of);
-        let consumes = rows::settlement_consumes(tx, &entity_id, &token, &ids).await?;
+        let consumes = rows::settlement_consumes(tx, side, &entity_id, &token, &ids).await?;
         let mut consumed: HashMap<Uuid, Decimal> = HashMap::new();
         for c in &consumes {
             if fold::date_le(&c.accounting_date, &as_of) {
@@ -114,8 +116,15 @@ pub async fn run(
             .cloned()
             .collect();
         let releases = rows::settlement_releases(tx, &entity_id, &token, side, &reversed).await?;
-        let rel_by: HashMap<Uuid, &fold::SettlementRelease> =
-            releases.iter().map(|r| (r.settlement_id, r)).collect();
+        let rel_by: HashMap<Uuid, fold::SettlementRelease> = releases
+            .iter()
+            .map(|r| {
+                (
+                    r.settlement_id,
+                    fold::clamped_release(r, &allocs, &consumes),
+                )
+            })
+            .collect();
         for s in &settlements {
             if fold::date_lt(&as_of, &s.accounting_date) {
                 continue; // settlement materializes after the cutoff
@@ -124,7 +133,7 @@ pub async fn run(
                 s,
                 *net.get(&s.settlement_id).unwrap_or(&Decimal::ZERO),
                 *consumed.get(&s.settlement_id).unwrap_or(&Decimal::ZERO),
-                rel_by.get(&s.settlement_id).copied(),
+                rel_by.get(&s.settlement_id),
                 &as_of,
             );
             let key = (side, s.currency.clone());
@@ -141,24 +150,24 @@ pub async fn run(
     }
 
     // ---- currencies in scope ---------------------------------------
+    // spec.currency narrows the projection to a singleton — every source
+    // fold (subledger, held, GL) is gated by it, never widened after.
+    let want = |c: &str| spec.currency.as_deref().map(|w| w == c).unwrap_or(true);
     let mut currencies: BTreeSet<String> = BTreeSet::new();
-    for k in ar_residual.keys() {
-        currencies.insert(k.clone());
+    for k in ar_residual.keys().chain(ap_residual.keys()) {
+        if want(k) {
+            currencies.insert(k.clone());
+        }
     }
-    for k in ap_residual.keys() {
-        currencies.insert(k.clone());
-    }
-    for (_, c) in cash_held.keys() {
-        currencies.insert(c.clone());
-    }
-    for (_, c) in note_held.keys() {
-        currencies.insert(c.clone());
+    for (_, c) in cash_held.keys().chain(note_held.keys()) {
+        if want(c) {
+            currencies.insert(c.clone());
+        }
     }
     if let Some(c) = &spec.currency {
         if currencies.is_empty() {
             currencies.insert(c.clone());
         }
-        currencies.retain(|x| x == c);
     }
 
     // ---- GL legs ----------------------------------------------------
@@ -179,6 +188,9 @@ pub async fn run(
     .await?;
     let mut cash_by: HashMap<String, (Decimal, Decimal, Vec<Uuid>)> = HashMap::new();
     for (account, cur, bal, fbal, _n) in cash_bal {
+        if !want(&cur) {
+            continue;
+        }
         let e = cash_by
             .entry(cur)
             .or_insert((Decimal::ZERO, Decimal::ZERO, vec![]));

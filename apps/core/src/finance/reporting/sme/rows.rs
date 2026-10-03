@@ -89,9 +89,26 @@ pub async fn items_page(
     let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
     snap::push_visibility_params(&mut params, token);
     params.push(as_of.to_string().into());
+    // Open items are never DELETEd but are UPDATEd on every allocation
+    // — a snapshot replay cannot resurrect the superseded version, so
+    // existence at the capture is proven through append-only witnesses
+    // (the issue journal or any allocation event) instead of the row's
+    // own xmin. Every column the report reads is insert-immutable, so
+    // the currently-visible version yields identical facts.
     let mut where_parts = vec![
         snap::entity_guard("i", 1),
-        snap::visibility_bound("i", 2, 3, t_items, "open_item_id", false),
+        format!(
+            "({journal} OR {event})",
+            journal = snap::journal_proof("i.issue_journal_id", "i.entity_id", 2, 3),
+            event = snap::event_proof(
+                t_allocs,
+                "open_item_id",
+                "i.open_item_id",
+                "i.entity_id",
+                2,
+                3
+            ),
+        ),
         "i.posted_date <= $4::date".to_string(),
     ];
     if let Some(b) = book_id {
@@ -110,6 +127,13 @@ pub async fn items_page(
         let (due, id) = k
             .split_once('|')
             .ok_or_else(|| SmeReportError::forbidden("cursor_malformed"))?;
+        // Cursor fields are decoded payloads — reject values the casts
+        // below would fail on with the typed cursor error, not storage.
+        if chrono::NaiveDate::parse_from_str(due, "%Y-%m-%d").is_err()
+            || id.parse::<Uuid>().is_err()
+        {
+            return Err(SmeReportError::forbidden("cursor_malformed"));
+        }
         params.push(due.to_string().into());
         params.push(id.to_string().into());
         where_parts.push(format!(
@@ -217,6 +241,222 @@ pub async fn items_fold_all(
     .await
 }
 
+/// Database-side grouped residuals — `(currency, group_index, sum, count)`
+/// rows where `group_index` is either the aging bucket index under
+/// `bounds` (same `CASE` ladder as [`fold::bucket_index`], computed on
+/// `as_of − due_date`) or the overdue split (`0` = `due >= as_of`,
+/// `1` = `due < as_of`) when `bounds` is `None`. Same WHERE/proof
+/// contract as `items_page`; the residual>0 gate applies before
+/// grouping so counts and sums mean "open at `as_of`" — unless
+/// `include_zero` asks for the closed items too (the tie-out's
+/// account/currency universe, where a fully-paid invoice's currency and
+/// postings still reconcile). One statement, result bounded by
+/// `currencies × buckets` — never by item count.
+#[allow(clippy::too_many_arguments)]
+pub async fn items_residual_groups(
+    tx: &DatabaseTransaction,
+    side: ReportSide,
+    entity_id: &Uuid,
+    token: &SnapshotToken,
+    book_id: Option<Uuid>,
+    party_id: Option<Uuid>,
+    currency: Option<&str>,
+    as_of: &str,
+    bounds: Option<&[i64]>,
+    include_zero: bool,
+) -> Result<Vec<(String, usize, Decimal, i64)>, SmeReportError> {
+    let t_items = items_table(side);
+    let t_allocs = allocations_table(side);
+    let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
+    snap::push_visibility_params(&mut params, token);
+    params.push(as_of.to_string().into());
+    let mut where_parts = vec![
+        snap::entity_guard("i", 1),
+        format!(
+            "({journal} OR {event})",
+            journal = snap::journal_proof("i.issue_journal_id", "i.entity_id", 2, 3),
+            event = snap::event_proof(
+                t_allocs,
+                "open_item_id",
+                "i.open_item_id",
+                "i.entity_id",
+                2,
+                3
+            ),
+        ),
+        "i.posted_date <= $4::date".to_string(),
+    ];
+    if let Some(b) = book_id {
+        params.push(b.to_string().into());
+        where_parts.push(format!("i.book_id = ${}::uuid", params.len()));
+    }
+    if let Some(p) = party_id {
+        params.push(p.to_string().into());
+        where_parts.push(format!("i.party_id = ${}::uuid", params.len()));
+    }
+    if let Some(c) = currency {
+        params.push(c.to_string().into());
+        where_parts.push(format!("i.currency = ${}", params.len()));
+    }
+    // Bucket CASE mirrors fold::bucket_index on `days = as_of - due`:
+    // days <= 0 → 0, days <= b_k → k+1, else len(bounds)+1. The
+    // overdue-only mode collapses to `days > 0`.
+    let group_case = match bounds {
+        Some(bs) => {
+            let mut arms = String::from("WHEN days <= 0 THEN 0");
+            for (i, b) in bs.iter().enumerate() {
+                arms.push_str(&format!(" WHEN days <= {b} THEN {}", i + 1));
+            }
+            format!("{} ELSE {}", arms, bs.len() + 1)
+        }
+        None => "WHEN days > 0 THEN 1 ELSE 0".to_string(),
+    };
+    let fold = format!(
+        "LEFT JOIN LATERAL ( \
+            SELECT SUM(e.amount * CASE WHEN e.kind='APPLY' THEN 1 ELSE -1 END) AS net \
+            FROM {t_allocs} e \
+            WHERE e.open_item_id = i.open_item_id \
+              AND e.accounting_date <= $4::date \
+              AND {ev_vis} \
+              AND (e.kind='APPLY' OR EXISTS ( \
+                    SELECT 1 FROM {t_allocs} a \
+                    WHERE a.allocation_id = e.reverses_allocation_id \
+                      AND a.kind='APPLY' AND a.accounting_date <= $4::date \
+                      AND {a_vis})) \
+        ) f ON true",
+        t_allocs = t_allocs,
+        ev_vis = snap::visibility_bound("e", 2, 3, t_allocs, "allocation_id", false),
+        a_vis = snap::visibility_bound("a", 2, 3, t_allocs, "allocation_id", false),
+    );
+    let residual_gate = if include_zero {
+        "1=1"
+    } else {
+        "x.residual > 0"
+    };
+    let sql = format!(
+        "SELECT x.currency, x.bkt::text AS bkt, SUM(x.residual)::text AS residual_sum, \
+         COUNT(*)::text AS n \
+         FROM ( \
+           SELECT i.currency, (i.original_amount - COALESCE(f.net,0)) AS residual, \
+             CASE {group_case} END AS bkt \
+           FROM (SELECT *, ($4::date - due_date) AS days FROM {t_items} i \
+                 WHERE {where_clause}) i {fold} \
+         ) x \
+         WHERE {residual_gate} \
+         GROUP BY x.currency, x.bkt \
+         ORDER BY x.currency, x.bkt",
+        group_case = group_case,
+        t_items = t_items,
+        fold = fold,
+        where_clause = where_parts.join(" AND "),
+        residual_gate = residual_gate,
+    );
+    let rows = tx
+        .query_all(ru::stmt(&sql, params))
+        .await
+        .map_err(SmeReportError::storage)?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                ru::req_str(r, "currency")?,
+                ru::req_str(r, "bkt")?.parse::<usize>().unwrap_or(0),
+                dec(r, "residual_sum")?,
+                ru::req_str(r, "n")?.parse::<i64>().unwrap_or(0),
+            ))
+        })
+        .collect()
+}
+
+/// Account-level grouped residuals — `(control_account_id, currency, sum)`
+/// for the tie-out's expected side. Same WHERE/proof contract as
+/// `items_page`; open items only (residual > 0). Result bounded by
+/// `accounts × currencies`.
+#[allow(clippy::too_many_arguments)]
+pub async fn items_residual_by_account(
+    tx: &DatabaseTransaction,
+    side: ReportSide,
+    entity_id: &Uuid,
+    token: &SnapshotToken,
+    book_id: Option<Uuid>,
+    currency: Option<&str>,
+    as_of: &str,
+) -> Result<Vec<(Uuid, String, Decimal)>, SmeReportError> {
+    let t_items = items_table(side);
+    let t_allocs = allocations_table(side);
+    let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
+    snap::push_visibility_params(&mut params, token);
+    params.push(as_of.to_string().into());
+    let mut where_parts = vec![
+        snap::entity_guard("i", 1),
+        format!(
+            "({journal} OR {event})",
+            journal = snap::journal_proof("i.issue_journal_id", "i.entity_id", 2, 3),
+            event = snap::event_proof(
+                t_allocs,
+                "open_item_id",
+                "i.open_item_id",
+                "i.entity_id",
+                2,
+                3
+            ),
+        ),
+        "i.posted_date <= $4::date".to_string(),
+    ];
+    if let Some(b) = book_id {
+        params.push(b.to_string().into());
+        where_parts.push(format!("i.book_id = ${}::uuid", params.len()));
+    }
+    if let Some(c) = currency {
+        params.push(c.to_string().into());
+        where_parts.push(format!("i.currency = ${}", params.len()));
+    }
+    let fold = format!(
+        "LEFT JOIN LATERAL ( \
+            SELECT SUM(e.amount * CASE WHEN e.kind='APPLY' THEN 1 ELSE -1 END) AS net \
+            FROM {t_allocs} e \
+            WHERE e.open_item_id = i.open_item_id \
+              AND e.accounting_date <= $4::date \
+              AND {ev_vis} \
+              AND (e.kind='APPLY' OR EXISTS ( \
+                    SELECT 1 FROM {t_allocs} a \
+                    WHERE a.allocation_id = e.reverses_allocation_id \
+                      AND a.kind='APPLY' AND a.accounting_date <= $4::date \
+                      AND {a_vis})) \
+        ) f ON true",
+        t_allocs = t_allocs,
+        ev_vis = snap::visibility_bound("e", 2, 3, t_allocs, "allocation_id", false),
+        a_vis = snap::visibility_bound("a", 2, 3, t_allocs, "allocation_id", false),
+    );
+    let sql = format!(
+        "SELECT x.control_account_id::text AS account_id, x.currency, \
+         SUM(x.residual)::text AS residual_sum \
+         FROM ( \
+           SELECT i.control_account_id, i.currency, \
+             (i.original_amount - COALESCE(f.net,0)) AS residual \
+           FROM {t_items} i {fold} WHERE {where_clause} \
+         ) x \
+         WHERE x.residual > 0 \
+         GROUP BY x.control_account_id, x.currency \
+         ORDER BY x.control_account_id, x.currency",
+        t_items = t_items,
+        fold = fold,
+        where_clause = where_parts.join(" AND "),
+    );
+    let rows = tx
+        .query_all(ru::stmt(&sql, params))
+        .await
+        .map_err(SmeReportError::storage)?;
+    rows.iter()
+        .map(|r| {
+            Ok((
+                ru::req_uuid(r, "account_id")?,
+                ru::req_str(r, "currency")?,
+                dec(r, "residual_sum")?,
+            ))
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // party statement reads — items + settlements + their event spine
 // ---------------------------------------------------------------------------
@@ -240,7 +480,20 @@ pub async fn party_items(
     let mut where_parts = vec![
         snap::entity_guard("i", 1),
         "i.party_id = $2::uuid".to_string(),
-        snap::visibility_bound("i", 3, 4, t_items, "open_item_id", false),
+        // mutable table — current version + append-only witness (see
+        // `items_page` for the contract).
+        format!(
+            "({journal} OR {event})",
+            journal = snap::journal_proof("i.issue_journal_id", "i.entity_id", 3, 4),
+            event = snap::event_proof(
+                allocations_table(side),
+                "open_item_id",
+                "i.open_item_id",
+                "i.entity_id",
+                3,
+                4
+            ),
+        ),
     ];
     if let Some(b) = book_id {
         params.push(b.to_string().into());
@@ -302,7 +555,23 @@ pub async fn party_settlements(
     let mut where_parts = vec![
         snap::entity_guard("s", 1),
         "s.party_id = $2::uuid".to_string(),
-        snap::visibility_bound("s", 3, 4, t_settle, "settlement_id", false),
+        // Settlement sources are UPDATEd (allocated totals, lifecycle,
+        // COALESCE-fill on journal_id) — never DELETEd, and every fact
+        // column the report reads is insert-immutable. Proven via the
+        // issue journal, any money row's journal, or the event spine.
+        format!(
+            "({journal} OR {payment} OR {event})",
+            journal = snap::journal_proof("s.journal_id", "s.entity_id", 3, 4),
+            payment = snap::settlement_payment_proof("s.settlement_id", "s.entity_id", 3, 4),
+            event = snap::event_proof(
+                allocations_table(side),
+                "settlement_id",
+                "s.settlement_id",
+                "s.entity_id",
+                3,
+                4
+            ),
+        ),
     ];
     if let Some(b) = book_id {
         params.push(b.to_string().into());
@@ -363,7 +632,20 @@ pub async fn book_settlements(
     let mut where_parts = vec![
         snap::entity_guard("s", 1),
         "s.book_id = $2::uuid".to_string(),
-        snap::visibility_bound("s", 3, 4, t_settle, "settlement_id", false),
+        // same mutable-table witness contract as `party_settlements`.
+        format!(
+            "({journal} OR {payment} OR {event})",
+            journal = snap::journal_proof("s.journal_id", "s.entity_id", 3, 4),
+            payment = snap::settlement_payment_proof("s.settlement_id", "s.entity_id", 3, 4),
+            event = snap::event_proof(
+                allocations_table(side),
+                "settlement_id",
+                "s.settlement_id",
+                "s.entity_id",
+                3,
+                4
+            ),
+        ),
     ];
     if let Some(c) = currency {
         params.push(c.to_string().into());
@@ -482,8 +764,12 @@ pub async fn allocations_for(
 
 /// Refund/chargeback rows that consume settlement residual — the linked
 /// money events `payment_records` carries on `settlement_id`.
+/// `payment_records` is UPDATEd (lifecycle, unapplied_amount) but never
+/// deleted — the mutable-table witness contract applies (journal proof
+/// or an allocation event carrying the payment id).
 pub async fn settlement_consumes(
     tx: &DatabaseTransaction,
+    side: ReportSide,
     entity_id: &Uuid,
     token: &SnapshotToken,
     settlement_ids: &[Uuid],
@@ -504,11 +790,19 @@ pub async fn settlement_consumes(
          p.journal_id::text AS journal_id \
          FROM payment_records p \
          WHERE {ent} AND p.kind IN ('REFUND','CHARGEBACK') \
-           AND p.settlement_id IN ({id_list}) AND {vis} \
+           AND p.settlement_id IN ({id_list}) AND ({journal} OR {event}) \
          ORDER BY p.accounting_date, p.payment_id",
         ent = snap::entity_guard("p", 1),
         id_list = id_list,
-        vis = snap::visibility_bound("p", 2, 3, "payment_records", "payment_id", false),
+        journal = snap::journal_proof("p.journal_id", "p.entity_id", 2, 3),
+        event = snap::event_proof(
+            allocations_table(side),
+            "payment_id",
+            "p.payment_id",
+            "p.entity_id",
+            2,
+            3
+        ),
     );
     let rows = tx
         .query_all(ru::stmt(&sql, params))
@@ -553,7 +847,9 @@ pub async fn settlement_releases(
         .join(",");
     let mut out: Vec<SettlementRelease> = Vec::new();
 
-    // (a) corrections rows → their journal's accounting_date.
+    // (a) corrections rows → their journal's accounting_date. Ordered
+    // so the LATEST dated release wins the caller's by-settlement map
+    // when several corrections touch one settlement.
     {
         let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
         snap::push_visibility_params(&mut params, token);
@@ -565,7 +861,8 @@ pub async fn settlement_releases(
              FROM settlement_corrections c \
              JOIN book_journals j ON j.id = c.journal_id \
              WHERE {c_ent} AND {c_vis} \
-               AND c.settlement_id IN ({id_list}) AND {j_ent} AND {j_vis}",
+               AND c.settlement_id IN ({id_list}) AND {j_ent} AND {j_vis} \
+             ORDER BY j.accounting_date, c.correction_id",
             c_ent = snap::entity_guard("c", 1),
             c_vis = snap::visibility_bound("c", 2, 3, "settlement_corrections", "correction_id", false),
             j_ent = snap::entity_guard("j", 4),
@@ -588,7 +885,11 @@ pub async fn settlement_releases(
 
     // (b) voided origin documents (notes absorbed/voided through the
     // document lane) → the void journal's accounting_date. The
-    // settlement's source_ref carries the header id.
+    // settlement's source_ref carries the header id. The header row is
+    // deliberately UNBOUND: it is only a pointer to `void_journal_id`,
+    // and the journal's own bound decides — a void stamped after the
+    // snapshot points at an invisible journal, a pre-snapshot void on a
+    // header updated afterwards still resolves.
     {
         let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
         snap::push_visibility_params(&mut params, token);
@@ -601,14 +902,12 @@ pub async fn settlement_releases(
              JOIN commercial_headers_v2 h ON h.entity_id = s.entity_id \
                AND h.header_id::text = s.source_ref \
              JOIN book_journals j ON j.id = h.void_journal_id \
-             WHERE {s_ent} AND {s_vis} AND s.settlement_id IN ({id_list}) \
-               AND {h_ent} AND {h_vis} AND {j_ent} AND {j_vis}",
+             WHERE {s_ent} AND s.settlement_id IN ({id_list}) \
+               AND {h_ent} AND {j_ent} AND {j_vis}",
             t_settle = settlements_table(side),
             s_ent = snap::entity_guard("s", 1),
-            s_vis = snap::visibility_bound("s", 2, 3, settlements_table(side), "settlement_id", false),
             id_list = id_list,
             h_ent = snap::entity_guard("h", 4),
-            h_vis = snap::visibility_bound("h", 5, 6, "commercial_headers_v2", "header_id", true),
             j_ent = snap::entity_guard("j", 4),
             j_vis = snap::visibility_bound("j", 5, 6, "book_journals", "id", false),
         );
@@ -621,6 +920,64 @@ pub async fn settlement_releases(
                 settlement_id: ru::req_uuid(r, "settlement_id")?,
                 date: ru::req_str(r, "accounting_date")?,
                 journal_id: ru::opt_uuid(r, "journal_id")?,
+                correction_id: None,
+            });
+        }
+    }
+
+    // (c) journal-free closes — `corrections.payment.reverse` omits the
+    // mirror journal when the residual was already zero, and
+    // `settlement_corrections` carries no accounting_date column. The
+    // close instant is then approximated by the latest companion fact
+    // (allocation events + residual consumes) — the fold still clamps
+    // per-group so a later consume can't double-count. Settlements with
+    // no companions and no journal get no release — held residue
+    // stays, which is the conservative direction.
+    let covered: std::collections::HashSet<Uuid> = out.iter().map(|r| r.settlement_id).collect();
+    let uncovered: Vec<Uuid> = ids
+        .iter()
+        .copied()
+        .filter(|s| !covered.contains(s))
+        .collect();
+    if !uncovered.is_empty() {
+        let u_list = uncovered
+            .iter()
+            .map(|u| format!("'{}'::uuid", u))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
+        snap::push_visibility_params(&mut params, token);
+        params.push(entity_id.to_string().into());
+        snap::push_visibility_params(&mut params, token);
+        let sql = format!(
+            "SELECT x.settlement_id::text AS settlement_id, \
+             MAX(x.accounting_date)::text AS accounting_date \
+             FROM ( \
+               SELECT e.settlement_id, e.accounting_date FROM {t_allocs} e \
+               WHERE {e_ent} AND e.settlement_id IN ({u_list}) AND {e_vis} \
+               UNION ALL \
+               SELECT p.settlement_id, p.accounting_date FROM payment_records p \
+               WHERE {p_ent} AND p.kind IN ('REFUND','CHARGEBACK') \
+                 AND p.settlement_id IN ({u_list}) AND {p_vis} \
+             ) x \
+             GROUP BY x.settlement_id",
+            t_allocs = allocations_table(side),
+            e_ent = snap::entity_guard("e", 1),
+            e_vis =
+                snap::visibility_bound("e", 2, 3, allocations_table(side), "allocation_id", false),
+            p_ent = snap::entity_guard("p", 4),
+            p_vis = snap::visibility_bound("p", 5, 6, "payment_records", "payment_id", false),
+            u_list = u_list,
+        );
+        let rows = tx
+            .query_all(ru::stmt(&sql, params))
+            .await
+            .map_err(SmeReportError::storage)?;
+        for r in &rows {
+            out.push(SettlementRelease {
+                settlement_id: ru::req_uuid(r, "settlement_id")?,
+                date: ru::req_str(r, "accounting_date")?,
+                journal_id: None,
                 correction_id: None,
             });
         }
@@ -701,7 +1058,7 @@ pub async fn journal_balances(
 
 /// Distinct control accounts the subledger actually stamped on items —
 /// remappings stay visible (items keep the account they materialized
-/// under).
+/// under). Mutable-table witness contract as in `items_page`.
 #[allow(clippy::too_many_arguments)]
 pub async fn stamped_control_accounts(
     tx: &DatabaseTransaction,
@@ -717,11 +1074,19 @@ pub async fn stamped_control_accounts(
     let sql = format!(
         "SELECT DISTINCT i.control_account_id::text AS account_id, i.control_account_number \
          FROM {t_items} i \
-         WHERE {ent} AND i.book_id = $2::uuid AND {vis} \
+         WHERE {ent} AND i.book_id = $2::uuid AND ({journal} OR {event}) \
          ORDER BY i.control_account_number",
         t_items = t_items,
         ent = snap::entity_guard("i", 1),
-        vis = snap::visibility_bound("i", 3, 4, t_items, "open_item_id", false),
+        journal = snap::journal_proof("i.issue_journal_id", "i.entity_id", 3, 4),
+        event = snap::event_proof(
+            allocations_table(side),
+            "open_item_id",
+            "i.open_item_id",
+            "i.entity_id",
+            3,
+            4
+        ),
     );
     let rows = tx
         .query_all(ru::stmt(&sql, params))
@@ -738,7 +1103,13 @@ pub async fn stamped_control_accounts(
 }
 
 /// The account each note settlement's issue journal booked the control
-/// leg to — joins settlement → its journal lines ∩ control accounts.
+/// leg to — joins settlement → its journal lines on the control side of
+/// the entry (a CREDIT_NOTE reduces AR control on the credit leg; a
+/// DEBIT_NOTE reduces AP control on the debit leg). Not constrained to
+/// the caller's account universe: a note journalled against a remapped
+/// or never-item-stamped account still surfaces here so the tie-out can
+/// widen the universe instead of silently dropping it. Ambiguity (more
+/// than one control-side account on one journal) resolves upstream.
 #[allow(clippy::too_many_arguments)]
 pub async fn note_control_accounts(
     tx: &DatabaseTransaction,
@@ -746,17 +1117,11 @@ pub async fn note_control_accounts(
     entity_id: &Uuid,
     token: &SnapshotToken,
     settlement_ids: &[Uuid],
-    control_ids: &[Uuid],
 ) -> Result<Vec<(Uuid, Uuid)>, SmeReportError> {
-    if settlement_ids.is_empty() || control_ids.is_empty() {
+    if settlement_ids.is_empty() {
         return Ok(vec![]);
     }
     let s_ids = settlement_ids
-        .iter()
-        .map(|u| format!("'{}'::uuid", u))
-        .collect::<Vec<_>>()
-        .join(",");
-    let c_ids = control_ids
         .iter()
         .map(|u| format!("'{}'::uuid", u))
         .collect::<Vec<_>>()
@@ -765,19 +1130,22 @@ pub async fn note_control_accounts(
     snap::push_visibility_params(&mut params, token);
     params.push(entity_id.to_string().into());
     snap::push_visibility_params(&mut params, token);
+    let side_col = match side {
+        ReportSide::Receivable => "l.credit_amount",
+        ReportSide::Payable => "l.debit_amount",
+    };
     let sql = format!(
         "SELECT s.settlement_id::text AS settlement_id, l.account_id::text AS account_id \
          FROM {t_settle} s \
          JOIN book_journal_lines l ON l.journal_id = s.journal_id \
-         WHERE {s_ent} AND {s_vis} AND s.settlement_id IN ({s_ids}) \
-           AND {l_vis} AND l.account_id IN ({c_ids}) \
+         WHERE {s_ent} AND s.settlement_id IN ({s_ids}) \
+           AND {l_vis} AND {side_col} > 0 \
          GROUP BY s.settlement_id, l.account_id",
         t_settle = settlements_table(side),
         s_ent = snap::entity_guard("s", 1),
-        s_vis = snap::visibility_bound("s", 2, 3, settlements_table(side), "settlement_id", false),
         s_ids = s_ids,
         l_vis = snap::visibility_bound("l", 5, 6, "book_journal_lines", "id", false),
-        c_ids = c_ids,
+        side_col = side_col,
     );
     let rows = tx
         .query_all(ru::stmt(&sql, params))
@@ -808,15 +1176,18 @@ pub async fn funding_accounts(
     snap::push_visibility_params(&mut params, token);
     params.push(entity_id.to_string().into());
     snap::push_visibility_params(&mut params, token);
+    // `payment_records` is mutable-table read: journal witness only — a
+    // funding account counts exactly when money actually posted through
+    // it (the payment's journal is snapshot-visible).
     let sql = format!(
         "SELECT DISTINCT p.funding_account_id::text AS account_id, a.account_number \
          FROM payment_records p \
          JOIN chart_of_accounts a ON a.id = p.funding_account_id \
-         WHERE {p_ent} AND p.book_id = $2::uuid AND {p_vis} \
+         WHERE {p_ent} AND p.book_id = $2::uuid AND {journal} \
            AND {a_vis} \
          ORDER BY a.account_number",
         p_ent = snap::entity_guard("p", 1),
-        p_vis = snap::visibility_bound("p", 3, 4, "payment_records", "payment_id", false),
+        journal = snap::journal_proof("p.journal_id", "p.entity_id", 3, 4),
         a_vis = snap::visibility_bound("a", 6, 7, "chart_of_accounts", "id", false),
     );
     let rows = tx
