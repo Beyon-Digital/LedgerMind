@@ -857,22 +857,33 @@ pub async fn settlement_releases(
 
     // (a) corrections rows → their journal's accounting_date. Ordered
     // so the LATEST dated release wins the caller's by-settlement map
-    // when several corrections touch one settlement.
+    // when several corrections touch one settlement. The CLOSED
+    // settlement resolves through `original_payment_id` when present:
+    // a `CORRECTION` row stamps `settlement_id` with the REPLACEMENT
+    // settlement while the original (reversed) payment's settlement is
+    // the one being closed — `payment_records.settlement_id` is
+    // insert-immutable, so the join is an unbound pointer read (same
+    // contract as the header pointer in (b)).
     {
         let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
         snap::push_visibility_params(&mut params, token);
         params.push(entity_id.to_string().into());
         snap::push_visibility_params(&mut params, token);
         let sql = format!(
-            "SELECT c.settlement_id::text AS settlement_id, c.correction_id::text AS correction_id, \
+            "SELECT COALESCE(p.settlement_id, c.settlement_id)::text AS settlement_id, \
+             c.correction_id::text AS correction_id, \
              j.accounting_date::text AS accounting_date, j.id::text AS journal_id \
              FROM settlement_corrections c \
              JOIN book_journals j ON j.id = c.journal_id \
+             LEFT JOIN payment_records p ON p.payment_id = c.original_payment_id \
+               AND p.entity_id = c.entity_id \
              WHERE {c_ent} AND {c_vis} \
-               AND c.settlement_id IN ({id_list}) AND {j_ent} AND {j_vis} \
+               AND COALESCE(p.settlement_id, c.settlement_id) IN ({id_list}) \
+               AND {j_ent} AND {j_vis} \
              ORDER BY j.accounting_date, c.correction_id",
             c_ent = snap::entity_guard("c", 1),
-            c_vis = snap::visibility_bound("c", 2, 3, "settlement_corrections", "correction_id", false),
+            c_vis =
+                snap::visibility_bound("c", 2, 3, "settlement_corrections", "correction_id", false),
             j_ent = snap::entity_guard("j", 4),
             j_vis = snap::visibility_bound("j", 5, 6, "book_journals", "id", false),
             id_list = id_list,
@@ -933,17 +944,22 @@ pub async fn settlement_releases(
         }
     }
 
-    // (c) journal-free closes — `corrections.payment.reverse` omits the
-    // mirror journal when the residual was already zero, so the close
-    // posts NO accounting-dated journal. The corrections row itself is
-    // the close fact: append-only, written in the closing transaction,
-    // and `created_at` is the deterministic close instant (a
-    // journal-free close has no ledger posting date by definition, so
-    // the UTC date of the close is the only honest instant). The date
-    // is never inferred from companion facts — earlier unapplies or
-    // consumes pre-date the close and would manufacture a premature
-    // release. Without a snapshot-visible corrections row there is no
-    // release at all: a pre-close replay keeps the residual held.
+    // (c) journal-free closes — `corrections.payment.reverse` and
+    // journal-free `CORRECTION`/`UNWIND` rows omit the mirror journal
+    // when the residual was already zero, so the close posts NO
+    // accounting-dated journal. The corrections row itself is the close
+    // fact: append-only, written in the closing transaction, and
+    // `created_at` is the deterministic close instant (a journal-free
+    // close has no ledger posting date by definition, so the UTC date
+    // of the close is the only honest instant). The date is never
+    // inferred from companion facts — earlier unapplies or consumes
+    // pre-date the close and would manufacture a premature release —
+    // and `correction_id` comes from the same bounded rows via
+    // ARRAY_AGG so a post-snapshot correction can't leak its identity.
+    // Without a snapshot-visible corrections row there is no release
+    // at all: a pre-close replay keeps the residual held. The CLOSED
+    // settlement resolves via `original_payment_id` like (a) — a
+    // CORRECTION row's own `settlement_id` names the replacement.
     let covered: std::collections::HashSet<Uuid> = out.iter().map(|r| r.settlement_id).collect();
     let uncovered: Vec<Uuid> = ids
         .iter()
@@ -959,16 +975,20 @@ pub async fn settlement_releases(
         let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
         snap::push_visibility_params(&mut params, token);
         let sql = format!(
-            "SELECT c.settlement_id::text AS settlement_id, \
-             (MAX(c.created_at) AT TIME ZONE 'UTC')::date::text AS accounting_date, \
-             (SELECT c2.correction_id::text FROM settlement_corrections c2 \
-              WHERE c2.settlement_id = c.settlement_id AND c2.entity_id = c.entity_id \
-                AND c2.journal_id IS NULL \
-              ORDER BY c2.created_at DESC LIMIT 1) AS correction_id \
-             FROM settlement_corrections c \
-             WHERE {c_ent} AND c.settlement_id IN ({u_list}) \
-               AND c.journal_id IS NULL AND {c_vis} \
-             GROUP BY c.settlement_id, c.entity_id",
+            "SELECT x.closed::text AS settlement_id, \
+             (MAX(x.created_at) AT TIME ZONE 'UTC')::date::text AS accounting_date, \
+             (ARRAY_AGG(x.correction_id ORDER BY x.created_at DESC, \
+                        x.correction_id DESC))[1]::text AS correction_id \
+             FROM ( \
+               SELECT COALESCE(p.settlement_id, c.settlement_id) AS closed, \
+                      c.created_at, c.correction_id \
+               FROM settlement_corrections c \
+               LEFT JOIN payment_records p ON p.payment_id = c.original_payment_id \
+                 AND p.entity_id = c.entity_id \
+               WHERE {c_ent} AND c.journal_id IS NULL AND {c_vis} \
+             ) x \
+             WHERE x.closed IN ({u_list}) \
+             GROUP BY x.closed",
             c_ent = snap::entity_guard("c", 1),
             c_vis =
                 snap::visibility_bound("c", 2, 3, "settlement_corrections", "correction_id", false),

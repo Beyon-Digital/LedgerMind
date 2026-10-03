@@ -120,7 +120,7 @@ use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 use settlements::corrections::service as corr;
 use settlements::corrections::types::{
-    CreditApplySpec, CreditSource, PaymentReverseSpec, RefundApplySpec,
+    CreditApplySpec, CreditSource, PaymentCorrectSpec, PaymentReverseSpec, RefundApplySpec,
 };
 use settlements::service as base_service;
 use settlements::types as base_types;
@@ -1279,6 +1279,88 @@ async fn sme_late_note_settlement_excluded_from_replay() {
         json_dec(sf, "closing_balance"),
         Decimal::from_str("105.0000").unwrap(),
         "post-apply truth: {sf}"
+    );
+
+    teardown(&fx).await;
+}
+
+/// `payments.correct` closes the ORIGINAL settlement — its reversal +
+/// replacement post in one tx, and the corrections row's `settlement_id`
+/// names the REPLACEMENT. The release must still find the original's
+/// close (via `original_payment_id` → the original payment's
+/// settlement) or the statement double-counts: held $100 original +
+/// held $80 replacement = a phantom $180 advance.
+#[tokio::test]
+async fn sme_corrected_payment_releases_original_advance() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("smestm-corr").await else {
+        return;
+    };
+
+    // Unapplied $100 receipt — held sits in the original settlement.
+    let receipt = record_receipt(
+        &fx,
+        "rec-c1",
+        receipt_spec_at(&fx, "r-c1", "100.00000000", "USD", "2026-06-10", vec![]),
+    )
+    .await;
+    let original_payment_id: Uuid = receipt["payment_id"].as_str().unwrap().parse().unwrap();
+
+    // Correct to $80 — original settlement REVERSED, replacement holds
+    // the $80; the mirror journal posts (residual 100 > 0) so the close
+    // resolves through source (a).
+    let exec = corr::correct_payment(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "corr-c1",
+        PaymentCorrectSpec {
+            original_payment_id,
+            book_id: fx.book_id,
+            accounting_date: d("2026-06-20"),
+            reason: "amount was overstated".into(),
+            evidence_id: None,
+            corrected_source_ref: "r-c1-v2".into(),
+            corrected_amount: Decimal::from_str("80.0000").unwrap(),
+            corrected_party_id: fx.customer_id,
+            corrected_funding_account_id: fx.bank_account_id,
+            corrected_channel: base_types::PaymentChannel::Api,
+            corrected_targets: vec![],
+            corrected_beneficiary_id: None,
+        },
+    )
+    .await
+    .expect("correct command");
+    committed(&exec);
+
+    let stmt = sme::customer_statement(
+        &fx.harness.registry,
+        &fx.reader_ctx,
+        sme::StatementSpec {
+            party_id: fx.customer_id,
+            from: d("2026-06-01"),
+            to: d("2026-06-30"),
+            book_id: Some(fx.book_id),
+            currency: None,
+            limit: 200,
+            cursor: None,
+        },
+    )
+    .await
+    .expect("statement");
+    let s = &stmt["statements"].as_array().unwrap()[0];
+    let released = s["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["kind"].as_str() == Some("SETTLEMENT_RELEASED"))
+        .count();
+    assert_eq!(released, 1, "original settlement must release: {s:?}");
+    assert_eq!(
+        json_dec(s, "closing_balance"),
+        Decimal::from_str("-80.0000").unwrap(),
+        "only the corrected $80 advance may remain held: {s}"
     );
 
     teardown(&fx).await;

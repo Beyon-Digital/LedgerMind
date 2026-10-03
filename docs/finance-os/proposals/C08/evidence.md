@@ -43,6 +43,7 @@ fixture path itself is the truth source.
 | `sme_control_tie_out_follows_note_journal_account` | Note-stamped control legs: remapping `AR_CONTROL` mid-history — the tie-out follows the account each note's issue journal actually stamped (per-note control legs), never the current mapping alone; ambiguity across >1 control leg is a `TypedGap`, not a guess. |
 | `sme_releases_survive_journal_free_close` | Journal-free closes: unapply → refund-consume → `payments.reverse` with residual 0 posts NO mirror journal (`journal_id NULL` on the corrections row). The release is derived ONLY from the snapshot-visible close fact — the `settlement_corrections` row itself — dated by its `created_at` (the true close instant; never inferred from earlier companion facts). Held drops to 0 in the money snapshot and the statement still emits the `SETTLEMENT_RELEASED` line + reconciles. |
 | `sme_late_note_settlement_excluded_from_replay` | Lazy settlement materialization: a credit note issued pre-snapshot whose settlement row only exists from a later apply (pre-materialize-hook shape) must not leak into the pinned page-1 replay — its issue journal is snapshot-visible but `created_command_id`'s `command_effects` (the only creation witness) are not. Page 2 closing stays at the pre-apply position; a fresh read sees the settled total. |
+| `sme_corrected_payment_releases_original_advance` | `payments.correct` on an unapplied $100 receipt → $80: the CORRECTION row's `settlement_id` names the REPLACEMENT, so the closed settlement is resolved via `original_payment_id` → `payment_records.settlement_id` (insert-immutable). The original emits exactly one `SETTLEMENT_RELEASED` and closing advance is −80, not the phantom −180 double-hold. |
 
 ## Suite results (2026-10-03, `devin/c08-sme-reporting`, post-review round)
 
@@ -53,9 +54,9 @@ fixture path itself is the truth source.
 - `docker info` — server reachable (29.7.2); `SKIP_DOCKER_TESTS`
   unset — nothing skipped.
 - `CARGO_INCREMENTAL=0 cargo test --manifest-path
-  tests-container/Cargo.toml` — **329 passed / 0 failed / 0 ignored**
+  tests-container/Cargo.toml` — **330 passed / 0 failed / 0 ignored**
   across 37 binaries; `finance_sme_reports` alone
-  **22 passed / 0 failed / 0 ignored**.
+  **23 passed / 0 failed / 0 ignored**.
 - `CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings`
   (apps/core) — **clean**.
 - `CARGO_INCREMENTAL=0 cargo clippy --manifest-path
