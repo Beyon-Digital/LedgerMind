@@ -9,6 +9,7 @@ pub mod context;
 pub mod copilot;
 pub mod evidence;
 pub mod identity;
+pub mod integrations;
 pub mod jobs;
 pub mod migration;
 pub mod payables;
