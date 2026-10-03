@@ -19,6 +19,7 @@ fn dec(row: &QueryResult, col: &str) -> Result<Decimal, ProcurementError> {
         .map_err(|_| ProcurementError::dependency(format!("{col}_decode")))
 }
 
+#[allow(dead_code)]
 fn opt_dec(row: &QueryResult, col: &str) -> Result<Option<Decimal>, ProcurementError> {
     opt_str(row, col)?
         .map(|v| {
@@ -736,6 +737,7 @@ pub async fn get_po_for_update(
     .transpose()
 }
 
+#[allow(dead_code)]
 pub async fn get_po_by_requisition(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
@@ -1437,6 +1439,7 @@ pub async fn list_po_receipts(
 pub struct LinkRef {
     pub qty: Decimal,
     pub amount: Decimal,
+    #[allow(dead_code)]
     pub command_id: Uuid,
 }
 

@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod migration;
 pub mod payables;
 pub mod posting;
+pub mod procurement;
 pub mod receivables;
 pub mod reconciliation;
 pub mod reporting;

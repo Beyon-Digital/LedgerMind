@@ -60,6 +60,7 @@ pub const OP_PO_MARK_BILLED: &str = "procurement.po.mark_billed";
 pub const OP_PO_MARK_PAID: &str = "procurement.po.mark_paid";
 
 const EFFECT_BUDGET: &str = "PROC_BUDGET";
+#[allow(dead_code)]
 const EFFECT_BUDGET_EVENT: &str = "PROC_BUDGET_EVENT";
 const EFFECT_REQUISITION: &str = "PROC_REQUISITION";
 const EFFECT_PO: &str = "PROC_PO";
