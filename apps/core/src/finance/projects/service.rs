@@ -99,6 +99,7 @@ const EFFECT_WIP: &str = "PROJ_WIP";
 const EFFECT_ALLOCATION: &str = "PROJ_ALLOCATION";
 const EFFECT_JOB: &str = "JOB";
 const EFFECT_APPROVAL: &str = "APPROVAL";
+#[allow(dead_code)]
 const EFFECT_WORK_ITEM: &str = "WORK_ITEM";
 const EFFECT_DRAFT: &str = "COMMERCIAL_DRAFT";
 

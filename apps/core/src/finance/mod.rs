@@ -20,6 +20,7 @@ pub mod migration;
 pub mod payables;
 pub mod posting;
 pub mod procurement;
+pub mod projects;
 pub mod receivables;
 pub mod reconciliation;
 pub mod reporting;
