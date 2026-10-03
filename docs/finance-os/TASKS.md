@@ -45,7 +45,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | C02 | Shared document calculator, numbering, immutable issue | commercial | C01 | merged_verified | pr-76 + 570702e + e369ece + 9ed128c + 83174a2 | container 217/0/0, default 194/0, clippy clean | 000125-000126 |
 | C03 | AR + customer open-item lifecycle | receivables | C02 | merged_verified | pr-77 + merge + 3c62fad + review-3 50cec2e + review-4 db35ee0 | container 252/0/0, default 195/0, clippy clean | 000127 |
 | C04 | AP + bill approval lifecycle | payables | C02 | merged_verified | pr-78 + merge + db2746b | container 269/0/0, default 195/0, clippy clean | 000128 |
-| C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | planned | — | — | — |
+| C05 | Payment recording/intents + locked allocation primitive | settlements | C03, C04 | merged_verified | pr-80 + merge + acfd719 | container 293/0/0, default 195/0, clippy clean | 000130 |
 | C06 | Credits, refunds, corrections, reversal integration | settlements | C05 | planned | — | — | — |
 | C07 | Issued-document render + reliable email delivery | integrations | C02, P08 | merged_verified | pr-79 + merge + 9b14254 | container 280/0/0, default 195/0, clippy clean | 000129 |
 | C08 | Aging, statements, subledger/GL tie-out | reporting | C06, C07 | planned | — | — | — |

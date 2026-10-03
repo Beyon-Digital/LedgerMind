@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000129_create_document_delivery",
-      "next_unallocated": "000130"
+      "highest_allocated": "m20261003_000130_create_finance_settlements",
+      "next_unallocated": "000131"
     }
   },
   "allocations": [

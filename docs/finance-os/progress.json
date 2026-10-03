@@ -268,7 +268,20 @@
           "cargo clippy --all-targets -- -D warnings (both manifests)",
           "cargo fmt --check"
         ],
-        "result": "container 280/0/0 (11 delivery proofs: deterministic content-addressed render, atomic dispatch, crash-mid-delivery reclaim dedupe, retry same number, dead-letter→WorkItem→requeue, delivery failure never reverses invoice), default 195/0, clippy clean both manifests; tenant migration 000129"
+        "result": "container 280/0/0 (11 delivery proofs: deterministic content-addressed render, atomic dispatch, crash-mid-delivery reclaim dedupe, retry same number, dead-letter\u2192WorkItem\u2192requeue, delivery failure never reverses invoice), default 195/0, clippy clean both manifests; tenant migration 000129"
+      }
+    },
+    "C05": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-80 + merge + acfd719",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 293/0/0 (13 settlement proofs: receipt/payment record, unapplied apply, allocation reverse, refund, chargeback, prepare/approve/release, provider dedupe, concurrent applies linearize), default 195/0, clippy clean both manifests; tenant migration 000130. Also fixed latent P07 posting deadlock: every lane now locks the entity profile at the same order position (FOR UPDATE when stamping, FOR KEY SHARE otherwise) so the book_journals.entity_id FK share-check after the head advance never forms a cycle \u2014 race test 6/6 green."
       }
     }
   }
