@@ -244,6 +244,19 @@
         ],
         "result": "container 252/0/0 (18 receivable proofs incl. wired-issue hook + void coordination), default 195/0, clippy clean both manifests; tenant migration 000127"
       }
+    },
+    "C04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "pr-78 + merge + db2746b",
+        "commands": [
+          "cargo test",
+          "cargo test --manifest-path tests-container/Cargo.toml",
+          "cargo clippy --all-targets -- -D warnings (both manifests)",
+          "cargo fmt --check"
+        ],
+        "result": "container 269/0/0 (17 payable proofs incl. wired-issue hook, SoD/approval binding, dup conflicts, beneficiary staleness, holds, write-off+reversal, void-absorb, vendor statement), default 195/0, clippy clean both manifests; tenant migration 000128"
+      }
     }
   }
 }
