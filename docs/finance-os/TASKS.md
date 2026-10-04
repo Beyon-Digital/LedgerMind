@@ -75,7 +75,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | X03 | Temporal report snapshots + complete source lineage | temporal | G02, P09 | planned | — | — | — |
 | X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | merged_verified | devin/x04-simulation (PR #106) | 98ed209 | simulation/ + proposals/X04 |
 | X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
-| A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
+| A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | merged_verified | devin/a03-copilot (PR #107) | 0e30af2 | copilot/enterprise/ + proposals/A03 |
 | R01 | Self-hosted/local operational + recovery readiness | operations | G02 | merged_verified | devin/r01-operations (PR #102) | 205e44e | operations/ + proposals/R01; findings F-01/F-02/F-03 |
 | R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | merged_verified | devin/r02-oss-docs (PR #59) | a9fe36b | oss/ + proposals/R02 |
 | R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
@@ -157,3 +157,4 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 - 2026-10-04 E07 merged_verified: close orchestration (PR #104, 13/13); live re-eval under period locks, cached readiness cannot bypass; reopen needs digest-bound approval; receivables allocation flake seen again (known X01-disclosed)
 - 2026-10-04 E08 merged_verified: gate ACCEPT v2 (PR #105); B-1 = controller schema_diff sort defect (5097c72); 54/54 links, 570/0/0 container
 - 2026-10-04 X04 merged_verified: scenario engine (PR #106, 12/12); 3-leg isolation (downgraded ctx + app.simulation_run guards + hostile-write probes); proposals-only promotion
+- 2026-10-04 A03 merged_verified: enterprise agent profiles (PR #107, 11/11); profiles = strict verified subsets of sme contracts; effects only produce P10 action_previews; eval harness refuses production provenance; register_handlers/dispatch_due aspirational (no production Registry call site — same as all lanes)
