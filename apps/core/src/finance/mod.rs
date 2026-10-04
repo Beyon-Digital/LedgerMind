@@ -31,4 +31,5 @@ pub mod reporting;
 pub mod revenue;
 pub mod settlements;
 pub mod temporal;
+pub mod treasury;
 pub mod workflow;

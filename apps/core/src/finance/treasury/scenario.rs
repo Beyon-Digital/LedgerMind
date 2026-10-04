@@ -68,19 +68,16 @@ pub fn evaluate(base_manifest: &Value, model: &ScenarioModel) -> Result<Value, T
             "EXPECTED_OUT" => FlowState::ExpectedOut,
             _ => continue,
         };
-        let mut date = NaiveDate::parse_from_str(
-            it["date"].as_str().unwrap_or_default(),
-            "%Y-%m-%d",
-        )
-        .map_err(|_| TreasuryError::dependency("base_manifest_date"))?;
+        let mut date =
+            NaiveDate::parse_from_str(it["date"].as_str().unwrap_or_default(), "%Y-%m-%d")
+                .map_err(|_| TreasuryError::dependency("base_manifest_date"))?;
         let mut functional_amt: Option<Decimal> =
             it["functional"].as_str().and_then(|s| s.parse().ok());
         if state == FlowState::ExpectedIn {
             if let Some(f) = functional_amt {
                 functional_amt = Some(
-                    (f * (Decimal::from(100) - model.receipt_haircut_percent)
-                        / Decimal::from(100))
-                    .round_dp_with_strategy(4, MidpointNearestEven),
+                    (f * (Decimal::from(100) - model.receipt_haircut_percent) / Decimal::from(100))
+                        .round_dp_with_strategy(4, MidpointNearestEven),
                 );
             }
         } else if state == FlowState::ExpectedOut {
@@ -131,9 +128,7 @@ pub fn evaluate(base_manifest: &Value, model: &ScenarioModel) -> Result<Value, T
         let extra_out: Decimal = flows
             .iter()
             .filter(|f| f.source_kind == "SCENARIO_EXTRA_OUTFLOW")
-            .filter(|f| {
-                super::projection::week_index(as_of, f.date, horizon) == Some(w)
-            })
+            .filter(|f| super::projection::week_index(as_of, f.date, horizon) == Some(w))
             .filter_map(|f| f.functional)
             .sum();
         let bucket_start = lines
@@ -157,7 +152,11 @@ pub fn evaluate(base_manifest: &Value, model: &ScenarioModel) -> Result<Value, T
     }
     let min_floor = weeks
         .iter()
-        .filter_map(|w| w["floor_close"].as_str().and_then(|s| s.parse::<Decimal>().ok()))
+        .filter_map(|w| {
+            w["floor_close"]
+                .as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+        })
         .min()
         .unwrap_or(Decimal::ZERO);
     Ok(json!({

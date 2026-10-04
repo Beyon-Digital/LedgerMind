@@ -58,7 +58,10 @@ fn week_range(as_of: NaiveDate, w: i32) -> (NaiveDate, NaiveDate) {
     }
     if w == 1 {
         // Remainder of the current week + the next full ISO week.
-        return (as_of + Duration::days(1), monday_of(as_of) + Duration::days(13));
+        return (
+            as_of + Duration::days(1),
+            monday_of(as_of) + Duration::days(13),
+        );
     }
     let start = monday_of(as_of) + Duration::days(7 * w as i64);
     (start, start + Duration::days(6))
@@ -266,7 +269,9 @@ pub fn replay_projection(manifest: &Value) -> Result<String, TreasuryError> {
         "%Y-%m-%d",
     )
     .map_err(|_| TreasuryError::dependency("manifest_asof_decode"))?;
-    let horizon = manifest["horizon_weeks"].as_i64().unwrap_or(HORIZON_WEEKS as i64) as i32;
+    let horizon = manifest["horizon_weeks"]
+        .as_i64()
+        .unwrap_or(HORIZON_WEEKS as i64) as i32;
     let functional = manifest["functional_currency"]
         .as_str()
         .unwrap_or("")
@@ -289,9 +294,9 @@ pub fn replay_projection(manifest: &Value) -> Result<String, TreasuryError> {
             }
         };
         let date = NaiveDate::parse_from_str(
-            it["date"].as_str().ok_or_else(|| {
-                TreasuryError::dependency("manifest_input_date_missing")
-            })?,
+            it["date"]
+                .as_str()
+                .ok_or_else(|| TreasuryError::dependency("manifest_input_date_missing"))?,
             "%Y-%m-%d",
         )
         .map_err(|_| TreasuryError::dependency("manifest_input_date_decode"))?;

@@ -167,8 +167,14 @@ pub async fn collect_positions(
     entity_id: Uuid,
     book_id: Uuid,
     cutoff: &Cutoff,
-) -> Result<(Vec<CashPosition>, Option<DateTime<Utc>>, Option<DateTime<Utc>>), TreasuryError>
-{
+) -> Result<
+    (
+        Vec<CashPosition>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    ),
+    TreasuryError,
+> {
     // $1 entity, $2 book, $3 xmax, $4 xips, $5 as_of
     let cash_vis = snap::visibility_bound(
         "a",
@@ -201,14 +207,7 @@ pub async fn collect_positions(
     for r in &acct_rows {
         let account_id = ru::req_uuid(r, "account_id")?;
         // Book balance: Σ over journal lines on this ledger account ≤ as_of.
-        let line_vis = snap::visibility_bound(
-            "l",
-            3,
-            4,
-            "book_journal_lines",
-            "id",
-            false,
-        );
+        let line_vis = snap::visibility_bound("l", 3, 4, "book_journal_lines", "id", false);
         let bal_sql = format!(
             "SELECT \
                COALESCE(SUM(l.debit_amount - l.credit_amount), 0)::text AS native_bal, \
@@ -249,7 +248,10 @@ pub async fn collect_positions(
                 bpp.extend(push_vis(&cutoff.snapshot));
                 bpp.push(cutoff.as_of.to_string().into());
                 let v = ru::query_value(tx, &b_sql, bpp).await?;
-                Some(v.and_then(|s| s.parse::<Decimal>().ok()).unwrap_or(Decimal::ZERO))
+                Some(
+                    v.and_then(|s| s.parse::<Decimal>().ok())
+                        .unwrap_or(Decimal::ZERO),
+                )
             }
             None => None,
         };
@@ -700,11 +702,26 @@ pub async fn collect_flows(
             functional: None,
             fx: None,
         };
-        let f = fold(tx, entity_id, functional, flow, &mut unconverted, &mut fx_prov, &mut fx_seen).await?;
+        let f = fold(
+            tx,
+            entity_id,
+            functional,
+            flow,
+            &mut unconverted,
+            &mut fx_prov,
+            &mut fx_seen,
+        )
+        .await?;
         push(f, &mut input_items);
     }
     let intent_wm = intents_watermark(tx, entity_id, &cutoff.snapshot).await?;
-    sources.push(status("payment_intents", intent_wm, intent_count, as_of_dt, source_max_age_secs));
+    sources.push(status(
+        "payment_intents",
+        intent_wm,
+        intent_count,
+        as_of_dt,
+        source_max_age_secs,
+    ));
 
     // --- open items --------------------------------------------------------
     for ar in [true, false] {
@@ -717,13 +734,26 @@ pub async fn collect_flows(
                 source_id: item.to_string(),
                 date,
                 overdue: date < cutoff.as_of,
-                state: if ar { FlowState::ExpectedIn } else { FlowState::ExpectedOut },
+                state: if ar {
+                    FlowState::ExpectedIn
+                } else {
+                    FlowState::ExpectedOut
+                },
                 amount: amt,
                 currency: ccy,
                 functional: None,
                 fx: None,
             };
-            let f = fold(tx, entity_id, functional, flow, &mut unconverted, &mut fx_prov, &mut fx_seen).await?;
+            let f = fold(
+                tx,
+                entity_id,
+                functional,
+                flow,
+                &mut unconverted,
+                &mut fx_prov,
+                &mut fx_seen,
+            )
+            .await?;
             push(f, &mut input_items);
         }
         let wm = open_items_watermark(
@@ -748,7 +778,10 @@ pub async fn collect_flows(
         tx,
         entity_id,
         book_id,
-        Some((bound_for("treasury_assumptions", "assumption_id"), push_vis(&cutoff.snapshot))),
+        Some((
+            bound_for("treasury_assumptions", "assumption_id"),
+            push_vis(&cutoff.snapshot),
+        )),
     )
     .await?;
     let mut assumptions_manifest = Vec::new();
@@ -785,11 +818,26 @@ pub async fn collect_flows(
             functional: None,
             fx: None,
         };
-        let f = fold(tx, entity_id, functional, flow, &mut unconverted, &mut fx_prov, &mut fx_seen).await?;
+        let f = fold(
+            tx,
+            entity_id,
+            functional,
+            flow,
+            &mut unconverted,
+            &mut fx_prov,
+            &mut fx_seen,
+        )
+        .await?;
         push(f, &mut input_items);
     }
     let asm_wm = assumptions_watermark(tx, entity_id, book_id, &cutoff.snapshot).await?;
-    sources.push(status("treasury_assumptions", asm_wm, active_count, as_of_dt, source_max_age_secs));
+    sources.push(status(
+        "treasury_assumptions",
+        asm_wm,
+        active_count,
+        as_of_dt,
+        source_max_age_secs,
+    ));
 
     // --- intercompany plans --------------------------------------------------
     let ic = collect_ic_operations(tx, entity_id, book_id, cutoff).await?;
@@ -801,26 +849,62 @@ pub async fn collect_flows(
             source_id: op.to_string(),
             date,
             overdue: date < cutoff.as_of,
-            state: if side == "A" { FlowState::ExpectedIn } else { FlowState::ExpectedOut },
+            state: if side == "A" {
+                FlowState::ExpectedIn
+            } else {
+                FlowState::ExpectedOut
+            },
             amount: amt,
             currency: ccy,
             functional: None,
             fx: None,
         };
-        let f = fold(tx, entity_id, functional, flow, &mut unconverted, &mut fx_prov, &mut fx_seen).await?;
+        let f = fold(
+            tx,
+            entity_id,
+            functional,
+            flow,
+            &mut unconverted,
+            &mut fx_prov,
+            &mut fx_seen,
+        )
+        .await?;
         push(f, &mut input_items);
     }
     let ic_wm = ic_watermark(tx, entity_id, &cutoff.snapshot).await?;
-    sources.push(status("ic_operations", ic_wm, ic_count, as_of_dt, source_max_age_secs));
+    sources.push(status(
+        "ic_operations",
+        ic_wm,
+        ic_count,
+        as_of_dt,
+        source_max_age_secs,
+    ));
 
     // --- ledger + bank source rows (no flows; they are confirmed) -------------
     let ledger_wm = watermark_book_id(
-        tx, "book_journal_lines", "id", "posted_at", book_id, &cutoff.snapshot,
+        tx,
+        "book_journal_lines",
+        "id",
+        "posted_at",
+        book_id,
+        &cutoff.snapshot,
     )
     .await?;
     let bank_wm = watermark_bank(tx, entity_id, &cutoff.snapshot).await?;
-    sources.push(status("ledger_balances", ledger_wm, 0, as_of_dt, source_max_age_secs));
-    sources.push(status("bank_statements", bank_wm, 0, as_of_dt, source_max_age_secs));
+    sources.push(status(
+        "ledger_balances",
+        ledger_wm,
+        0,
+        as_of_dt,
+        source_max_age_secs,
+    ));
+    sources.push(status(
+        "bank_statements",
+        bank_wm,
+        0,
+        as_of_dt,
+        source_max_age_secs,
+    ));
 
     // --- beyond-horizon disclosure --------------------------------------------
     for f in &flows {
@@ -831,8 +915,16 @@ pub async fn collect_flows(
     }
 
     input_items.sort_by(|a, b| {
-        let ka = format!("{}:{}", a["src"].as_str().unwrap_or(""), a["id"].as_str().unwrap_or(""));
-        let kb = format!("{}:{}", b["src"].as_str().unwrap_or(""), b["id"].as_str().unwrap_or(""));
+        let ka = format!(
+            "{}:{}",
+            a["src"].as_str().unwrap_or(""),
+            a["id"].as_str().unwrap_or("")
+        );
+        let kb = format!(
+            "{}:{}",
+            b["src"].as_str().unwrap_or(""),
+            b["id"].as_str().unwrap_or("")
+        );
         ka.cmp(&kb)
     });
 
@@ -877,9 +969,7 @@ fn status(
 ) -> SourceStatus {
     let stale = match watermark {
         None => false, // EMPTY is honest — a source with no rows isn't stale
-        Some(w) => {
-            max_age_secs > 0 && (as_of - w).num_seconds() > max_age_secs
-        }
+        Some(w) => max_age_secs > 0 && (as_of - w).num_seconds() > max_age_secs,
     };
     SourceStatus {
         kind: kind.to_string(),
@@ -917,18 +1007,10 @@ async fn fold(
     let fn_ccy = crate::finance::context::values::CurrencyCode::parse(functional)
         .map_err(|e| TreasuryError::dependency(format!("ccy_parse:{e}")))?;
     let value_date = crate::finance::context::values::AccountingDate::from_naive(flow.date);
-    let bound = crate::finance::fx::rates::resolve(
-        tx,
-        &entity_id,
-        &tx_ccy,
-        &fn_ccy,
-        None,
-        &value_date,
-    )
-    .await
-    .map_err(|e| {
-        TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason()))
-    })?;
+    let bound =
+        crate::finance::fx::rates::resolve(tx, &entity_id, &tx_ccy, &fn_ccy, None, &value_date)
+            .await
+            .map_err(|e| TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason())))?;
     match bound {
         Some(b) => {
             use rust_decimal::RoundingStrategy::MidpointNearestEven;

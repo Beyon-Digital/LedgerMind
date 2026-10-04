@@ -32,8 +32,8 @@ use super::digest;
 use super::error::TreasuryError;
 use super::position;
 use super::projection;
-use super::rowutil as ru;
 use super::rows;
+use super::rowutil as ru;
 use super::scenario;
 use super::sources as src;
 use super::suggest;
@@ -178,8 +178,9 @@ pub async fn declare_cash_account(
             .await
             .map_err(TreasuryError::into_command)?;
             if account_exists.is_none() {
-                return Err(TreasuryError::not_found("chart_of_accounts", spec.account_id)
-                    .into_command());
+                return Err(
+                    TreasuryError::not_found("chart_of_accounts", spec.account_id).into_command(),
+                );
             }
             if let Some(b) = spec.bank_account_id {
                 let bank = ru::query_value(
@@ -190,13 +191,15 @@ pub async fn declare_cash_account(
                 .await
                 .map_err(TreasuryError::into_command)?;
                 if bank.is_none() {
-                    return Err(
-                        TreasuryError::not_found("bank_accounts", b).into_command()
-                    );
+                    return Err(TreasuryError::not_found("bank_accounts", b).into_command());
                 }
             }
             if rows::account_claimed_by_other_key(
-                tx, entity_id, book_id, spec.account_id, &spec.cash_key,
+                tx,
+                entity_id,
+                book_id,
+                spec.account_id,
+                &spec.cash_key,
             )
             .await
             .map_err(TreasuryError::into_command)?
@@ -212,8 +215,7 @@ pub async fn declare_cash_account(
                     .await
                     .map_err(TreasuryError::into_command)?;
             let revision = last_revision + 1;
-            let cash_account_id =
-                digest::cash_account_identity(&inv.command_id, &spec.cash_key);
+            let cash_account_id = digest::cash_account_identity(&inv.command_id, &spec.cash_key);
             let row = CashAccountRow {
                 cash_account_id,
                 entity_id,
@@ -384,9 +386,7 @@ pub async fn withdraw_assumption(
                         .into_command()
                 })?;
             if current.status == "WITHDRAWN" {
-                return Err(
-                    TreasuryError::forbidden("already_withdrawn").into_command()
-                );
+                return Err(TreasuryError::forbidden("already_withdrawn").into_command());
             }
             let mut next = current.clone();
             next.revision = current.revision + 1;
@@ -666,13 +666,12 @@ async fn fold_restricted_fn(
             let fn_ccy = crate::finance::context::values::CurrencyCode::parse(functional)
                 .map_err(|e| TreasuryError::dependency(format!("ccy_parse:{e}")))?;
             let vd = AccountingDate::from_naive(value_date);
-            let bound = crate::finance::fx::rates::resolve(
-                tx, &entity_id, &tx_ccy, &fn_ccy, None, &vd,
-            )
-            .await
-            .map_err(|e| {
-                TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason()))
-            })?;
+            let bound =
+                crate::finance::fx::rates::resolve(tx, &entity_id, &tx_ccy, &fn_ccy, None, &vd)
+                    .await
+                    .map_err(|e| {
+                        TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason()))
+                    })?;
             if let Some(b) = bound {
                 use rust_decimal::RoundingStrategy::MidpointNearestEven;
                 let conv = a.restricted * b.rate.value();
@@ -732,8 +731,8 @@ pub async fn evaluate_scenario(
             // Reconstruct the persisted manifest exactly as stored —
             // evaluation replays the base run's own recorded inputs.
             let manifest = manifest_from_run(&run);
-            let mut result = scenario::evaluate(&manifest, &spec.model)
-                .map_err(TreasuryError::into_command)?;
+            let mut result =
+                scenario::evaluate(&manifest, &spec.model).map_err(TreasuryError::into_command)?;
             result["base_run_id"] = json!(spec.base_run_id.to_string());
             let evaluation_id = digest::scenario_evaluation_identity(&inv.command_id);
             let model_params = env_payload_model(&spec);
@@ -851,8 +850,12 @@ pub async fn propose_suggestion(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            if !["SCHEDULE_PAYMENT", "FUND_DEFICIT_PREP", "ACCELERATE_RECEIPT"]
-                .contains(&spec.kind.as_str())
+            if ![
+                "SCHEDULE_PAYMENT",
+                "FUND_DEFICIT_PREP",
+                "ACCELERATE_RECEIPT",
+            ]
+            .contains(&spec.kind.as_str())
             {
                 return Err(TreasuryError::forbidden("invalid_suggestion_kind").into_command());
             }
@@ -915,8 +918,7 @@ pub async fn apply_suggestion(
                 .map_err(TreasuryError::into_command)?;
             match outcome {
                 suggest::ApplyOutcome::Created(result) => {
-                    let intent_id =
-                        result["intent_id"].as_str().unwrap_or_default().to_string();
+                    let intent_id = result["intent_id"].as_str().unwrap_or_default().to_string();
                     Ok(uow::succeeded(
                         result,
                         vec![
@@ -941,9 +943,9 @@ pub async fn apply_suggestion(
                 }
                 // Recorded denial — the cover verdict and DENIED event
                 // persist; a retry needs a new idempotency key.
-                suggest::ApplyOutcome::Denied(code, reason, detail) => Ok(
-                    uow::recorded(OutcomeKind::Denied, code, &reason, detail),
-                ),
+                suggest::ApplyOutcome::Denied(code, reason, detail) => {
+                    Ok(uow::recorded(OutcomeKind::Denied, code, &reason, detail))
+                }
             }
         })
     })

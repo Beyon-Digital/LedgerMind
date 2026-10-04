@@ -61,9 +61,8 @@ fn row_to_cash_account(r: &sea_orm::QueryResult) -> Result<CashAccountRow, Treas
         created_by: ru::req_str(r, "created_by")?,
         created_at: {
             let v = ru::req_ts(r, "created_at")?;
-            ru::parse_ts(&v).ok_or_else(|| {
-                TreasuryError::retryable(format!("decode_ts:created_at:{v}"))
-            })?
+            ru::parse_ts(&v)
+                .ok_or_else(|| TreasuryError::retryable(format!("decode_ts:created_at:{v}")))?
         },
     })
 }
@@ -87,7 +86,10 @@ pub async fn cash_key_revision(
         .await
         .map_err(TreasuryError::storage)?;
     match row {
-        Some(r) => Ok((ru::req_i32(&r, "revision")?, ru::opt_uuid(&r, "cash_account_id")?)),
+        Some(r) => Ok((
+            ru::req_i32(&r, "revision")?,
+            ru::opt_uuid(&r, "cash_account_id")?,
+        )),
         None => Ok((0, None)),
     }
 }
@@ -208,9 +210,8 @@ fn row_to_assumption(r: &sea_orm::QueryResult) -> Result<AssumptionRow, Treasury
         created_by: ru::req_str(r, "created_by")?,
         created_at: {
             let v = ru::req_ts(r, "created_at")?;
-            ru::parse_ts(&v).ok_or_else(|| {
-                TreasuryError::retryable(format!("decode_ts:created_at:{v}"))
-            })?
+            ru::parse_ts(&v)
+                .ok_or_else(|| TreasuryError::retryable(format!("decode_ts:created_at:{v}")))?
         },
     })
 }

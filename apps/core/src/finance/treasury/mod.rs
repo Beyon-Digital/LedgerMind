@@ -41,4 +41,7 @@ pub mod suggest;
 pub mod types;
 
 pub use service::*;
-pub use types::{command, ApplySpec, AssumptionSpec, CashAccountSpec, ForecastSpec, ScenarioModel, ScenarioOutflow, ScenarioSpec, SuggestionSpec, WithdrawSpec};
+pub use types::{
+    command, ApplySpec, AssumptionSpec, CashAccountSpec, ForecastSpec, ScenarioModel,
+    ScenarioOutflow, ScenarioSpec, SuggestionSpec, WithdrawSpec,
+};

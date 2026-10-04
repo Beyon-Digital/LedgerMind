@@ -21,8 +21,8 @@ use crate::finance::settlements::types::PrepareSpec;
 use crate::render::format_money;
 
 use super::error::TreasuryError;
-use super::rowutil as ru;
 use super::rows;
+use super::rowutil as ru;
 use super::sources as src;
 use super::types::*;
 
@@ -35,7 +35,13 @@ pub fn parse_suggestion_spec(payload: &Value) -> Result<SuggestionSpec, Treasury
             .ok_or_else(|| TreasuryError::forbidden(format!("malformed:{k}")))
     };
     let kind = payload["kind"].as_str().unwrap_or("").to_string();
-    if !["SCHEDULE_PAYMENT", "FUND_DEFICIT_PREP", "ACCELERATE_RECEIPT"].contains(&kind.as_str()) {
+    if ![
+        "SCHEDULE_PAYMENT",
+        "FUND_DEFICIT_PREP",
+        "ACCELERATE_RECEIPT",
+    ]
+    .contains(&kind.as_str())
+    {
         return Err(TreasuryError::forbidden("invalid_suggestion_kind"));
     }
     let mut targets = Vec::new();
@@ -57,11 +63,10 @@ pub fn parse_suggestion_spec(payload: &Value) -> Result<SuggestionSpec, Treasury
     if targets.is_empty() {
         return Err(TreasuryError::forbidden("empty_targets"));
     }
-    let value_date =
-        crate::finance::context::values::AccountingDate::parse(
-            payload["value_date"].as_str().unwrap_or(""),
-        )
-        .map_err(|_| TreasuryError::forbidden("malformed:value_date"))?;
+    let value_date = crate::finance::context::values::AccountingDate::parse(
+        payload["value_date"].as_str().unwrap_or(""),
+    )
+    .map_err(|_| TreasuryError::forbidden("malformed:value_date"))?;
     Ok(SuggestionSpec {
         kind,
         forecast_run_id: payload["forecast_run_id"]
@@ -153,7 +158,13 @@ pub async fn propose(
         note: spec.note.clone(),
         row_version: 0,
     };
-    rows::insert_suggestion(tx, &row, inv.command_id, &inv.context.principal().id().to_string()).await?;
+    rows::insert_suggestion(
+        tx,
+        &row,
+        inv.command_id,
+        &inv.context.principal().id().to_string(),
+    )
+    .await?;
     rows::append_suggestion_event(
         tx,
         inv.context.entity_id(),
@@ -261,7 +272,10 @@ pub async fn apply(
             inv,
             spec.suggestion_id,
             "FORBIDDEN",
-            format!("currency_mismatch:{}:{}", cover.currency, suggestion.currency),
+            format!(
+                "currency_mismatch:{}:{}",
+                cover.currency, suggestion.currency
+            ),
             json!({"denied": true, "reason": "currency_mismatch",
                    "funding_currency": cover.currency,
                    "suggestion_currency": suggestion.currency,
@@ -282,7 +296,10 @@ pub async fn apply(
             inv,
             spec.suggestion_id,
             "FORBIDDEN",
-            format!("insufficient_confirmed_funds:{}", format_money(&cover.headroom)),
+            format!(
+                "insufficient_confirmed_funds:{}",
+                format_money(&cover.headroom)
+            ),
             denial,
         )
         .await;
@@ -345,7 +362,9 @@ pub async fn apply(
 }
 
 /// Decode the stored targets JSON back to `PaymentTarget`s.
-fn targets_of(s: &SuggestionRow) -> Result<Vec<crate::finance::settlements::types::PaymentTarget>, TreasuryError> {
+fn targets_of(
+    s: &SuggestionRow,
+) -> Result<Vec<crate::finance::settlements::types::PaymentTarget>, TreasuryError> {
     let mut out = Vec::new();
     for t in s.targets.as_array().cloned().unwrap_or_default() {
         out.push(crate::finance::settlements::types::PaymentTarget {

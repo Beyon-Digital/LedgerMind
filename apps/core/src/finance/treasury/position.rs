@@ -25,8 +25,7 @@ pub async fn cash_positions(
 ) -> Result<Value, TreasuryError> {
     let cutoff = src::capture_cutoff(tx, None).await?;
     let functional = src::functional_currency(tx, entity_id).await?;
-    let (mut accounts, _, _) =
-        src::collect_positions(tx, entity_id, book_id, &cutoff).await?;
+    let (mut accounts, _, _) = src::collect_positions(tx, entity_id, book_id, &cutoff).await?;
     fold_restricted(tx, entity_id, &functional, cutoff.as_of, &mut accounts).await?;
 
     let coll = src::collect_flows(
@@ -148,18 +147,16 @@ async fn fold_restricted(
             let fn_ccy = crate::finance::context::values::CurrencyCode::parse(functional)
                 .map_err(|e| TreasuryError::dependency(format!("ccy_parse:{e}")))?;
             let vd = crate::finance::context::values::AccountingDate::from_naive(value_date);
-            let bound = crate::finance::fx::rates::resolve(
-                tx, &entity_id, &tx_ccy, &fn_ccy, None, &vd,
-            )
-            .await
-            .map_err(|e| {
-                TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason()))
-            })?;
+            let bound =
+                crate::finance::fx::rates::resolve(tx, &entity_id, &tx_ccy, &fn_ccy, None, &vd)
+                    .await
+                    .map_err(|e| {
+                        TreasuryError::dependency(format!("fx:{}:{}", e.code(), e.reason()))
+                    })?;
             if let Some(b) = bound {
                 use rust_decimal::RoundingStrategy::MidpointNearestEven;
                 let conv = a.restricted * b.rate.value();
-                a.restricted_functional =
-                    Some(conv.round_dp_with_strategy(4, MidpointNearestEven));
+                a.restricted_functional = Some(conv.round_dp_with_strategy(4, MidpointNearestEven));
             }
         }
     }

@@ -118,7 +118,8 @@ pub fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
         }
     }
     if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return d.and_hms_opt(0, 0, 0)
+        return d
+            .and_hms_opt(0, 0, 0)
             .map(|t| DateTime::<Utc>::from_naive_utc_and_offset(t, Utc));
     }
     None
