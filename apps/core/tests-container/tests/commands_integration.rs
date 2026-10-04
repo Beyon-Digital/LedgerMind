@@ -183,6 +183,7 @@ async fn native_commit_end_to_end() {
         expected_version: 0,
         execution_id: None,
         raw_json_payload: "{}".into(),
+        canonical_runtime: false,
     };
     let target = core_lib::db::routing::resolve_target(
         &registry,
@@ -216,6 +217,7 @@ async fn native_commit_end_to_end() {
         expected_version: 0,
         execution_id: None,
         raw_json_payload: "{}".into(),
+        canonical_runtime: false,
     };
     let outcome2 = core_lib::db::with_tenant_connection(&registry, target.clone(), |tx| {
         Box::pin(async move {
@@ -239,6 +241,7 @@ async fn native_commit_end_to_end() {
         expected_version: 0,
         execution_id: None,
         raw_json_payload: r#"{"description":"bad","value_date":"2026-01-20","lines":[{"account_number":"BAD","debit_amount":"NOT_A_NUMBER","credit_amount":"0"}]}"#.into(),
+        canonical_runtime: false,
     };
     let result = core_lib::db::with_tenant_connection(&registry, target, |tx| {
         Box::pin(async move {

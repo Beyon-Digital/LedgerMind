@@ -494,7 +494,7 @@ pub async fn insert_settlement(
                   journal_id, lifecycle, created_command_id) \
                  VALUES ($1::uuid,$2::uuid,$3,$4,$5::uuid,$6::uuid,$7, \
                   $8::numeric,0,$8::numeric,$9::date,$10::uuid,'OPEN',$11::uuid) \
-                 ON CONFLICT (entity_id, kind, source_ref) DO NOTHING \
+                 ON CONFLICT DO NOTHING \
                  RETURNING {SETTLEMENT_COLUMNS}"
             ),
             vec![

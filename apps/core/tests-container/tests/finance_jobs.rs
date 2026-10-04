@@ -592,7 +592,10 @@ fn new_job_unchecked(entity: Uuid, key: &str) -> queue::NewJob {
 
 fn command_envelope(fx: &Fx, key: &str) -> core_lib::finance::commands::envelope::CommandEnvelope {
     core_lib::finance::commands::envelope::CommandEnvelope {
-        command_type: "test.stage".into(),
+        // Mapped, capability-free probe op — LM-PAR-02 authority rejects
+        // unmapped operations at the boundary, so the staging probe uses a
+        // real registered type that carries no capability/claim contract.
+        command_type: "workflow.preview.create".into(),
         contract_version: 1,
         idempotency_key: key.into(),
         entity_id: fx.entity_id,

@@ -49,6 +49,14 @@ pub struct CommitCommand {
     /// makes the commit idempotent: a retried dispatch reads back the prior
     /// committed event instead of writing a second effect.
     pub execution_id: Option<Uuid>,
+    /// LM-PAR-01 hard-cutover marker — `true` only for callers entering
+    /// through the canonical finance runtime (the posting bridge and the
+    /// books leg runner). Once any profile in the tenant has activated
+    /// canonical books (`legal_entity_profile.migration_state = 'ACTIVE'`),
+    /// commits without this marker — the legacy direct-write paths — fail
+    /// closed instead of appending effects the canonical boundary never
+    /// authorized.
+    pub canonical_runtime: bool,
 }
 
 /// Toolchain-neutral outcome mapped by resolvers onto TransactionStatus /
@@ -120,6 +128,32 @@ pub async fn commit(
     tx: &DatabaseTransaction,
     cmd: CommitCommand,
 ) -> Result<CommitOutcome, sea_orm::DbErr> {
+    // Step 0 — hard-cutover fence (LM-PAR-01). A tenant with activated
+    // canonical books must not receive legacy direct writes: the single
+    // canonical path (bridge/legs, `canonical_runtime = true`) is the
+    // only way an event commits. Fails closed BEFORE validation, dedupe,
+    // or any projection — no legacy effect survives activation.
+    if !cmd.canonical_runtime {
+        let activated = tx
+            .query_one(Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "SELECT EXISTS(SELECT 1 FROM legal_entity_profile \
+                 WHERE migration_state = 'ACTIVE') AS activated",
+                [],
+            ))
+            .await?
+            .map(|row| row.try_get::<bool>("", "activated"))
+            .transpose()?
+            .unwrap_or(false);
+        if activated {
+            return Ok(CommitOutcome::failure(
+                EXECUTION_CODE_VALIDATION_ERROR,
+                "legacy_write_fenced:tenant activated canonical books — this \
+                 writer is retired; route through the canonical finance runtime",
+            ));
+        }
+    }
+
     // Step 1 — pure validation gate; failure mutates nothing.
     if let Err(outcome) = validate_expected_version(cmd.expected_version) {
         return Ok(outcome);

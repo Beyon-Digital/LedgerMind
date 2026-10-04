@@ -55,6 +55,9 @@ pub fn journal_commit(
         expected_version,
         raw_json_payload: journal_entry_payload(debit_account, credit_account, amount),
         execution_id,
+        // Pre-activation fixture — exercises the legacy direct path; the
+        // LM-PAR-01 fence opens only on activated canonical tenants.
+        canonical_runtime: false,
     }
 }
 
@@ -74,5 +77,6 @@ pub fn account_commit(
         expected_version,
         raw_json_payload: account_upsert_payload(number, name, account_type),
         execution_id: None,
+        canonical_runtime: false,
     }
 }

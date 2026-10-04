@@ -11,7 +11,8 @@
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::finance::commands::SourceRef;
+use crate::finance::authorization::{ClaimBinding, ResolvedExecutionContext};
+use crate::finance::commands::{digest, SourceRef};
 use crate::finance::context::{AccountingDate, CurrencyCode, Money};
 
 use super::error::PostingError;
@@ -83,6 +84,49 @@ impl JournalPosting {
                 line
             }).collect::<Vec<_>>(),
         })
+    }
+
+    /// The claim binding the caller mints before submitting (LM-PAR-02):
+    /// `journal.post` is claim-required by server policy, so the caller
+    /// mints against the exact `(action, payload_digest, book, command)`
+    /// the envelope will carry. The digest here is byte-identical to
+    /// `CommandEnvelope::payload_digest()` for the envelope
+    /// `post_journal` builds — target/approval/policy are all `None` on
+    /// that envelope, `source_refs` render as `{kind,id,version}`.
+    pub fn claim_binding(&self, ctx: &ResolvedExecutionContext, book_id: Uuid) -> ClaimBinding {
+        let source_refs = serde_json::Value::Array(
+            self.source_refs
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "kind": r.kind,
+                        "id": r.id,
+                        "version": r.version,
+                    })
+                })
+                .collect(),
+        );
+        let payload = self.to_payload(book_id);
+        let payload_digest = digest::payload_digest(&digest::PayloadView {
+            command_type: super::service::JOURNAL_POST,
+            contract_version: 1,
+            entity_id: &ctx.entity_id(),
+            book_id: Some(&book_id),
+            target: None,
+            source_refs: &source_refs,
+            approval_id: None,
+            policy_revision: None,
+            payload: &payload,
+        });
+        let mut binding = ClaimBinding::new(super::service::JOURNAL_POST, payload_digest.clone());
+        binding.book_id = Some(book_id);
+        binding.command_id = Some(digest::command_identity(
+            &ctx.tenant_id(),
+            super::service::JOURNAL_POST,
+            &self.idempotency_key,
+            &payload_digest,
+        ));
+        binding
     }
 }
 

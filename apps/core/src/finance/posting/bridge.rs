@@ -75,6 +75,13 @@ pub async fn run(
     if book.entity_id != inv.context.entity_id() {
         return Err(PostingError::forbidden("book_scope_mismatch").into());
     }
+    // LM-PAR-03 — PRIMARY/SECONDARY plans stay distinct: the generic
+    // posting bridge only ever writes primary-book journals. A secondary
+    // book here is rejected outright, never contaminated into primary
+    // projections; secondary legs enter through `books::legs` instead.
+    if book.kind != context::BookKind::Primary {
+        return Err(PostingError::forbidden("book_kind_mismatch:secondary_not_postable").into());
+    }
     if book.lifecycle != context::BookLifecycle::Active {
         return Err(PostingError::retryable(format!(
             "book_not_active:{}",
@@ -131,6 +138,7 @@ pub async fn run(
             expected_version: 0,
             raw_json_payload: legacy_payload(&plan, &accounts).to_string(),
             execution_id: Some(event_effect_id),
+            canonical_runtime: true,
         },
     )
     .await?;

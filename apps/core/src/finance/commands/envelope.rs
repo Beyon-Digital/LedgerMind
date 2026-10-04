@@ -124,6 +124,33 @@ impl CommandEnvelope {
         })
     }
 
+    /// The digest an `approvals.bound_digest` is minted against — the
+    /// payload view with the approval and provenance normalized out
+    /// (`approval_id = None`, `source_refs = []`). This is the canonical
+    /// approval-binding convention (§8.2): a bound artifact can be
+    /// re-derived from the envelope it authorizes, so the UoW can compare
+    /// the recorded binding with the actual invocation (LM-PAR-02).
+    pub fn bound_artifact_digest(&self) -> String {
+        let target = self.target.as_ref().map(|t| {
+            serde_json::json!({
+                "kind": t.resource_kind,
+                "id": t.resource_id,
+                "expected_version": t.expected_version,
+            })
+        });
+        digest::payload_digest(&digest::PayloadView {
+            command_type: &self.command_type,
+            contract_version: self.contract_version,
+            entity_id: &self.entity_id,
+            book_id: self.book_id.as_ref(),
+            target: target.as_ref(),
+            source_refs: &serde_json::Value::Array(Vec::new()),
+            approval_id: None,
+            policy_revision: self.policy_revision.as_deref(),
+            payload: &self.payload,
+        })
+    }
+
     fn source_refs_value(&self) -> serde_json::Value {
         serde_json::Value::Array(
             self.source_refs

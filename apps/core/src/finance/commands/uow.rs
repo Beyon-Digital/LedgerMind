@@ -38,6 +38,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
 use super::audit::{self, NewAudit};
+use super::authority;
 use super::effects;
 use super::envelope::CommandEnvelope;
 use super::error::CommandError;
@@ -60,10 +61,24 @@ async fn accept_claim_on_catalog(
     command_id: Uuid,
     action: &str,
     payload_digest: &str,
+    executor: &crate::finance::authorization::Principal,
 ) -> Result<AuthorizationClaim, CommandError> {
     let tx = catalog.begin().await.map_err(CommandError::from)?;
     match accept_claim_in_tx(&tx, claim_id, command_id, action, payload_digest).await {
         Ok(claim) => {
+            // LM-PAR-02 — stolen claims are rejected: the claim's minted
+            // principal must be the executing principal. A mismatch rolls
+            // the catalog tx back, so the claim is never consumed.
+            if claim.principal.id() != executor.id()
+                || claim.principal.kind_str() != executor.kind_str()
+            {
+                let _ = tx.rollback().await;
+                return Err(CommandError::from(
+                    crate::finance::authorization::AuthorizationError::forbidden(
+                        "claim_principal_mismatch",
+                    ),
+                ));
+            }
             tx.commit().await.map_err(CommandError::from)?;
             Ok(claim)
         }
@@ -160,6 +175,24 @@ where
         return Err(err);
     }
 
+    // §6.4 step 2b — operation authority at the service boundary
+    // (LM-PAR-02): unmapped operations, capability, contract version,
+    // and mandatory-claim policy all fail closed here, before the unit
+    // of work opens — a denial is audited and never consumes a claim.
+    if let Err(err) = authority::authorize(&envelope, ctx) {
+        record_denied_attempt(
+            registry,
+            &target,
+            ctx,
+            &envelope,
+            command_id,
+            &payload_digest,
+            &err,
+        )
+        .await;
+        return Err(err);
+    }
+
     // Owned copies for the tx future — the `for<'c>` bound requires
     // `'static`-safe captures (no outside borrows may cross into it).
     let inner_ctx = ctx.clone();
@@ -190,6 +223,26 @@ where
                     .await;
                 }
 
+                // §6.4 step 3 (continued) — approval-bound authority
+                // (LM-PAR-02): for operations that accept a bound
+                // approval as their grant, the boundary skipped the
+                // capability/claim gates — the artifact is verified
+                // here, in-tx and fail-closed: it must exist, scope to
+                // this entity/book, and have been minted against exactly
+                // this invocation's normalized digest. Lifecycle verdict
+                // (pending/stale/consumed) stays with the handler's
+                // verify_binding, which records a durable DENIED receipt.
+                if let Some(approval_id) = inner_envelope.approval_id {
+                    authority::verify_bound_approval(
+                        tx,
+                        &inner_ctx,
+                        &operation,
+                        approval_id,
+                        &inner_envelope.bound_artifact_digest(),
+                    )
+                    .await?;
+                }
+
                 // §6.4 step 3 (continued) — operation fence: consume the
                 // bound P05 claim. The catalog commit is independent; a
                 // later tenant rollback leaves the claim consumed by this
@@ -202,6 +255,7 @@ where
                             command_id,
                             &operation,
                             &inner_digest,
+                            &inner_ctx.principal(),
                         )
                         .await?,
                     ),

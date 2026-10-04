@@ -409,6 +409,9 @@ async fn commit(
         expected_version,
         raw_json_payload: payload.to_string(),
         execution_id: None,
+        // LM-PAR-01: legacy direct writer — fails closed once the
+        // tenant's canonical books are activated.
+        canonical_runtime: false,
     };
     let target = db::routing::resolve_target(registry, ctx).await?;
     let outcome = db::with_tenant_connection(registry, target, |tx| {

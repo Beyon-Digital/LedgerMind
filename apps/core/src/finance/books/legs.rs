@@ -536,6 +536,19 @@ pub async fn run_secondary_leg(
     let description = leg.description;
     let fiscal_period_id = leg.fiscal_period_id;
     let accounts = leg.accounts;
+    // LM-PAR-03 — a SECONDARY leg can only ever target a secondary book:
+    // the mirror invariant of the posting bridge's primary-only fence, so
+    // neither direction can contaminate the other plan's projections.
+    let book = context::get_book(tx, plan.book_id)
+        .await?
+        .ok_or_else(|| BooksError::not_found("books", plan.book_id))?;
+    if book.kind != context::BookKind::Secondary {
+        return Err(BooksError::new(
+            context::error::FORBIDDEN,
+            "book_kind_mismatch:primary_not_secondary",
+            "secondary legs only run on secondary books",
+        ));
+    }
     // The versioned leg payload — the event-store truth for this book's
     // journal (transaction + functional amounts, so replay can rebuild the
     // book without re-resolving rates).
@@ -580,6 +593,7 @@ pub async fn run_secondary_leg(
             expected_version: 0,
             raw_json_payload: payload.to_string(),
             execution_id: Some(event_effect_id),
+            canonical_runtime: true,
         },
     )
     .await?;

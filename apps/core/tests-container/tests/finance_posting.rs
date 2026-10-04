@@ -54,6 +54,9 @@ mod finance {
 #[path = "../../src/finance/commands/audit.rs"]
 pub mod audit;
 #[allow(dead_code)]
+#[path = "../../src/finance/commands/authority.rs"]
+pub mod authority;
+#[allow(dead_code)]
 #[path = "../../src/finance/commands/ddl.rs"]
 pub mod ddl;
 #[allow(dead_code)]
@@ -325,6 +328,16 @@ fn standard_input(fx: &Fx<'_>, key: &str) -> JournalPosting {
 }
 
 async fn post(fx: &Fx<'_>, input: JournalPosting) -> Result<uow::Execution, CommandError> {
+    let mut input = input;
+    // LM-PAR-02: `journal.post` is claim-required — mint the binding the
+    // envelope will carry, then attach the claim to the input.
+    let binding = input.claim_binding(&fx.owner_ctx, input.book_id.unwrap_or(fx.book_id));
+    input.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     posting::service::post_journal(&fx.harness.registry, &fx.owner_ctx, input).await
 }
 
@@ -690,7 +703,19 @@ async fn plan_validation_rejects_before_any_write() {
     let env = posting_envelope(&fx, &i);
     let mut payload = env.payload.clone();
     payload["book_id"] = serde_json::json!(Uuid::new_v4().to_string());
-    let env = CommandEnvelope { payload, ..env };
+    let mut env = CommandEnvelope { payload, ..env };
+    // The claim binds the *tampered* payload digest — it carries the env
+    // past the authority fence so the handler's book check is what fires.
+    let digest = env.payload_digest();
+    let mut binding = authorization::ClaimBinding::new("journal.post", digest.clone());
+    binding.book_id = Some(fx.book_id);
+    binding.command_id = Some(env.command_id(&fx.tenant.tenant_id, &digest));
+    env.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     let err = uow::execute(&fx.harness.registry, &fx.owner_ctx, env, bridge_handler())
         .await
         .expect_err("book mismatch");
@@ -843,6 +868,14 @@ async fn concurrent_posts_to_same_book_commit() {
             i.lines[0].account_number = "2000".into();
         }
         i.description = format!("race posting {n}");
+        // Claim minted per lane before spawn — each binds its own payload.
+        let binding = i.claim_binding(&ctx, i.book_id.unwrap_or(fx.book_id));
+        i.claim_id = Some(
+            authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+                .await
+                .expect("claim mints")
+                .id,
+        );
         lanes.push(tokio::spawn(async move {
             gate.wait().await;
             posting::service::post_journal(&registry, &ctx, i).await
@@ -1014,6 +1047,10 @@ async fn legacy_bridge_projection_parity() {
                 expected_version: 0,
                 raw_json_payload: payload.to_string(),
                 execution_id: None,
+                // Legacy-parity fixture writes through the pre-activation
+                // direct path — the LM-PAR-01 fence stays open until the
+                // tenant activates canonical books.
+                canonical_runtime: false,
             },
         )
         .await
@@ -1116,7 +1153,11 @@ async fn unknown_command_type_rejects_without_projection() {
     let err = uow::execute(&fx.harness.registry, &fx.owner_ctx, env, bridge_handler())
         .await
         .expect_err("unknown command must not succeed");
-    assert_eq!(err.code(), "FEATURE_UNAVAILABLE");
+    // LM-PAR-02: unmapped operations fail closed at the service boundary
+    // (FORBIDDEN:unmapped_operation), before any transaction opens — the
+    // handler's FEATURE_UNAVAILABLE path can never claim success either.
+    assert_eq!(err.code(), "FORBIDDEN");
+    assert!(err.reason().contains("unmapped_operation"));
 
     assert_eq!(count_rows(&fx, "events", "").await, 0);
     assert_eq!(count_rows(&fx, "book_journals", "").await, 0);

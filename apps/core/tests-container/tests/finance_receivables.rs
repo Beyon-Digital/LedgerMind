@@ -395,6 +395,73 @@ fn denied_doc(
     }
 }
 
+/// Provision a bare book (fiscal year + one June-2026 period + the role
+/// mappings posting needs) straight through SQL — `create_book` rejects
+/// SECONDARY until E02, but the schema accepts it and the book-kind and
+/// cross-book guards must hold whenever one exists.
+async fn provision_book(fx: &Fx, book: Uuid, kind: &str) {
+    let entity = fx.tenant.table("books");
+    let entity_id = fx.owner_ctx.entity_id();
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {entity} (id, entity_id, code, name, kind, lifecycle, version) \
+             VALUES ('{book}','{entity_id}','GL-{kind}','{kind} ledger','{kind}','ACTIVE',1)"
+        ))
+        .await
+        .expect("book seed");
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let year = context::create_fiscal_year(
+        &ht.tx,
+        &context::NewFiscalYear {
+            book_id: book,
+            code: format!("FY26-{kind}"),
+            start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
+            end_date: context::AccountingDate::parse("2027-01-01").unwrap(),
+        },
+    )
+    .await
+    .expect("fiscal year");
+    context::create_fiscal_period(
+        &ht.tx,
+        &context::NewFiscalPeriod {
+            fiscal_year_id: year.id,
+            book_id: book,
+            seq: 6,
+            name: "2026-06".into(),
+            start_date: context::AccountingDate::parse("2026-06-01").unwrap(),
+            end_date: context::AccountingDate::parse("2026-07-01").unwrap(),
+        },
+    )
+    .await
+    .expect("fiscal period");
+    ht.commit().await.expect("book commit");
+    let pool = fx.harness.pool_conn().await;
+    for (role, account_number) in [
+        ("AR_CONTROL", "1200"),
+        ("AP_CONTROL", "2100"),
+        ("REVENUE_DEFAULT", "4000"),
+        ("EXPENSE_DEFAULT", "5000"),
+        ("TAX_PAYABLE", "2300"),
+        ("TAX_RECEIVABLE", "1400"),
+    ] {
+        pool.execute_unprepared(&format!(
+            "INSERT INTO {} (account_role_mapping_id, entity_id, book_id, account_role, \
+             account_id) \
+             SELECT '{}', '{}', '{}', '{role}', id FROM {} \
+             WHERE account_number = '{account_number}'",
+            fx.tenant.table("account_role_mappings"),
+            Uuid::new_v4(),
+            entity_id,
+            book,
+            fx.tenant.table("chart_of_accounts"),
+        ))
+        .await
+        .expect("role mapping");
+    }
+}
+
 async fn teardown(fx: &Fx) {
     let t = fx.tenant.tenant_id;
     fx.harness
@@ -2003,104 +2070,37 @@ async fn cross_book_settlement_rejected() {
     }
     let (_hid, item) = issued_item(&fx, "xb").await;
 
-    // Second book provisioned straight through SQL — `create_book`
-    // rejects SECONDARY until E02, but the schema accepts it and the
-    // allocation guard must hold whenever one exists.
+    // A SECONDARY book — the only second-book kind `books_one_active_primary`
+    // permits. Journals can no longer post onto it through the generic
+    // helper (proven by `secondary_book_issue_rejected`), so the foreign
+    // settlement is staged directly: the binding under test is the
+    // apply-time book guard, which must hold whatever created the source.
     let book_b = Uuid::new_v4();
-    let entity = fx.tenant.table("books");
+    provision_book(&fx, book_b, "SECONDARY").await;
     let entity_id = fx.owner_ctx.entity_id();
+    let settlement_id = Uuid::new_v4();
     fx.harness
         .pool_conn()
         .await
         .execute_unprepared(&format!(
-            "INSERT INTO {entity} (id, entity_id, code, name, kind, lifecycle, version) \
-             VALUES ('{book_b}','{entity_id}','GL2','Second ledger','SECONDARY','ACTIVE',1)"
-        ))
-        .await
-        .expect("book b seed");
-    let ht = fx.harness.begin_tx(&fx.tenant).await;
-    let year_b = context::create_fiscal_year(
-        &ht.tx,
-        &context::NewFiscalYear {
-            book_id: book_b,
-            code: "FY26-B".into(),
-            start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
-            end_date: context::AccountingDate::parse("2027-01-01").unwrap(),
-        },
-    )
-    .await
-    .expect("fiscal year b");
-    context::create_fiscal_period(
-        &ht.tx,
-        &context::NewFiscalPeriod {
-            fiscal_year_id: year_b.id,
-            book_id: book_b,
-            seq: 6,
-            name: "2026-06-B".into(),
-            start_date: context::AccountingDate::parse("2026-06-01").unwrap(),
-            end_date: context::AccountingDate::parse("2026-07-01").unwrap(),
-        },
-    )
-    .await
-    .expect("fiscal period b");
-    ht.commit().await.expect("book b commit");
-    let pool = fx.harness.pool_conn().await;
-    for (role, account_number) in [
-        ("AR_CONTROL", "1200"),
-        ("AP_CONTROL", "2100"),
-        ("REVENUE_DEFAULT", "4000"),
-        ("EXPENSE_DEFAULT", "5000"),
-        ("TAX_PAYABLE", "2300"),
-        ("TAX_RECEIVABLE", "1400"),
-    ] {
-        pool.execute_unprepared(&format!(
-            "INSERT INTO {} (account_role_mapping_id, entity_id, book_id, account_role, \
-             account_id) \
-             SELECT '{}', '{}', '{}', '{role}', id FROM {} \
-             WHERE account_number = '{account_number}'",
-            fx.tenant.table("account_role_mappings"),
+            "INSERT INTO {} (settlement_id, entity_id, kind, source_ref, \
+             party_id, book_id, currency, declared_total, allocated_total, \
+             residual, accounting_date, created_command_id) \
+             VALUES ('{settlement_id}', '{entity_id}', 'RECEIPT', 'r-xb', \
+             '{}', '{book_b}', 'USD', '500.0000', '0', '500.0000', '{POST_DATE}', \
+             '{}')",
+            fx.tenant.table("ar_settlement_sources"),
+            fx.party_id,
             Uuid::new_v4(),
-            entity_id,
-            book_b,
-            fx.tenant.table("chart_of_accounts"),
         ))
         .await
-        .expect("role mapping b");
-    }
-
-    // Independent credit note issued in book B.
-    let mut spec = invoice_spec(&fx, fx.party_id);
-    spec.kind = dty::DocumentKind::CreditNote;
-    spec.book_id = book_b;
-    spec.independent_credit_reason = Some("goodwill".into());
-    spec.lines = vec![line("Goodwill", "1.00000000", "500.00000000", None)];
-    let (cn_id, cn_v) = draft(&fx, "d-cnb", spec).await;
-    let exec = docs::issue_document(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "i-cnb",
-        dty::IssueSpec {
-            header_id: cn_id,
-            expected_version: cn_v,
-            series_id: None,
-            book_id: Some(book_b),
-            accounting_date: post_date(),
-            issue_date: None,
-            approval_id: None,
-            rate_version_id: None,
-        },
-    )
-    .await
-    .expect("cn issue command");
-    committed_doc(Ok(exec));
+        .expect("stage foreign settlement");
 
     // Same party, same currency — only the book differs → refused.
     let exec = apply(
         &fx,
         "a-xb",
-        SettlementSourceSpec::CreditNote {
-            credit_header_id: cn_id,
-        },
+        receipt("r-xb", "500.0000"),
         vec![target(item, "500.0000")],
     )
     .await;
@@ -2115,6 +2115,69 @@ async fn cross_book_settlement_rejected() {
     .await
     .unwrap();
     assert_eq!(bal, "3060.0000", "denied cross-book apply wrote nothing");
+    teardown(&fx).await;
+}
+
+/// LM-PAR-03 — a SECONDARY book must never post through the generic
+/// PRIMARY helper: issuing the credit note's journal via the primary
+/// posting path rejects at the book-kind fence, before any balance on
+/// the secondary book exists at all.
+#[tokio::test]
+async fn secondary_book_issue_rejected() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c03-secbook").await else {
+        panic!("docker required");
+    };
+    docs::upsert_series(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "s-CN",
+        series(dty::DocumentKind::CreditNote, "CN"),
+    )
+    .await
+    .unwrap();
+
+    let book_s = Uuid::new_v4();
+    provision_book(&fx, book_s, "SECONDARY").await;
+
+    let mut spec = invoice_spec(&fx, fx.party_id);
+    spec.kind = dty::DocumentKind::CreditNote;
+    spec.book_id = book_s;
+    spec.independent_credit_reason = Some("goodwill".into());
+    spec.lines = vec![line("Goodwill", "1.00000000", "500.00000000", None)];
+    let (cn_id, cn_v) = draft(&fx, "d-cns", spec).await;
+    let exec = docs::issue_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "i-cns",
+        dty::IssueSpec {
+            header_id: cn_id,
+            expected_version: cn_v,
+            series_id: None,
+            book_id: Some(book_s),
+            accounting_date: post_date(),
+            issue_date: None,
+            approval_id: None,
+            rate_version_id: None,
+        },
+    )
+    .await;
+    denied_doc(exec, "FORBIDDEN");
+
+    // Nothing was committed — no event and no balance on the secondary
+    // book; the helper could not contaminate the primary plan.
+    let posted = query_value(
+        &fx,
+        &format!(
+            "SELECT COUNT(*)::text AS v FROM {} WHERE book_id = '{book_s}'",
+            fx.tenant.table("book_journal_lines")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(posted, "0");
     teardown(&fx).await;
 }
 

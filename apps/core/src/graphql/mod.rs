@@ -339,6 +339,9 @@ impl RootMutation {
             expected_version: 0,
             raw_json_payload: payload,
             execution_id: None,
+            // LM-PAR-01: legacy direct writer — fails closed once the
+            // tenant's canonical books are activated.
+            canonical_runtime: false,
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::TransactionStatus {
@@ -379,6 +382,7 @@ impl RootMutation {
             expected_version: 0,
             raw_json_payload: payload,
             execution_id: None,
+            canonical_runtime: false,
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::ReconciliationStatus {

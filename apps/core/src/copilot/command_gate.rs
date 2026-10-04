@@ -227,6 +227,9 @@ async fn forward(
         expected_version: action.expected_version,
         raw_json_payload: action.payload.to_string(),
         execution_id,
+        // LM-PAR-01: legacy direct writer — fails closed once the
+        // tenant's canonical books are activated.
+        canonical_runtime: false,
     };
     let result = db::with_tenant_connection(registry, target, |tx| {
         Box::pin(async move {

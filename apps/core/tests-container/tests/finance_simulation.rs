@@ -367,6 +367,15 @@ fn posting_input(
 
 /// Post a REAL journal (fixture baseline) and return its journal id.
 async fn post(fx: &Fx<'_>, input: JournalPosting) -> Uuid {
+    let mut input = input;
+    // LM-PAR-02: `journal.post` is claim-required.
+    let binding = input.claim_binding(&fx.owner_ctx, input.book_id.unwrap_or(fx.book_id));
+    input.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     let out = posting::service::post_journal(&fx.harness.registry, &fx.owner_ctx, input)
         .await
         .expect("post commits");

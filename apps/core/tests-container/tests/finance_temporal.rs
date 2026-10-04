@@ -345,6 +345,15 @@ fn posting_input(
 
 /// Post and return the committed journal id.
 async fn post(fx: &Fx<'_>, input: JournalPosting) -> Uuid {
+    let mut input = input;
+    // LM-PAR-02: `journal.post` is claim-required.
+    let binding = input.claim_binding(&fx.owner_ctx, input.book_id.unwrap_or(fx.book_id));
+    input.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     let out = posting::service::post_journal(&fx.harness.registry, &fx.owner_ctx, input)
         .await
         .expect("post commits");
@@ -637,6 +646,14 @@ async fn paged_snapshot_consistent_under_concurrent_backdate() {
             // if the page were computed under a fresh head.
             let mut input = posting_input_book(book_id, "racing-back", BACK_DATE, "2000", "5000");
             input.description = "concurrent backdate".into();
+            // LM-PAR-02: mint the claim bound to this posting's digest.
+            let binding = input.claim_binding(&owner, book_id);
+            input.claim_id = Some(
+                authorization::mint_claim(&registry, &owner, &binding)
+                    .await
+                    .expect("claim mints")
+                    .id,
+            );
             posting::service::post_journal(&registry, &owner, input)
                 .await
                 .expect("backdated post commits");
@@ -1484,6 +1501,14 @@ async fn snapshot_tokens_reject_forgery_and_drift() {
     let owner2_ctx = resolve(fx.harness, &tenant2, &owner2, ctx2.entity_id(), Some(book2)).await;
     let mut inp = posting_input_book(book2, "t2-1", POST_DATE, "1000", "4000");
     inp.description = "tenant2 post".into();
+    // LM-PAR-02: claim bound to the tenant-2 context + digest.
+    let binding = inp.claim_binding(&owner2_ctx, book2);
+    inp.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &owner2_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     posting::service::post_journal(&fx.harness.registry, &owner2_ctx, inp)
         .await
         .expect("tenant2 post");
