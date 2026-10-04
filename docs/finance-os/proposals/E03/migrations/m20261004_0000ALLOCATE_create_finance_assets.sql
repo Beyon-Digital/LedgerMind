@@ -381,7 +381,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS fa_deferrals_guard ON fa_deferrals;
+DROP TRIGGER IF EXISTS fa_deferral_guard ON fa_deferrals;
 CREATE TRIGGER fa_deferral_guard
     BEFORE UPDATE ON fa_deferrals
     FOR EACH ROW EXECUTE FUNCTION fa_deferral_guard();
