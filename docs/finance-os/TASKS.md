@@ -64,7 +64,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | O06 | **Operational finance acceptance gate** | integration-review | O01, O04, O05 | planned | — | — | — |
 | E01 | FX settlement, stored rates, revaluation | fx | G02 | **merged_verified** | 3f52765 | pr-87 merge a2d6c53 + wiring 3f52765 — 366/0/0 container, 125/0/0 lib, clippy+fmt clean | migration 000134; issue_document FX gate wired (require_bound→convert_document→bind_issue per open item) |
 | E02 | Secondary books + accounting-treatment projection | accounting-books | E01 | merged_verified | PR #91 | bdfd538 | 13/0/0 multibook + 8/0/0 fx + schema_diff green |
-| E03 | merged_verified | assets, prepaids, accruals + gated lease profiles — PR #101, integrated 555c8df, migration 000147 |
+| E03 | Assets, prepaids, accruals + gated lease profiles | schedules | E06, E04 | merged_verified | devin/e03-schedules (PR #101) | 981e2ce | assets/ + proposals/E03 |
 | E04 | Contracts + bounded revenue-recognition profiles | revenue | O05, E02 | planned | — | — | — |
 | E05 | Intercompany saga + counterpart reconciliation | intercompany | E01 | merged_verified | PR #92 | fc2e715 | 10/0/0 intercompany + 29/0/0 jobs + schema_diff green |
 | E06 | Consolidation runs, source manifests, eliminations | consolidation | E05, E02 | merged_verified | #94 | 71a22f6 | finance_consolidation 8/0/0, schema_diff+clippy+fmt green |
