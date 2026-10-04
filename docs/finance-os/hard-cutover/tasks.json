@@ -1,356 +1,392 @@
 {
-  "schema_version": 1,
-  "reviewed_sha": "d0452d80c174571f6f34dd6354b1741764e8f8f9",
-  "max_parallel_workers": 4,
-  "note": "Sole mutable state for hard cutover. All tasks start planned; no runtime fix is claimed. acceptance_ids map the final cases a task contributes to, not premature full-case completion. required_checks are stage-specific. HC00 may record known baseline failures; HC01 builds the harness without claiming later fixes. Only HC12 certifies all final cases. The validator checks structure and evidence references, not truth of execution.",
-  "tasks": {
-    "HC00": {
-      "title": "Rebaseline, inventories, contracts and retirement manifest",
-      "kind": "implementation",
-      "lane": "controller",
-      "depends_on": [],
-      "acceptance_ids": [
-        "HC-T27"
-      ],
-      "state": "merged_verified",
-      "evidence": {
-        "integrated_sha": "ca6a1c52b9fad649614c165757ced1cadd48c50a",
-        "artifacts": [
-          "docs/finance-os/hard-cutover/inventory.json",
-          "docs/finance-os/hard-cutover/retirement-manifest.json",
-          "docs/finance-os/hard-cutover/coverage.json",
-          "docs/finance-os/hard-cutover/cutover-plan.json",
-          "docs/finance-os/hard-cutover/evidence/hc00-baseline.json",
-          "docs/finance-os/hard-cutover/evidence/hc00-baseline.log"
-        ],
-        "results": {
-          "inventory_complete": {
-            "result": "PASS",
-            "executed": 316,
-            "failed": 0,
-            "skipped": 0,
-            "command": "source-level enumeration of every write/read entrypoint, route, resolver, tool, job, client caller + 316 canonical ops across 33 domains (inventory.json)"
-          },
-          "baseline_recorded": {
-            "result": "PASS",
-            "executed": 790,
-            "failed": 0,
-            "skipped": 0,
-            "command": "hc00-baseline.sh: cargo test --locked (197/0/0) + tests-container (593/0/0 real PG via testcontainers, Docker 29.7.2) + clippy --all-targets -D warnings x2 (clean) \u2014 CARGO_INCREMENTAL=0, counts in evidence/hc00-baseline.json + .log"
-          },
-          "contracts_and_retirement_reviewed": {
-            "result": "PASS",
-            "executed": 26,
-            "failed": 0,
-            "skipped": 0,
-            "command": "22 retirement entries across writers/readers/tables/routes/tools/config/clients + 4 manifests authored and cross-checked against source (retirement-manifest.json)"
-          }
-        }
-      },
-      "required_checks": [
-        "inventory_complete",
-        "baseline_recorded",
-        "contracts_and_retirement_reviewed"
-      ]
-    },
-    "HC01": {
-      "title": "Real-DB, mounted-server and worker verification gates",
-      "kind": "implementation",
-      "lane": "verification",
-      "depends_on": [
-        "HC00"
-      ],
-      "acceptance_ids": [
-        "HC-T24"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "harness_boots_real_db",
-        "skip_guard_fails_closed",
-        "ci_requires_integration"
-      ]
-    },
-    "HC02": {
-      "title": "Operation authorization, period fencing and book isolation",
-      "kind": "implementation",
-      "lane": "controller-kernel",
-      "depends_on": [
-        "HC01"
-      ],
-      "acceptance_ids": [
-        "HC-T01",
-        "HC-T02",
-        "HC-T03",
-        "HC-T06"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "public_authority_and_claims",
-        "book_kind_and_period_fences"
-      ]
-    },
-    "HC03": {
-      "title": "Canonical event/projection boundary and historical replay",
-      "kind": "implementation",
-      "lane": "controller-kernel",
-      "depends_on": [
-        "HC02"
-      ],
-      "acceptance_ids": [
-        "HC-T04",
-        "HC-T05",
-        "HC-T09",
-        "HC-T10"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "canonical_write_read_path",
-        "deterministic_history_replay",
-        "retry_identity_preserved"
-      ]
-    },
-    "HC04": {
-      "title": "Typed finance APIs and canonical public read models",
-      "kind": "implementation",
-      "lane": "api",
-      "depends_on": [
-        "HC03"
-      ],
-      "acceptance_ids": [
-        "HC-T07",
-        "HC-T08",
-        "HC-T11",
-        "HC-T26"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "typed_public_contracts",
-        "sme_public_journeys",
-        "accepted_api_inventory"
-      ]
-    },
-    "HC05": {
-      "title": "Production and local finance worker host",
-      "kind": "implementation",
-      "lane": "runtime",
-      "depends_on": [
-        "HC03"
-      ],
-      "acceptance_ids": [
-        "HC-T14",
-        "HC-T15",
-        "HC-T21"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "worker_process_execution",
-        "worker_fencing_recovery",
-        "local_worker_lifecycle"
-      ]
-    },
-    "HC06": {
-      "title": "Actual Copilot, MCP and automation integration",
-      "kind": "implementation",
-      "lane": "copilot",
-      "depends_on": [
-        "HC04"
-      ],
-      "acceptance_ids": [
-        "HC-T12",
-        "HC-T13"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "model_visible_finance_tools",
-        "shared_act_gate",
-        "scoped_durable_context"
-      ]
-    },
-    "HC07": {
-      "title": "Supported clients, CORS/SSE and assertion porting",
-      "kind": "implementation",
-      "lane": "clients",
-      "depends_on": [
-        "HC04"
-      ],
-      "acceptance_ids": [
-        "HC-T16",
-        "HC-T17"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "supported_client_builds",
-        "canonical_client_calls",
-        "browser_cors_sse",
-        "legacy_assertions_ported"
-      ]
-    },
-    "HC08": {
-      "title": "Operator migration, fencing, reconciliation and restore",
-      "kind": "implementation",
-      "lane": "migration",
-      "depends_on": [
-        "HC03"
-      ],
-      "acceptance_ids": [
-        "HC-T18",
-        "HC-T19",
-        "HC-T20",
-        "HC-T21",
-        "HC-T22"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "resumable_operator_upgrade",
-        "financial_parity",
-        "old_writer_fence",
-        "restore_and_activation_rehearsal"
-      ]
-    },
-    "HC09": {
-      "title": "Measured posting/query optimization",
-      "kind": "implementation",
-      "lane": "performance",
-      "depends_on": [
-        "HC03"
-      ],
-      "acceptance_ids": [
-        "HC-T25"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "measured_bulk_queries",
-        "contention_invariants"
-      ]
-    },
-    "HC10": {
-      "title": "Integrated cutover rehearsal across accepted scope",
-      "kind": "gate",
-      "lane": "controller-integration",
-      "depends_on": [
-        "HC04",
-        "HC05",
-        "HC06",
-        "HC07",
-        "HC08",
-        "HC09"
-      ],
-      "acceptance_ids": [
-        "HC-T07",
-        "HC-T08",
-        "HC-T14",
-        "HC-T18",
-        "HC-T19",
-        "HC-T20",
-        "HC-T21",
-        "HC-T22",
-        "HC-T26"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "integrated_public_journeys",
-        "full_scope_rehearsal",
-        "cutover_recovery"
-      ]
-    },
-    "HC11": {
-      "title": "Legacy deletion, dependency cleanup and current docs",
-      "kind": "implementation",
-      "lane": "controller-cleanup",
-      "depends_on": [
-        "HC10"
-      ],
-      "acceptance_ids": [
-        "HC-T04",
-        "HC-T17",
-        "HC-T23",
-        "HC-T27"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "retired_runtime_removed",
-        "tests_preserved",
-        "dependency_and_docs_cleanup"
-      ]
-    },
-    "HC12": {
-      "title": "Independent final acceptance and release review",
-      "kind": "gate",
-      "lane": "independent-review",
-      "depends_on": [
-        "HC11"
-      ],
-      "acceptance_ids": [
-        "HC-T01",
-        "HC-T02",
-        "HC-T03",
-        "HC-T04",
-        "HC-T05",
-        "HC-T06",
-        "HC-T07",
-        "HC-T08",
-        "HC-T09",
-        "HC-T10",
-        "HC-T11",
-        "HC-T12",
-        "HC-T13",
-        "HC-T14",
-        "HC-T15",
-        "HC-T16",
-        "HC-T17",
-        "HC-T18",
-        "HC-T19",
-        "HC-T20",
-        "HC-T21",
-        "HC-T22",
-        "HC-T23",
-        "HC-T24",
-        "HC-T25",
-        "HC-T26",
-        "HC-T27"
-      ],
-      "state": "planned",
-      "evidence": null,
-      "required_checks": [
-        "HC-T01",
-        "HC-T02",
-        "HC-T03",
-        "HC-T04",
-        "HC-T05",
-        "HC-T06",
-        "HC-T07",
-        "HC-T08",
-        "HC-T09",
-        "HC-T10",
-        "HC-T11",
-        "HC-T12",
-        "HC-T13",
-        "HC-T14",
-        "HC-T15",
-        "HC-T16",
-        "HC-T17",
-        "HC-T18",
-        "HC-T19",
-        "HC-T20",
-        "HC-T21",
-        "HC-T22",
-        "HC-T23",
-        "HC-T24",
-        "HC-T25",
-        "HC-T26",
-        "HC-T27"
-      ]
+ "schema_version": 1,
+ "reviewed_sha": "d0452d80c174571f6f34dd6354b1741764e8f8f9",
+ "max_parallel_workers": 4,
+ "note": "Sole mutable state for hard cutover. All tasks start planned; no runtime fix is claimed. acceptance_ids map the final cases a task contributes to, not premature full-case completion. required_checks are stage-specific. HC00 may record known baseline failures; HC01 builds the harness without claiming later fixes. Only HC12 certifies all final cases. The validator checks structure and evidence references, not truth of execution.",
+ "tasks": {
+  "HC00": {
+   "title": "Rebaseline, inventories, contracts and retirement manifest",
+   "kind": "implementation",
+   "lane": "controller",
+   "depends_on": [],
+   "acceptance_ids": [
+    "HC-T27"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "ca6a1c52b9fad649614c165757ced1cadd48c50a",
+    "artifacts": [
+     "docs/finance-os/hard-cutover/inventory.json",
+     "docs/finance-os/hard-cutover/retirement-manifest.json",
+     "docs/finance-os/hard-cutover/coverage.json",
+     "docs/finance-os/hard-cutover/cutover-plan.json",
+     "docs/finance-os/hard-cutover/evidence/hc00-baseline.json",
+     "docs/finance-os/hard-cutover/evidence/hc00-baseline.log"
+    ],
+    "results": {
+     "inventory_complete": {
+      "result": "PASS",
+      "executed": 316,
+      "failed": 0,
+      "skipped": 0,
+      "command": "source-level enumeration of every write/read entrypoint, route, resolver, tool, job, client caller + 316 canonical ops across 33 domains (inventory.json)"
+     },
+     "baseline_recorded": {
+      "result": "PASS",
+      "executed": 790,
+      "failed": 0,
+      "skipped": 0,
+      "command": "hc00-baseline.sh: cargo test --locked (197/0/0) + tests-container (593/0/0 real PG via testcontainers, Docker 29.7.2) + clippy --all-targets -D warnings x2 (clean) \u2014 CARGO_INCREMENTAL=0, counts in evidence/hc00-baseline.json + .log"
+     },
+     "contracts_and_retirement_reviewed": {
+      "result": "PASS",
+      "executed": 26,
+      "failed": 0,
+      "skipped": 0,
+      "command": "22 retirement entries across writers/readers/tables/routes/tools/config/clients + 4 manifests authored and cross-checked against source (retirement-manifest.json)"
+     }
     }
+   },
+   "required_checks": [
+    "inventory_complete",
+    "baseline_recorded",
+    "contracts_and_retirement_reviewed"
+   ]
+  },
+  "HC01": {
+   "title": "Real-DB, mounted-server and worker verification gates",
+   "kind": "implementation",
+   "lane": "verification",
+   "depends_on": [
+    "HC00"
+   ],
+   "acceptance_ids": [
+    "HC-T24"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "30a5aa36e820f334fc3d301fbbdadb3d7ab620a4",
+    "artifacts": [
+     "apps/core/tests-container/tests/common/mod.rs",
+     "apps/core/tests-container/tests/infrastructure_gate.rs",
+     "apps/core/tests-container/tests/finance_harness/docker.rs",
+     "scripts/run-suite-counted.py",
+     ".github/workflows/rust-release.yml",
+     ".github/workflows/desktop-release.yml",
+     "docs/finance-os/hard-cutover/evidence/hc01-verification-gates.md",
+     "docs/finance-os/hard-cutover/evidence/hc01-container-suite.log",
+     "docs/finance-os/hard-cutover/evidence/hc01-default-suite.log"
+    ],
+    "results": {
+     "harness_boots_real_db": {
+      "result": "PASS",
+      "executed": 597,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml \u2192 suites=63 executed=597 ignored=0 FINANCE-GATE-PASS (real PG via testcontainers, Docker 29.7.2)"
+     },
+     "skip_guard_fails_closed": {
+      "result": "PASS",
+      "executed": 67,
+      "failed": 0,
+      "skipped": 0,
+      "command": "opt_out_requires_explicit_truthy (8-value truth table) + ci_evidence_forbids_skip_opt_out + docker_engine_present + mounted_server_surface (4 tests pass on real PG+router) + 59 SKIP_DOCKER_TESTS presence-checks replaced by value-aware docker_tests_disabled()"
+     },
+     "ci_requires_integration": {
+      "result": "PASS",
+      "executed": 197,
+      "failed": 0,
+      "skipped": 0,
+      "command": "rust-release.yml: container-tests required job (counted, SKIP_DOCKER_TESTS asserted unset, docker info preflight) + publish needs:[build,container-tests] + fmt check; desktop-release.yml: desktop-v* tags must be ancestors of origin/main (fetch-depth:0); counted default suite run suites=10 executed=197 ignored=0 FINANCE-GATE-PASS"
+     }
+    }
+   },
+   "required_checks": [
+    "harness_boots_real_db",
+    "skip_guard_fails_closed",
+    "ci_requires_integration"
+   ]
+  },
+  "HC02": {
+   "title": "Operation authorization, period fencing and book isolation",
+   "kind": "implementation",
+   "lane": "controller-kernel",
+   "depends_on": [
+    "HC01"
+   ],
+   "acceptance_ids": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T06"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "public_authority_and_claims",
+    "book_kind_and_period_fences"
+   ]
+  },
+  "HC03": {
+   "title": "Canonical event/projection boundary and historical replay",
+   "kind": "implementation",
+   "lane": "controller-kernel",
+   "depends_on": [
+    "HC02"
+   ],
+   "acceptance_ids": [
+    "HC-T04",
+    "HC-T05",
+    "HC-T09",
+    "HC-T10"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "canonical_write_read_path",
+    "deterministic_history_replay",
+    "retry_identity_preserved"
+   ]
+  },
+  "HC04": {
+   "title": "Typed finance APIs and canonical public read models",
+   "kind": "implementation",
+   "lane": "api",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T07",
+    "HC-T08",
+    "HC-T11",
+    "HC-T26"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "typed_public_contracts",
+    "sme_public_journeys",
+    "accepted_api_inventory"
+   ]
+  },
+  "HC05": {
+   "title": "Production and local finance worker host",
+   "kind": "implementation",
+   "lane": "runtime",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T14",
+    "HC-T15",
+    "HC-T21"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "worker_process_execution",
+    "worker_fencing_recovery",
+    "local_worker_lifecycle"
+   ]
+  },
+  "HC06": {
+   "title": "Actual Copilot, MCP and automation integration",
+   "kind": "implementation",
+   "lane": "copilot",
+   "depends_on": [
+    "HC04"
+   ],
+   "acceptance_ids": [
+    "HC-T12",
+    "HC-T13"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "model_visible_finance_tools",
+    "shared_act_gate",
+    "scoped_durable_context"
+   ]
+  },
+  "HC07": {
+   "title": "Supported clients, CORS/SSE and assertion porting",
+   "kind": "implementation",
+   "lane": "clients",
+   "depends_on": [
+    "HC04"
+   ],
+   "acceptance_ids": [
+    "HC-T16",
+    "HC-T17"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "supported_client_builds",
+    "canonical_client_calls",
+    "browser_cors_sse",
+    "legacy_assertions_ported"
+   ]
+  },
+  "HC08": {
+   "title": "Operator migration, fencing, reconciliation and restore",
+   "kind": "implementation",
+   "lane": "migration",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "resumable_operator_upgrade",
+    "financial_parity",
+    "old_writer_fence",
+    "restore_and_activation_rehearsal"
+   ]
+  },
+  "HC09": {
+   "title": "Measured posting/query optimization",
+   "kind": "implementation",
+   "lane": "performance",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T25"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "measured_bulk_queries",
+    "contention_invariants"
+   ]
+  },
+  "HC10": {
+   "title": "Integrated cutover rehearsal across accepted scope",
+   "kind": "gate",
+   "lane": "controller-integration",
+   "depends_on": [
+    "HC04",
+    "HC05",
+    "HC06",
+    "HC07",
+    "HC08",
+    "HC09"
+   ],
+   "acceptance_ids": [
+    "HC-T07",
+    "HC-T08",
+    "HC-T14",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T26"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "integrated_public_journeys",
+    "full_scope_rehearsal",
+    "cutover_recovery"
+   ]
+  },
+  "HC11": {
+   "title": "Legacy deletion, dependency cleanup and current docs",
+   "kind": "implementation",
+   "lane": "controller-cleanup",
+   "depends_on": [
+    "HC10"
+   ],
+   "acceptance_ids": [
+    "HC-T04",
+    "HC-T17",
+    "HC-T23",
+    "HC-T27"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "retired_runtime_removed",
+    "tests_preserved",
+    "dependency_and_docs_cleanup"
+   ]
+  },
+  "HC12": {
+   "title": "Independent final acceptance and release review",
+   "kind": "gate",
+   "lane": "independent-review",
+   "depends_on": [
+    "HC11"
+   ],
+   "acceptance_ids": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T04",
+    "HC-T05",
+    "HC-T06",
+    "HC-T07",
+    "HC-T08",
+    "HC-T09",
+    "HC-T10",
+    "HC-T11",
+    "HC-T12",
+    "HC-T13",
+    "HC-T14",
+    "HC-T15",
+    "HC-T16",
+    "HC-T17",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T23",
+    "HC-T24",
+    "HC-T25",
+    "HC-T26",
+    "HC-T27"
+   ],
+   "state": "planned",
+   "evidence": null,
+   "required_checks": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T04",
+    "HC-T05",
+    "HC-T06",
+    "HC-T07",
+    "HC-T08",
+    "HC-T09",
+    "HC-T10",
+    "HC-T11",
+    "HC-T12",
+    "HC-T13",
+    "HC-T14",
+    "HC-T15",
+    "HC-T16",
+    "HC-T17",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T23",
+    "HC-T24",
+    "HC-T25",
+    "HC-T26",
+    "HC-T27"
+   ]
   }
+ }
 }
