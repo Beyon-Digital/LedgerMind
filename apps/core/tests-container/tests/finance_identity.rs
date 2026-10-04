@@ -127,7 +127,7 @@ async fn assignment_rows(registry: &DbRegistry, tenant: Uuid) -> Vec<(Uuid, Stri
 /// gains no entity access they didn't already have (ADR-0002).
 #[tokio::test]
 async fn legacy_tenant_maps_without_access_expansion() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -253,7 +253,7 @@ async fn legacy_tenant_maps_without_access_expansion() {
 /// missing directory row lands on the same ids instead of minting new ones.
 #[tokio::test]
 async fn legacy_map_is_idempotent_and_repairable() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -291,7 +291,7 @@ async fn legacy_map_is_idempotent_and_repairable() {
 /// organization sees only that entity — even when the org owns another.
 #[tokio::test]
 async fn directory_reads_are_entity_confined() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -402,7 +402,7 @@ async fn granted_row_version(registry: &DbRegistry, membership_id: Uuid) -> i32 
 /// authorization version.
 #[tokio::test]
 async fn service_principal_lifecycle() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -491,7 +491,7 @@ async fn service_principal_lifecycle() {
 /// Org archive is soft-only and version-checked.
 #[tokio::test]
 async fn organization_archives_only_with_current_version() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

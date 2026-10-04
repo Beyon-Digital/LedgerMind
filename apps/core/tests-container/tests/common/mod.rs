@@ -8,6 +8,24 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
+/// Developer opt-out for container-backed tests (handoff §HC01).
+///
+/// Value-aware: only an explicit truthy value disables the suite. A bare
+/// `SKIP_DOCKER_TESTS=0` (or `false`, `no`, `off`, or empty) still RUNS the
+/// tests — the historical `is_ok()` presence check treated `=0` as a skip,
+/// which is exactly the unsafe semantics CI must not allow. CI/evidence runs
+/// never set this var; when it is unset and Docker is missing, the test
+/// bodies fail (fail-closed) rather than silently passing.
+pub fn docker_tests_disabled() -> bool {
+    match std::env::var("SKIP_DOCKER_TESTS") {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
 /// Start one PostgreSQL 16 container and return (container, base URL).
 pub async fn start_postgres() -> (ContainerAsync<Postgres>, String, String, String) {
     let container = Postgres::default()

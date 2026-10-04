@@ -54,7 +54,7 @@ async fn post(router: &axum::Router, query: &str, variables: Value, token: &str)
 
 #[tokio::test]
 async fn reads_render_exact_money_and_pages() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -222,7 +222,7 @@ async fn get(router: &axum::Router, path: &str, token: &str) -> Value {
 /// `idx_ledger_account_posted_id` — no sort, no OFFSET. (Req D1)
 #[tokio::test]
 async fn account_ledger_pages_over_500_rows() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

@@ -117,7 +117,7 @@ use settlements::service as base_service;
 use settlements::types as base_types;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";

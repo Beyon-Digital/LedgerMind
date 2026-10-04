@@ -26,7 +26,7 @@ async fn exec(conn: &sea_orm::DatabaseConnection, sql: &str) {
 
 #[tokio::test]
 async fn cross_tenant_invisibility_and_bootstrap_idempotency() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

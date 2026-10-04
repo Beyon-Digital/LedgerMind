@@ -103,7 +103,7 @@ use core_lib::finance::reconciliation::engine::policy::TolerancePolicy;
 use core_lib::finance::reconciliation::engine::types::MatchRule;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";

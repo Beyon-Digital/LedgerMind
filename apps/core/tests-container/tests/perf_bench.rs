@@ -21,7 +21,7 @@ const SECRET: &str = "ledger-test-secret";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paged_reads_flat_statements_at_depth() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         return;
     }
     let _guard = core_lib::tests_env_lock().await;

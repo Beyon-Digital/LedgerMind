@@ -64,7 +64,7 @@ use inventory::service;
 use inventory::types::*;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const JUNE: &str = "2026-06-15";

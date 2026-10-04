@@ -75,7 +75,7 @@ use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 fn digest(tag: &str) -> String {

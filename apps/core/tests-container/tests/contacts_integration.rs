@@ -83,7 +83,7 @@ async fn provision(registry: &core_lib::db::DbRegistry, tenant: uuid::Uuid, sche
 
 #[tokio::test]
 async fn contacts_crud_is_tenant_scoped() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

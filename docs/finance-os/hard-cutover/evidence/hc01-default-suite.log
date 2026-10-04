@@ -1,0 +1,263 @@
+   Compiling core v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 51.51s
+warning: the following packages contain code that will be rejected by a future version of Rust: dsir v0.1.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (../../target/debug/deps/core_lib-64a72d16365f928b)
+
+running 127 tests
+test accounting::reports::tests::running_balance_walks_entries ... ok
+test accounting::reports::tests::trial_balance_balances_and_totals ... ok
+test accounting::reports::tests::date_bounds_parse ... ok
+test accounting::validation::tests::accepts_sub_scale_input_that_stays_balanced_after_quantization ... ok
+test accounting::reports::tests::income_statement_signs_and_net ... ok
+test accounting::reports::tests::balance_sheet_groups_and_balances ... ok
+test accounting::validation::tests::rejects_empty_entry ... ok
+test accounting::validation::tests::rejects_two_sided_line ... ok
+test accounting::validation::tests::rejects_negative_and_nondecimal_amounts ... ok
+test accounting::validation::tests::sub_scale_rounding_cannot_launder_imbalance ... ok
+test api::tests::bearer_token_parses_only_bearer_scheme ... ok
+test auth::tests::expired_token_is_unauthorized_with_reference_message ... ok
+test auth::tests::empty_scopes_and_schema_default ... ok
+test auth::tests::happy_path_maps_all_fields ... ok
+test auth::tests::missing_claims_are_malformed ... ok
+test auth::tests::missing_exp_is_rejected_as_malformed ... ok
+test auth::tests::requested_tenant_unmapped_is_forbidden_not_active ... ok
+test auth::tests::missing_secret_is_server_misconfiguration ... ok
+test auth::tests::tampered_signature_is_rejected ... ok
+test accounting::validation::tests::balanced_pairs_always_pass ... ok
+test config::tests::catalog_failure_prevents_pool_validation_side_effects ... ok
+test accounting::validation::tests::any_imbalance_fails_naming_totals ... ok
+test config::tests::debug_never_renders_password ... ok
+test config::tests::non_integer_port_names_the_port_variable ... ok
+test auth::tests::wrong_algorithm_is_rejected ... ok
+test auth::tests::requested_tenant_selects_mapped_context ... ok
+test config::tests::whitespace_only_value_counts_as_missing ... ok
+test config::tests::port_outside_u16_names_the_port_variable ... ok
+test config::tests::any_single_missing_variable_is_named ... ok
+test copilot::conversations::runner::tests::recovery_scopes_are_least_privilege ... ok
+test copilot::lm::tests::settings_debug_never_renders_credential_values ... ok
+test auth::tests::first_matching_mapping_wins ... ok
+test api::tests::scope_guard_grants_iff_scope_present ... ok
+test auth::tests::denied_when_active_not_in_mappings ... ok
+test copilot::lm::tests::azure_provider_builds_case1_openai_compatible_client ... ok
+test copilot::lm::tests::unknown_provider_names_the_provider_variable ... ok
+test copilot::modules::tests::retry_transient_never_retries_non_retryable ... ok
+test copilot::lm::tests::mock_provider_binds_network_free_test_client ... ok
+test config::tests::complete_configuration_yields_exact_values ... ok
+test copilot::lm::tests::azure_settings_carry_exact_values_and_fail_fast ... ok
+test copilot::modules::tests::identical_scripts_yield_identical_sequences ... ok
+test copilot::tools::tests::tool_registry_is_unique_scoped_and_complete ... ok
+test db::cursor::tests::rejects_garbage ... ok
+test db::cursor::tests::round_trip ... ok
+test finance::commands::digest::tests::canonical_json_is_order_and_null_stable ... ok
+test finance::commands::digest::tests::identities_are_deterministic_and_distinct ... ok
+test finance::commands::digest::tests::payload_digest_binds_meaning_not_formatting ... ok
+test finance::commands::digest::tests::sha256_matches_fips_vectors ... ok
+test finance::evidence::digest::tests::evidence_id_is_deterministic_and_scope_bound ... ok
+test finance::evidence::digest::tests::length_prefixing_blocks_boundary_collisions ... ok
+test finance::evidence::digest::tests::link_id_binds_the_effect_ordinal ... ok
+test finance::evidence::digest::tests::run_id_binds_parser_and_output ... ok
+test finance::intercompany::tests::ddl_is_idempotent ... ok
+test finance::simulation::context::tests::surface_exposes_only_authority_free_accessors ... ok
+test copilot::tools::tests::arbitrary_names_only_resolve_when_registered ... ok
+test identifiers::tests::accepts_grammar_boundary_examples ... ok
+test identifiers::tests::adversarial_characters_are_always_rejected ... ok
+test graphql::tests::sdl_matches_golden ... ok
+test identifiers::tests::names_over_sixty_three_bytes_are_rejected ... ok
+test identifiers::tests::predicate_agrees_with_reference_grammar ... ok
+test identifiers::tests::uppercase_is_rejected ... ok
+test identifiers::tests::assert_agrees_with_predicate ... ok
+test ledger::command::tests::version_boundaries_match_reference_contract ... ok
+test local::tests::local_scopes_cover_every_gate ... ok
+test local::tests::cloud_session_roundtrip ... ok
+test local::tests::secret_persists_and_is_long ... ok
+test mcp::tests::read_frame_maps_garbage_to_parse_error ... ok
+test mcp::tests::read_frame_skips_blanks_and_parses ... ok
+test media::backend::tests::object_key_shape_is_tenant_scoped_dated_uuid_name ... ok
+test media::backend::tests::sanitized_filename_never_escapes ... ok
+test media::backend::tests::sanitized_filenames_are_safe_and_bounded ... ok
+test media::backend::tests::sha256_known_vector ... ok
+test realtime::envelope::tests::bridge_ack_and_dm_ack ... ok
+test realtime::envelope::tests::invalid_inputs_keep_socket_open_semantics ... ok
+test realtime::envelope::tests::matches_captured_transcripts ... ok
+test realtime::envelope::tests::routing_gate ... ok
+test realtime::hub::tests::bridge_topic_shape ... ok
+test realtime::hub::tests::distinct_pairs_distinct_keys ... ok
+test local::tests::minted_token_roundtrips_and_rejects_wrong_secret ... ok
+test realtime::hub::tests::keys_order_independent ... ok
+test render::tests::matches_python_reference_vectors ... ok
+test render::tests::rounding_is_half_even ... ok
+test render::tests::timestamps_match_python_isoformat ... ok
+test tax::compute::tests::compound_component_applies_on_running_subtotal ... ok
+test tax::compute::tests::exclusive_flat_single_component ... ok
+test render::tests::passthrough_preserves_value_exactly ... ok
+test tax::compute::tests::exclusive_split_components_sum_exactly ... ok
+test tax::compute::tests::inclusive_extracts_base_and_holds_identity ... ok
+test tax::compute::tests::exclusive_identity_holds_for_arbitrary_codes ... ok
+test tax::compute::tests::inclusive_residual_folds_into_last_component ... ok
+test tax::compute::tests::inclusive_residual_never_forces_components_negative ... ok
+test tax::compute::tests::inclusive_identity_holds_for_arbitrary_codes ... ok
+test tax::compute::tests::invalid_rate_and_empty_components_rejected ... ok
+test tax::compute::tests::negative_and_garbage_amounts_rejected ... ok
+test tax::compute::tests::out_of_domain_values_error_instead_of_panicking ... ok
+test tax::compute::tests::inclusive_tiny_amounts_stay_non_negative ... ok
+test tax::pack::tests::every_bundled_pack_parses_and_validates ... ok
+test tax::pack::tests::materialize_filters_by_effective_window ... ok
+test tax::pack::tests::materialize_maps_roles_to_accounts ... ok
+test tax::pack::tests::materialize_substitutes_jurisdiction_placeholder ... ok
+test tax::pack::tests::unknown_jurisdiction_and_bad_dates_error ... ok
+test tax::provider::tests::destination_registration_classifies_domestic ... ok
+test tax::provider::tests::eu_reverse_charge_code_matches_export ... ok
+test tax::provider::tests::gstin_leading_digits_derive_the_registered_state ... ok
+test tax::provider::tests::india_foreign_counterparty_resolves_export ... ok
+test tax::provider::tests::india_other_state_resolves_igst ... ok
+test tax::provider::tests::india_same_state_resolves_intra_state_split ... ok
+test tax::provider::tests::india_unknown_region_offers_both_sets ... ok
+test tax::provider::tests::registry_loads_all_bundled_packs ... ok
+test tax::provider::tests::uk_domestic_excludes_export_code ... ok
+test tax::provider::tests::undated_resolve_uses_today_for_the_window ... ok
+test tax::registrations::tests::registration_country_uses_the_jurisdiction_country ... ok
+test tax::registrations::tests::resolve_account_map_prefers_overrides ... ok
+test tax::service::tests::posting_rejects_a_document_date_outside_the_code_window ... ok
+test tax::service::tests::posting_without_value_date_uses_today ... ok
+test tax::service::tests::validate_rejects_malformed_or_inverted_windows ... ok
+test vault::tests::chrono_to_time_expiry_conversion_is_lossless_at_second_granularity ... ok
+test vault::tests::load_settings_fail_fast_names_first_missing_variable ... ok
+test vault::tests::sas_is_readonly_single_blob_with_exact_ttl ... ok
+test vault::tests::settings_debug_redacts_account_key ... ok
+test tax::pack::tests::materialized_codes_are_well_formed ... ok
+test copilot::modules::tests::retry_transient_retries_until_success ... ok
+test copilot::modules::tests::chat_module_composes_action_and_extract_steps ... ok
+test copilot::modules::tests::suggestion_module_produces_every_declared_output ... ok
+test copilot::modules::tests::reconciliation_module_ranks_by_candidate_id ... ok
+test copilot::modules::tests::retry_transient_stops_at_max_attempts ... ok
+test copilot::modules::tests::reconciliation_module_unknown_id_is_no_match ... ok
+
+test result: ok. 127 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.87s
+
+     Running unittests src/main.rs (../../target/debug/deps/core-3766d8c63b328138)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/finance_context_values.rs (../../target/debug/deps/finance_context_values-edb46b39dcccfc27)
+
+running 25 tests
+test currency_parse_accepts_only_iso_alpha3 ... ok
+test accounting_date_parse_rejects_non_iso ... ok
+test currency_parse_error_is_invalid_currency_vocab ... ok
+test extended_amount_rounds_half_even_with_residual ... ok
+test fxrate_bounds_direction_and_identity ... ok
+test locked_vocab_is_wired ... ok
+test money_arithmetic_requires_same_currency ... ok
+test money_convert_records_provenance_and_residual ... ok
+test money_convert_rejects_wrong_base_and_zero_rate ... ok
+test money_minor_units_boundary_exact_or_rejected ... ok
+test money_never_parses_to_zero ... ok
+test money_rejects_excess_scale_rather_than_rounding ... ok
+test money_rejects_unsupported_magnitude ... ok
+test money_serde_is_string_encoded_exact ... ok
+test percentage_of_money_half_even ... ok
+test period_state_machine_legality ... ok
+test quantity_unitprice_percentage_bounds ... ok
+test unsupported_currency_is_feature_unavailable_never_guessed ... ok
+test accounting_date_strict_and_half_open ... ok
+test extended_is_exact_or_typed_error ... ok
+test convert_exact_or_typed_bound_error ... ok
+test money_construction_exactness_gate ... ok
+test money_checked_arithmetic_exact_or_typed_error ... ok
+test minor_units_exact_or_rejected ... ok
+test digest_is_pure_membership ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/finance_document_math.rs (../../target/debug/deps/finance_document_math-66fa2c338cc761e8)
+
+running 7 tests
+test residuals_are_bounded_rounding_artifacts ... ok
+test doc_discount_percent_allocates_exactly ... ok
+test validation_rejects_bad_inputs ... ok
+test doc_discount_allocates_exactly ... ok
+test line_permutation_preserves_per_key_results ... ok
+test conservation_and_determinism ... ok
+test exclusive_and_inclusive_share_engine_semantics ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/finance_match_math.rs (../../target/debug/deps/finance_match_math-c4bc6758804b2e40)
+
+running 27 tests
+test duplicate_subject_refs_rejected ... ok
+test grouped_n_to_one_covers_group ... ok
+test different_policy_versions_change_candidate_ids ... ok
+test date_window_bounds_plausibility ... ok
+test exact_one_to_one_proposes_and_validates ... ok
+test many_to_many_returns_typed_unsupported ... ok
+test candidate_ids_deterministic_and_order_independent ... ok
+test outside_tolerance_is_no_match_truth ... ok
+test policy_validates_versioned_bounds ... ok
+test nn_requested_with_supported_rules_is_marked_not_silent ... ok
+test one_to_one_within_tolerance_records_explicit_difference ... ok
+test partial_one_to_one_allocates_min_residual_both_sides ... ok
+test policy_version_must_match_candidate_binding ... ok
+test sign_and_currency_mismatch_never_pair ... ok
+test rank_prefers_exact_then_token_overlap ... ok
+test shrunk_residual_is_insufficient ... ok
+test subject_ref_canonical_and_other_validation ... ok
+test split_one_to_n_covers_many ... ok
+test subject_tokens_normalize_dedupe_sort ... ok
+test subject_new_enforces_residual_invariants ... ok
+test unknown_candidate_id_rejected_never_falls_back ... ok
+test version_conflict_on_validate ... ok
+test bounded_search_caps_candidates_regardless_of_ledger_size ... ok
+test prop_candidate_id_determinism ... ok
+test prop_sum_conservation ... ok
+test prop_validate_roundtrip ... ok
+test prop_bounded_candidate_space ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/finance_properties.rs (../../target/debug/deps/finance_properties-871e35cc5c04a2ef)
+
+running 5 tests
+test expected_version_domain_is_exact ... ok
+test failure_outcome_never_fabricates_state ... ok
+test dedupe_outcome_reports_prior_version ... ok
+test harness_fixture_names_are_sql_safe ... ok
+test unsafe_names_are_always_rejected ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/finance_receivables_shim.rs (../../target/debug/deps/finance_receivables_shim-065702688674a8b3)
+
+running 1 test
+test receivables_module_compiles_under_shim ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/golden_parity.rs (../../target/debug/deps/golden_parity-b43eb83c2fef24ab)
+
+running 2 tests
+test graphql_get_query_contract ... ok
+test graphql_golden_replay_parity ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/workspaces.rs (../../target/debug/deps/workspaces-1135428e61ddfb71)
+
+running 3 tests
+test r3_1_validates_organization_and_accounting_defaults ... ok
+test r12_workspace_routes_require_authentication ... ok
+test workspace_idempotency_is_stable_and_identity_scoped ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests core_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+run-suite-counted: suites=10 executed=197 (passed=197 failed=0) ignored=0 rc=0 elapsed=63s
+FINANCE-GATE-PASS

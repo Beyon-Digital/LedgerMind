@@ -54,7 +54,7 @@ async fn post(router: &axum::Router, body: Value, token: &str) -> Value {
 
 #[tokio::test]
 async fn native_commit_end_to_end() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

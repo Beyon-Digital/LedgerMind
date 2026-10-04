@@ -39,6 +39,8 @@ jobs:
   bundle:
     name: Bundle desktop (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    # HC01: finite job timeout for release bundling.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +68,26 @@ jobs:
     steps:
       - name: Check out LedgerMind
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # HC01: publication must depend on the same accepted source. A
+      # desktop-v* tag may only ship a commit already merged to main (i.e.
+      # one that passed rust-release's build + container-tests gates); a tag
+      # pointing at an unmerged side branch is BLOCKED, never published.
+      - name: Assert release source is accepted main lineage
+        shell: bash
+        run: |
+          set -euo pipefail
+          # fetch-depth: 0 at checkout gives full history — merge-base is sound.
+          git fetch origin main
+          released_sha="$(git rev-parse HEAD)"
+          echo "released_sha=${released_sha}"
+          if ! git merge-base --is-ancestor "${released_sha}" origin/main; then
+            echo "FINANCE-GATE-BLOCKED ${{ github.ref_name }} (${released_sha}) is not on main —"
+            echo "release tags may only ship commits accepted on main (rust-release build + container-tests)."
+            exit 1
+          fi
 
       - name: Install Node.js
         uses: actions/setup-node@v4

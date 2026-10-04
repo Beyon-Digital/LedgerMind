@@ -96,7 +96,7 @@ use types::{
 };
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 // ---------------------------------------------------------------------------

@@ -106,7 +106,7 @@ async fn dup(url: &str) -> DatabaseConnection {
 }
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 async fn mk_entity(tx: &sea_orm::DatabaseTransaction, display: &str) -> Uuid {

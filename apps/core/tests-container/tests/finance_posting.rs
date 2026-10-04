@@ -98,7 +98,7 @@ use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 use posting::plan::{JournalPosting, PostingLine};
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";

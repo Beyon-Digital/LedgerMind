@@ -51,7 +51,7 @@ fn assert_covers(component: &str, actual: &[serde_json::Value], fixture: &[serde
 
 #[tokio::test]
 async fn seaorm_sets_cover_alembic_head_ddl() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

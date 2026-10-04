@@ -130,7 +130,7 @@ use payments_base::service as psp;
 use payments_base::types::*;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";
