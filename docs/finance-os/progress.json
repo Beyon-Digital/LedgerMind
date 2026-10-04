@@ -547,6 +547,16 @@
         ],
         "result": "8/0/0 lane; 493/0/0 container reported; clippy+fmt clean"
       }
+    },
+    "R01": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "205e44e",
+        "commands": [
+          "cargo test --manifest-path tests-container/Cargo.toml --test finance_operations"
+        ],
+        "result": "5/0/0 ops proofs (restore rehearsal, worker fencing, mock-provider bookkeeping); findings F-01/F-02/F-03 recorded"
+      }
     }
   }
 }

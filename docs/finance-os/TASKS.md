@@ -76,7 +76,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | planned | — | — | — |
 | X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
 | A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
-| R01 | Self-hosted/local operational + recovery readiness | operations | G02 | planned | — | — | — |
+| R01 | merged_verified | operations + recovery readiness — PR #102, integrated 205e44e; findings F-01/F-02/F-03 recorded |
 | R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | merged_verified | devin/r02-oss-docs (PR #59) | a9fe36b | oss/ + proposals/R02 |
 | R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
 
