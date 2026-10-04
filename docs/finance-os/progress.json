@@ -567,6 +567,16 @@
         ],
         "result": "16/0/0 lane; 520/0/0 container reported; clippy+fmt clean"
       }
+    },
+    "E07": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "935dba9",
+        "commands": [
+          "cargo test --manifest-path tests-container/Cargo.toml --test finance_close"
+        ],
+        "result": "13/0/0 lane incl posting/close barrier race both directions; 549/0/0 container reported; clippy+fmt clean"
+      }
     }
   }
 }
