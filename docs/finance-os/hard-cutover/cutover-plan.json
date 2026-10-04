@@ -1,0 +1,96 @@
+{
+  "manifest": "finance-os-hard-cutover.cutover-plan",
+  "version": 1,
+  "source_sha": "829c832ec91ce6e9218abc8a5f44f5612eef3c71",
+  "generated_at": "2026-10-04T21:06Z",
+  "generated_by": "devin-577fe082680240ec8e35e09865eb8c22",
+  "scope_note": "This is the OPERATOR-RUN migration plan. Executing a production cutover is NOT authorized by this program — this document defines the mechanics HC09 implements and HC10 rehearses. Production execution requires explicit operator approval bound to evidence.",
+
+  "tenant_entity_model": {
+    "routing": {
+      "pool": "tenants with tier != ENTERPRISE_SILO route to tenant_pool schema via db::routing (transaction-local search_path, SQL-safe identifier gate)",
+      "silo": "ENTERPRISE_SILO tenants carry db_connection_string on global_catalog.tenants -> ResolvedRoute::SiloDsn -> dedicated pool (never client-supplied DSN)",
+      "local": "ledgermind-local embedded runtime: single tenant schema in local data dir",
+      "authority": "catalog rows only; headers/inputs are selectors never authority"
+    },
+    "entity_binding": "tenant -> legal_entity_profile.entity_id (1:1 today; verify_execution_binding enforces inside tenant tx)",
+    "migration_state_field": "legal_entity_profile.migration_state (MAPPED -> ... -> VERIFIED -> ACTIVE); activation = UPDATE gated on VERIFIED + PASS parity + consumed P10 approval bound to activation intent digest",
+    "schema_version_tracking": "SeaORM migration tables per schema (seaql_migrations) + global_catalog set; tenant template applied by db::bootstrap inside OUTER tx with SET LOCAL search_path (public required for uuid-ossp); cutover code version = binary build sha recorded on migration_operations rows"
+  },
+
+  "supported_upgrade_sources": [
+    {"source": "fresh tenant (no writes ever)", "path": "no migration needed — provision directly on canonical schema; baseline verify = identity"},
+    {"source": "legacy-only tenant (v1 writes via W1-W5, no finance ops)", "path": "full backfill: map -> expand -> backfill (batch jobs) -> verify parity -> activate; legacy rows remain as source-of-truth history until ARCHIVE"},
+    {"source": "partially-migrated tenant (some entities migrated, others legacy)", "path": "per-entity state machine tolerates mixed states; reads dual-resolve until entity activated"},
+    {"source": "canonical tenant (migration_state ACTIVE)", "path": "no-op; rehearsal must not touch"},
+    {"source": "pooled tenant (shared tenant_pool schema-per-tenant)", "path": "same as legacy-only; schema isolation is the fence"},
+    {"source": "silo tenant (dedicated DSN)", "path": "same as legacy-only; silo DSN resolved from catalog, never client-supplied"},
+    {"source": "local/embedded (ledgermind-local data dir)", "path": "in-app migration wizard driven by same operation state machine; backup to file first"}
+  ],
+
+  "checkpoints_and_watermarks": {
+    "watermark_semantics": "migration_operations.batches_completed + driver_epoch; each batch job carries dedupe_key(operation, epoch, seq) — resume mints fresh epoch so retried batches cannot collide",
+    "checkpoints": [
+      "PLANNED: operation row + profile snapshot recorded",
+      "EXPANDED: additive canonical tables exist, account-master mapping committed",
+      "BACKFILLING: batches flowing via jobs substrate (resumable)",
+      "BACKFILLED: all batches complete",
+      "VERIFIED: per-domain parity report PASS stored",
+      "ACTIVATED: migration_state flip + approval consumed (the only irreversible-ish step, itself reversible only by forward repair per ADR — never by restoring away canonical writes)"
+    ],
+    "per_batch_atomicity": "each backfill batch = one tenant tx; failure leaves watermark at last committed batch"
+  },
+
+  "fencing": {
+    "old_binary_fence": "REQUIRED new behavior (HC02): legacy write paths (W1-W5) check entity migration_state; ACTIVE => reject with typed FORBIDDEN('migrated_write_path') so a stale binary cannot silently write to an activated tenant's legacy projections",
+    "new_binary_on_unmigrated": "v2 adapters on non-activated entities: command resolution fails closed (no books bound) — legacy path remains until activation",
+    "job_fencing": "jobs substrate claims by lease + fenced finalize; old binaries cannot claim (they never ran workers)",
+    "schema_fence": "migration adds additive-only tables; nothing destructive runs before activation evidence",
+    "dual_write_policy": "indefinite dual-write is NOT the strategy: bridge writes canonical rows + (transitionally) legacy projections during pre-activation; post-activation legacy projector removed (RM-03) so dual write ends by construction"
+  },
+
+  "manifests_and_checksums": {
+    "operation_manifest": "migration_operations row: entity, source snapshot descriptors, batch plan, per-batch checksums",
+    "parity_report": "finance::migration::verify produces per-domain reconciliation report persisted with operation",
+    "checksum_scope": ["event counts per aggregate", "journal line counts per source document", "account balances per account_number (legacy current_balance vs canonical book_journals-derived)", "open-item counts and amounts per AR/AP", "tax_postings totals per code (until RM-06 lands)"],
+    "storage": "parity report + manifest stored as evidence objects (finance::evidence) linked to the operation"
+  },
+
+  "per_domain_reconciliation": [
+    {"domain": "chart of accounts", "source": "chart_of_accounts rows", "target": "same table (master data kept) + canonical dimension/binding", "recon": "count + field equality per account_number"},
+    {"domain": "journal history", "source": "events(BOOK_JOURNAL_ENTRY)+projected_ledger_entries", "target": "book_journals/book_journal_lines via replay or mapping", "recon": "per-entry line count, amounts, balances per account"},
+    {"domain": "reports", "source": "derived from legacy projections", "target": "canonical read models", "recon": "trial balance equality per account; income/balance-sheet line equality at cutoff date"},
+    {"domain": "tax attribution", "source": "tax_postings", "target": "per RM-06 decision", "recon": "tax report totals per code/period"},
+    {"domain": "open items (AR/AP)", "source": "v1-era contacts/documents if any", "target": "canonical open-item tables", "recon": "open balance per party"},
+    {"domain": "banking/recon", "source": "existing bank tx rows", "target": "canonical staged lines + recon sessions", "recon": "unmatched-item counts"},
+    {"domain": "copilot state", "source": "conversations/suggestions/automations", "target": "kept (nonfinancial) — runs/transcripts preserved", "recon": "row counts; no financial semantics"}
+  ],
+
+  "approval_and_backup": {
+    "activation_approval": "P10 workflow approval bound to activation_intent_digest(entity, operation, book) — must be requested and decided through canonical workflow ops before activate command succeeds",
+    "backup": "operator-taken pg_dump per schema/silo before activation (rehearsal verifies restore round-trip = HC-T23); local mode: data-dir snapshot",
+    "approver_scope": "operator/admin role only; service principals cannot self-approve activation",
+    "evidence_binding": "activate fails unless parity PASS + approval consumed in same UoW"
+  },
+
+  "app_compatibility": {
+    "v1_clients": "legacy REST/GraphQL consumers keep working on unmigrated entities; on activated entities legacy writes fail closed (typed error) and legacy reads must have been re-pointed or deleted by then — rehearsal proves no v1 caller needs the old projections post-activation",
+    "v2_clients": "talk only to canonical adapters; identical semantics across hosted/local",
+    "breaking_changes": ["GraphQL book_manual_journal_entry replacement", "v1 finance REST deletion", "account current_balance semantics -> derived"], "doc": "UPGRADE.md (HC-T25)"
+  },
+
+  "failure_recovery": {
+    "pre_activation_failure": "rollback op: cancel pending batch jobs, profile -> MAPPED, op -> ROLLED_BACK; never deletes rows (activate.rs already enforces)",
+    "post_activation_failure": "NEVER restore-away canonical writes (KICKOFF stop condition); forward-repair via new migration op on canonical schema",
+    "interrupted_backfill": "resume op: restore resume_state, bump driver_epoch, re-enqueue next batch — resumes at watermark",
+    "uncertain_commit": "uow::resolve_outcome/resolve_by_command_id recovery path (already canonical)",
+    "rejected_verification": "parity FAIL keeps state at BACKFILLED/VERIFIED=false; activate refuses",
+    "operator_abort": "any stop-condition (unexplained financial diff, missing historical source, cross-tenant access, duplicate effect, uncertain provider outcome) => record BLOCKED, do not activate"
+  },
+
+  "rehearsal_matrix": {
+    "fixtures": ["fresh tenant", "legacy-only tenant with real v1 writes", "partial migration", "canonical-active", "pooled schema", "silo DSN", "local embedded"],
+    "steps": ["seed", "open op", "expand", "backfill (with induced batch failure + resume)", "verify", "fence-check old binary", "activate with approval", "post-activation reads/writes", "backup/restore drill"],
+    "pass_criteria": "zero unexplained financial differences; executed counts recorded; HC-T19/T20/T23/T24 green"
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "manifest": "finance-os-hard-cutover.coverage",
+  "version": 1,
+  "source_sha": "829c832ec91ce6e9218abc8a5f44f5612eef3c71",
+  "generated_at": "2026-10-04T21:06Z",
+  "generated_by": "devin-577fe082680240ec8e35e09865eb8c22",
+  "execution_modes": {
+    "unit": "cargo test --locked in apps/core (no DB needed beyond embedded fixtures)",
+    "integration": "apps/core tests/*.rs (test-scoped helpers, SQLite-free; mostly in-process)",
+    "container": "apps/core/tests-container (testcontainers-rs + real PostgreSQL)",
+    "harness": "tests-container finance_harness_* (race/replay/fault-injection/staged fixtures)",
+    "web": "vitest (apps/web), jest-expo (apps/mobile), tsc --noEmit, eslint --max-warnings=0",
+    "ci": ".github/workflows/rust-release.yml + desktop-release.yml",
+    "manual_rehearsal": "HC10 operator-driven cutover rehearsal against seeded fixtures"
+  },
+  "mandatory_suites": [
+    {"suite": "cargo test --locked (apps/core)", "executed_baseline": "197 passed / 0 failed / 0 skipped (HC00 baseline run)", "mode": "unit+integration"},
+    {"suite": "cargo test --manifest-path tests-container/Cargo.toml --locked", "executed_baseline": "in progress at manifest generation; counts recorded in baseline log /home/ubuntu/hc00-baseline.log", "mode": "container", "requirement": "Docker must be present (29.7.2 verified); skipped = BLOCKED"},
+    {"suite": "cargo clippy --all-targets --locked -- -D warnings (both crates)", "executed_baseline": "pending", "mode": "lint"},
+    {"suite": "schema_diff", "executed_baseline": "inside container suite", "mode": "container"},
+    {"suite": "golden parity (SDL + replay + ws/chat + health)", "executed_baseline": "inside default+container suites", "mode": "unit+container"},
+    {"suite": "web vitest + lint", "executed_baseline": "not re-run at HC00 (no web change yet); will gate HC07", "mode": "web"},
+    {"suite": "mobile tsc + jest", "executed_baseline": "not re-run at HC00; will gate HC07", "mode": "web"}
+  ],
+  "lm_par_dispositions": {
+    "LM-PAR-01": {
+      "finding": "legacy posting path bypasses canonical runtime (ledger::commit direct, no book/period/claim)",
+      "confirmed_at_source": true,
+      "evidence": "inventory W1-W5; accounting/service.rs:376-423; graphql/mod.rs:312-353; copilot/command_gate.rs; projections.rs apply_journal_entry",
+      "fix_in_tasks": ["HC02 (gate the boundary)", "HC03 (canonical event/projection boundary)", "HC04 (v2 adapters mount canonical path)", "HC11 (delete legacy writers+projectors)"],
+      "acceptance_ids": ["HC-T09", "HC-T10", "HC-T21"]
+    },
+    "LM-PAR-02": {
+      "finding": "post_journal service has no capability/claim enforcement — claim_id optional",
+      "confirmed_at_source": true,
+      "evidence": "posting/service.rs:79 (claim_id: input.claim_id — Option); uow.rs accept_claim only when Some",
+      "fix_in_tasks": ["HC02"],
+      "acceptance_ids": ["HC-T09", "HC-T10"]
+    },
+    "LM-PAR-03": {
+      "finding": "bridge always submits BOOK_JOURNAL_ENTRY regardless of book kind; PRIMARY/SECONDARY not dispatched",
+      "confirmed_at_source": true,
+      "evidence": "bridge.rs CommitCommand{command_type: BOOK_JOURNAL_ENTRY}; books/legs.rs uses SECONDARY_BOOK_JOURNAL_ENTRY for secondary legs only",
+      "fix_in_tasks": ["HC03"],
+      "acceptance_ids": ["HC-T11", "HC-T21"]
+    },
+    "LM-PAR-04": {
+      "finding": "no /api/v2/finance/* mounted anywhere",
+      "confirmed_at_source": true,
+      "evidence": "lib.rs app_router_inner mount list; api/mod.rs route table has only /api/v1/*",
+      "fix_in_tasks": ["HC04"],
+      "acceptance_ids": ["HC-T13", "HC-T14"]
+    },
+    "LM-PAR-05": {
+      "finding": "capabilities() registry excludes sme.* tools (14 exist, hidden)",
+      "confirmed_at_source": true,
+      "evidence": "copilot/capabilities.rs (ledger+tax+media only); sme/mod.rs tool table; tools.rs sme_dispatch branch exists",
+      "fix_in_tasks": ["HC06"],
+      "acceptance_ids": ["HC-T12"]
+    },
+    "LM-PAR-06": {
+      "finding": "no finance worker host assembled in main.rs",
+      "confirmed_at_source": true,
+      "evidence": "main.rs:259 lines — bootstrap+router+serve only; worker.rs *_once passes unmounted",
+      "fix_in_tasks": ["HC05"],
+      "acceptance_ids": ["HC-T15", "HC-T16"]
+    },
+    "LM-PAR-07": {
+      "finding": "CORS omits last-event-id, idempotency-key, PUT",
+      "confirmed_at_source": true,
+      "evidence": "lib.rs cors_layer(): headers AUTHORIZATION/CONTENT_TYPE/x-tenant-id/x-filename; methods GET/POST/PATCH/DELETE/OPTIONS",
+      "fix_in_tasks": ["HC07"],
+      "acceptance_ids": ["HC-T17"]
+    },
+    "LM-PAR-08": {
+      "finding": "release CI runs only apps/core cargo test --locked; tests-container never runs; skip-green unsafe",
+      "confirmed_at_source": true,
+      "evidence": ".github/workflows/rust-release.yml build job (clippy + cargo test only)",
+      "fix_in_tasks": ["HC01"],
+      "acceptance_ids": ["HC-T01", "HC-T02"]
+    },
+    "LM-PAR-09": {
+      "finding": "per-account SELECT loop + per-line INSERT loop in bridge.rs",
+      "confirmed_at_source": true,
+      "evidence": "bridge.rs resolve_accounts + insert_journal_line loops",
+      "fix_in_tasks": ["HC04 (with posting surface work) or controller hot-path patch"],
+      "acceptance_ids": ["HC-T22 (perf evidence)"]
+    },
+    "LM-PAR-10": {
+      "finding": "ledger drift between TASKS.md and progress.json",
+      "confirmed_at_source": true,
+      "evidence": "docs/finance-os/TASKS.md vs progress.json statuses differ for P05/O06/E04/X03/X05",
+      "fix_in_tasks": ["HC00 (this program's tasks.json is sole ledger; validate_plan.py enforced)"],
+      "acceptance_ids": ["HC-T27 (final ledger consistency)"]
+    }
+  },
+  "acceptance_map": {
+    "HC-T01": {"desc": "baseline real-DB suites execute and pass with recorded counts", "evidence": "HC00 baseline log + committed baseline.json", "mode": "container"},
+    "HC-T02": {"desc": "CI runs container suite fail-closed; missing Docker is red", "evidence": "workflow diff + a run proving fail on absent Docker (or documented required-marker mode)", "mode": "ci"},
+    "HC-T03": {"desc": "mounted-server authz: membership≠permission proven; cross-tenant deny", "evidence": "finance_authorization + mounted-route tests on live server", "mode": "container"},
+    "HC-T04": {"desc": "period guards: closed/reopened/locked period rejections on the REAL boundary", "evidence": "posting tests through public adapter", "mode": "container"},
+    "HC-T05": {"desc": "PRIMARY/SECONDARY book isolation: secondary writes never hit PRIMARY projections", "evidence": "multibook tests asserting secondary-only effect tables", "mode": "container"},
+    "HC-T06": {"desc": "claims mandatory on critical writes; absent claim = FORBIDDEN", "evidence": "posting tests asserting claim-required denials", "mode": "container"},
+    "HC-T07": {"desc": "legacy writer fail-closed on activated tenant", "evidence": "fence test: activation flag set -> W1/W2/W3/W4 paths reject with typed error", "mode": "container"},
+    "HC-T08": {"desc": "replay safety: retried commands produce single receipt/effect set", "evidence": "commands/harness replay tests on mounted server", "mode": "container"},
+    "HC-T09": {"desc": "journal.post public journey E2E through v2 (validation->claim->post->receipt->read)", "evidence": "v2 adapter tests + journey fixture", "mode": "container"},
+    "HC-T10": {"desc": "approval-required ops enforce P10 binding", "evidence": "workflow approval-bound command tests", "mode": "container"},
+    "HC-T11": {"desc": "no event can land in events without canonical projector registration (fail-loud)", "evidence": "registry test: unknown command_type -> explicit error, not silent record", "mode": "container"},
+    "HC-T12": {"desc": "capability registry truthful: every advertised tool dispatches; sme.* present", "evidence": "registry parity test + sme eval", "mode": "container"},
+    "HC-T13": {"desc": "v2 typed adapters cover complete public journeys (invoice->receipt->match, bill->payment->match)", "evidence": "finance_agent_sme journey tests re-pointed at v2", "mode": "container"},
+    "HC-T14": {"desc": "v2 errors stable: typed error vocabulary + command ids on every mutation response", "evidence": "adapter error-table tests", "mode": "container"},
+    "HC-T15": {"desc": "worker host lifecycle: hosted process starts loops; jobs/outbox/inbox/effects progress", "evidence": "host-integration test asserting at least one real pass with counts", "mode": "container"},
+    "HC-T16": {"desc": "local worker lifecycle: ledgermind-local runs same loops", "evidence": "local-runtime test", "mode": "container"},
+    "HC-T17": {"desc": "CORS/SSE contract: last-event-id resume + idempotency-key preflight pass", "evidence": "preflight+SSE tests", "mode": "container+web"},
+    "HC-T18": {"desc": "clients migrated: web+mobile+desktop use v2 for all financial calls; api-client exports complete", "evidence": "client test suites + zero /api/v1 finance callers", "mode": "web"},
+    "HC-T19": {"desc": "migration rehearsal fixtures: fresh/legacy-only/partial/canonical/pooled/silo/local all pass", "evidence": "rehearsal matrix results in verification/hc10/", "mode": "manual_rehearsal"},
+    "HC-T20": {"desc": "migration exactness: per-domain reconciliation counts equal, no drift, replay preserved ids", "evidence": "verify report + checksum manifest", "mode": "container"},
+    "HC-T21": {"desc": "post-cutover writes: only canonical path exists; no fallback writer compiles", "evidence": "grep-clean check + compile-time absence in HC11 PR", "mode": "ci"},
+    "HC-T22": {"desc": "performance: posting/report paths meet baseline or better; LM-PAR-09 batching landed", "evidence": "perf_bench + measured posting batch numbers", "mode": "container"},
+    "HC-T23": {"desc": "backup/restore round-trip verified", "evidence": "restore drill output in verification/hc10/", "mode": "manual_rehearsal"},
+    "HC-T24": {"desc": "old binary fencing: pre-cutover binaries write-fail on activated tenants", "evidence": "fence test running OLD binary against migrated DB", "mode": "manual_rehearsal"},
+    "HC-T25": {"desc": "breaking-change doc: v1 removals, GraphQL mutation change, upgrade notes published", "evidence": "docs/finance-os/hard-cutover/UPGRADE.md + ADR-0011", "mode": "docs"},
+    "HC-T26": {"desc": "final acceptance: independent re-verification on cleaned build passes HC-T01..T25", "evidence": "verification/hc12 report by reviewer session", "mode": "container+docs"},
+    "HC-T27": {"desc": "ledger consistent: tasks.json all merged_verified, manifests final, zero unresolved deletions", "evidence": "validate_plan.py --ready all-green + retirement manifest audit", "mode": "docs"}
+  },
+  "original_domain_coverage": {
+    "P00-P12_foundation": ["finance_commands.rs", "finance_authorization.rs", "finance_context.rs", "finance_posting.rs", "finance_jobs.rs", "finance_evidence.rs", "finance_workflow.rs", "finance_migration.rs", "finance_identity*.rs", "finance_multibook.rs", "finance_harness_*"],
+    "C01-C08_commercial_AR_AP_payments": ["finance_parties.rs", "finance_documents.rs", "finance_receivables.rs", "finance_payables.rs", "finance_settlements.rs", "finance_delivery.rs", "finance_sme_reports.rs", "finance_corrections.rs"],
+    "K01-K04_banking_recon_psp": ["finance_bank_import.rs", "finance_reconciliation.rs", "finance_provider_payments.rs"],
+    "A01-A03_copilot": ["copilot_integration.rs", "copilot_runs.rs", "copilot_evals.rs", "finance_agent_sme*.rs", "finance_agent_enterprise*.rs", "finance_agent_grounding.rs"],
+    "O01-O05_operations": ["finance_expenses.rs", "finance_procurement.rs", "finance_inventory.rs", "finance_procure_to_pay.rs", "finance_projects.rs"],
+    "E01-E07_enterprise": ["finance_fx.rs", "finance_multibook.rs", "finance_schedules.rs", "finance_revenue.rs", "finance_intercompany.rs", "finance_consolidation.rs", "finance_close.rs"],
+    "X01-X05_extended": ["finance_controls.rs", "finance_treasury.rs", "finance_temporal.rs", "finance_simulation.rs", "finance_extensions.rs"],
+    "R01-R03_operations_release": ["vault_integration.rs", "db_routing.rs", "schema_diff.rs", "golden tests", "perf_bench.rs"],
+    "legacy_transport": ["commands_integration.rs", "contacts_integration.rs", "reads_integration.rs", "finance_operations.rs"]
+  },
+  "baseline_status_note": "Default suite at HC00: 197/0/0 green on 829c832. Container suite executing at manifest-generation time; final counts committed with baseline evidence before HC00 closes."
+}

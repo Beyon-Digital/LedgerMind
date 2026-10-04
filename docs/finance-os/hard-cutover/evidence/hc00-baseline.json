@@ -1,0 +1,50 @@
+{
+  "manifest": "finance-os-hard-cutover.baseline",
+  "version": 1,
+  "source_sha": "829c832ec91ce6e9218abc8a5f44f5612eef3c71",
+  "run_at": "2026-10-04T20:59Z - 2026-10-04T21:14Z",
+  "host": "devin session devin-577fe082680240ec8e35e09865eb8c22 VM (linux)",
+  "toolchain": {
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "docker_server": "29.7.2",
+    "os": "Linux 6.8.0-1061-aws x86_64 GNU/Linux"
+  },
+  "commands": [
+    "cargo test --locked (apps/core)",
+    "cargo test --manifest-path tests-container/Cargo.toml --locked",
+    "cargo clippy --all-targets --locked -- -D warnings",
+    "cargo clippy --manifest-path tests-container/Cargo.toml --all-targets --locked -- -D warnings"
+  ],
+  "env": {
+    "CARGO_INCREMENTAL": "0"
+  },
+  "results": {
+    "default_suite": {
+      "executed": 197,
+      "failed": 0,
+      "skipped": 0,
+      "exit": 0,
+      "test_binaries": 10
+    },
+    "container_suite": {
+      "executed": 593,
+      "failed": 0,
+      "skipped": 0,
+      "exit": 0,
+      "test_binaries": 62,
+      "docker_required": true,
+      "docker_present": true
+    },
+    "clippy_core": {
+      "exit": 0,
+      "warnings_as_errors": true
+    },
+    "clippy_tests_container": {
+      "exit": 0,
+      "warnings_as_errors": true
+    }
+  },
+  "log_artifact": "docs/finance-os/hard-cutover/evidence/hc00-baseline.log",
+  "note": "All counts summed from 'test result:' lines in the recorded log. Zero ignored/skipped tests on both suites \u2014 container tests actually executed against real PostgreSQL (testcontainers) since Docker 29.7.2 is present."
+}
