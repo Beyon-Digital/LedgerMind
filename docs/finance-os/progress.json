@@ -557,6 +557,16 @@
         ],
         "result": "5/0/0 ops proofs (restore rehearsal, worker fencing, mock-provider bookkeeping); findings F-01/F-02/F-03 recorded"
       }
+    },
+    "X02": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "3cef665",
+        "commands": [
+          "cargo test --manifest-path tests-container/Cargo.toml --test finance_treasury"
+        ],
+        "result": "16/0/0 lane; 520/0/0 container reported; clippy+fmt clean"
+      }
     }
   }
 }
