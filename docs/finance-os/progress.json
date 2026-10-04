@@ -537,6 +537,16 @@
           "cargo fmt --check clean"
         ]
       }
+    },
+    "E03": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "555c8df",
+        "commands": [
+          "cargo test --manifest-path tests-container/Cargo.toml --test finance_schedules"
+        ],
+        "result": "8/0/0 lane; 493/0/0 container reported; clippy+fmt clean"
+      }
     }
   }
 }
