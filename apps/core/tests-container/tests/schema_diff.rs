@@ -352,6 +352,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "settlement_corrections",
             "tax_codes",
             "tax_postings",
+            "temporal_snapshot_manifests",
             "tenant_documents",
             "tenant_tax_registrations",
             "units_of_measure",

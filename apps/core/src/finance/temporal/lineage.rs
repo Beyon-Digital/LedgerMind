@@ -34,6 +34,7 @@ struct Figure {
     label: Value,
     journal_ids: Vec<Uuid>,
     /// Heads bound applied to line/journal selection (manifest-pinned).
+    #[allow(dead_code)]
     heads: Option<std::collections::BTreeMap<Uuid, i64>>,
     /// Evidence-edge time bound from the manifest (`recorded_at`).
     recorded_at: Option<DateTime<Utc>>,

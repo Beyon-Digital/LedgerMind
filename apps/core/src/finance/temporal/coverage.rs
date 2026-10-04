@@ -40,6 +40,7 @@ impl BookCoverage {
         self.unsupported_events + self.needs_review_events
     }
 
+    #[allow(dead_code)]
     pub fn status(&self) -> &'static str {
         if self.unresolved_sources() > 0 {
             "PARTIAL_HISTORY"

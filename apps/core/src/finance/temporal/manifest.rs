@@ -115,6 +115,7 @@ pub async fn currencies(
 pub struct Assembled {
     pub manifest: SnapshotManifest,
     /// Canonical identity input (the digest covers exactly this JSON).
+    #[allow(dead_code)]
     pub content: Value,
 }
 
