@@ -2,8 +2,8 @@
   "name": "@finops/ui-native",
   "version": "0.1.0",
   "private": true,
-  "description": "React Native atoms/molecules/organisms for the LedgerMind design system — consumed as raw TS source.",
-  "license": "UNLICENSED",
+  "description": "React Native atoms/molecules/organisms for the LedgerMind design system \u2014 consumed as raw TS source.",
+  "license": "Apache-2.0",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "scripts": {

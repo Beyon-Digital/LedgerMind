@@ -1,0 +1,683 @@
+//! The immutable-issue kernel (§10.4): one transaction moves a DRAFT to
+//! ISSUED — final number under the series counter lock, frozen
+//! calc/policy versions, evidence-bound snapshot, journal commit — and
+//! any failure rolls the whole attempt back (a failed issue never leaves
+//! a posted header without journals, nor journals without a header).
+
+use chrono::Datelike;
+use rust_decimal::Decimal;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use uuid::Uuid;
+
+use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::commands::uow::Invocation;
+use crate::finance::context::books::get_book;
+use crate::finance::context::entity::get_entity_profile;
+use crate::finance::context::{self, AccountingDate};
+use crate::finance::evidence::types::{EncryptionStatus, OriginChannel, RetentionClass};
+use crate::finance::evidence::{self, types::RecordDocumentInput};
+use crate::finance::workflow::approval;
+use crate::finance::workflow::types::ObservedFacts;
+
+use super::calc::{self, CalcInput, CalcLineInput, CalculatedDocument, DocDiscount};
+use super::digest as digests;
+use super::error::DocumentError;
+use super::posting;
+use super::rows;
+use super::types::*;
+
+/// Everything the issue transition committed, for the receipt result.
+pub struct IssueOutcome {
+    pub header_id: Uuid,
+    pub document_number: String,
+    pub sequence_number: i64,
+    pub series_id: Uuid,
+    pub fiscal_year_key: String,
+    pub journal_id: Option<Uuid>,
+    pub journal_number: Option<String>,
+    pub evidence_id: Uuid,
+    pub snapshot_digest: String,
+    pub calc_version: String,
+    pub policy_version: String,
+    pub net_total: Decimal,
+    pub tax_total: Decimal,
+    pub gross_total: Decimal,
+    /// Whether a `commercial_document_credits` link row was written —
+    /// zero-gross corrections skip it (`applied_amount` must be > 0), so
+    /// the caller can only claim the effect when the row exists.
+    pub credit_link_created: bool,
+}
+
+/// Load the draft's lines and re-run the shared calculator (the frozen
+/// stored columns are rewritten from this single source of truth).
+async fn recalculate(
+    tx: &DatabaseTransaction,
+    lines: &[DocumentLine],
+    header: &DocumentHeader,
+) -> Result<CalculatedDocument, DocumentError> {
+    let mut inputs = Vec::with_capacity(lines.len());
+    for line in lines {
+        let tax_code = match &line.tax_code {
+            Some(code) => Some(
+                super::tax::load_tax_code(tx, code)
+                    .await?
+                    .ok_or_else(|| DocumentError::dependency(format!("tax_code_missing:{code}")))?,
+            ),
+            None => None,
+        };
+        inputs.push(CalcLineInput {
+            line_key: line.line_id.to_string(),
+            quantity: line.quantity,
+            unit_price: line.unit_price,
+            discount_percent: line.discount_percent,
+            tax_code,
+            tax_mode: line.tax_mode,
+        });
+    }
+    let doc_discount = match (header.doc_discount_percent, header.doc_discount_amount) {
+        (Some(p), _) => Some(DocDiscount::Percent(p)),
+        (None, Some(a)) => Some(DocDiscount::Amount(a)),
+        (None, None) => None,
+    };
+    calc::calculate(&CalcInput {
+        lines: inputs,
+        doc_discount,
+    })
+}
+
+/// The canonical, digest-bound snapshot artifact — the immutable issue
+/// record (§10.4). Key order is irrelevant (`canonical_json` sorts).
+#[allow(clippy::too_many_arguments)]
+fn snapshot_document(
+    header: &DocumentHeader,
+    lines: &[DocumentLine],
+    calc: &CalculatedDocument,
+    document_number: &str,
+    sequence_number: i64,
+    series_id: &Uuid,
+    fiscal_year_key: &str,
+    accounting_date: &AccountingDate,
+    issue_date: &AccountingDate,
+    policy_version: &str,
+) -> serde_json::Value {
+    let line_json: Vec<serde_json::Value> = lines
+        .iter()
+        .zip(calc.lines.iter())
+        .map(|(l, c)| {
+            serde_json::json!({
+                "line_id": l.line_id.to_string(),
+                "ordinal": l.ordinal,
+                "description": l.description,
+                "catalog_item_id": l.catalog_item_id.map(|v| v.to_string()),
+                "account_id": l.account_id.map(|v| v.to_string()),
+                "quantity": l.quantity.to_string(),
+                "unit_price": l.unit_price.to_string(),
+                "discount_percent": l.discount_percent.to_string(),
+                "tax_code": l.tax_code,
+                "tax_mode": c.tax_mode_applied.map(|m| match m {
+                    crate::tax::types::TaxMode::Exclusive => "EXCLUSIVE",
+                    crate::tax::types::TaxMode::Inclusive => "INCLUSIVE",
+                }),
+                "uom_code": l.uom_code,
+                "dimension_set_id": l.dimension_set_id.map(|v| v.to_string()),
+                "source_line_ref": l.source_line_ref,
+                "extended": c.extended.to_string(),
+                "line_discount": c.line_discount.to_string(),
+                "doc_discount_share": c.doc_discount_share.to_string(),
+                "tax_base": c.tax_base.to_string(),
+                "net_amount": c.net.to_string(),
+                "tax_amount": c.tax.to_string(),
+                "gross_amount": c.gross.to_string(),
+                "tax_components": c.components.iter().map(|t| serde_json::json!({
+                    "name": t.name,
+                    "rate": t.rate,
+                    "account_number": t.account_number,
+                    "tax_amount": t.tax_amount.to_string(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "snapshot_kind": SNAPSHOT_DOCUMENT_TYPE,
+        "header_id": header.header_id.to_string(),
+        "entity_id": header.entity_id.to_string(),
+        "document_kind": header.kind.as_str(),
+        "document_number": document_number,
+        "series_id": series_id.to_string(),
+        "fiscal_year_key": fiscal_year_key,
+        "sequence_number": sequence_number,
+        "accounting_date": accounting_date.to_db_string(),
+        "issue_date": issue_date.to_db_string(),
+        "due_date": header.due_date.map(|d| d.to_db_string()),
+        "currency": header.currency,
+        "party_id": header.party_id.map(|v| v.to_string()),
+        "book_id": header.book_id.map(|v| v.to_string()),
+        "payment_terms_id": header.payment_terms_id.map(|v| v.to_string()),
+        "doc_discount_percent": header.doc_discount_percent.map(|v| v.to_string()),
+        "doc_discount_amount": header.doc_discount_amount.map(|v| v.to_string()),
+        "original_header_id": header.original_header_id.map(|v| v.to_string()),
+        "independent_credit_reason": header.independent_credit_reason,
+        "memo": header.memo,
+        "source_channel": header.source_channel,
+        "lines": line_json,
+        "extended_total": calc.extended_total.to_string(),
+        "discount_total": calc.discount_total.to_string(),
+        "net_total": calc.net_total.to_string(),
+        "tax_total": calc.tax_total.to_string(),
+        "gross_total": calc.gross_total.to_string(),
+        "rounding_residual": calc.residual_net.to_string(),
+        "calc_version": CALC_VERSION,
+        "policy_version": policy_version,
+    })
+}
+
+fn origin_channel(source_channel: &str) -> OriginChannel {
+    match source_channel {
+        "API" => OriginChannel::Api,
+        "WEB" => OriginChannel::Web,
+        "EMAIL" => OriginChannel::Email,
+        "BATCH_IMPORT" => OriginChannel::BatchImport,
+        _ => OriginChannel::Async,
+    }
+}
+
+/// The fiscal key the series counter is scoped by: `PER_FISCAL_YEAR`
+/// series partition on the covering period's fiscal-year id;
+/// `CONTINUOUS` series share one `"ALL"` counter row.
+async fn fiscal_year_key(
+    tx: &DatabaseTransaction,
+    series: &DocumentSeries,
+    book_id: Option<Uuid>,
+    date: &AccountingDate,
+) -> Result<String, DocumentError> {
+    match series.numbering_scope {
+        NumberingScope::Continuous => Ok("ALL".to_string()),
+        NumberingScope::PerFiscalYear => {
+            if let Some(book) = book_id {
+                let covering = context::period_guard_for(tx, &[book], date).await?;
+                if let Some(period) = covering.first() {
+                    return Ok(period.fiscal_year_id.to_string());
+                }
+            }
+            // Quote/bookless docs: year bucket from the issue date.
+            Ok(format!("FY{}", date.naive().year()))
+        }
+    }
+}
+
+/// Issue `spec.header_id` in one transaction. `inv` is the issue command;
+/// `envelope.posting` (set by the service for posting kinds) already made
+/// the UoW take the period `FOR SHARE` guards in lock order.
+pub async fn issue_document(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    spec: &IssueSpec,
+) -> Result<IssueOutcome, DocumentError> {
+    let entity_id = ctx.entity_id();
+
+    // 1. Header row lock + state + optimistic version.
+    let header = rows::get_header_for_update(tx, &entity_id, &spec.header_id)
+        .await?
+        .ok_or_else(|| DocumentError::not_found("document", spec.header_id))?;
+    if header.status != DocumentStatus::Draft {
+        return Err(DocumentError::forbidden(format!(
+            "document_not_draft:{}",
+            header.status.as_str()
+        )));
+    }
+    if header.row_version != spec.expected_version {
+        return Err(DocumentError::version_conflict("document", spec.header_id));
+    }
+
+    // 2. Draft completeness.
+    let lines = rows::list_lines(tx, &header.header_id).await?;
+    if lines.is_empty() {
+        return Err(DocumentError::forbidden("issue_requires_lines"));
+    }
+
+    // 3. Entity/book/currency gates.
+    let profile = get_entity_profile(tx, entity_id)
+        .await?
+        .ok_or_else(|| DocumentError::dependency("entity_profile_missing"))?;
+    let functional = profile.functional_currency.to_string();
+    let mut fx_bound: Option<crate::finance::fx::types::BoundRate> = None;
+    let mut fx_conv: Option<crate::finance::fx::issue::DocumentConversion> = None;
+    if header.kind.posts() {
+        let book_id = header
+            .book_id
+            .ok_or_else(|| DocumentError::forbidden("issue_requires_book"))?;
+        if let Some(declared) = spec.book_id {
+            if declared != book_id {
+                return Err(DocumentError::forbidden("book_mismatch"));
+            }
+        }
+        let book = get_book(tx, book_id)
+            .await?
+            .ok_or_else(|| DocumentError::not_found("book", book_id))?;
+        if book.entity_id != entity_id {
+            return Err(DocumentError::forbidden("book_scope_mismatch"));
+        }
+        if book.lifecycle != context::books::BookLifecycle::Active {
+            return Err(DocumentError::forbidden("book_not_active"));
+        }
+        // Foreign-currency posting binds a stored rate version — a
+        // missing stored rate fails the issue (no 1:1 fallback and no
+        // replay-time refetch). The bound rate feeds the functional
+        // journal legs and the open item's FX carry.
+        if header.currency != functional {
+            let document_currency = context::values::CurrencyCode::parse(&header.currency)
+                .map_err(|e| DocumentError::dependency(format!("document_currency:{e}")))?;
+            let functional_currency = context::values::CurrencyCode::parse(&functional)
+                .map_err(|e| DocumentError::dependency(format!("functional_currency:{e}")))?;
+            fx_bound = Some(
+                crate::finance::fx::rates::require_bound(
+                    tx,
+                    &entity_id,
+                    &document_currency,
+                    &functional_currency,
+                    spec.rate_version_id,
+                    &spec.accounting_date,
+                )
+                .await?,
+            );
+        }
+    }
+
+    // 4. Series — explicit spec id wins, then a pinned draft choice,
+    //    then the single active series for (entity, kind).
+    let series = match spec.series_id.or(header.series_id) {
+        Some(id) => {
+            let s = rows::get_series(tx, &entity_id, &id)
+                .await?
+                .ok_or_else(|| DocumentError::not_found("series", id))?;
+            if s.kind != header.kind {
+                return Err(DocumentError::forbidden("series_kind_mismatch"));
+            }
+            if !s.is_active {
+                return Err(DocumentError::forbidden("series_inactive"));
+            }
+            s
+        }
+        None => rows::resolve_active_series(tx, &entity_id, header.kind).await?,
+    };
+
+    // 5. Approval gate — bound digest is the intent with `approval_id`
+    //    cleared (workflow::digest convention).
+    if series.requires_approval && spec.approval_id.is_none() {
+        return Err(DocumentError::approval_required("series_requires_approval"));
+    }
+    if let Some(approval_id) = spec.approval_id {
+        let mut intent_envelope = inv.envelope.clone();
+        intent_envelope.approval_id = None;
+        let bound = intent_envelope.payload_digest();
+        let observed = ObservedFacts {
+            source_version: Some(header.row_version),
+            beneficiary_revision: None,
+        };
+        let approval_row = approval::verify_binding(tx, ctx, inv, &approval_id, &bound, &observed)
+            .await
+            .map_err(DocumentError::from)?;
+        approval::consume_binding(tx, ctx, inv, &approval_row)
+            .await
+            .map_err(DocumentError::from)?;
+    }
+
+    // 6. Number allocation under the counter row lock — inside THIS tx,
+    //    so a rollback releases the number (no false gap) and a void
+    //    preserves it forever.
+    let fy_key = fiscal_year_key(tx, &series, header.book_id, &spec.accounting_date).await?;
+    let (document_number, sequence_number) =
+        rows::allocate_number(tx, &series, &fy_key, &inv.command_id).await?;
+
+    // 7. Recompute — the one calculator — then restate every line's
+    //    computed columns while the parent is still DRAFT (guard).
+    let calc = recalculate(tx, &lines, &header).await?;
+    for (line, cl) in lines.iter().zip(calc.lines.iter()) {
+        tx.execute(super::rowutil::stmt(
+            "UPDATE commercial_lines_v2 SET \
+               extended = $2::numeric, line_discount = $3::numeric, \
+               doc_discount_share = $4::numeric, tax_base = $5::numeric, \
+               net_amount = $6::numeric, tax_amount = $7::numeric, \
+               gross_amount = $8::numeric, row_version = row_version + 1 \
+             WHERE line_id = $1::uuid",
+            vec![
+                line.line_id.to_string().into(),
+                cl.extended.to_string().into(),
+                cl.line_discount.to_string().into(),
+                cl.doc_discount_share.to_string().into(),
+                cl.tax_base.to_string().into(),
+                cl.net.to_string().into(),
+                cl.tax.to_string().into(),
+                cl.gross.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+        for (ord, comp) in cl.components.iter().enumerate() {
+            rows::insert_line_tax(
+                tx,
+                &entity_id,
+                &header.header_id,
+                &line.line_id,
+                ord as i32 + 1,
+                line.tax_code.as_deref().unwrap_or(""),
+                comp,
+                None,
+                None,
+            )
+            .await?;
+        }
+    }
+
+    // 8. Snapshot artifact + evidence citation.
+    let issue_date = spec.issue_date.unwrap_or(spec.accounting_date);
+    let policy_version = inv
+        .envelope
+        .policy_revision
+        .clone()
+        .unwrap_or_else(|| profile.profile_version.clone());
+    let snapshot = snapshot_document(
+        &header,
+        &lines,
+        &calc,
+        &document_number,
+        sequence_number,
+        &series.series_id,
+        &fy_key,
+        &spec.accounting_date,
+        &issue_date,
+        &policy_version,
+    );
+    let canonical = crate::finance::commands::digest::canonical_json(&snapshot);
+    let snapshot_digest = digests::snapshot_digest(&snapshot);
+    let object_key = format!("commercial-documents/{}/snapshot.json", header.header_id);
+    let recorded = evidence::objects::record(
+        tx,
+        ctx,
+        &RecordDocumentInput {
+            document_type: SNAPSHOT_DOCUMENT_TYPE.to_string(),
+            origin_channel: origin_channel(&header.source_channel),
+            received_at: None,
+            retention_class: RetentionClass::Accounting,
+            book_id: header.book_id,
+            source_media_object_id: None,
+            source_bucket: "commercial-snapshots".to_string(),
+            source_object_key: object_key.clone(),
+            checksum_sha256: snapshot_digest.clone(),
+            encryption_status: EncryptionStatus::Unencrypted,
+            detail: serde_json::json!({
+                "document_kind": header.kind.as_str(),
+                "document_number": document_number,
+                "header_id": header.header_id.to_string(),
+            }),
+            size_bytes: Some(canonical.len() as i64),
+            version_media_object_id: None,
+        },
+    )
+    .await
+    .map_err(DocumentError::from)?;
+
+    // The evidence locator only carries digest + address — the canonical
+    // bytes themselves land transactionally in the snapshots table, the
+    // durable store `commercial-snapshots/…` resolves to.
+    rows::insert_snapshot(
+        tx,
+        &entity_id,
+        &header.header_id,
+        header.kind.as_str(),
+        &document_number,
+        &snapshot_digest,
+        &object_key,
+        &canonical,
+        &inv.command_id,
+    )
+    .await?;
+
+    // 9. Posting — the bridge commits journal + projections in this tx.
+    let (journal_id, journal_number) = if header.kind.posts() {
+        let book_id = header.book_id.expect("posting kind requires book");
+        let plan = if let Some(bound) = &fx_bound {
+            let conv = crate::finance::fx::issue::convert_document(
+                &calc,
+                bound.rate.base,
+                bound,
+                Uuid::new_v4(),
+            )
+            .map_err(DocumentError::from)?;
+            let plan = posting::build_issue_plan(
+                tx,
+                &book_id,
+                header.kind,
+                &conv.calc,
+                &lines,
+                &functional,
+            )
+            .await?;
+            fx_conv = Some(conv);
+            plan
+        } else {
+            posting::build_issue_plan(tx, &book_id, header.kind, &calc, &lines, &header.currency)
+                .await?
+        };
+        let description = format!(
+            "{} {} (document {})",
+            header.kind.as_str(),
+            document_number,
+            header.header_id
+        );
+        let (jid, jnum) = posting::commit_journal(
+            tx,
+            inv,
+            book_id,
+            &spec.accounting_date,
+            &description,
+            plan,
+            "journal",
+        )
+        .await?;
+        if let Some(bound) = &fx_bound {
+            fx_conv = Some(
+                crate::finance::fx::issue::convert_document(&calc, bound.rate.base, bound, jid)
+                    .map_err(DocumentError::from)?,
+            );
+        }
+        (Some(jid), Some(jnum))
+    } else {
+        (None, None)
+    };
+
+    // 10. The atomic transition — every issued fact in one write.
+    rows::mark_issued(
+        tx,
+        &entity_id,
+        &header.header_id,
+        spec.expected_version,
+        &series.series_id,
+        &document_number,
+        &fy_key,
+        sequence_number,
+        &spec.accounting_date,
+        &issue_date,
+        CALC_VERSION,
+        &policy_version,
+        &snapshot_digest,
+        &object_key,
+        &recorded.object.evidence_id,
+        &inv.command_id,
+        ctx.principal().kind_str(),
+        &ctx.principal().id(),
+        journal_id.as_ref(),
+        &calc,
+    )
+    .await?;
+
+    // 11. Post-issue artifacts: settlement schedule + fulfillment row +
+    //     correction linkage. All same-transaction.
+    if header.kind.posts() {
+        let (due_date, early_pct, early_before) = resolve_terms(tx, &header, &issue_date).await?;
+        rows::insert_schedule(
+            tx,
+            &entity_id,
+            &header.header_id,
+            1,
+            &due_date,
+            &calc.gross_total,
+            early_pct.as_ref(),
+            early_before.as_ref(),
+        )
+        .await?;
+    }
+    let ordered: Decimal = lines.iter().map(|l| l.quantity).sum();
+    rows::insert_fulfillment(tx, &entity_id, &header.header_id, &ordered).await?;
+    let credit_link_created = header.kind.is_correction() && calc.gross_total > Decimal::ZERO;
+    if credit_link_created {
+        rows::insert_credit_link(
+            tx,
+            &entity_id,
+            &header.header_id,
+            header.original_header_id.as_ref(),
+            &calc.gross_total,
+            &header.currency,
+            header.independent_credit_reason.as_deref(),
+            &inv.command_id,
+        )
+        .await?;
+    }
+
+    // 12. AR materialization — the open item (INVOICE) or the credit
+    //     settlement source (CREDIT_NOTE) lands in the same transaction
+    //     as the issue, so a rolled-back issue leaves no half-state
+    //     (FIN-005). The refresh picks up journal/number/snapshot facts
+    //     written by mark_issued.
+    if crate::finance::receivables::materializes(header.kind) {
+        let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
+            .await?
+            .expect("issued header must exist");
+        let outcome = crate::finance::receivables::on_document_issued(tx, ctx, inv, &refreshed)
+            .await
+            .map_err(DocumentError::from)?;
+        bind_issue_carry(
+            tx,
+            inv,
+            &header,
+            &fx_bound,
+            &fx_conv,
+            outcome.open_item_id,
+            spec,
+        )
+        .await?;
+    }
+
+    // 13. AP materialization — payable open item (BILL) / debit-note
+    //     settlement source (DEBIT_NOTE) in the same transaction.
+    if crate::finance::payables::materializes(header.kind) {
+        let refreshed = rows::get_header(tx, &entity_id, &header.header_id)
+            .await?
+            .expect("issued header must exist");
+        let outcome = crate::finance::payables::on_document_issued(tx, ctx, inv, &refreshed)
+            .await
+            .map_err(DocumentError::from)?;
+        bind_issue_carry(
+            tx,
+            inv,
+            &header,
+            &fx_bound,
+            &fx_conv,
+            outcome.and_then(|o| o.open_item_id),
+            spec,
+        )
+        .await?;
+    }
+
+    Ok(IssueOutcome {
+        header_id: header.header_id,
+        document_number,
+        sequence_number,
+        series_id: series.series_id,
+        fiscal_year_key: fy_key,
+        journal_id,
+        journal_number,
+        evidence_id: recorded.object.evidence_id,
+        snapshot_digest,
+        calc_version: CALC_VERSION.to_string(),
+        policy_version,
+        net_total: calc.net_total,
+        tax_total: calc.tax_total,
+        gross_total: calc.gross_total,
+        credit_link_created,
+    })
+}
+
+/// Carries the ISSUE conversion onto the materialized open item so
+/// settlement and revaluation legs inherit this document's bound rate.
+/// No-op unless the document both bound a rate and produced an item.
+async fn bind_issue_carry(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    header: &DocumentHeader,
+    bound: &Option<crate::finance::fx::types::BoundRate>,
+    conv: &Option<crate::finance::fx::issue::DocumentConversion>,
+    open_item_id: Option<Uuid>,
+    spec: &IssueSpec,
+) -> Result<(), DocumentError> {
+    let (Some(bound), Some(conv), Some(item_id)) = (bound, conv, open_item_id) else {
+        return Ok(());
+    };
+    let book_id = header.book_id.expect("fx-bound document posts to a book");
+    crate::finance::fx::carry::bind_issue(
+        tx,
+        inv,
+        &book_id,
+        bound,
+        conv,
+        &item_id,
+        &header.header_id,
+        &spec.accounting_date,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Due date + optional early-settlement discount from the payment terms
+/// row (C01): `due_days`/`discount_days` offset from issue date.
+async fn resolve_terms(
+    tx: &DatabaseTransaction,
+    header: &DocumentHeader,
+    issue_date: &AccountingDate,
+) -> Result<(AccountingDate, Option<Decimal>, Option<AccountingDate>), DocumentError> {
+    if let Some(explicit) = header.due_date {
+        return Ok((explicit, None, None));
+    }
+    let Some(terms_id) = header.payment_terms_id else {
+        return Ok((*issue_date, None, None));
+    };
+    let row = tx
+        .query_one(super::rowutil::stmt(
+            "SELECT due_days::text, discount_percent::text, discount_days::text \
+             FROM payment_terms WHERE payment_terms_id = $1::uuid",
+            vec![terms_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?
+        .ok_or_else(|| DocumentError::dependency(format!("payment_terms:{terms_id}")))?;
+    let due_days: i64 = super::rowutil::req_str(&row, "due_days")?
+        .parse()
+        .map_err(|_| DocumentError::dependency("due_days_decode"))?;
+    let pct: Option<Decimal> =
+        super::rowutil::opt_str(&row, "discount_percent")?.and_then(|v| v.parse().ok());
+    let discount_days: Option<i64> =
+        super::rowutil::opt_str(&row, "discount_days")?.and_then(|v| v.parse().ok());
+    let due = issue_date
+        .naive()
+        .checked_add_days(chrono::Days::new(due_days.max(0) as u64))
+        .map(AccountingDate::from_naive)
+        .ok_or_else(|| DocumentError::dependency("due_date_overflow"))?;
+    let early_before = discount_days.and_then(|d| {
+        issue_date
+            .naive()
+            .checked_add_days(chrono::Days::new(d.max(0) as u64))
+            .map(AccountingDate::from_naive)
+    });
+    Ok((due, pct.filter(|_| early_before.is_some()), early_before))
+}

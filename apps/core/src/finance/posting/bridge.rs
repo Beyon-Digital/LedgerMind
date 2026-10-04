@@ -107,10 +107,15 @@ pub async fn run(
     //    holding different account rows could deadlock each other (lane A
     //    holds acct-X waiting on the head row; lane B holds the head row
     //    waiting on the FK-check share-lock of acct-X). The entity profile
-    //    sorts ahead of accounts — it is the same side of the aggregate
-    //    tier and is only locked while the first-posting stamp is unset.
+    //    sorts ahead of accounts — and EVERY lane locks it here: the
+    //    `book_journals.entity_id` FK check runs `FOR KEY SHARE` after the
+    //    head advance, so a lane that skipped this lock could hold the head
+    //    while a stamping lane holds the profile `FOR UPDATE` — each then
+    //    waits on the other's row.
     if profile.first_posted_at.is_none() {
         context::record_first_posting(tx, inv.context.entity_id()).await?;
+    } else {
+        context::lock_profile_key_share(tx, inv.context.entity_id()).await?;
     }
     lock_accounts_sorted(tx, &accounts).await?;
 

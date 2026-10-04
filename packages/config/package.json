@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Shared tooling configuration (TSConfig base, ESLint preset, Prettier preset) for the Unified FinOps Engine workspace.",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "tsconfig.base.json",
     "eslint-preset.js",

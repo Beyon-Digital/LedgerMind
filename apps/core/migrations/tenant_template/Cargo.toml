@@ -1,6 +1,7 @@
 [package]
 name = "tenant-template-migration"
 version = "0.1.0"
+license = "Apache-2.0"
 edition = "2021"
 description = "SeaORM migration set (tenant_template) for the unified FinOps core"
 

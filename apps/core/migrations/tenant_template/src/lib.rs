@@ -30,6 +30,35 @@ mod m20261002_000119_create_evidence_tables;
 mod m20261002_000120_create_workflow_tables;
 mod m20261002_000121_create_migration_tables;
 mod m20261002_000122_create_master_data_tables;
+mod m20261002_000123_widen_evidence_principal_kind_columns;
+mod m20261002_000124_create_banking_tables;
+mod m20261002_000125_create_commercial_documents_v2;
+mod m20261002_000126_create_commercial_document_snapshots;
+mod m20261002_000127_create_finance_ar_lifecycle_v2;
+mod m20261002_000128_create_finance_ap_lifecycle_v2;
+mod m20261002_000129_create_document_delivery;
+mod m20261003_000130_create_finance_settlements;
+mod m20261003_000131_create_settlement_corrections;
+mod m20261003_000132_create_finance_reconciliation;
+mod m20261003_000133_create_finance_psp_connectors;
+mod m20261003_000134_create_finance_fx;
+mod m20261003_000135_create_finance_expenses;
+mod m20261003_000136_create_finance_procurement;
+mod m20261003_000137_create_finance_inventory;
+mod m20261003_000138_create_finance_books;
+mod m20261003_000139_create_finance_intercompany;
+mod m20261003_000140_create_finance_procurement_matching;
+mod m20261003_000141_create_finance_projects;
+mod m20261003_000142_create_finance_consolidation;
+mod m20261003_000143_create_finance_controls;
+mod m20261003_000144_create_finance_extensions;
+mod m20261003_000145_create_finance_revenue;
+mod m20261003_000146_create_finance_temporal;
+mod m20261003_000148_create_finance_treasury;
+mod m20261004_000147_create_finance_assets;
+mod m20261004_000149_create_finance_close;
+mod m20261004_000150_create_finance_simulation;
+mod m20261004_000151_create_finance_agent_enterprise;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -65,6 +94,35 @@ impl MigratorTrait for Migrator {
             Box::new(m20261002_000120_create_workflow_tables::Migration),
             Box::new(m20261002_000121_create_migration_tables::Migration),
             Box::new(m20261002_000122_create_master_data_tables::Migration),
+            Box::new(m20261002_000123_widen_evidence_principal_kind_columns::Migration),
+            Box::new(m20261002_000124_create_banking_tables::Migration),
+            Box::new(m20261002_000125_create_commercial_documents_v2::Migration),
+            Box::new(m20261002_000126_create_commercial_document_snapshots::Migration),
+            Box::new(m20261002_000127_create_finance_ar_lifecycle_v2::Migration),
+            Box::new(m20261002_000128_create_finance_ap_lifecycle_v2::Migration),
+            Box::new(m20261002_000129_create_document_delivery::Migration),
+            Box::new(m20261003_000130_create_finance_settlements::Migration),
+            Box::new(m20261003_000131_create_settlement_corrections::Migration),
+            Box::new(m20261003_000132_create_finance_reconciliation::Migration),
+            Box::new(m20261003_000133_create_finance_psp_connectors::Migration),
+            Box::new(m20261003_000134_create_finance_fx::Migration),
+            Box::new(m20261003_000135_create_finance_expenses::Migration),
+            Box::new(m20261003_000136_create_finance_procurement::Migration),
+            Box::new(m20261003_000137_create_finance_inventory::Migration),
+            Box::new(m20261003_000138_create_finance_books::Migration),
+            Box::new(m20261003_000139_create_finance_intercompany::Migration),
+            Box::new(m20261003_000140_create_finance_procurement_matching::Migration),
+            Box::new(m20261003_000141_create_finance_projects::Migration),
+            Box::new(m20261003_000142_create_finance_consolidation::Migration),
+            Box::new(m20261003_000143_create_finance_controls::Migration),
+            Box::new(m20261003_000144_create_finance_extensions::Migration),
+            Box::new(m20261003_000145_create_finance_revenue::Migration),
+            Box::new(m20261003_000146_create_finance_temporal::Migration),
+            Box::new(m20261004_000147_create_finance_assets::Migration),
+            Box::new(m20261003_000148_create_finance_treasury::Migration),
+            Box::new(m20261004_000149_create_finance_close::Migration),
+            Box::new(m20261004_000150_create_finance_simulation::Migration),
+            Box::new(m20261004_000151_create_finance_agent_enterprise::Migration),
         ]
     }
 }

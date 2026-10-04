@@ -10,8 +10,124 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261002_000122_create_master_data_tables",
-      "next_unallocated": "000123"
+      "highest_allocated": "m20261004_000151_create_finance_agent_enterprise",
+      "next_unallocated": "000152",
+      "allocations": [
+        {
+          "id": "m20261003_000133_create_finance_psp_connectors",
+          "task": "K04",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000134_create_finance_fx",
+          "task": "E01",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000135_create_finance_expenses",
+          "task": "O01",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000136_create_finance_procurement",
+          "task": "O02",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000137_create_finance_inventory",
+          "task": "O03",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000138_create_finance_books",
+          "task": "E02",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000139_create_finance_intercompany",
+          "task": "E05",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000140_create_finance_procurement_matching",
+          "task": "O04",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000141_create_finance_projects",
+          "task": "O05",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000142_create_finance_consolidation",
+          "task": "E06",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000143_create_finance_controls",
+          "task": "X01",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000144_create_finance_extensions",
+          "task": "X05",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000145_create_finance_revenue",
+          "task": "E04",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261003_000146_create_finance_temporal",
+          "task": "X03",
+          "allocated_by": "controller",
+          "date": "2026-10-03"
+        },
+        {
+          "id": "m20261004_000147_create_finance_assets",
+          "task": "E03",
+          "allocated_by": "controller",
+          "date": "2026-10-04"
+        },
+        {
+          "id": "m20261003_000148_create_finance_treasury",
+          "task": "X02",
+          "allocated_by": "controller",
+          "date": "2026-10-04"
+        },
+        {
+          "id": "m20261004_000149_create_finance_close",
+          "task": "E07",
+          "allocated_by": "controller",
+          "date": "2026-10-04"
+        },
+        {
+          "id": "m20261004_000150_create_finance_simulation",
+          "task": "X04",
+          "allocated_by": "controller",
+          "date": "2026-10-04"
+        },
+        {
+          "id": "m20261004_000151_create_finance_agent_enterprise",
+          "task": "A03",
+          "allocated_by": "controller",
+          "date": "2026-10-04"
+        }
+      ]
     }
   },
   "allocations": [
@@ -90,6 +206,209 @@
       "registry": "tenant_template",
       "task": "C01",
       "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000123_widen_evidence_principal_kind_columns",
+      "registry": "tenant_template",
+      "task": "P11",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000124_create_banking_tables",
+      "registry": "tenant_template",
+      "task": "K01",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000125_create_commercial_documents_v2",
+      "registry": "tenant_template",
+      "task": "C02",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000126_create_commercial_document_snapshots",
+      "registry": "tenant_template",
+      "task": "C02",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000127_create_finance_ar_lifecycle_v2",
+      "registry": "tenant_template",
+      "task": "C03",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261002_000128_create_finance_ap_lifecycle_v2",
+      "registry": "tenant_template",
+      "task": "C04",
+      "allocated_at": "2026-10-02",
+      "integrated_sha": "db2746b"
+    },
+    {
+      "id": "m20261002_000129_create_document_delivery",
+      "registry": "tenant_template",
+      "task": "C07",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": "9b14254"
+    },
+    {
+      "id": "m20261003_000130_create_finance_settlements",
+      "registry": "tenant_template",
+      "task": "C05",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": "acfd719"
+    },
+    {
+      "id": "m20261003_000131_create_settlement_corrections",
+      "registry": "tenant_template",
+      "task": "C06",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": "3bd1e72"
+    },
+    {
+      "id": "m20261003_000132_create_finance_reconciliation",
+      "registry": "tenant_template",
+      "task": "K03",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": "e12fd7b"
+    },
+    {
+      "id": "m20261003_000133_create_finance_psp_connectors",
+      "registry": "tenant_template",
+      "task": "K04",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000134_create_finance_fx",
+      "registry": "tenant_template",
+      "task": "E01",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000135_create_finance_expenses",
+      "registry": "tenant_template",
+      "task": "O01",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000136_create_finance_procurement",
+      "registry": "tenant_template",
+      "task": "O02",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000137_create_finance_inventory",
+      "registry": "tenant_template",
+      "task": "O03",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000138_create_finance_books",
+      "registry": "tenant_template",
+      "task": "E02",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000139_create_finance_intercompany",
+      "registry": "tenant_template",
+      "task": "E05",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000140_create_finance_procurement_matching",
+      "registry": "tenant_template",
+      "task": "O04",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000141_create_finance_projects",
+      "registry": "tenant_template",
+      "task": "O05",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000142_create_finance_consolidation",
+      "registry": "tenant_template",
+      "task": "E06",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000143_create_finance_controls",
+      "registry": "tenant_template",
+      "task": "X01",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000144_create_finance_extensions",
+      "registry": "tenant_template",
+      "task": "X05",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000145_create_finance_revenue",
+      "registry": "tenant_template",
+      "task": "E04",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000146_create_finance_temporal",
+      "registry": "tenant_template",
+      "task": "X03",
+      "allocated_at": "2026-10-03",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261004_000147_create_finance_assets",
+      "registry": "tenant_template",
+      "task": "E03",
+      "allocated_at": "2026-10-04",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261003_000148_create_finance_treasury",
+      "registry": "tenant_template",
+      "task": "X02",
+      "allocated_at": "2026-10-04",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261004_000149_create_finance_close",
+      "registry": "tenant_template",
+      "task": "E07",
+      "allocated_at": "2026-10-04",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261004_000150_create_finance_simulation",
+      "registry": "tenant_template",
+      "task": "X04",
+      "allocated_at": "2026-10-04",
+      "integrated_sha": null
+    },
+    {
+      "id": "m20261004_000151_create_finance_agent_enterprise",
+      "registry": "tenant_template",
+      "task": "A03",
+      "allocated_at": "2026-10-04",
       "integrated_sha": null
     }
   ],

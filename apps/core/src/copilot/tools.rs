@@ -25,6 +25,7 @@ use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::DbRegistry;
+use crate::finance::copilot::sme;
 use crate::media::{self, MediaBackend};
 use crate::tax;
 
@@ -69,7 +70,7 @@ fn range_params() -> Value {
 
 /// The tool table — order is the listing order (Req 5.1).
 pub fn tool_specs() -> Vec<ToolSpec> {
-    vec![
+    let mut specs = vec![
         ToolSpec {
             name: "list_accounts",
             description: "List the chart of accounts for the acting tenant.",
@@ -388,7 +389,48 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 &["id"],
             ),
         },
-    ]
+    ];
+
+    // §16.1 SME lane — the declarative contract table generates the
+    // perimeter rows. Read tools are scope-gated like the ledger reads.
+    // A preview tool never executes — it materializes a bound-approval
+    // artifact — but the run loop still treats it as write-shaped so
+    // ask/analyze modes never see it offered, matching the contract's
+    // act-only mode gate.
+    for contract in sme::tools() {
+        let (required_scope, effect) = match contract.effect {
+            sme::EffectClass::Read => (
+                "ledger:read",
+                crate::copilot::conversations::types::ToolEffect::ReadOnly,
+            ),
+            sme::EffectClass::Preview => (
+                "copilot:write",
+                crate::copilot::conversations::types::ToolEffect::Mutation,
+            ),
+        };
+        let mut properties = serde_json::Map::new();
+        for key in contract
+            .input_required
+            .iter()
+            .chain(contract.input_optional.iter())
+        {
+            // Unconstrained per-key schema — the contract's own arg gate
+            // is authoritative; the perimeter row declares which keys
+            // exist.
+            properties.insert((*key).to_string(), serde_json::json!({}));
+        }
+        specs.push(ToolSpec {
+            name: contract.id,
+            description: contract.description,
+            required_scope,
+            effect,
+            parameters: params(
+                serde_json::Value::Object(properties),
+                contract.input_required,
+            ),
+        });
+    }
+    specs
 }
 
 /// The required scope for a known tool, else `None`.
@@ -997,7 +1039,110 @@ async fn dispatch(
             }
         }
 
+        other if other.starts_with("sme.") => sme_dispatch(registry, ctx, other, args).await,
+
         other => Err(ToolError::Unknown(other.to_string())),
+    }
+}
+
+/// §16 SME lane dispatch — resolve the caller's catalog-bound execution
+/// context through the same fail-closed bridge every finance surface
+/// uses, pick the one mode the tool's contract allows (reads → analyze,
+/// previews → act), and hand the validated call to the lane's own
+/// contract gate. Failures come back as result envelopes in the locked
+/// 17-vocabulary so `ToolInvocation::outcome` still reads a verdict:
+/// `authorization_denied` for refused authority, `status.success=false`
+/// for a domain rejection.
+async fn sme_dispatch(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    name: &str,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let contract = sme::contract(name).ok_or_else(|| ToolError::Unknown(name.to_string()))?;
+    let mode = match contract.effect {
+        sme::EffectClass::Preview => sme::MODE_ACT,
+        sme::EffectClass::Read => sme::MODE_ANALYZE,
+    };
+    let selection = crate::finance::authorization::RequestSelection::default();
+    let fctx = match crate::finance::authorization::resolve_rest(registry, ctx, &selection).await {
+        Ok(fctx) => fctx,
+        Err(e) => {
+            return Ok(serde_json::json!({
+                "authorization_denied": true,
+                "error": {
+                    "code": crate::finance::context::error::FORBIDDEN,
+                    "reason": format!("authorization resolve: {e}"),
+                    "next_action": "resolve tenant identity",
+                }
+            }));
+        }
+    };
+    match sme::invoke(registry, &fctx, mode, name, args).await {
+        Ok(outcome) => Ok(sme_outcome_json(outcome)),
+        Err(e) => Ok(sme_error_json(&e)),
+    }
+}
+
+/// The lane's serde-free types → the perimeter's result JSON.
+fn sme_outcome_json(outcome: sme::ToolOutcome) -> Value {
+    use sme::ToolOutcome;
+    match outcome {
+        ToolOutcome::Answer(a) => serde_json::json!({
+            "status": {"success": true},
+            "tool": a.tool,
+            "snapshot_at": a.snapshot_at,
+            "read_cutoff": a.read_cutoff,
+            "facts": a.facts.iter().map(|f| serde_json::json!({
+                "kind": f.kind,
+                "citation": f.citation,
+                "source": f.source,
+                "date": f.date,
+                "currency": f.currency,
+                "detail": f.detail,
+            })).collect::<Vec<_>>(),
+            "unavailable": a.unavailable.iter().map(|u| serde_json::json!({
+                "reference": u.reference,
+                "reason": u.reason,
+            })).collect::<Vec<_>>(),
+            "next_cursor": a.next_cursor,
+            "has_more": a.has_more,
+        }),
+        ToolOutcome::Preview(p) => serde_json::json!({
+            "status": {"success": true, "deduplicated": p.deduplicated},
+            "tool": p.tool,
+            "preview_id": p.preview_id,
+            "preview_status": p.status,
+            "bound_digest": p.bound_digest,
+            "deduplicated": p.deduplicated,
+            "policy_decision_id": p.policy_decision_id,
+            "policy_revision": p.policy_revision,
+            "policy_outcome": p.policy_outcome,
+            "plan": p.plan,
+            "expires_at": p.expires_at,
+            "evidence_id": p.evidence_id,
+            "intent": p.intent,
+        }),
+        // A typed unavailable is a valid answer, never an error (§16.1).
+        ToolOutcome::Unavailable { reference, reason } => serde_json::json!({
+            "status": {"success": true},
+            "unavailable": {"reference": reference, "reason": reason},
+        }),
+    }
+}
+
+/// Locked 17-vocabulary error → result envelope (`code`/`reason`/
+/// `next_action` verbatim, per the A02 registration contract).
+fn sme_error_json(e: &sme::SmeToolError) -> Value {
+    let error = serde_json::json!({
+        "code": e.code(),
+        "reason": e.reason(),
+        "next_action": e.next_action(),
+    });
+    if e.code() == crate::finance::context::error::FORBIDDEN {
+        serde_json::json!({"authorization_denied": true, "error": error})
+    } else {
+        serde_json::json!({"status": {"success": false}, "error": error})
     }
 }
 
@@ -1060,6 +1205,7 @@ mod tests {
         "tax:write",
         "media:read",
         "media:write",
+        "copilot:write",
     ];
 
     #[test]
