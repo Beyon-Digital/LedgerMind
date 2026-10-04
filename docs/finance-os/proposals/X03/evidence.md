@@ -9,14 +9,14 @@ Worker lane `temporal` / resource `temporal-reporting` / branch
 |---|---|
 | `cargo test` (default suite) | **196 passed / 0 failed / 0 ignored** (126 lib + 25 `finance_context_values` + 7 `finance_document_math` + 27 `finance_match_math` + 5 `finance_properties` + 1 `finance_receivables_shim` + 2 `golden_parity` + 3 `workspaces`) |
 | `cargo test --manifest-path tests-container/Cargo.toml` | **495 passed / 0 failed / 0 ignored** — every suite incl. `schema_diff`, `reads`, `perf_bench`, `db_routing` |
-| `cargo test --manifest-path tests-container/Cargo.toml --test finance_temporal` | **10 passed / 0 failed / 0 skipped** (all Docker-backed, real Postgres 17) |
+| `cargo test --manifest-path tests-container/Cargo.toml --test finance_temporal` | **10 passed / 0 failed / 0 skipped** (all Docker-backed, real Postgres 11-alpine) |
 | `cargo clippy --all-targets -- -D warnings` | **clean (0 warnings)** |
 | `cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | **clean (0 warnings)** |
 | `cargo fmt --check` | **clean** |
 
 `docker info`: OK (Server 29.7.2); no suite skipped. `SKIP_DOCKER_TESTS`
 unset — the `skip()` gate never fired; every temporal test executed
-against a real testcontainers Postgres 17 database.
+against a real testcontainers Postgres 11-alpine database.
 
 ## What the suite proves (all on real Postgres via the P02 harness)
 
@@ -104,7 +104,7 @@ the public `service::*` surface, not mocks.
 
 ## Database / toolchain versions
 
-- PostgreSQL 17 (`postgres:17` testcontainers image; `docker info`
+- PostgreSQL 11-alpine (`postgres:11-alpine` testcontainers-modules 0.12.1 default image; `docker info`
   Server 29.7.2).
 - Rust toolchain: whatever `rustup show` reports on this box;
   `CARGO_INCREMENTAL=0` throughout; shared `target/` untouched.
