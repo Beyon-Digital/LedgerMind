@@ -149,6 +149,10 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
         vec![
             "account_role_mappings",
             "action_previews",
+            "agent_automations",
+            "agent_eval_cases",
+            "agent_eval_datasets",
+            "agent_eval_runs",
             "ai_action_audit",
             "ai_automation_definitions",
             "ai_automation_runs",

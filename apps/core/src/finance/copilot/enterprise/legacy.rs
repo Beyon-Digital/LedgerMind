@@ -48,6 +48,7 @@ struct LegacyDefinition {
 }
 
 /// What the mapper resolved — the material `import` persists.
+#[allow(dead_code)]
 struct Mapped {
     schedule_kind: ScheduleKind,
     schedule: serde_json::Value,

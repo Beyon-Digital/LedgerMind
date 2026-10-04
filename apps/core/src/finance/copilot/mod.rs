@@ -7,5 +7,6 @@
 //! existing copilot runtime in `apps/core/src/copilot/` stays untouched;
 //! this module only reads its tool contract.
 
+pub mod enterprise;
 pub mod grounding;
 pub mod sme;

@@ -53,6 +53,7 @@ pub fn req_uuid(s: Option<String>, what: &str) -> Result<Uuid, EnterpriseError> 
         .map_err(|_| EnterpriseError::dependency(format!("{what}_decode")))
 }
 
+#[allow(dead_code)]
 pub fn opt_json(s: Option<String>) -> Option<serde_json::Value> {
     s.and_then(|v| serde_json::from_str(&v).ok())
 }
