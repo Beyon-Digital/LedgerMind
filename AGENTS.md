@@ -1,5 +1,35 @@
 # AGENTS.md
 
+## Active Finance OS hard-cutover directive — 5 October 2026
+
+For finance architecture, migration, parity remediation, and legacy cleanup,
+start at `docs/finance-os/README.md`, then read
+`docs/finance-os/adr/0010-finance-only-hard-cutover.md` and
+`docs/finance-os/hard-cutover/{REVIEW,HANDOFF,ACCEPTANCE,KICKOFF}.md`.
+The owner explicitly requires a hard migration to one canonical finance runtime,
+not indefinite parallel old/new modules. `hard-cutover/tasks.json` is the sole
+state ledger for that program; the previous Finance OS ledgers are historical
+baseline evidence, not proof that hard cutover is complete.
+
+This directive supersedes the legacy financial GraphQL/v1 compatibility and
+indefinite legacy-code retention requirements below and in earlier handoffs.
+Port supported callers and useful assertions, rehearse migration, then retire
+old financial routes/writers/projectors/tools/clients and fallback flags. Do not
+revive Relay, gRPC, or a second frontend/cache stack for this work. Working
+nonfinancial services and durable conversation/SSE infrastructure are not
+obsolete merely because their URLs or directories predate Finance OS.
+
+Preserve exact money, immutable event/audit history, tenant isolation, source
+IDs, idempotency/provider receipts, applied migration semantics, and all other
+financial invariants. No production reset or unapproved data purge. Final
+release requires canonical API/worker/client integration and independent tests
+on the cleaned executable. The review PR contains instructions and planning
+validation only; it does NOT implement these runtime fixes.
+
+The following sections describe the reviewed repository baseline and retained
+tooling/invariants. Where legacy compatibility conflicts with the directive
+above, ADR-0010 and the hard-cutover handoff take precedence.
+
 Unified FinOps Engine — a single Rust service (`apps/core`) serving the GraphQL
 perimeter, native CQRS ledger, document vault, realtime `/ws/chat`, and the
 dsir-backed AI copilot. Frontend: a Vite + React SPA in `apps/web/src` (entry
