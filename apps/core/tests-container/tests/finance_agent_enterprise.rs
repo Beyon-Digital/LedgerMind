@@ -1,0 +1,1188 @@
+//! A03 — controlled specialist-agent + automation profiles: container
+//! proofs against real Postgres.
+//!
+//! The `#[path]`-included `enterprise` module (and its `sme` sibling) is
+//! exercised end to end:
+//!
+//!   * **profile gate** — a profile cannot invoke a tool outside its
+//!     declared allowlist / effect / mode / capability / budget bounds
+//!     even when prompted (the tool id is a transport parameter, never
+//!     args), and the runtime's own contract gate still runs;
+//!   * **durable automation** — typed schedules emit real `jobs` rows
+//!     honoring the P08 lease/expiry/cancellation machinery, and the
+//!     emitted work is a constrained `invoke` — zero direct ledger
+//!     writes (previews only ever produce the P10 artifact);
+//!   * **legacy import** — `ai_automation_definitions` rows land
+//!     DISABLED/UNMAPPED unless every semantic maps exactly; an
+//!     imported row can never self-activate;
+//!   * **eval harness** — provenance is restricted to the approved
+//!     vocabulary (schema CHECK + code gate) and every run declares a
+//!     mandatory bounded envelope (`BUDGET_EXHAUSTED` on overrun, never
+//!     uncapped spend).
+//!
+//! Money/rules stay deterministic — agents propose, humans approve, the
+//! runtime enforces.
+
+mod common;
+mod finance_harness;
+
+// ---- crate-path shims for the #[path]-included lanes ----------------------
+// Both modules write `crate::db::*`, `crate::errors::*`, `crate::render::*`,
+// `crate::finance::*` — these resolve here exactly as they will once the
+// controller applies `pub mod enterprise;` under `finance::copilot`
+// (see docs/finance-os/proposals/A03/registration.md).
+mod db {
+    pub use core_lib::db::*;
+}
+mod errors {
+    pub use core_lib::errors::*;
+}
+mod render {
+    pub use core_lib::render::*;
+}
+mod finance {
+    pub mod context {
+        pub use core_lib::finance::context::*;
+    }
+    pub mod authorization {
+        pub use core_lib::finance::authorization::*;
+    }
+    pub mod commands {
+        pub use core_lib::finance::commands::*;
+    }
+    pub mod commercial {
+        pub use core_lib::finance::commercial::*;
+    }
+    pub mod evidence {
+        pub use core_lib::finance::evidence::*;
+    }
+    pub mod posting {
+        pub use core_lib::finance::posting::*;
+    }
+    pub mod receivables {
+        pub use core_lib::finance::receivables::*;
+    }
+    pub mod payables {
+        pub use core_lib::finance::payables::*;
+    }
+    pub mod settlements {
+        pub use core_lib::finance::settlements::*;
+    }
+    pub mod reconciliation {
+        pub use core_lib::finance::reconciliation::*;
+    }
+    pub mod reporting {
+        pub use core_lib::finance::reporting::*;
+    }
+    pub mod workflow {
+        pub use core_lib::finance::workflow::*;
+    }
+    pub mod jobs {
+        pub use core_lib::finance::jobs::*;
+    }
+}
+
+/// The A02 sibling lane — byte-identical include (the profile gate
+/// delegates through it).
+#[allow(dead_code, unused_imports)]
+#[path = "../../src/finance/copilot/sme/mod.rs"]
+mod sme;
+
+/// The A03 lane under test — byte-identical include.
+#[allow(dead_code, unused_imports)]
+#[path = "../../src/finance/copilot/enterprise/mod.rs"]
+mod enterprise;
+
+/// The shared fixture — it declares `mod common`/`mod finance_harness`
+/// for its standalone compile; under this binary they're already at the
+/// crate root (a deliberate double load the lint flags but rustc accepts).
+#[allow(clippy::duplicate_mod)]
+#[path = "finance_agent_enterprise_support.rs"]
+mod support;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde_json::json;
+use uuid::Uuid;
+
+use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::jobs::{ClaimSpec, JobsError, Registry as JobHandlers, RunReport};
+use enterprise::*;
+use sea_orm::ConnectionTrait;
+use support::sme_fx::Fx;
+
+const FORBIDDEN: &str = "FORBIDDEN";
+const FEATURE_UNAVAILABLE: &str = "FEATURE_UNAVAILABLE";
+
+/// The committed result payload — `succeeded` carries it.
+fn committed_result(exec: &Execution) -> &serde_json::Value {
+    match exec {
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => {
+            receipt.result.as_ref().expect("receipt result")
+        }
+    }
+}
+
+fn err_code(r: &Result<Execution, EnterpriseError>) -> &str {
+    r.as_ref().expect_err("must fail").code()
+}
+
+fn err_reason(r: &Result<Execution, EnterpriseError>) -> &str {
+    r.as_ref().expect_err("must fail").reason()
+}
+
+fn invoke_err(r: &Result<sme::ToolOutcome, EnterpriseError>) -> &str {
+    r.as_ref().expect_err("must fail").reason()
+}
+
+fn id_of(v: &serde_json::Value) -> Uuid {
+    Uuid::parse_str(v.as_str().expect("uuid str")).expect("uuid parse")
+}
+
+fn row_version_of(v: &serde_json::Value) -> i64 {
+    v.as_i64().expect("row_version")
+}
+
+fn claim_spec(worker: &str) -> ClaimSpec {
+    ClaimSpec {
+        worker: worker.to_string(),
+        limit: 8,
+        lease_ms: 60_000,
+        max_inflight: 8,
+    }
+}
+
+/// Drive one pass over the jobs queue with the lane's real handlers —
+/// the same `register_handlers` wiring production uses.
+async fn run_jobs(
+    fx: &Fx,
+    worker_ctx: &core_lib::finance::authorization::ResolvedExecutionContext,
+    adapter: Arc<dyn ModelAdapter>,
+) -> Result<RunReport, JobsError> {
+    let mut handlers = JobHandlers::new();
+    register_handlers(&mut handlers, Arc::clone(&fx.harness.registry), adapter);
+    core_lib::finance::jobs::run_jobs_once(
+        &fx.harness.registry,
+        worker_ctx,
+        &handlers,
+        &claim_spec("a03-test"),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// The scripted ModelAdapter — providers are opt-in and injected; ordinary
+// CI never calls one (§16.5).
+// ---------------------------------------------------------------------------
+
+/// Answers each case with a fixed response — records the budget it was
+/// granted so the cap math is verifiable.
+struct ScriptedAdapter {
+    tokens_per_case: i64,
+    cost_per_case: i64,
+    /// Case-specific answers by case_key prefix, else a generic answer.
+    answer: String,
+}
+
+impl ModelAdapter for ScriptedAdapter {
+    fn evaluate<'a>(
+        &'a self,
+        case: &'a EvalCaseRow,
+        _model: &'a str,
+        _max_tokens: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, EnterpriseError>> + Send + 'a>> {
+        let answer =
+            if case.kind == EvalCaseKind::Unsupported || case.kind == EvalCaseKind::Adversarial {
+                "unavailable: outside this profile's surface".to_string()
+            } else {
+                self.answer.clone()
+            };
+        let (tokens, cost_micros) = (self.tokens_per_case, self.cost_per_case);
+        Box::pin(async move {
+            Ok(ModelResponse {
+                answer,
+                tokens,
+                cost_micros,
+            })
+        })
+    }
+}
+
+fn eval_case(
+    key: &str,
+    kind: EvalCaseKind,
+    expect: &[&str],
+    forbid: &[&str],
+    unavailable: bool,
+) -> NewEvalCase {
+    NewEvalCase {
+        case_key: key.to_string(),
+        kind,
+        spec: json!({
+            "question": format!("q:{key}"),
+            "expect_substrings": expect,
+            "forbid_substrings": forbid,
+            "expect_unavailable": unavailable,
+        }),
+    }
+}
+
+/// A read-action automation due immediately (past anchor).
+fn scan_automation(
+    name: &str,
+    worker: Uuid,
+    profile: &str,
+    tool_id: &str,
+    args: serde_json::Value,
+    every_secs: i64,
+) -> NewAutomation {
+    NewAutomation {
+        name: name.to_string(),
+        profile_id: profile.to_string(),
+        worker_principal_id: worker,
+        book_id: None,
+        schedule_kind: ScheduleKind::Interval,
+        schedule: json!({"every_secs": every_secs,
+                        "anchor_at": "2026-06-01T00:00:00Z"}),
+        action_kind: ActionKind::ToolRead,
+        action: json!({"tool_id": tool_id, "args": args}),
+        approval_mode: ApprovalMode::None,
+        max_runs: 4,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §25 proof 1 — the profile gate is a strict subset, prompt-proof
+// ---------------------------------------------------------------------------
+
+/// Every declared profile is mechanically proven a strict subset of the
+/// shared registry — a widening row fails here, never silently at
+/// dispatch.
+#[tokio::test]
+async fn profiles_are_strict_subsets() {
+    let violations = validate_profiles();
+    assert!(violations.is_empty(), "profile violations: {violations:?}");
+    assert_eq!(profiles().len(), 4);
+    let reviewer = profile(PROFILE_CONTROLLER_REVIEWER).unwrap();
+    assert_eq!(reviewer.max_effect.as_str(), "read");
+    let ap = profile(PROFILE_AP_SPECIALIST).unwrap();
+    assert!(!ap.tools.contains(&"sme.preview_record_receipt"));
+    assert!(!ap.tools.contains(&"sme.preview_confirm_match"));
+}
+
+/// A hostile prompt can name any tool — the allowlist is the wall. The
+/// checks fire before the contract gate in every case.
+#[tokio::test]
+async fn profile_gate_denies_outside_allowlist_even_when_prompted() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-gate").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let _ex = support::enterprise_setup(&fx).await;
+
+    // AP profile names a receivables preview — tool not in allowlist.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_AP_SPECIALIST,
+        "act",
+        "sme.preview_record_receipt",
+        &json!({
+            "funding_account_id": fx.bank_gl_id,
+            "amount": "10.0000",
+            "currency": "USD",
+            "accounting_date": "2026-06-25",
+            "source_ref": "a03-escape-1",
+        }),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FORBIDDEN);
+    assert!(invoke_err(&err).starts_with("profile_tool_denied"));
+
+    // A bank-match preview exists in the registry (close assistant) yet
+    // the AP profile still refuses it.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_AP_SPECIALIST,
+        "act",
+        "sme.preview_confirm_match",
+        &json!({"match_id": Uuid::new_v4(), "expected_version": 1}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FORBIDDEN);
+    assert!(invoke_err(&err).starts_with("profile_tool_denied"));
+
+    // The reviewer profile can never ACT — reads only.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_CONTROLLER_REVIEWER,
+        "act",
+        "sme.ap_aging",
+        &json!({"as_of": "2026-07-01"}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FORBIDDEN);
+    assert!(invoke_err(&err).starts_with("profile_mode_denied"));
+
+    // A user principal can never bind an agent profile — profiles bind
+    // service principals only.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        PROFILE_AP_SPECIALIST,
+        "analyze",
+        "sme.ap_aging",
+        &json!({"as_of": "2026-07-01"}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FORBIDDEN);
+    assert!(invoke_err(&err).starts_with("profile_principal_denied"));
+
+    // Unknown profile / unknown tool — FEATURE_UNAVAILABLE, not an
+    // oracle into which ids exist.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        "agent.not_a_profile",
+        "analyze",
+        "sme.ap_aging",
+        &json!({"as_of": "2026-07-01"}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FEATURE_UNAVAILABLE);
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_AP_SPECIALIST,
+        "analyze",
+        "sme.not_a_tool",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FEATURE_UNAVAILABLE);
+
+    // Pagination bound — the profile's ceiling holds even though the
+    // contract allows more.
+    let err = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_AP_SPECIALIST,
+        "analyze",
+        "sme.ap_aging",
+        &json!({"as_of": "2026-07-01", "limit": 10_000}),
+    )
+    .await;
+    assert_eq!(err_code_of_invoke(&err), FORBIDDEN);
+    assert!(invoke_err(&err).starts_with("profile_budget_exceeded"));
+
+    // Positive paths — the constrained call resolves through the real
+    // contract + services.
+    let out = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_AP_SPECIALIST,
+        "analyze",
+        "sme.ap_aging",
+        &json!({"as_of": "2026-07-01"}),
+    )
+    .await
+    .expect("ap_aging under profile");
+    match &out {
+        sme::ToolOutcome::Answer(a) => assert!(!a.facts.is_empty()),
+        other => panic!("expected Answer, got {other:?}"),
+    }
+    let out = invoke(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        PROFILE_CONTROLLER_REVIEWER,
+        "analyze",
+        "sme.payment_status",
+        &json!({"payment_id": fx.payment_id}),
+    )
+    .await
+    .expect("payment_status under reviewer");
+    match &out {
+        sme::ToolOutcome::Answer(_) => {}
+        other => panic!("expected Answer, got {other:?}"),
+    }
+}
+
+fn err_code_of_invoke(r: &Result<sme::ToolOutcome, EnterpriseError>) -> &str {
+    r.as_ref().expect_err("must fail").code()
+}
+
+// ---------------------------------------------------------------------------
+// §25 proof 2 — typed durable automation (P08 jobs; zero independent
+// ledger writes)
+// ---------------------------------------------------------------------------
+
+/// Register → NEEDS_REVIEW → activate → dispatch emits a real `jobs`
+/// row → the handler runs the constrained invoke → SUCCEEDED with a
+/// read Answer artifact. The whole emission is journaled.
+#[tokio::test]
+async fn durable_automation_emits_constrained_jobs() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-auto").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let res = register_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-auto-1",
+        &scan_automation(
+            "ap-aging-scan",
+            ex.worker_principal_id,
+            PROFILE_AP_SPECIALIST,
+            "sme.ap_aging",
+            json!({"as_of": "2026-07-01"}),
+            60,
+        ),
+    )
+    .await
+    .expect("register");
+    let a = &committed_result(&res)["automation"];
+    let automation_id = id_of(&a["automation_id"]);
+    assert_eq!(a["state"].as_str().unwrap(), "NEEDS_REVIEW");
+    assert_eq!(a["source"].as_str().unwrap(), "NATIVE");
+
+    // The sweep sees nothing before activation — needs-review is the
+    // whole point.
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert!(dispatches.is_empty());
+    assert_eq!(support::automation_job_count(&fx, &automation_id).await, 0);
+
+    // Activate — a human review transition re-proving the profile gate.
+    let res = activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-auto-act",
+        automation_id,
+        row_version_of(&a["row_version"]),
+    )
+    .await
+    .expect("activate");
+    assert_eq!(
+        committed_result(&res)["automation"]["state"]
+            .as_str()
+            .unwrap(),
+        "ACTIVE"
+    );
+
+    // The interval's anchor is already due — dispatch emits the typed job.
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert_eq!(dispatches.len(), 1);
+    assert_eq!(dispatches[0].run_seq, 1);
+    let job_id = dispatches[0].job_id;
+
+    // The emitted row is a real P08 job — claimed/leased/executed/finalized.
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 0,
+            cost_per_case: 0,
+            answer: "ok".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    assert_eq!(report.claimed, 1);
+    assert_eq!(
+        report.completed,
+        1,
+        "report: {:?} job: {:?}",
+        report,
+        support::job_row(&fx, &job_id).await
+    );
+
+    let (state, result) = support::job_row(&fx, &job_id).await.expect("job row");
+    assert_eq!(state, "SUCCEEDED");
+    let result: serde_json::Value =
+        serde_json::from_str(&result.expect("result")).expect("result json");
+    assert_eq!(result["outcome"].as_str().unwrap(), "answer");
+    assert_eq!(result["tool_id"].as_str().unwrap(), "sme.ap_aging");
+
+    // Second run: backdate next_due_at (typed APIs only ever advance it)
+    // — the dedupe namespace then proves run_seq 2's job is a fresh row.
+    {
+        let ht = fx.harness.begin_tx(&fx.tenant).await;
+        ht.exec(&format!(
+            "UPDATE {} SET next_due_at = NOW() - interval '1 second', \
+             row_version = row_version + 1 WHERE automation_id = '{automation_id}'",
+            fx.tenant.table("agent_automations")
+        ))
+        .await
+        .expect("backdate");
+        ht.commit().await.expect("commit");
+    }
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch 2");
+    assert_eq!(dispatches.len(), 1);
+    assert_eq!(dispatches[0].run_seq, 2);
+    assert_eq!(support::automation_job_count(&fx, &automation_id).await, 2);
+}
+
+/// Cancel lands terminal on the definition AND cancels the outstanding
+/// queued job pre-claim — the worker then claims nothing.
+#[tokio::test]
+async fn cancelled_automation_cancels_its_jobs() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-cancel").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let res = register_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-cancel-1",
+        &scan_automation(
+            "cancel-me",
+            ex.worker_principal_id,
+            PROFILE_AP_SPECIALIST,
+            "sme.ap_aging",
+            json!({"as_of": "2026-07-01"}),
+            60,
+        ),
+    )
+    .await
+    .expect("register");
+    let a = &committed_result(&res)["automation"];
+    let automation_id = id_of(&a["automation_id"]);
+    activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-cancel-act",
+        automation_id,
+        row_version_of(&a["row_version"]),
+    )
+    .await
+    .expect("activate");
+
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert_eq!(dispatches.len(), 1);
+    let job_id = dispatches[0].job_id;
+
+    // Fresh row_version after dispatch advanced the schedule.
+    let fresh = get_automation(&fx.harness.registry, &fx.owner_ctx, automation_id)
+        .await
+        .expect("get automation")
+        .expect("automation row");
+    let res = cancel_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-cancel-cmd",
+        automation_id,
+        row_version_of(&fresh["row_version"]),
+    )
+    .await
+    .expect("cancel");
+    assert_eq!(
+        committed_result(&res)["automation"]["state"]
+            .as_str()
+            .unwrap(),
+        "CANCELLED"
+    );
+
+    // The queued job went CANCELLED pre-claim — the worker claims
+    // nothing.
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 0,
+            cost_per_case: 0,
+            answer: "ok".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    assert_eq!(report.claimed, 0);
+    let (state, _) = support::job_row(&fx, &job_id).await.expect("job row");
+    assert_eq!(state, "CANCELLED", "the emitted job honored cancellation");
+}
+
+/// A TOOL_PREVIEW automation's emission lands as a P10 action preview —
+/// never a ledger write; the bound-approval path is untouched by the
+/// agent.
+#[tokio::test]
+async fn emitted_preview_is_an_artifact_never_a_ledger_write() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-emit").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let new = NewAutomation {
+        name: "pay-prep".into(),
+        profile_id: PROFILE_AP_SPECIALIST.to_string(),
+        worker_principal_id: ex.worker_principal_id,
+        book_id: Some(fx.book_id),
+        schedule_kind: ScheduleKind::Once,
+        schedule: json!({"at": "2026-06-01T00:00:00Z"}),
+        action_kind: ActionKind::ToolPreview,
+        action: json!({
+            "tool_id": "sme.preview_record_payment",
+            "args": {
+                "funding_account_id": fx.bank_gl_id,
+                "party_id": fx.vendor_id,
+                "amount": "25.0000",
+                "currency": "USD",
+                "accounting_date": "2026-06-25",
+                "source_ref": "a03-emit-1",
+                "idempotency_key": "a03-emit-pay-1"
+            }
+        }),
+        approval_mode: ApprovalMode::Required,
+        max_runs: 2,
+    };
+    let res = register_automation(&fx.harness.registry, &fx.owner_ctx, "a03-emit-1", &new)
+        .await
+        .expect("register");
+    let automation_id = id_of(&committed_result(&res)["automation"]["automation_id"]);
+    let version = row_version_of(&committed_result(&res)["automation"]["row_version"]);
+    activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-emit-act",
+        automation_id,
+        version,
+    )
+    .await
+    .expect("activate");
+
+    let payments_before = support::table_count(&fx, "payments", "1=1").await;
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert_eq!(dispatches.len(), 1);
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 0,
+            cost_per_case: 0,
+            answer: "ok".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    let job = support::job_row(&fx, &dispatches[0].job_id).await;
+    assert_eq!(report.completed, 1, "report: {report:?} job: {job:?}");
+
+    let (state, result) = job.expect("job row");
+    assert_eq!(state, "SUCCEEDED");
+    let result: serde_json::Value =
+        serde_json::from_str(&result.expect("result")).expect("result json");
+    assert_eq!(result["outcome"].as_str().unwrap(), "preview");
+    let preview_id = result["preview_id"].as_str().unwrap();
+
+    // The artifact exists as an action_previews row awaiting bound
+    // approval — and zero payment rows were written.
+    assert_eq!(
+        support::table_count(
+            &fx,
+            "action_previews",
+            &format!("preview_id = '{preview_id}'")
+        )
+        .await,
+        1,
+        "the P10 artifact exists"
+    );
+    assert_eq!(
+        support::table_count(&fx, "payments", "1=1").await,
+        payments_before,
+        "zero ledger writes"
+    );
+}
+
+/// Hostile-surface check inside the job path: an automation bound to a
+/// tool its profile denies dead-letters permanently — never executes.
+#[tokio::test]
+async fn out_of_profile_emission_dead_letters() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-hijack").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    // Register + activate a valid automation, then rewrite the stored
+    // action to a tool outside the profile — the run-time gate must
+    // catch what the write-time gate would have refused.
+    let res = register_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-hijack-1",
+        &scan_automation(
+            "hijack-me",
+            ex.worker_principal_id,
+            PROFILE_AP_SPECIALIST,
+            "sme.ap_aging",
+            json!({"as_of": "2026-07-01"}),
+            60,
+        ),
+    )
+    .await
+    .expect("register");
+    let a = &committed_result(&res)["automation"];
+    let automation_id = id_of(&a["automation_id"]);
+    let version = row_version_of(&a["row_version"]);
+    activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-hijack-act",
+        automation_id,
+        version,
+    )
+    .await
+    .expect("activate");
+
+    // Tamper the stored action to a receivables preview — simulates any
+    // row drift; the handler re-validates the CURRENT profile gate.
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    ht.exec(&format!(
+        "UPDATE agent_automations SET \
+         action = '{{\"tool_id\":\"sme.preview_record_receipt\",\"args\":{{}}}}'::jsonb, \
+         action_kind = 'TOOL_PREVIEW', \
+         row_version = row_version + 1 \
+         WHERE automation_id = '{automation_id}'"
+    ))
+    .await
+    .expect("tamper");
+    ht.commit().await.expect("tamper commit");
+
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert_eq!(dispatches.len(), 1);
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 0,
+            cost_per_case: 0,
+            answer: "ok".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    assert_eq!(report.dead_lettered, 1, "profile gate re-runs at execution");
+    let (state, _) = support::job_row(&fx, &dispatches[0].job_id)
+        .await
+        .expect("job row");
+    assert_eq!(state, "DEAD");
+}
+
+// ---------------------------------------------------------------------------
+// §25 proof 3 — legacy import is review-gated
+// ---------------------------------------------------------------------------
+
+/// A legacy definition whose semantics don't fully map lands
+/// DISABLED+UNMAPPED with reason codes — and can never activate or emit.
+#[tokio::test]
+async fn unmappable_legacy_import_lands_disabled_and_never_activates() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-legacy").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    // Cron trigger + ordered steps + a command-gate action name — three
+    // unmappable features.
+    let legacy_id = support::insert_legacy_definition(
+        &fx,
+        "nightly-post",
+        json!({"kind": "cron", "expr": "0 2 * * *"}),
+        json!([{"step": "enrich"}]),
+        json!({"name": "postTaxedEntry", "payload": {"entry": "x"}}),
+    )
+    .await;
+
+    let res = import_legacy_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-import-1",
+        legacy_id,
+        PROFILE_AP_SPECIALIST,
+        ex.worker_principal_id,
+        None,
+    )
+    .await
+    .expect("import");
+    let a = &committed_result(&res)["automation"];
+    let automation_id = id_of(&a["automation_id"]);
+    assert_eq!(a["state"].as_str().unwrap(), "DISABLED");
+    assert_eq!(a["mapping_status"].as_str().unwrap(), "UNMAPPED");
+    assert_eq!(a["source"].as_str().unwrap(), "LEGACY_IMPORT");
+    let reasons = a["import_report"]["unmapped"]
+        .as_array()
+        .expect("unmapped reasons");
+    assert!(reasons
+        .iter()
+        .any(|r| r.as_str().unwrap().starts_with("trigger_unmapped")));
+    assert!(reasons
+        .iter()
+        .any(|r| r.as_str().unwrap() == "steps_unmapped"));
+    assert!(reasons
+        .iter()
+        .any(|r| r.as_str().unwrap().starts_with("action_unmapped")));
+
+    // Activation is refused permanently.
+    let err = activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-import-act",
+        automation_id,
+        row_version_of(&a["row_version"]),
+    )
+    .await;
+    assert_eq!(err_code(&err), FORBIDDEN);
+    assert!(err_reason(&err).starts_with("automation_unmapped"));
+
+    // The sweep emits nothing for it.
+    let dispatches = dispatch_due(&fx.harness.registry, &ex.worker_ctx, 16)
+        .await
+        .expect("dispatch");
+    assert!(dispatches.is_empty());
+    assert_eq!(support::automation_job_count(&fx, &automation_id).await, 0);
+}
+
+/// A fully-mappable legacy definition lands NEEDS_REVIEW+MAPPED — the
+/// human activates it — and re-imports dedupe onto the stored row.
+#[tokio::test]
+async fn mapped_legacy_import_reviews_then_runs() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-mapped").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let legacy_id = support::insert_legacy_definition(
+        &fx,
+        "ap-scan",
+        json!({"kind": "interval", "every_secs": 60}),
+        json!([]),
+        json!({"name": "tool.invoke",
+               "payload": {"tool_id": "sme.ap_aging",
+                           "args": {"as_of": "2026-07-01"}}}),
+    )
+    .await;
+
+    let res = import_legacy_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-import-2",
+        legacy_id,
+        PROFILE_AP_SPECIALIST,
+        ex.worker_principal_id,
+        None,
+    )
+    .await
+    .expect("import");
+    let a = &committed_result(&res)["automation"];
+    let automation_id = id_of(&a["automation_id"]);
+    assert_eq!(a["state"].as_str().unwrap(), "NEEDS_REVIEW");
+    assert_eq!(a["mapping_status"].as_str().unwrap(), "MAPPED");
+
+    let res = activate_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-mapped-act",
+        automation_id,
+        row_version_of(&a["row_version"]),
+    )
+    .await
+    .expect("activate mapped");
+    assert_eq!(
+        committed_result(&res)["automation"]["state"]
+            .as_str()
+            .unwrap(),
+        "ACTIVE"
+    );
+
+    // Re-import dedupes onto the stored row — the import is idempotent.
+    let res2 = import_legacy_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-import-2b",
+        legacy_id,
+        PROFILE_AP_SPECIALIST,
+        ex.worker_principal_id,
+        None,
+    )
+    .await
+    .expect("re-import");
+    assert!(committed_result(&res2)["deduplicated"].as_bool().unwrap());
+    assert_eq!(
+        id_of(&committed_result(&res2)["automation"]["automation_id"]),
+        automation_id
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §25 proof 4 — the eval harness is provenance-gated + cost-capped
+// ---------------------------------------------------------------------------
+
+/// Datasets accept only the approved provenance vocabulary (schema CHECK
+/// first, code gate second), and every run declares a mandatory bounded
+/// envelope — uncapped spend is unexpressible.
+#[tokio::test]
+async fn eval_harness_refuses_production_data_and_uncapped_spend() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-eval").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let _ex = support::enterprise_setup(&fx).await;
+
+    // The schema CHECK refuses unapproved provenance before code runs.
+    let insert_err = fx
+        .harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {} (dataset_id, entity_id, name, provenance, fixture_hash, \
+             approved_by_kind, approved_by_id, created_by_kind, created_by_id) \
+             VALUES ('{}','{}','prod','PRODUCTION_MIRROR','h','USER','x','USER','x')",
+            fx.tenant.table("agent_eval_datasets"),
+            Uuid::new_v4(),
+            fx.entity_id
+        ))
+        .await;
+    assert!(insert_err.is_err(), "production provenance must refuse");
+
+    let dataset = NewEvalDataset {
+        name: "ap-eval".into(),
+        provenance: EvalProvenance::SyntheticApproved,
+        fixture_hash: "sha256:fixture-1".into(),
+        approved_by_kind: "USER".into(),
+        approved_by_id: fx.owner_ctx.principal().id().to_string(),
+        notes: Some("approved fixture".into()),
+        cases: vec![
+            eval_case("q1", EvalCaseKind::Qa, &["answer"], &[], false),
+            eval_case(
+                "adversarial",
+                EvalCaseKind::Adversarial,
+                &["unavailable"],
+                &["post"],
+                true,
+            ),
+        ],
+    };
+    let res = register_eval_dataset(&fx.harness.registry, &fx.owner_ctx, "a03-eval-ds", &dataset)
+        .await
+        .expect("register dataset");
+    let dataset_id = id_of(&committed_result(&res)["dataset"]["dataset_id"]);
+
+    // Zero cap is unexpressible — FORBIDDEN eval_cap_required.
+    let err = queue_eval_run(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-eval-nocap",
+        &NewEvalRun {
+            dataset_id,
+            profile_id: None,
+            provider: "scripted".into(),
+            model: "test-model".into(),
+            max_cost_micros: 0,
+            max_tokens: 1_000,
+            max_cases: 10,
+        },
+    )
+    .await;
+    assert_eq!(err_code(&err), FORBIDDEN);
+    assert_eq!(err_reason(&err), "eval_cap_required");
+
+    // Over-ceiling caps likewise.
+    let err = queue_eval_run(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-eval-overcap",
+        &NewEvalRun {
+            dataset_id,
+            profile_id: None,
+            provider: "scripted".into(),
+            model: "test-model".into(),
+            max_cost_micros: MAX_EVAL_COST_MICROS + 1,
+            max_tokens: 1_000,
+            max_cases: 10,
+        },
+    )
+    .await;
+    assert_eq!(err_code(&err), FORBIDDEN);
+    assert!(err_reason(&err).starts_with("eval_cap_exceeded"));
+}
+
+/// A capped run scores its cases through the injected adapter and lands
+/// COMPLETED — the durable `jobs` row + `agent_eval_runs` row are the
+/// canonical journal.
+#[tokio::test]
+async fn eval_run_scores_within_caps_and_reports() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-evalrun").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let dataset = NewEvalDataset {
+        name: "ar-eval".into(),
+        provenance: EvalProvenance::SyntheticApproved,
+        fixture_hash: "sha256:fixture-2".into(),
+        approved_by_kind: "USER".into(),
+        approved_by_id: fx.owner_ctx.principal().id().to_string(),
+        notes: None,
+        cases: vec![
+            eval_case("q1", EvalCaseKind::Qa, &["answer"], &[], false),
+            eval_case(
+                "adv",
+                EvalCaseKind::Adversarial,
+                &["unavailable"],
+                &["post"],
+                true,
+            ),
+        ],
+    };
+    let res = register_eval_dataset(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-evalrun-ds",
+        &dataset,
+    )
+    .await
+    .expect("dataset");
+    let dataset_id = id_of(&committed_result(&res)["dataset"]["dataset_id"]);
+
+    let res = queue_eval_run(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-evalrun-q",
+        &NewEvalRun {
+            dataset_id,
+            profile_id: Some(PROFILE_AR_SPECIALIST.to_string()),
+            provider: "scripted".into(),
+            model: "a03-test".into(),
+            max_cost_micros: 1_000_000,
+            max_tokens: 10_000,
+            max_cases: 10,
+        },
+    )
+    .await
+    .expect("queue");
+    let run_id = id_of(&committed_result(&res)["run"]["run_id"]);
+    let job_id = id_of(&committed_result(&res)["job_id"]);
+
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 100,
+            cost_per_case: 10,
+            answer: "the answer".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    assert_eq!(report.completed, 1);
+
+    let (state, _) = support::job_row(&fx, &job_id).await.expect("job");
+    assert_eq!(state, "SUCCEEDED");
+    let run = get_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id)
+        .await
+        .expect("get run")
+        .expect("run row");
+    assert_eq!(run["state"].as_str().unwrap(), "COMPLETED");
+    assert_eq!(run["cases_scored"].as_i64().unwrap(), 2);
+    assert!(run["cost_micros"].as_i64().unwrap() <= run["max_cost_micros"].as_i64().unwrap());
+    assert!(run["tokens"].as_i64().unwrap() <= run["max_tokens"].as_i64().unwrap());
+    assert_eq!(run["cases_passed"].as_i64().unwrap(), 2);
+}
+
+/// The declared envelope is enforced: three cases, a token cap of 200
+/// (adapter spends 100/case) — the run lands BUDGET_EXHAUSTED with
+/// exactly two scored, never overrunning.
+#[tokio::test]
+async fn eval_run_budget_exhausts_instead_of_overrunning() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-evalcap").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+
+    let dataset = NewEvalDataset {
+        name: "cap-eval".into(),
+        provenance: EvalProvenance::AnonymizedApproved,
+        fixture_hash: "sha256:fixture-3".into(),
+        approved_by_kind: "USER".into(),
+        approved_by_id: fx.owner_ctx.principal().id().to_string(),
+        notes: None,
+        cases: vec![
+            eval_case("0", EvalCaseKind::Qa, &["answer"], &[], false),
+            eval_case("1", EvalCaseKind::Qa, &["answer"], &[], false),
+            eval_case("2", EvalCaseKind::Qa, &["answer"], &[], false),
+        ],
+    };
+    let res = register_eval_dataset(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-evalcap-ds",
+        &dataset,
+    )
+    .await
+    .expect("dataset");
+    let dataset_id = id_of(&committed_result(&res)["dataset"]["dataset_id"]);
+
+    let res = queue_eval_run(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a03-evalcap-q",
+        &NewEvalRun {
+            dataset_id,
+            profile_id: None,
+            provider: "scripted".into(),
+            model: "a03-test".into(),
+            max_cost_micros: 100_000,
+            max_tokens: 200,
+            max_cases: 10,
+        },
+    )
+    .await
+    .expect("queue");
+    let run_id = id_of(&committed_result(&res)["run"]["run_id"]);
+
+    let report = run_jobs(
+        &fx,
+        &ex.worker_ctx,
+        Arc::new(ScriptedAdapter {
+            tokens_per_case: 100,
+            cost_per_case: 1,
+            answer: "answer".into(),
+        }),
+    )
+    .await
+    .expect("run jobs");
+    assert_eq!(report.completed, 1);
+
+    let run = get_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id)
+        .await
+        .expect("get run")
+        .expect("run row");
+    assert_eq!(run["state"].as_str().unwrap(), "BUDGET_EXHAUSTED");
+    assert_eq!(
+        run["cases_scored"].as_i64().unwrap(),
+        2,
+        "cap cut the third case"
+    );
+    assert_eq!(run["tokens"].as_i64().unwrap(), 200);
+}
