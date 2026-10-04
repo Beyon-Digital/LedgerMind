@@ -39,9 +39,7 @@ pub fn req_uuid(row: &QueryResult, col: &str) -> Result<Uuid, CloseError> {
 pub fn opt_uuid(row: &QueryResult, col: &str) -> Result<Option<Uuid>, CloseError> {
     opt_str(row, col)?
         .as_deref()
-        .map(|v| {
-            Uuid::parse_str(v).map_err(|_| CloseError::dependency(format!("{col}_decode")))
-        })
+        .map(|v| Uuid::parse_str(v).map_err(|_| CloseError::dependency(format!("{col}_decode"))))
         .transpose()
 }
 

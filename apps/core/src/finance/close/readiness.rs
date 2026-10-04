@@ -73,7 +73,8 @@ pub async fn evaluate_into_snapshot(
     command_id: &Uuid,
 ) -> Result<(Uuid, Vec<CheckOutcome>), CloseError> {
     let outcomes = evaluate_all(tx, scope, checks).await?;
-    let snapshot_id = write_snapshot(tx, scope, run, &outcomes, false, evaluator, command_id).await?;
+    let snapshot_id =
+        write_snapshot(tx, scope, run, &outcomes, false, evaluator, command_id).await?;
     Ok((snapshot_id, outcomes))
 }
 

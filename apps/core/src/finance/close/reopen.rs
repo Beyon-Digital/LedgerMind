@@ -14,8 +14,8 @@ use crate::finance::context::{self, FiscalPeriod};
 use crate::finance::workflow::approval;
 
 use super::error::CloseError;
-use super::rowutil as ru;
 use super::rows;
+use super::rowutil as ru;
 use super::types::*;
 
 /// The invalidation subjects a reopen records.
@@ -52,9 +52,10 @@ pub async fn reopen(
     // The kernel's own reopen drives the state transition — period FOR
     // UPDATE + calendar guard + CLOSED-only validation + LOCKED denial
     // all live there. Our job is the invalidation bookkeeping around it.
-    let transitioned = context::reopen_period(tx, *period_id, *command_id, reason, expected_version)
-        .await
-        .map_err(CloseError::from)?;
+    let transitioned =
+        context::reopen_period(tx, *period_id, *command_id, reason, expected_version)
+            .await
+            .map_err(CloseError::from)?;
     if transitioned.book_id != book_id {
         return Err(CloseError::forbidden("period_scope"));
     }
@@ -120,11 +121,8 @@ pub async fn reopen(
             .await?;
         for m in &manifests {
             let mid = ru::req_str(m, "manifest_id")?;
-            let iid = rows::invalidation_id(
-                command_id,
-                InvalidationKind::ReportSnapshot.as_str(),
-                &mid,
-            );
+            let iid =
+                rows::invalidation_id(command_id, InvalidationKind::ReportSnapshot.as_str(), &mid);
             rows::insert_invalidation(
                 tx,
                 &iid,
@@ -137,10 +135,7 @@ pub async fn reopen(
                 Some(reason),
             )
             .await?;
-            invalidations.push((
-                InvalidationKind::ReportSnapshot.as_str().to_string(),
-                mid,
-            ));
+            invalidations.push((InvalidationKind::ReportSnapshot.as_str().to_string(), mid));
         }
     }
 

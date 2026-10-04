@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::finance::context::FiscalPeriod;
 
 use super::error::CloseError;
-use super::rowutil as ru;
 use super::rows;
+use super::rowutil as ru;
 use super::types::*;
 
 /// The per-evaluation scope — entity/book/period the checks read.
@@ -86,12 +86,20 @@ pub async fn source_signature(
 // shared fact helpers
 // ---------------------------------------------------------------------------
 
-async fn max_updated(tx: &DatabaseTransaction, sql: &str, params: Vec<sea_orm::Value>) -> Result<Option<String>, CloseError> {
+async fn max_updated(
+    tx: &DatabaseTransaction,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<Option<String>, CloseError> {
     let row = tx.query_one(ru::stmt(sql, params)).await?;
     Ok(row.and_then(|r| r.try_get::<Option<String>>("", "w").ok().flatten()))
 }
 
-async fn count_where(tx: &DatabaseTransaction, sql: &str, params: Vec<sea_orm::Value>) -> Result<i64, CloseError> {
+async fn count_where(
+    tx: &DatabaseTransaction,
+    sql: &str,
+    params: Vec<sea_orm::Value>,
+) -> Result<i64, CloseError> {
     let row = tx
         .query_one(ru::stmt(sql, params))
         .await?
@@ -107,7 +115,7 @@ async fn count_where(tx: &DatabaseTransaction, sql: &str, params: Vec<sea_orm::V
 async fn ar_ap_token(
     tx: &DatabaseTransaction,
     scope: &CheckScope,
-    ) -> Result<serde_json::Value, CloseError> {
+) -> Result<serde_json::Value, CloseError> {
     let mut ar_w = None;
     let mut ap_w = None;
     if rows::table_exists(tx, "ar_open_items").await? {
@@ -115,7 +123,10 @@ async fn ar_ap_token(
             tx,
             "SELECT MAX(updated_at)::text AS w FROM ar_open_items \
              WHERE entity_id = $1::uuid AND book_id = $2::uuid",
-            vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+            vec![
+                scope.entity_id.to_string().into(),
+                scope.book_id.to_string().into(),
+            ],
         )
         .await?;
     }
@@ -124,7 +135,10 @@ async fn ar_ap_token(
             tx,
             "SELECT MAX(updated_at)::text AS w FROM ap_open_items \
              WHERE entity_id = $1::uuid AND book_id = $2::uuid",
-            vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+            vec![
+                scope.entity_id.to_string().into(),
+                scope.book_id.to_string().into(),
+            ],
         )
         .await?;
     }
@@ -159,14 +173,10 @@ async fn ar_ap_tie_out(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
     };
-    let report = crate::finance::reporting::sme::tieout::run(
-        tx,
-        scope.entity_id,
-        scope.book_id,
-        spec,
-    )
-    .await
-    .map_err(CloseError::from)?;
+    let report =
+        crate::finance::reporting::sme::tieout::run(tx, scope.entity_id, scope.book_id, spec)
+            .await
+            .map_err(CloseError::from)?;
     let clean = report
         .get("clean")
         .and_then(|v| v.as_bool())
@@ -248,7 +258,10 @@ async fn bank_recon_facts(
         tx,
         "SELECT MAX(s.updated_at)::text AS w FROM recon_sessions s \
          WHERE s.entity_id = $1::uuid AND s.book_id = $2::uuid",
-        vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+        vec![
+            scope.entity_id.to_string().into(),
+            scope.book_id.to_string().into(),
+        ],
     )
     .await?;
     let lines_w = max_updated(
@@ -258,7 +271,13 @@ async fn bank_recon_facts(
         vec![scope.entity_id.to_string().into()],
     )
     .await?;
-    Ok(Some((open_sessions, queued_lines, open_sessions, sessions_w, lines_w)))
+    Ok(Some((
+        open_sessions,
+        queued_lines,
+        open_sessions,
+        sessions_w,
+        lines_w,
+    )))
 }
 
 async fn bank_recon_token(
@@ -387,7 +406,10 @@ async fn inventory_token(
         tx,
         "SELECT MAX(created_at)::text AS w FROM inv_stock_movements \
          WHERE entity_id = $1::uuid AND book_id = $2::uuid",
-        vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+        vec![
+            scope.entity_id.to_string().into(),
+            scope.book_id.to_string().into(),
+        ],
     )
     .await?;
     Ok(json!({
@@ -412,7 +434,9 @@ async fn inventory_gl_tie_out(
     let failing: Vec<&(String, String, String)> = diffs
         .iter()
         .filter(|(_, _, d)| {
-            d.parse::<Decimal>().map(|v| v != Decimal::ZERO).unwrap_or(true)
+            d.parse::<Decimal>()
+                .map(|v| v != Decimal::ZERO)
+                .unwrap_or(true)
         })
         .collect();
     let verdict = if failing.is_empty() {
@@ -499,7 +523,9 @@ async fn suspense_review(
     let nonzero: Vec<&(String, String)> = accounts
         .iter()
         .filter(|(_, n)| {
-            n.parse::<Decimal>().map(|v| v != Decimal::ZERO).unwrap_or(true)
+            n.parse::<Decimal>()
+                .map(|v| v != Decimal::ZERO)
+                .unwrap_or(true)
         })
         .collect();
     let verdict = if nonzero.is_empty() {
@@ -548,7 +574,10 @@ async fn scheduled_token(
             tx,
             "SELECT MAX(updated_at)::text AS w FROM fa_schedule_occurrences \
              WHERE entity_id = $1::uuid AND book_id = $2::uuid",
-            vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+            vec![
+                scope.entity_id.to_string().into(),
+                scope.book_id.to_string().into(),
+            ],
         )
         .await?;
     }
@@ -597,20 +626,14 @@ async fn scheduled_postings(
             json!({"reason": "schedule_source_tables_absent"}),
         ));
     }
-    let pending = tok
-        .get("pending_fa")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        + tok
-            .get("pending_rev")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-    let verdict = if pending == 0 { Verdict::Pass } else { Verdict::Fail };
-    Ok((
-        verdict,
-        tok,
-        json!({"pending_due": pending}),
-    ))
+    let pending = tok.get("pending_fa").and_then(|v| v.as_i64()).unwrap_or(0)
+        + tok.get("pending_rev").and_then(|v| v.as_i64()).unwrap_or(0);
+    let verdict = if pending == 0 {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    };
+    Ok((verdict, tok, json!({"pending_due": pending})))
 }
 
 // ---------------------------------------------------------------------------
@@ -630,14 +653,20 @@ async fn ic_token(
          WHERE entity_id = $1::uuid AND book_id = $2::uuid \
            AND state IN ('PREPARED','PENDING_ACCEPTANCE','SIDE_A_COMMITTED',\
                          'SIDE_B_COMMITTED','COMPENSATION_REQUIRED')",
-        vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+        vec![
+            scope.entity_id.to_string().into(),
+            scope.book_id.to_string().into(),
+        ],
     )
     .await?;
     let w = max_updated(
         tx,
         "SELECT MAX(updated_at)::text AS w FROM ic_operations \
          WHERE entity_id = $1::uuid AND book_id = $2::uuid",
-        vec![scope.entity_id.to_string().into(), scope.book_id.to_string().into()],
+        vec![
+            scope.entity_id.to_string().into(),
+            scope.book_id.to_string().into(),
+        ],
     )
     .await?;
     Ok(json!({
@@ -663,7 +692,11 @@ async fn intercompany_balance(
         .get("open_operations")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let verdict = if open == 0 { Verdict::Pass } else { Verdict::Fail };
+    let verdict = if open == 0 {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    };
     Ok((verdict, tok, json!({"open_operations": open})))
 }
 
@@ -689,9 +722,7 @@ async fn findings_token(
     {
         return Ok(json!({"available": false}));
     }
-    let floor = severity_floor(
-        check.params.get("severity").and_then(|v| v.as_str()),
-    );
+    let floor = severity_floor(check.params.get("severity").and_then(|v| v.as_str()));
     let open = count_where(
         tx,
         "SELECT COUNT(*)::text AS n FROM control_findings f \
@@ -735,7 +766,11 @@ async fn control_findings(
         .get("open_findings")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let verdict = if open == 0 { Verdict::Pass } else { Verdict::Fail };
+    let verdict = if open == 0 {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    };
     Ok((verdict, tok, json!({"open_findings": open})))
 }
 
@@ -756,7 +791,11 @@ async fn work_items_token(
         .params
         .get("queues")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|q| q.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     let (sql, params) = if queues.is_empty() {
         (
@@ -773,10 +812,7 @@ async fn work_items_token(
                AND status IN ('OPEN','IN_PROGRESS','BLOCKED','SNOOZED') \
                AND queue = ANY($2::text[])"
                 .to_string(),
-            vec![
-                scope.entity_id.to_string().into(),
-                queues.to_vec().into(),
-            ],
+            vec![scope.entity_id.to_string().into(), queues.to_vec().into()],
         )
     };
     let open = count_where(tx, &sql, params).await?;
@@ -812,8 +848,10 @@ async fn open_work_items(
         .get("open_required_items")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let verdict = if open == 0 { Verdict::Pass } else { Verdict::Fail };
+    let verdict = if open == 0 {
+        Verdict::Pass
+    } else {
+        Verdict::Fail
+    };
     Ok((verdict, tok, json!({"open_required_items": open})))
 }
-
-

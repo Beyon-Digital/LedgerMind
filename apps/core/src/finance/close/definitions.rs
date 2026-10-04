@@ -146,7 +146,10 @@ pub async fn revise(
         .await?
         .ok_or_else(|| CloseError::not_found("close_definitions", spec.definition_id))?;
     if current.entity_id != ctx_entity {
-        return Err(CloseError::not_found("close_definitions", spec.definition_id));
+        return Err(CloseError::not_found(
+            "close_definitions",
+            spec.definition_id,
+        ));
     }
     if current.status == DefinitionStatus::Retired {
         return Err(CloseError::forbidden("definition_retired"));
@@ -161,9 +164,7 @@ pub async fn revise(
     if owner.trim().is_empty() || owner.len() > MAX_OWNER {
         return Err(CloseError::forbidden("owner_bound"));
     }
-    let signoffs = spec
-        .required_signoffs
-        .unwrap_or(current.required_signoffs);
+    let signoffs = spec.required_signoffs.unwrap_or(current.required_signoffs);
     if signoffs < 0 {
         return Err(CloseError::forbidden("signoffs_bound"));
     }

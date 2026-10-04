@@ -103,8 +103,14 @@ pub async fn commit_gate(
     // Period row FOR UPDATE first: a racing posting's FOR SHARE
     // (`period_guard_for`) serializes behind us — it lands in-period or
     // rejects, never both. Calendar guard next (kernel order).
-    if rows::lock_period_row(tx, &run.fiscal_period_id).await?.is_none() {
-        return Err(CloseError::not_found("fiscal_periods", run.fiscal_period_id));
+    if rows::lock_period_row(tx, &run.fiscal_period_id)
+        .await?
+        .is_none()
+    {
+        return Err(CloseError::not_found(
+            "fiscal_periods",
+            run.fiscal_period_id,
+        ));
     }
     context::lock_calendar_guard(tx, book_id).await?;
 
@@ -153,15 +159,8 @@ pub async fn commit_gate(
     // --- hard gate -------------------------------------------------------
     for (check, outcome) in checks.iter().zip(outcomes.iter()) {
         if check.level == CheckLevel::Hard && outcome.verdict != Verdict::Pass {
-            let snapshot_id = write_gate_snapshot(
-                tx,
-                &scope,
-                run,
-                &outcomes,
-                evaluator,
-                command_id,
-            )
-            .await?;
+            let snapshot_id =
+                write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
             return Ok(GateDecision {
                 allowed: false,
                 deny_reason: Some(format!("hard_blocker:{}", check.check_key)),
@@ -190,15 +189,8 @@ pub async fn commit_gate(
                 outcome.verdict = Verdict::Waived;
                 waived.push(check.check_key.clone());
             } else {
-                let snapshot_id = write_gate_snapshot(
-                    tx,
-                    &scope,
-                    run,
-                    &outcomes,
-                    evaluator,
-                    command_id,
-                )
-                .await?;
+                let snapshot_id =
+                    write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
                 return Ok(GateDecision {
                     allowed: false,
                     deny_reason: Some(format!("soft_blocker:{}", check.check_key)),
@@ -216,19 +208,12 @@ pub async fn commit_gate(
     let bound = rows::evidence_for_run(tx, &run.run_id).await?;
     for check in &checks {
         if check.evidence_required {
-            let covered = bound.iter().any(|(_, k)| {
-                k.as_deref() == Some(check.check_key.as_str()) || k.is_none()
-            });
+            let covered = bound
+                .iter()
+                .any(|(_, k)| k.as_deref() == Some(check.check_key.as_str()) || k.is_none());
             if !covered {
-                let snapshot_id = write_gate_snapshot(
-                    tx,
-                    &scope,
-                    run,
-                    &outcomes,
-                    evaluator,
-                    command_id,
-                )
-                .await?;
+                let snapshot_id =
+                    write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
                 return Ok(GateDecision {
                     allowed: false,
                     deny_reason: Some(format!("evidence_missing:{}", check.check_key)),
@@ -275,15 +260,8 @@ pub async fn commit_gate(
         let any_signoffs = signoffs_by_snapshot.values().any(|s| !s.is_empty());
         signoffs_carried = principals.len() as i64;
         if signoffs_carried < definition.required_signoffs as i64 {
-            let snapshot_id = write_gate_snapshot(
-                tx,
-                &scope,
-                run,
-                &outcomes,
-                evaluator,
-                command_id,
-            )
-            .await?;
+            let snapshot_id =
+                write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
             // Zero attestations anywhere = missing; attestations that
             // exist but on no matching snapshot = stale.
             let reason = if any_signoffs {
@@ -304,7 +282,8 @@ pub async fn commit_gate(
     }
 
     // --- commit ----------------------------------------------------------
-    let snapshot_id = write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
+    let snapshot_id =
+        write_gate_snapshot(tx, &scope, run, &outcomes, evaluator, command_id).await?;
     let transitioned = context::transition_period(
         tx,
         period.id,

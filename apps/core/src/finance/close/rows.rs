@@ -13,8 +13,7 @@ use super::types::*;
 /// `sha256` namespace-truncation — the dep-free deterministic id
 /// derivation every lane uses (mirrors `intercompany::rows::operation_id`).
 fn derive(namespace: &str, key: &str) -> Uuid {
-    let digest =
-        crate::finance::commands::digest::sha256(format!("{namespace}\0{key}").as_bytes());
+    let digest = crate::finance::commands::digest::sha256(format!("{namespace}\0{key}").as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     Uuid::from_bytes(bytes)
@@ -133,7 +132,9 @@ pub async fn get_definition(
 ) -> Result<Option<CloseDefinition>, CloseError> {
     let row = tx
         .query_one(ru::stmt(
-            &format!("SELECT {DEFINITION_COLS} FROM close_definitions WHERE definition_id = $1::uuid"),
+            &format!(
+                "SELECT {DEFINITION_COLS} FROM close_definitions WHERE definition_id = $1::uuid"
+            ),
             vec![definition_id.to_string().into()],
         ))
         .await?;
@@ -770,7 +771,12 @@ pub async fn evidence_for_run(
         ))
         .await?;
     rows.iter()
-        .map(|row| Ok((ru::req_uuid(row, "evidence_id")?, ru::opt_str(row, "check_key")?)))
+        .map(|row| {
+            Ok((
+                ru::req_uuid(row, "evidence_id")?,
+                ru::opt_str(row, "check_key")?,
+            ))
+        })
         .collect()
 }
 
@@ -872,7 +878,10 @@ pub async fn get_epoch(
         ))
         .await?;
     match row {
-        Some(r) => Ok((ru::req_i64(&r, "close_epoch")?, ru::req_i64(&r, "reopen_epoch")?)),
+        Some(r) => Ok((
+            ru::req_i64(&r, "close_epoch")?,
+            ru::req_i64(&r, "reopen_epoch")?,
+        )),
         None => Ok((0, 0)),
     }
 }

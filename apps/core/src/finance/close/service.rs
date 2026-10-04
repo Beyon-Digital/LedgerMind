@@ -115,10 +115,7 @@ fn period_target(period_id: &Uuid) -> CommandTarget {
 }
 
 fn evaluator(ctx: &ResolvedExecutionContext) -> (String, Uuid) {
-    (
-        ctx.principal().kind_str().to_string(),
-        ctx.principal().id(),
-    )
+    (ctx.principal().kind_str().to_string(), ctx.principal().id())
 }
 
 /// Every close command is book-scoped — a context without a bound book
@@ -379,7 +376,11 @@ pub async fn definition_transition(
                 vec![bid("close_definitions", row.definition_id)],
                 vec![effect(
                     effect::DEFINITION,
-                    format!("close-def:{}:{}", row.definition_id, to.as_str().to_lowercase()),
+                    format!(
+                        "close-def:{}:{}",
+                        row.definition_id,
+                        to.as_str().to_lowercase()
+                    ),
                     Some(row.book_id),
                     Some(row.definition_id.to_string()),
                 )],
@@ -404,12 +405,7 @@ pub async fn run_open(
 ) -> Result<Execution, CloseError> {
     require(ctx, capability::PERIOD_CLOSE)?;
     let book = require_book(ctx)?;
-    let run_id = rows::run_id(
-        &ctx.entity_id(),
-        &book,
-        &fiscal_period_id,
-        idempotency_key,
-    );
+    let run_id = rows::run_id(&ctx.entity_id(), &book, &fiscal_period_id, idempotency_key);
     let env = envelope(
         ctx,
         command::RUN_OPEN,
@@ -490,10 +486,9 @@ pub async fn readiness_evaluate(
                 .map_err(CloseError::from)
                 .map_err(CloseError::into_command)?
                 .ok_or_else(|| CloseError::dependency("fiscal_period_missing").into_command())?;
-            let checks =
-                rows::list_checks(tx, &run.definition_id, run.definition_version)
-                    .await
-                    .map_err(CloseError::into_command)?;
+            let checks = rows::list_checks(tx, &run.definition_id, run.definition_version)
+                .await
+                .map_err(CloseError::into_command)?;
             if checks.is_empty() {
                 return Err(CloseError::dependency("definition_checks_missing").into_command());
             }
@@ -592,7 +587,10 @@ pub async fn evidence_attach(
                     "check_key": check_key,
                     "deduplicated": !inserted,
                 }),
-                vec![bid("close_runs", run_id), bid("evidence_objects", evidence_id)],
+                vec![
+                    bid("close_runs", run_id),
+                    bid("evidence_objects", evidence_id),
+                ],
                 vec![effect(
                     effect::EVIDENCE,
                     format!("close-evidence:{}:{}", run_id, evidence_id),
@@ -733,14 +731,12 @@ pub async fn period_commit(
             .await
             .map_err(CloseError::into_command)?;
 
-            let mut effects = vec![
-                effect(
-                    effect::SNAPSHOT,
-                    format!("close-snapshot:{}", decision.snapshot_id),
-                    Some(run.book_id),
-                    Some(decision.snapshot_id.to_string()),
-                ),
-            ];
+            let mut effects = vec![effect(
+                effect::SNAPSHOT,
+                format!("close-snapshot:{}", decision.snapshot_id),
+                Some(run.book_id),
+                Some(decision.snapshot_id.to_string()),
+            )];
             let result = json!({
                 "run_id": run_id.to_string(),
                 "to_state": to_state,
@@ -851,8 +847,9 @@ pub async fn period_reopen(
                 .map_err(CloseError::into_command)?
                 .is_none()
             {
-                return Err(CloseError::not_found("fiscal_periods", fiscal_period_id)
-                    .into_command());
+                return Err(
+                    CloseError::not_found("fiscal_periods", fiscal_period_id).into_command()
+                );
             }
             let period = context::get_fiscal_period(tx, fiscal_period_id)
                 .await
@@ -864,9 +861,8 @@ pub async fn period_reopen(
             if inv.context.book_id() != Some(period.book_id) {
                 return Err(CloseError::forbidden("period_scope").into_command());
             }
-            let expected_version_i32 = i32::try_from(expected_version).map_err(|_| {
-                CloseError::forbidden("version_bound").into_command()
-            })?;
+            let expected_version_i32 = i32::try_from(expected_version)
+                .map_err(|_| CloseError::forbidden("version_bound").into_command())?;
             let approval = reopen::verify_reopen_binding(
                 tx,
                 &inv.context,
@@ -893,15 +889,10 @@ pub async fn period_reopen(
             .map_err(CloseError::into_command)?;
 
             // Authority consumed LAST — after every gate passed.
-            crate::finance::workflow::approval::consume_binding(
-                tx,
-                &inv.context,
-                &inv,
-                &approval,
-            )
-            .await
-            .map_err(CloseError::from)
-            .map_err(CloseError::into_command)?;
+            crate::finance::workflow::approval::consume_binding(tx, &inv.context, &inv, &approval)
+                .await
+                .map_err(CloseError::from)
+                .map_err(CloseError::into_command)?;
 
             let result = json!({
                 "fiscal_period_id": fiscal_period_id.to_string(),
@@ -1020,8 +1011,7 @@ pub async fn run_get(
             let period = context::get_fiscal_period(tx, run.fiscal_period_id)
                 .await
                 .map_err(CloseError::from)?;
-            let checks =
-                rows::list_checks(tx, &run.definition_id, run.definition_version).await?;
+            let checks = rows::list_checks(tx, &run.definition_id, run.definition_version).await?;
             let snapshots = rows::snapshots_for_run(tx, &run_id).await?;
             let latest = snapshots.first();
             let effective = match latest {
@@ -1029,9 +1019,9 @@ pub async fn run_get(
                     let scope = CheckScope {
                         entity_id: run.entity_id,
                         book_id: run.book_id,
-                        period: period.clone().ok_or_else(|| {
-                            CloseError::dependency("fiscal_period_missing")
-                        })?,
+                        period: period
+                            .clone()
+                            .ok_or_else(|| CloseError::dependency("fiscal_period_missing"))?,
                         book_head: rows::book_head(tx, &run.book_id).await?,
                     };
                     readiness::effective_results(tx, &scope, &snap.snapshot_id, &checks)
@@ -1122,8 +1112,7 @@ pub async fn period_status(
             if period.book_id != book {
                 return Ok(None);
             }
-            let (close_epoch, reopen_epoch) =
-                rows::get_epoch(tx, &book, &fiscal_period_id).await?;
+            let (close_epoch, reopen_epoch) = rows::get_epoch(tx, &book, &fiscal_period_id).await?;
             let open = rows::open_run_for_period(tx, &book, &fiscal_period_id).await?;
             let invalidations = rows::invalidations_for_period(tx, &fiscal_period_id).await?;
             Ok(Some(json!({

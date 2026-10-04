@@ -5,6 +5,7 @@ pub mod assets;
 pub mod authorization;
 pub mod banking;
 pub mod books;
+pub mod close;
 pub mod commands;
 pub mod commercial;
 pub mod consolidation;
