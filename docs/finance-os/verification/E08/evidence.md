@@ -2,7 +2,7 @@
 
 **Task**: E08 — Enterprise backend acceptance gate (independent review lane `integration-review`)
 **Base SHA**: `eba66e987528f5f9d53a7ccb62fdf0e0e3771784` — integration tip (`ledger: E07 merged_verified`)
-**Integrated SHA**: `eba66e9` (this package adds no code; decision covers the tip under review)
+**Integrated SHA**: `5097c72` — decision covers this tip; `eba66e9` was reviewed first (REJECT, B-1) then re-decided after the controller's fix
 **Contract version**: handoff.md §14 + §22 + §19.5 + §5.4 (normative acceptance contract)
 **Branch**: `devin/e08-enterprise-gate` — allowed paths `docs/finance-os/verification/E08/*` only.
 **DB engine**: `postgres:11-alpine` via testcontainers `Postgres::default()` (confirmed live in `docker ps` during runs); Docker Engine 29.7.2 present — no suite skipped for lack of Docker. Note: `tests-container/tests/common/mod.rs` doc comment still says "PostgreSQL 16" — stale comment only, image used is 11-alpine (previously flagged at O06).
@@ -19,7 +19,7 @@
 | 5 | `CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml` | **101** | **568 passed / 1 FAILED / 0 ignored** across 57 test binaries |
 | 6 | `CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | 0 | clean |
 
-**Command 5 does not pass. Required suite = RED on the integration tip → BLOCKING FINDING (see below and decision.md).**
+**Command 5 did not pass on `eba66e9` (v1) → BLOCKING FINDING B-1 (below); RESOLVED at `5097c72` — see the v2 re-verification table.**
 
 ## Per-binary container-suite counts (measured this gate, not worker-claimed)
 
@@ -45,7 +45,24 @@ Other green binaries (same run): inventory 15, projects 13, reconciliation 11, j
 
 Executed totals: **568 executed, 1 failed, 0 skipped/ignored** — Docker present, zero tests skipped; the failure is a real assert, not a skip.
 
-## Blocking finding B-1 — required suite red on the integration tip
+## Re-verification run (v2, tip `5097c72`)
+
+After the controller fixed B-1 (`5097c72`, one-line move in `schema_diff.rs`),
+the gate re-ran on the new tip:
+
+| Command (cwd `apps/core`) | Exit | Result |
+|---|---|---|
+| `CARGO_INCREMENTAL=0 cargo fmt --check` | 0 | clean |
+| `CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml` | 0 | **570 passed / 0 failed / 0 ignored** across **58** binaries |
+| `CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | 0 | clean |
+
+Delta vs v1 run: `schema_diff.rs` 0/1/0 → 1/0/0; `vault_integration.rs` ran
+1/0/0 (`vault_cross_tenant_denial_and_own_document_success`) — it was never
+reached in v1 because cargo stops scheduling test binaries at the first
+failure (`schema_diff` was the last binary executed). All other 56 binaries
+unchanged.
+
+## Blocking finding B-1 — required suite red on the integration tip (RESOLVED at `5097c72`)
 
 - **What**: `schema_diff::seaorm_sets_cover_alembic_head_ddl` fails deterministically (re-run standalone after the full suite: same assert, `assertion left == right failed` at `tests-container/tests/schema_diff.rs:147`, exit 101).
 - **Root cause** (evidence-grade): the test compares the sorted actual fold-in table list (`extra_tables.sort()`) against a hardcoded expected `vec![…]`. In the expected literal, `"tenant_tax_registrations"` sits **after** `"treasury_suggestions"` (line ~383) instead of alphabetically before `"treasury_assumptions"`. `git blame` attributes the 7 `treasury_*` entries to commit `3cef665` ("wire X02: treasury module + migration 000148 + fmt"), which spliced them in ahead of the pre-existing `tenant_tax_registrations` line (added by `0273709`, tax packs), breaking the sorted-literal invariant.
@@ -75,7 +92,8 @@ All lane counts verified against actual runs — no inflation:
 
 ## Limitations (§22.4)
 
-- The suite result is for SHA `eba66e9`; later tip moves would require re-running command 5 before re-decision.
-- The container suite was run once in full; `schema_diff` was additionally re-run standalone to confirm determinism (same failure).
+- The v1 (REJECT) suite result is for SHA `eba66e9`; the ACCEPT re-verification ran on `5097c72` — further tip moves require re-running command 5 before relying on this record.
+- On `5097c72` the gate re-ran fmt, the full container suite, and container clippy (the commands that compile or lint the changed file); `cargo test` (default suite, 196/0/0) and core clippy do not compile tests-container files and were carried forward from the `eba66e9` run — the B-1 commit touched only `schema_diff.rs`.
+- The container suite was run twice in full (v1 + v2); `schema_diff` was additionally re-run standalone in v1 to confirm determinism (same failure).
 - No code, golden fixtures, or migration files were modified; B-1's characterization is from `git blame`, the assert output, and a set-difference check — not from changing anything.
 - This gate certifies technical suite/journey evidence only — it is **not** a certification of IFRS/GAAP compliance (§14).

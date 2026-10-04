@@ -55,7 +55,7 @@ assertions real rather than decorative:
 | Regenerated goldens / deleted assertions / edited tests | **None** — `git diff` of the wave touches no `tests/golden/` fixtures; no test file shows assertion deletion (spot-diffed E01/E02 merges) |
 | `postgres:` image pin | `testcontainers` `Postgres::default()` → **`postgres:11-alpine`** (as in O06), confirmed in `tests/common` |
 | Module DDL ↔ registered migration byte-identity | **7/7 `cmp`-identical**: fx↔000134, books↔000138, intercompany↔000139, consolidation↔000142, revenue↔000145, assets↔000147, close↔000149; all registered in `tenant_template/src/lib.rs` in sequence order (134→149) |
-| Required suite actually green on the tip | **NO — `schema_diff::seaorm_sets_cover_alembic_head_ddl` FAILED** (568/1/0); see §7a. This is a real defect found *by* the gate re-running §22.3, not manufactured green |
+| Required suite actually green on the tip | **v1 `eba66e9`: NO** — `schema_diff::seaorm_sets_cover_alembic_head_ddl` FAILED (568/1/0); **v2 `5097c72`: YES** — 570/0/0 after the B-1 fix; see §7a. The v1 defect was found *by* the gate re-running §22.3, not manufactured green |
 
 Observation (non-blocking): the filename date prefix on two wave migrations is
 out of chronological order (`m20261004_000147` before `m20261003_000148`) — the
@@ -114,7 +114,7 @@ conformance. The profile machinery makes unsupported treatments structurally
 unreachable rather than claimed-implemented. This review likewise certifies
 mechanics only.
 
-## 7a. Suite defect found by the gate — B-1 (blocking)
+## 7a. Suite defect found by the gate — B-1 (RESOLVED at `5097c72`)
 
 The gate's own §22.3 re-run surfaced one failure that every lane-claimed green
 missed: `schema_diff::seaorm_sets_cover_alembic_head_ddl` fails on `eba66e9`
@@ -127,12 +127,14 @@ is complete (237/237 fold-in tables; set-difference empty) — a test-data
 defect, not a product defect. It is blocking regardless: the required suite
 does not pass on the tip, and the gate records actual results.
 
-Process note: the defect lives in a *controller-side wiring commit*
+Process note: the defect lived in a *controller-side wiring commit*
 (`3cef665`), not in X02's reviewed lane diff — X02's `merged_verified` claim
-predates the splice, and no post-wire container re-run caught it. This is a
-controller-process gap (wiring commits modifying suite files without re-running
-the suite), distinct from lane-evidence fabrication: every lane-claimed per-binary
-count the gate re-measured matched exactly (§evidence worker-claimed table).
+predated the splice, and no post-wire container re-run caught it. The
+controller fixed it on the tip (`5097c72`); this gate re-ran the container
+suite end-to-end: **570/0/0 across 58 binaries** — including
+`vault_integration` 1/0/0, which had never been reached in v1 because cargo
+stops scheduling binaries at the first failure. Every lane-claimed per-binary
+count the gate re-measured matched exactly (evidence.md worker-claimed table).
 
 ## 7. Stop-condition check (§19.5)
 
@@ -145,10 +147,10 @@ count the gate re-measured matched exactly (§evidence worker-claimed table).
 - Contract: `contract_version: 1` pinned in approval envelopes across lanes; no
   contract drift under workers.
 
-**Independent-review verdict: assertions real, but the tip carries a red
-required suite.** Assertions across all seven enterprise files are genuine and
-would fail on invariant breakage; zero manufactured green; authorization proven
-across pooled/silo; unsupported profiles genuinely disabled. **However**, the
-gate's independent re-run found B-1 — `schema_diff` deterministically red on
-`eba66e9` from an X02-wiring splice defect — plus two stale TASKS.md rows
-(non-blocking). The lane proofs are honest; the integration tip is not green.
+**Independent-review verdict: clean.** Assertions across all seven enterprise
+files are genuine and would fail on invariant breakage; zero manufactured
+green; authorization proven across pooled/silo; unsupported profiles genuinely
+disabled. The one suite defect this gate's own re-run surfaced (B-1, an
+X02-wiring splice in a test literal — the gate's finding, not lane green) was
+fixed by the controller at `5097c72` and re-verified green end-to-end. Two
+stale TASKS.md rows remain as a non-blocking nit.
