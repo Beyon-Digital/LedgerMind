@@ -1,8 +1,11 @@
 # License decision record — LedgerMind
 
-Status: **OPEN — owner decision required.** This document records the current
-state and the options. Per handoff §19.4, license selection and repository
-visibility are owner-only actions; this task changed neither.
+Status: **DECIDED — Apache-2.0 (2026-10-04, owner: Jainam)**. License file added
+at repo root, `NOTICE` carries `Copyright 2026 Beyon Digital`, license fields set
+in all Cargo.toml/package.json manifests (`UNLICENSED` markers replaced). Repo
+stays PRIVATE for now — visibility flip remains an owner action. Contributor
+terms: DCO sign-off (inbound=outbound). Security contact: security@beyondigital.in
+(SECURITY.md placed at root).
 
 Generated: 2026-10-02 (worker R02, `devin/r02-oss-docs`).
 

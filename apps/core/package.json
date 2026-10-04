@@ -8,5 +8,6 @@
     "build": "cargo build --release",
     "lint": "cargo clippy -- -D warnings",
     "test": "cargo test"
-  }
+  },
+  "license": "Apache-2.0"
 }

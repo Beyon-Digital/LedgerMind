@@ -2,7 +2,7 @@
   "name": "unified-finops-engine",
   "version": "0.1.0",
   "private": true,
-  "description": "Unified FinOps Engine — polyglot monorepo scaffold (Turborepo + NPM workspaces)",
+  "description": "Unified FinOps Engine \u2014 polyglot monorepo scaffold (Turborepo + NPM workspaces)",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -19,5 +19,6 @@
   "packageManager": "npm@10.0.0",
   "engines": {
     "node": ">=18"
-  }
+  },
+  "license": "Apache-2.0"
 }

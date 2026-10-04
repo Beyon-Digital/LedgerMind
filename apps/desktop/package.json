@@ -2,16 +2,17 @@
   "name": "@finops/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "LedgerMind Desktop — Tauri shell embedding the local core runtime",
+  "description": "LedgerMind Desktop \u2014 Tauri shell embedding the local core runtime",
   "scripts": {
     "prepare-runtime": "../../scripts/prepare-desktop.sh",
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "test -d src-tauri/binaries && tauri build || echo 'no staged sidecar — run scripts/prepare-desktop.sh first'",
+    "build": "test -d src-tauri/binaries && tauri build || echo 'no staged sidecar \u2014 run scripts/prepare-desktop.sh first'",
     "test": "echo 'desktop: e2e is manual (scripts/prepare-desktop.sh then tauri dev)'",
     "lint": "echo 'desktop: lint lives in src-tauri (cargo clippy)'"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.5"
-  }
+  },
+  "license": "Apache-2.0"
 }

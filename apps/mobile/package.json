@@ -71,5 +71,6 @@
       "^react-native-svg$": "<rootDir>/node_modules/react-native-svg",
       "^react-test-renderer$": "<rootDir>/node_modules/react-test-renderer"
     }
-  }
+  },
+  "license": "Apache-2.0"
 }

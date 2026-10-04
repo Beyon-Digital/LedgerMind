@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Platform-neutral LedgerMind design tokens extracted from the Figma design system (colors, spacing, radius, sizing, typography, elevation, motion, breakpoints, light/dark themes).",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
