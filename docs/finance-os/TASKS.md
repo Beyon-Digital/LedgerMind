@@ -73,7 +73,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | X01 | Deterministic financial controls + observability | controls | G02 | merged_verified | #96 | fcdba9f | finance_controls 12/0/0, schema_diff+clippy+fmt green |
 | X02 | Treasury + clearly separated cash forecasting | treasury | E01, X01, C05, C08, K03 | merged_verified | devin/x02-treasury (PR #103) | 0459170 | treasury/ + proposals/X02 |
 | X03 | Temporal report snapshots + complete source lineage | temporal | G02, P09 | planned | — | — | — |
-| X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | planned | — | — | — |
+| X04 | Isolated experimental scenario engine | simulation | E08, X02, X03 | merged_verified | devin/x04-simulation (PR #106) | 98ed209 | simulation/ + proposals/X04 |
 | X05 | Trusted extension/country-pack manifest + SDK | extensions | G02 | planned | — | — | — |
 | A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | planned | — | — | — |
 | R01 | Self-hosted/local operational + recovery readiness | operations | G02 | merged_verified | devin/r01-operations (PR #102) | 205e44e | operations/ + proposals/R01; findings F-01/F-02/F-03 |
@@ -156,3 +156,4 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 - 2026-10-04 X02 merged_verified: treasury + cash forecasting (PR #103, 16/16); confirmed/scheduled/expected structurally separated; scenario store CHECK-enforced no-guarantee disclosure
 - 2026-10-04 E07 merged_verified: close orchestration (PR #104, 13/13); live re-eval under period locks, cached readiness cannot bypass; reopen needs digest-bound approval; receivables allocation flake seen again (known X01-disclosed)
 - 2026-10-04 E08 merged_verified: gate ACCEPT v2 (PR #105); B-1 = controller schema_diff sort defect (5097c72); 54/54 links, 570/0/0 container
+- 2026-10-04 X04 merged_verified: scenario engine (PR #106, 12/12); 3-leg isolation (downgraded ctx + app.simulation_run guards + hostile-write probes); proposals-only promotion

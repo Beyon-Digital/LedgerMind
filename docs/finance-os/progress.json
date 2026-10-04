@@ -588,6 +588,16 @@
         "result": "ACCEPT v2 @ 5097c72 after B-1 fix (schema_diff sort); 570/0/0 container incl vault_integration; 54/54 journey links",
         "gate_approval": "ACCEPT"
       }
+    },
+    "X04": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "fe6f59a",
+        "commands": [
+          "cargo test --manifest-path tests-container/Cargo.toml --test finance_simulation --test schema_diff"
+        ],
+        "result": "12/0/0 lane + schema_diff 1/1; 582/0/0 container reported; clippy+fmt clean"
+      }
     }
   }
 }
