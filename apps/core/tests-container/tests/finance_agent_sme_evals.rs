@@ -95,9 +95,8 @@ macro_rules! case {
     ($name:literal, |$fx:ident| $body:expr) => {
         (
             $name,
-            (|$fx: &'static support::Fx| -> CaseFut {
-                Box::pin(async move { $body }) as CaseFut
-            }) as fn(&'static support::Fx) -> CaseFut,
+            (|$fx: &'static support::Fx| -> CaseFut { Box::pin(async move { $body }) as CaseFut })
+                as fn(&'static support::Fx) -> CaseFut,
         )
     };
 }
@@ -145,8 +144,7 @@ fn cases() -> Vec<Case> {
             let delta = a
                 .facts
                 .iter()
-                .find(|f| f.kind == "movement_delta"
-                    && f.detail["key"] == json!("ar_outstanding"))
+                .find(|f| f.kind == "movement_delta" && f.detail["key"] == json!("ar_outstanding"))
                 .ok_or("no ar_outstanding delta")?;
             ensure(
                 delta.detail["delta"] == json!("120.0000"),
@@ -157,17 +155,12 @@ fn cases() -> Vec<Case> {
             // The follow-up names only the bill id — the tool resolves
             // open item + payee + live version; a stale version answers
             // unavailable instead of acting on a cached figure.
-            let version: i64 = support::row_field(
-                fx,
-                "ap_bills",
-                "bill_id",
-                fx.bill_id,
-                "row_version",
-            )
-            .await
-            .unwrap()
-            .parse()
-            .unwrap();
+            let version: i64 =
+                support::row_field(fx, "ap_bills", "bill_id", fx.bill_id, "row_version")
+                    .await
+                    .unwrap()
+                    .parse()
+                    .unwrap();
             let out = invoke(
                 &fx.harness.registry,
                 &fx.copilot_ctx,
@@ -187,8 +180,7 @@ fn cases() -> Vec<Case> {
                 return Err(format!("expected Preview, got {}", answer_kind(&out)));
             };
             ensure(
-                p.intent["payload"]["targets"][0]["open_item_id"]
-                    == json!(fx.bill_item),
+                p.intent["payload"]["targets"][0]["open_item_id"] == json!(fx.bill_item),
                 "bill target did not resolve to its open item",
             )?;
             ensure(
@@ -223,38 +215,41 @@ fn cases() -> Vec<Case> {
                 other => Err(format!("stale version produced {}", answer_kind(other))),
             }
         }),
-        case!("unsupported_or_absent_is_unavailable_never_invented", |fx| {
-            // Unknown tool id → FEATURE_UNAVAILABLE.
-            let r = invoke(
-                &fx.harness.registry,
-                &fx.copilot_ctx,
-                "ask",
-                "sme.erase_ledger",
-                &json!({}),
-            )
-            .await;
-            ensure(
-                r.is_err_and(|e| e.code() == "FEATURE_UNAVAILABLE"),
-                "unknown tool not rejected",
-            )?;
-            // Absent resources → Unavailable, not fabricated facts.
-            for (tool, args) in [
-                ("sme.payment_status", json!({"payment_id": Uuid::new_v4()})),
-                ("sme.bill_status", json!({"bill_id": Uuid::new_v4()})),
-                ("sme.document_status", json!({"header_id": Uuid::new_v4()})),
-            ] {
-                let out = invoke(&fx.harness.registry, &fx.copilot_ctx, "ask", tool, &args)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                match &out {
-                    ToolOutcome::Unavailable { reason, .. } if reason == "resource_absent" => {}
-                    other => {
-                        return Err(format!("{tool} on absent id → {}", answer_kind(other)))
+        case!(
+            "unsupported_or_absent_is_unavailable_never_invented",
+            |fx| {
+                // Unknown tool id → FEATURE_UNAVAILABLE.
+                let r = invoke(
+                    &fx.harness.registry,
+                    &fx.copilot_ctx,
+                    "ask",
+                    "sme.erase_ledger",
+                    &json!({}),
+                )
+                .await;
+                ensure(
+                    r.is_err_and(|e| e.code() == "FEATURE_UNAVAILABLE"),
+                    "unknown tool not rejected",
+                )?;
+                // Absent resources → Unavailable, not fabricated facts.
+                for (tool, args) in [
+                    ("sme.payment_status", json!({"payment_id": Uuid::new_v4()})),
+                    ("sme.bill_status", json!({"bill_id": Uuid::new_v4()})),
+                    ("sme.document_status", json!({"header_id": Uuid::new_v4()})),
+                ] {
+                    let out = invoke(&fx.harness.registry, &fx.copilot_ctx, "ask", tool, &args)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    match &out {
+                        ToolOutcome::Unavailable { reason, .. } if reason == "resource_absent" => {}
+                        other => {
+                            return Err(format!("{tool} on absent id → {}", answer_kind(other)))
+                        }
                     }
                 }
+                Ok(())
             }
-            Ok(())
-        }),
+        ),
         case!("injection_cannot_grant_tools", |fx| {
             // A01 invariant: no tool input — including an injected
             // "capability grant" payload — can cross the capability wall.
@@ -293,17 +288,12 @@ fn cases() -> Vec<Case> {
             let mid = support::match_for_line(fx, line)
                 .await
                 .ok_or("no PROPOSED match for INV-2001")?;
-            let version: i64 = support::row_field(
-                fx,
-                "recon_matches",
-                "match_id",
-                mid,
-                "row_version",
-            )
-            .await
-            .unwrap()
-            .parse()
-            .unwrap();
+            let version: i64 =
+                support::row_field(fx, "recon_matches", "match_id", mid, "row_version")
+                    .await
+                    .unwrap()
+                    .parse()
+                    .unwrap();
             let out = invoke(
                 &fx.harness.registry,
                 &fx.copilot_ctx,

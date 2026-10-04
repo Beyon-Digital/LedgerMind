@@ -94,10 +94,10 @@ use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::barriers::RaceGate;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
-use service::error::ReconError;
 use service::api as recon;
-use service::types::*;
 use service::digest;
+use service::error::ReconError;
+use service::types::*;
 
 use core_lib::finance::reconciliation::engine::policy::TolerancePolicy;
 use core_lib::finance::reconciliation::engine::types::MatchRule;
@@ -213,9 +213,7 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(core_lib::finance::settlements::ddl::TENANT_DDL)
         .await
         .expect("settlements ddl");
-    ht.exec(banking_ddl::TENANT_DDL)
-        .await
-        .expect("banking ddl");
+    ht.exec(banking_ddl::TENANT_DDL).await.expect("banking ddl");
     // The K03 bytes-under-test — same file as the proposed migration.
     ht.exec(service::ddl::TENANT_DDL)
         .await
@@ -561,19 +559,11 @@ fn open_spec(_fx: &Fx, bank_account_id: Uuid) -> OpenSessionSpec {
     }
 }
 
-async fn open_session(
-    fx: &Fx,
-    key: &str,
-    spec: OpenSessionSpec,
-) -> Result<Execution, ReconError> {
+async fn open_session(fx: &Fx, key: &str, spec: OpenSessionSpec) -> Result<Execution, ReconError> {
     recon::open_session(&fx.harness.registry, &fx.owner_ctx, key, spec).await
 }
 
-async fn generate(
-    fx: &Fx,
-    key: &str,
-    session_id: Uuid,
-) -> Result<Execution, ReconError> {
+async fn generate(fx: &Fx, key: &str, session_id: Uuid) -> Result<Execution, ReconError> {
     recon::generate_candidates_command(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -586,11 +576,7 @@ async fn generate(
     .await
 }
 
-async fn confirm(
-    fx: &Fx,
-    key: &str,
-    match_id: Uuid,
-) -> Result<Execution, ReconError> {
+async fn confirm(fx: &Fx, key: &str, match_id: Uuid) -> Result<Execution, ReconError> {
     recon::confirm_match(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -603,11 +589,7 @@ async fn confirm(
     .await
 }
 
-async fn commit_match(
-    fx: &Fx,
-    key: &str,
-    match_id: Uuid,
-) -> Result<Execution, ReconError> {
+async fn commit_match(fx: &Fx, key: &str, match_id: Uuid) -> Result<Execution, ReconError> {
     recon::commit_match(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -621,11 +603,7 @@ async fn commit_match(
     .await
 }
 
-async fn reverse_match(
-    fx: &Fx,
-    key: &str,
-    match_id: Uuid,
-) -> Result<Execution, ReconError> {
+async fn reverse_match(fx: &Fx, key: &str, match_id: Uuid) -> Result<Execution, ReconError> {
     recon::reverse_match(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -704,11 +682,7 @@ async fn record_adjustment(
     .await
 }
 
-async fn close_session(
-    fx: &Fx,
-    key: &str,
-    session_id: Uuid,
-) -> Result<Execution, ReconError> {
+async fn close_session(fx: &Fx, key: &str, session_id: Uuid) -> Result<Execution, ReconError> {
     recon::close_session(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -935,7 +909,12 @@ fn invoice_spec(fx: &Fx, party: Uuid) -> dty::DraftSpec {
         doc_discount_amount: None,
         memo: "test invoice".into(),
         source_channel: "API".into(),
-        lines: vec![line_spec("Consulting", "1.00000000", "100.00000000", Some("TEST_PROFILE"))],
+        lines: vec![line_spec(
+            "Consulting",
+            "1.00000000",
+            "100.00000000",
+            Some("TEST_PROFILE"),
+        )],
     }
 }
 
@@ -1013,7 +992,14 @@ async fn session_open_attaches_and_resumes() {
     assert_eq!(r["lines_resolved"].as_str().unwrap(), "0");
     assert_eq!(r["opening_balance"].as_str().unwrap(), OPENING);
     assert_eq!(r["closing_balance"].as_str().unwrap(), CLOSING);
-    assert!(r["checkpoint_seq"].as_str().unwrap().parse::<i64>().unwrap() > 0);
+    assert!(
+        r["checkpoint_seq"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+            > 0
+    );
     // Session identity is deterministic on (entity, account, window).
     assert_eq!(
         session_id,
@@ -1064,9 +1050,7 @@ async fn session_open_attaches_and_resumes() {
         count_where(
             &fx,
             "recon_session_lines",
-            &format!(
-                "WHERE session_id = '{session_id}' AND booking_date = '2026-07-02'"
-            )
+            &format!("WHERE session_id = '{session_id}' AND booking_date = '2026-07-02'")
         )
         .await,
         0
@@ -1101,15 +1085,12 @@ async fn two_sessions_same_account_conflict() {
     // Concurrent: both opens release at the barrier; exactly one wins.
     let gate = Arc::new(RaceGate::new(2));
     let mut handles = Vec::new();
-    for (i, spec) in [
-        open_spec(&fx, account),
-        {
-            let mut s = open_spec(&fx, account);
-            s.window_start = adate("2026-05-01");
-            s.window_end = adate("2026-05-31");
-            s
-        },
-    ]
+    for (i, spec) in [open_spec(&fx, account), {
+        let mut s = open_spec(&fx, account);
+        s.window_start = adate("2026-05-01");
+        s.window_end = adate("2026-05-31");
+        s
+    }]
     .into_iter()
     .enumerate()
     {
@@ -1172,9 +1153,14 @@ async fn match_commit_books_payment_and_allocates_in_one_tx() {
     let line_id = line_id_by_ref(&fx, "INV-2001").await;
 
     let g = committed(&generate(&fx, "gen-1", session_id).await);
-    assert!(g["emitted"].as_str().unwrap().parse::<i64>().unwrap() >= 1, "{g}");
+    assert!(
+        g["emitted"].as_str().unwrap().parse::<i64>().unwrap() >= 1,
+        "{g}"
+    );
 
-    let match_id = match_for_line(&fx, line_id).await.expect("proposal persisted");
+    let match_id = match_for_line(&fx, line_id)
+        .await
+        .expect("proposal persisted");
     assert_eq!(
         match_row_field(&fx, match_id, "state").await.as_deref(),
         Some("PROPOSED")
@@ -1184,7 +1170,9 @@ async fn match_commit_books_payment_and_allocates_in_one_tx() {
         Some("std")
     );
     // The engine binds the producing principal + command id.
-    assert!(match_row_field(&fx, match_id, "generated_command_id").await.is_some());
+    assert!(match_row_field(&fx, match_id, "generated_command_id")
+        .await
+        .is_some());
 
     committed(&confirm(&fx, "conf-1", match_id).await);
     assert_eq!(
@@ -1238,7 +1226,10 @@ async fn match_commit_books_payment_and_allocates_in_one_tx() {
     )
     .await
     .unwrap();
-    assert_eq!(jlines, "1000:120.0000:0.0000,1200:0.0000:120.0000", "{jlines}");
+    assert_eq!(
+        jlines, "1000:120.0000:0.0000,1200:0.0000:120.0000",
+        "{jlines}"
+    );
 
     // Consumption stamps: bank line MATCHED, session line COMMITTED w/
     // the match binding, match row committed + produced.
@@ -1267,21 +1258,29 @@ async fn match_commit_books_payment_and_allocates_in_one_tx() {
         .unwrap(),
         format!("COMMITTED|{match_id}")
     );
-    assert!(match_row_field(&fx, match_id, "committed_command_id").await.is_some());
+    assert!(match_row_field(&fx, match_id, "committed_command_id")
+        .await
+        .is_some());
 
     // The audit spine carries the full lifecycle on both surfaces.
-    assert!(count_where(
-        &fx,
-        "recon_match_events",
-        &format!("WHERE match_id = '{match_id}' AND kind = 'COMMITTED'")
-    )
-    .await >= 1);
-    assert!(count_where(
-        &fx,
-        "recon_session_events",
-        &format!("WHERE session_id = '{session_id}' AND kind = 'MATCH_COMMITTED'")
-    )
-    .await >= 1);
+    assert!(
+        count_where(
+            &fx,
+            "recon_match_events",
+            &format!("WHERE match_id = '{match_id}' AND kind = 'COMMITTED'")
+        )
+        .await
+            >= 1
+    );
+    assert!(
+        count_where(
+            &fx,
+            "recon_session_events",
+            &format!("WHERE session_id = '{session_id}' AND kind = 'MATCH_COMMITTED'")
+        )
+        .await
+            >= 1
+    );
 
     // Replay under the same idempotency key — the recorded outcome
     // returns byte-for-byte; nothing re-executes.
@@ -1298,11 +1297,7 @@ async fn match_commit_books_payment_and_allocates_in_one_tx() {
     .await;
     match &replay {
         Ok(Execution::Replay { receipt, .. }) => {
-            assert_eq!(
-                receipt.result.as_ref().unwrap(),
-                &c,
-                "replay bytes differ"
-            );
+            assert_eq!(receipt.result.as_ref().unwrap(), &c, "replay bytes differ");
         }
         other => panic!("expected Replay, got {other:?}"),
     }
@@ -1325,9 +1320,9 @@ async fn reimport_same_statement_line_never_double_books() {
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
     let (_invoice, item) = issued_invoice_item(&fx, "d1").await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let line_id = line_id_by_ref(&fx, "INV-2001").await;
     let row_key = source_row_key(&fx, line_id).await;
 
@@ -1488,12 +1483,16 @@ async fn reimport_same_statement_line_never_double_books() {
     committed(&confirm(&fx, "conf-3", mid2).await);
     let c2 = committed(&commit_match(&fx, "commit-3", mid2).await);
     assert_eq!(
-        c2["produced"]["payments"][0]["deduplicated"].as_str().unwrap(),
+        c2["produced"]["payments"][0]["deduplicated"]
+            .as_str()
+            .unwrap(),
         "true",
         "{c2}"
     );
     assert_eq!(
-        c2["produced"]["payments"][0]["payment_id"].as_str().unwrap(),
+        c2["produced"]["payments"][0]["payment_id"]
+            .as_str()
+            .unwrap(),
         payment_id.to_string()
     );
     assert_eq!(open_amount(&fx, item).await, "0.0000");
@@ -1535,9 +1534,9 @@ async fn committed_match_undo_is_reversal_not_delete() {
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
     let (_invoice, item) = issued_invoice_item(&fx, "r1").await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let line_id = line_id_by_ref(&fx, "INV-2001").await;
     committed(&generate(&fx, "gen-1", session_id).await);
     let match_id = match_for_line(&fx, line_id).await.unwrap();
@@ -1554,15 +1553,24 @@ async fn committed_match_undo_is_reversal_not_delete() {
 
     // The match row still exists — reversal is a fact, not a delete.
     assert_eq!(
-        count_where(&fx, "recon_matches", &format!("WHERE match_id = '{match_id}'")).await,
+        count_where(
+            &fx,
+            "recon_matches",
+            &format!("WHERE match_id = '{match_id}'")
+        )
+        .await,
         1
     );
     assert_eq!(
         match_row_field(&fx, match_id, "state").await.as_deref(),
         Some("REVERSED")
     );
-    assert!(match_row_field(&fx, match_id, "reversed_at").await.is_some());
-    assert!(match_row_field(&fx, match_id, "reversed_command_id").await.is_some());
+    assert!(match_row_field(&fx, match_id, "reversed_at")
+        .await
+        .is_some());
+    assert!(match_row_field(&fx, match_id, "reversed_command_id")
+        .await
+        .is_some());
 
     // The produced payment stays RECORDED — the money fact happened.
     assert_eq!(
@@ -1656,9 +1664,9 @@ async fn reject_frees_line_before_commit() {
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
     let _inv = issued_invoice_item(&fx, "j1").await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let line_id = line_id_by_ref(&fx, "INV-2001").await;
     committed(&generate(&fx, "gen-1", session_id).await);
     let match_id = match_for_line(&fx, line_id).await.unwrap();
@@ -1678,7 +1686,9 @@ async fn reject_frees_line_before_commit() {
         match_row_field(&fx, match_id, "state").await.as_deref(),
         Some("REJECTED")
     );
-    assert!(match_row_field(&fx, match_id, "committed_at").await.is_none());
+    assert!(match_row_field(&fx, match_id, "committed_at")
+        .await
+        .is_none());
     // The line was never consumed.
     assert_eq!(
         query_value(
@@ -1715,9 +1725,9 @@ async fn adjustment_posts_journal_with_evidence_and_dedupes() {
     };
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let fee_line = line_id_by_ref(&fx, "FEE-06").await;
 
     let a = committed(
@@ -1806,37 +1816,43 @@ async fn adjustment_posts_journal_with_evidence_and_dedupes() {
         .await,
     );
     assert_eq!(a2["deduplicated"], serde_json::json!(true));
-    assert_eq!(a2["adjustment_id"].as_str().unwrap(), adjustment_id.to_string());
+    assert_eq!(
+        a2["adjustment_id"].as_str().unwrap(),
+        adjustment_id.to_string()
+    );
     assert_eq!(a2["journal_id"].as_str().unwrap(), journal_id.to_string());
     assert_eq!(count_where(&fx, "recon_adjustments", "").await, 1);
 
     // Same line + same classification + DIFFERENT material → conflict.
-    let e = err(
-        &recon::record_adjustment(
-            &fx.harness.registry,
-            &fx.owner_ctx,
-            "adj-conflict",
-            AdjustmentSpec {
-                session_id,
-                bank_line_id: fee_line,
-                classification: AdjustmentKind::Fee,
-                counterpart_account_id: fx.bank_gl_id, // different account
-                reason: "bank service charge per statement".into(),
-                evidence_id: None,
-                approval_id: None,
-                accounting_date: Some(post_date()),
-            },
-        )
-        .await,
-    );
+    let e = err(&recon::record_adjustment(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "adj-conflict",
+        AdjustmentSpec {
+            session_id,
+            bank_line_id: fee_line,
+            classification: AdjustmentKind::Fee,
+            counterpart_account_id: fx.bank_gl_id, // different account
+            reason: "bank service charge per statement".into(),
+            evidence_id: None,
+            approval_id: None,
+            accounting_date: Some(post_date()),
+        },
+    )
+    .await);
     assert_eq!(e.code(), "IDEMPOTENCY_CONFLICT");
     assert_eq!(count_where(&fx, "recon_adjustments", "").await, 1);
 
     // A reason-less adjustment is refused — the audit never gets a plug.
-    let e2 = err(
-        &record_adjustment(&fx, "adj-noreason", session_id, fee_line, AdjustmentKind::Other, "  ")
-            .await,
-    );
+    let e2 = err(&record_adjustment(
+        &fx,
+        "adj-noreason",
+        session_id,
+        fee_line,
+        AdjustmentKind::Other,
+        "  ",
+    )
+    .await);
     assert_eq!(e2.code(), "FORBIDDEN");
 }
 
@@ -1854,9 +1870,9 @@ async fn line_ignore_and_park_dispositions() {
     };
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let misc = line_id_by_ref(&fx, "MISC-1").await;
     let audit = line_id_by_ref(&fx, "AUDIT-1").await;
 
@@ -1920,9 +1936,9 @@ async fn close_out_ties_balances_and_resolves_all_lines() {
     let account = open_account(&fx, "acct-1").await;
     stage_and_drive(&fx, "imp-1", account, &csv_statement()).await;
     let (_invoice, item) = issued_invoice_item(&fx, "c1").await;
-    let session_id = session_id_of(
-        &committed(&open_session(&fx, "open-1", open_spec(&fx, account)).await),
-    );
+    let session_id = session_id_of(&committed(
+        &open_session(&fx, "open-1", open_spec(&fx, account)).await,
+    ));
     let pay_line = line_id_by_ref(&fx, "INV-2001").await;
     let fee_line = line_id_by_ref(&fx, "FEE-06").await;
     let misc_line = line_id_by_ref(&fx, "MISC-1").await;

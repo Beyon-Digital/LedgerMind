@@ -85,12 +85,9 @@ use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
 use close::types::{
-    CheckKind, CheckLevel, CheckSpec, DefinitionCreateSpec, DefinitionReviseSpec,
-    DefinitionStatus,
+    CheckKind, CheckLevel, CheckSpec, DefinitionCreateSpec, DefinitionReviseSpec, DefinitionStatus,
 };
-use core_lib::finance::{
-    authorization, context, evidence, identity, posting, workflow,
-};
+use core_lib::finance::{authorization, context, evidence, identity, posting, workflow};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 use posting::plan::{JournalPosting, PostingLine};
@@ -162,7 +159,9 @@ async fn fixture<'a>(harness: &'a FinanceHarness, label: &str) -> Fx<'a> {
     ht.exec(core_lib::finance::commands::ddl::TENANT_DDL)
         .await
         .expect("kernel ddl");
-    ht.exec(posting::ddl::TENANT_DDL).await.expect("posting ddl");
+    ht.exec(posting::ddl::TENANT_DDL)
+        .await
+        .expect("posting ddl");
     ht.exec(core_lib::finance::jobs::ddl::JOBS_TENANT_DDL)
         .await
         .expect("jobs ddl");
@@ -397,15 +396,14 @@ fn definition_spec(code: &str) -> DefinitionCreateSpec {
     }
 }
 
-async fn create_definition(fx: &Fx<'_>, key: &str, spec: DefinitionCreateSpec) -> serde_json::Value {
-    let exec = close::service::definition_create(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        key,
-        spec,
-    )
-    .await
-    .expect("definition create executes");
+async fn create_definition(
+    fx: &Fx<'_>,
+    key: &str,
+    spec: DefinitionCreateSpec,
+) -> serde_json::Value {
+    let exec = close::service::definition_create(&fx.harness.registry, &fx.owner_ctx, key, spec)
+        .await
+        .expect("definition create executes");
     committed(exec, "definition.create")
 }
 
@@ -435,7 +433,12 @@ fn run_id_of(result: &serde_json::Value) -> Uuid {
     Uuid::parse_str(result["run"]["run_id"].as_str().expect("run_id")).unwrap()
 }
 
-async fn evaluate(fx: &Fx<'_>, key: &str, run_id: Uuid, expected_version: i64) -> serde_json::Value {
+async fn evaluate(
+    fx: &Fx<'_>,
+    key: &str,
+    run_id: Uuid,
+    expected_version: i64,
+) -> serde_json::Value {
     let exec = close::service::readiness_evaluate(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -728,40 +731,27 @@ async fn definition_specs_validate_totally() {
 
     let mut spec = definition_spec("EMPTY");
     spec.checks = vec![];
-    let err = close::service::definition_create(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "k-empty",
-        spec,
-    )
-    .await
-    .expect_err("empty check set rejected");
+    let err =
+        close::service::definition_create(&fx.harness.registry, &fx.owner_ctx, "k-empty", spec)
+            .await
+            .expect_err("empty check set rejected");
     assert_eq!(err.code(), "FORBIDDEN");
     assert!(err.reason().contains("checks_required"), "{err:?}");
 
     let mut spec = definition_spec("DUP");
     spec.checks.push(spec.checks[0].clone());
-    let err = close::service::definition_create(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "k-dup",
-        spec,
-    )
-    .await
-    .expect_err("duplicate check key rejected");
+    let err = close::service::definition_create(&fx.harness.registry, &fx.owner_ctx, "k-dup", spec)
+        .await
+        .expect_err("duplicate check key rejected");
     assert_eq!(err.code(), "FORBIDDEN");
     assert!(err.reason().contains("check_key_duplicate"), "{err:?}");
 
     let mut spec = definition_spec("BADKEY");
     spec.checks[0].check_key = "not a key".into();
-    let err = close::service::definition_create(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        "k-badkey",
-        spec,
-    )
-    .await
-    .expect_err("bad check key rejected");
+    let err =
+        close::service::definition_create(&fx.harness.registry, &fx.owner_ctx, "k-badkey", spec)
+            .await
+            .expect_err("bad check key rejected");
     assert_eq!(err.code(), "FORBIDDEN");
 
     assert_eq!(count_rows(&fx, "close_definitions", "").await, 0);
@@ -834,7 +824,9 @@ async fn readiness_is_source_versioned_and_stale_flagged() {
 
     // Move the book head — a posted journal inside the period.
     let _ = committed(
-        post(&fx, standard_input(&fx, "k-move")).await.expect("post"),
+        post(&fx, standard_input(&fx, "k-move"))
+            .await
+            .expect("post"),
         "post moves head",
     );
 
@@ -901,16 +893,16 @@ async fn cached_readiness_cannot_bypass_live_blocker() {
     .await
     .expect("commit executes");
     let res = denied(exec, "FORBIDDEN");
-    assert_eq!(res["deny_reason"].as_str(), Some("hard_blocker:open_work_items"));
+    assert_eq!(
+        res["deny_reason"].as_str(),
+        Some("hard_blocker:open_work_items")
+    );
     // The committed snapshot records the live FAIL — evidence of the
     // blocked gate, not a success.
     let results = res["results"].as_array().unwrap();
     let blocker = &results[0];
     assert_eq!(blocker["verdict"].as_str(), Some("FAIL"));
-    assert_eq!(
-        blocker["detail"]["open_required_items"].as_i64(),
-        Some(1)
-    );
+    assert_eq!(blocker["detail"]["open_required_items"].as_i64(), Some(1));
 
     // Period untouched, run still OPEN, no commit stamp.
     let ht = fx.harness.begin_tx(&fx.tenant).await;
@@ -985,7 +977,10 @@ async fn hard_blocker_holds_with_soft_checks_green() {
     .expect("commit executes");
     let res = denied(exec, "FORBIDDEN");
     // HARD FAIL reaches the deny before the soft waiver matters.
-    assert_eq!(res["deny_reason"].as_str(), Some("hard_blocker:required_items"));
+    assert_eq!(
+        res["deny_reason"].as_str(),
+        Some("hard_blocker:required_items")
+    );
 
     // Resolve the blocker — status RESOLVED drops it from the check
     // (the work-item guard demands row_version + 1 and a legal
@@ -1021,7 +1016,10 @@ async fn hard_blocker_holds_with_soft_checks_green() {
         .find(|r| r["check_key"] == "findings_info")
         .unwrap();
     assert_eq!(soft["verdict"].as_str(), Some("WAIVED"));
-    assert!(res["waived"].as_array().unwrap().contains(&serde_json::json!("findings_info")));
+    assert!(res["waived"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("findings_info")));
 
     // Same gate, second stage: SOFT_CLOSED -> CLOSED. Re-evaluate live
     // again — still waived only when the note is supplied.
@@ -1308,9 +1306,7 @@ async fn signoffs_stale_when_source_moves() {
     if skip() {
         return;
     }
-    let harness = FinanceHarness::boot("e07-signstale")
-        .await
-        .expect("docker");
+    let harness = FinanceHarness::boot("e07-signstale").await.expect("docker");
     let fx = fixture(&harness, "e07-signstale").await;
 
     let mut spec = definition_spec("STALE-SIGN");
@@ -1346,7 +1342,9 @@ async fn signoffs_stale_when_source_moves() {
     // The source moves: a posting lands inside the period (book_head ++,
     // GL balances change) — the attested set no longer matches live.
     let _ = committed(
-        post(&fx, standard_input(&fx, "k-move")).await.expect("post"),
+        post(&fx, standard_input(&fx, "k-move"))
+            .await
+            .expect("post"),
         "post",
     );
 
@@ -1698,12 +1696,7 @@ async fn reopen_invalidates_dependent_snapshots_and_accepts_postings() {
     // approval_id = None (computed via the lane's helper so both sides
     // hash identical bytes). Period version is 3 after the two commits.
     let reason = "audit requires a corrected receipt".to_string();
-    let bound = close::service::reopen_bound_digest(
-        &fx.owner_ctx,
-        &fx.period_id,
-        &reason,
-        3,
-    );
+    let bound = close::service::reopen_bound_digest(&fx.owner_ctx, &fx.period_id, &reason, 3);
     let exec = workflow::service::request_approval(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -1732,8 +1725,7 @@ async fn reopen_invalidates_dependent_snapshots_and_accepts_postings() {
     .await
     .expect("approval request executes");
     let res = committed(exec, "approval.request");
-    let approval_id =
-        Uuid::parse_str(res["approval_id"].as_str().expect("approval_id")).unwrap();
+    let approval_id = Uuid::parse_str(res["approval_id"].as_str().expect("approval_id")).unwrap();
 
     // Reopen without approval is a wiring error — verify_binding denies.
     let err = close::service::period_reopen(
@@ -1811,14 +1803,10 @@ async fn reopen_invalidates_dependent_snapshots_and_accepts_postings() {
     );
 
     // Period status: reopened, epoch 1, invalidations listed.
-    let status = close::service::period_status(
-        &fx.harness.registry,
-        &fx.owner_ctx,
-        fx.period_id,
-    )
-    .await
-    .expect("period status")
-    .expect("exists");
+    let status = close::service::period_status(&fx.harness.registry, &fx.owner_ctx, fx.period_id)
+        .await
+        .expect("period status")
+        .expect("exists");
     assert_eq!(status["state"].as_str(), Some("OPEN"));
     assert_eq!(status["close_epoch"].as_i64(), Some(1));
     assert_eq!(status["reopen_epoch"].as_i64(), Some(1));
@@ -1878,9 +1866,15 @@ async fn locked_period_never_reopens() {
     let fx = fixture(&harness, "e07-locked").await;
 
     let ht = fx.harness.begin_tx(&fx.tenant).await;
-    context::transition_period(&ht.tx, fx.period_id, context::PeriodState::SoftClosed, None, 1)
-        .await
-        .unwrap();
+    context::transition_period(
+        &ht.tx,
+        fx.period_id,
+        context::PeriodState::SoftClosed,
+        None,
+        1,
+    )
+    .await
+    .unwrap();
     context::transition_period(
         &ht.tx,
         fx.period_id,
@@ -1902,8 +1896,7 @@ async fn locked_period_never_reopens() {
     ht.commit().await.unwrap();
 
     let reason = "nope".to_string();
-    let bound =
-        close::service::reopen_bound_digest(&fx.owner_ctx, &fx.period_id, &reason, 4);
+    let bound = close::service::reopen_bound_digest(&fx.owner_ctx, &fx.period_id, &reason, 4);
     let exec = workflow::service::request_approval(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -1932,8 +1925,7 @@ async fn locked_period_never_reopens() {
     .await
     .expect("approval request");
     let res = committed(exec, "approval.request");
-    let approval_id =
-        Uuid::parse_str(res["approval_id"].as_str().unwrap()).unwrap();
+    let approval_id = Uuid::parse_str(res["approval_id"].as_str().unwrap()).unwrap();
     let exec = workflow::service::decide_approval(
         &fx.harness.registry,
         &fx.owner_ctx,

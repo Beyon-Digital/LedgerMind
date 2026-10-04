@@ -65,11 +65,11 @@ use rust_decimal::Decimal;
 use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
+use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::documents::service as docs;
 use core_lib::finance::commercial::documents::types as dty;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types as mdty;
-use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::{authorization, context, identity};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::barriers::RaceGate;
@@ -131,13 +131,7 @@ async fn fixture(label: &str) -> Option<Fx> {
         owner,
         tenant.tenant_id,
         "COMPANY_OWNER",
-        &scopes_sql(
-            &[
-                OWNER_SCOPES,
-                &["invoice:approve"],
-            ]
-            .concat(),
-        ),
+        &scopes_sql(&[OWNER_SCOPES, &["invoice:approve"]].concat()),
     )
     .await;
     catalog_assign(
@@ -247,7 +241,10 @@ async fn fixture(label: &str) -> Option<Fx> {
     let cmd = Uuid::new_v4();
     let party_id = Uuid::new_v4();
     let party2_id = Uuid::new_v4();
-    for (pid, name) in [(party_id, "Vendor Corp"), (party2_id, "Second Supplier LLC")] {
+    for (pid, name) in [
+        (party_id, "Vendor Corp"),
+        (party2_id, "Second Supplier LLC"),
+    ] {
         ht.exec(&format!(
             "INSERT INTO parties (party_id, entity_id, display_name, party_kind, \
              created_command_id, created_by_kind, created_by_id) \
@@ -561,12 +558,7 @@ async fn draft_bill(fx: &Fx, tag: &str) -> (Uuid, i64) {
     draft(fx, &format!("d-{tag}"), bill_spec(fx, fx.party_id)).await
 }
 
-async fn register(
-    fx: &Fx,
-    key: &str,
-    header_id: Uuid,
-    vendor_ref: &str,
-) -> serde_json::Value {
+async fn register(fx: &Fx, key: &str, header_id: Uuid, vendor_ref: &str) -> serde_json::Value {
     let exec = service::register_bill(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -771,7 +763,10 @@ async fn bill_full_lifecycle_posts_and_materializes() {
     let r = post(&fx, "p-happy", bill_id, hid, hv).await;
     let open_item_id: Uuid = r["open_item_id"].as_str().unwrap().parse().unwrap();
     let document_number = r["document_number"].as_str().unwrap().to_string();
-    assert!(document_number.starts_with("BILL-2026-"), "{document_number}");
+    assert!(
+        document_number.starts_with("BILL-2026-"),
+        "{document_number}"
+    );
     assert!(r["journal_id"].as_str().is_some());
 
     let item = query_value(
@@ -1072,15 +1067,13 @@ async fn duplicate_reference_conflicts_dedupe_and_override() {
     assert!(!rb["created"].as_bool().unwrap());
     assert!(rb["duplicate_conflict"].as_bool().unwrap());
     assert!(rb["work_item_id"].as_str().is_some());
-    assert_eq!(rb["duplicate_of_bill_id"].as_str().unwrap(), bill_a.to_string());
+    assert_eq!(
+        rb["duplicate_of_bill_id"].as_str().unwrap(),
+        bill_a.to_string()
+    );
     // No second bill exists for the collision.
     assert_eq!(
-        count_where(
-            &fx,
-            "ap_bills",
-            "WHERE vendor_ref_norm = 'INV-42'"
-        )
-        .await,
+        count_where(&fx, "ap_bills", "WHERE vendor_ref_norm = 'INV-42'").await,
         1
     );
     assert_eq!(
@@ -1342,12 +1335,7 @@ async fn concurrent_submits_converge_on_one_approval() {
     assert_eq!(approval_ids.len(), 1, "one approval row serves all submits");
     assert!(deduped >= 1, "losers dedupe onto the first request");
     assert_eq!(
-        count_where(
-            &fx,
-            "approvals",
-            "WHERE operation = 'payables.bill.post'"
-        )
-        .await,
+        count_where(&fx, "approvals", "WHERE operation = 'payables.bill.post'").await,
         1
     );
 
@@ -1414,18 +1402,19 @@ async fn concurrent_posts_one_commits() {
     let mut ok = 0usize;
     for h in handles {
         match h.await.unwrap() {
-            Ok(Execution::Committed { receipt, .. })
-            | Ok(Execution::Replay { receipt, .. }) => match receipt.state.as_str() {
-                "SUCCEEDED" => ok += 1,
-                "DENIED" => assert!(
-                    matches!(
-                        receipt.error_code.as_deref(),
-                        Some("APPROVAL_REQUIRED" | "APPROVAL_STALE" | "RETRYABLE_CONFLICT")
+            Ok(Execution::Committed { receipt, .. }) | Ok(Execution::Replay { receipt, .. }) => {
+                match receipt.state.as_str() {
+                    "SUCCEEDED" => ok += 1,
+                    "DENIED" => assert!(
+                        matches!(
+                            receipt.error_code.as_deref(),
+                            Some("APPROVAL_REQUIRED" | "APPROVAL_STALE" | "RETRYABLE_CONFLICT")
+                        ),
+                        "{receipt:?}"
                     ),
-                    "{receipt:?}"
-                ),
-                s => panic!("unexpected receipt state {s}"),
-            },
+                    s => panic!("unexpected receipt state {s}"),
+                }
+            }
             Err(e) => assert!(
                 matches!(
                     e.code(),
@@ -1901,15 +1890,15 @@ async fn concurrent_applies_never_overallocate() {
     let mut ok = 0usize;
     for h in handles {
         match h.await.unwrap() {
-            Ok(Execution::Committed { receipt, .. })
-            | Ok(Execution::Replay { receipt, .. }) => match receipt.state.as_str() {
-                "SUCCEEDED" => ok += 1,
-                "DENIED" => assert_eq!(
-                    receipt.error_code.as_deref(),
-                    Some("INSUFFICIENT_RESIDUAL")
-                ),
-                s => panic!("unexpected receipt state {s}"),
-            },
+            Ok(Execution::Committed { receipt, .. }) | Ok(Execution::Replay { receipt, .. }) => {
+                match receipt.state.as_str() {
+                    "SUCCEEDED" => ok += 1,
+                    "DENIED" => {
+                        assert_eq!(receipt.error_code.as_deref(), Some("INSUFFICIENT_RESIDUAL"))
+                    }
+                    s => panic!("unexpected receipt state {s}"),
+                }
+            }
             Err(e) => assert!(
                 matches!(e.code(), "INSUFFICIENT_RESIDUAL" | "RETRYABLE_CONFLICT"),
                 "unexpected error {e:?}"
@@ -2356,12 +2345,7 @@ async fn voided_bill_absorbs_residual_on_close() {
     );
     // The absorb is a real typed settlement + allocation pair.
     assert_eq!(
-        count_where(
-            &fx,
-            "ap_settlement_sources",
-            "WHERE kind = 'VOID_ABSORB'"
-        )
-        .await,
+        count_where(&fx, "ap_settlement_sources", "WHERE kind = 'VOID_ABSORB'").await,
         1
     );
 
@@ -2438,4 +2422,3 @@ async fn vendor_statement_aggregates_open_items() {
 
     teardown(&fx).await;
 }
-

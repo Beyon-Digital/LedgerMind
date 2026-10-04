@@ -177,9 +177,7 @@ async fn fixture(label: &str) -> Option<Fx> {
         .expect("documents ddl");
     // The C07 bytes-under-test — the same file the migration proposal
     // carries.
-    ht.exec(ddl::TENANT_DDL)
-        .await
-        .expect("delivery ddl");
+    ht.exec(ddl::TENANT_DDL).await.expect("delivery ddl");
 
     let year = context::create_fiscal_year(
         &ht.tx,
@@ -535,7 +533,12 @@ fn invoice_spec(fx: &Fx, party_id: Uuid) -> documents_spec::DraftSpec {
         memo: "delivery test & <check>".into(),
         source_channel: "API".into(),
         lines: vec![
-            line("Consulting <phase 1> & setup", "2.00000000", "1000.00000000", Some("GST18")),
+            line(
+                "Consulting <phase 1> & setup",
+                "2.00000000",
+                "1000.00000000",
+                Some("GST18"),
+            ),
             line("Hosting", "1.00000000", "500.00000000", Some("VAT20")),
             line("Credit entry", "1.00000000", "100.00000000", None),
         ],
@@ -545,8 +548,8 @@ fn invoice_spec(fx: &Fx, party_id: Uuid) -> documents_spec::DraftSpec {
 /// Re-export of the C02 spec types — the documents module is wired into
 /// core_lib, so the tests drive its canonical service.
 mod documents_spec {
-    pub use core_lib::finance::commercial::documents::types::*;
     pub use core_lib::finance::commercial::documents::service;
+    pub use core_lib::finance::commercial::documents::types::*;
 }
 
 /// Draft → issue a real invoice; returns (header_id, document_number).
@@ -599,7 +602,11 @@ async fn issue_invoice(fx: &Fx, key: &str, party_id: Uuid) -> (Uuid, String) {
     let issue_receipt = match &issue_exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
-    assert_eq!(issue_receipt.state.as_str(), "SUCCEEDED", "{issue_receipt:?}");
+    assert_eq!(
+        issue_receipt.state.as_str(),
+        "SUCCEEDED",
+        "{issue_receipt:?}"
+    );
     let result = issue_receipt.result.clone().expect("issue result");
     (
         header_id,
@@ -617,11 +624,7 @@ fn dispatch_spec(header_id: Uuid) -> DispatchSpec {
     }
 }
 
-async fn dispatch_cmd(
-    fx: &Fx,
-    key: &str,
-    spec: DispatchSpec,
-) -> Result<Execution, DeliveryError> {
+async fn dispatch_cmd(fx: &Fx, key: &str, spec: DispatchSpec) -> Result<Execution, DeliveryError> {
     service::dispatch(&fx.harness.registry, &fx.owner_ctx, key, spec).await
 }
 
@@ -699,16 +702,9 @@ async fn render_is_deterministic_and_content_addressed() {
                     .await
                     .map_err(DeliveryError::from)?
                     .ok_or_else(|| DeliveryError::not_found("document", header_id))?;
-            let first = intents::ensure_artifact(
-                tx,
-                &ctx,
-                &header,
-                &snap,
-                &digest_s,
-                DEFAULT_LOCALE,
-                &cmd,
-            )
-            .await?;
+            let first =
+                intents::ensure_artifact(tx, &ctx, &header, &snap, &digest_s, DEFAULT_LOCALE, &cmd)
+                    .await?;
             let second = intents::ensure_artifact(
                 tx,
                 &ctx,
@@ -772,10 +768,7 @@ async fn dispatch_pins_intent_artifact_and_job() {
     let intent_id: Uuid = out["intent_id"].as_str().unwrap().parse().unwrap();
     let job_id: Uuid = out["job_id"].as_str().unwrap().parse().unwrap();
     assert!(!out["deduplicated"].as_bool().unwrap());
-    assert_eq!(
-        out["recipient_address"].as_str().unwrap(),
-        PARTY_EMAIL
-    );
+    assert_eq!(out["recipient_address"].as_str().unwrap(), PARTY_EMAIL);
     assert_eq!(
         out["recipient_channel_id"].as_str().unwrap(),
         fx.channel_id.to_string()
@@ -836,19 +829,20 @@ async fn dispatch_replay_and_param_dedupe() {
     let fx = fixture("c07-dedupe").await.expect("fixture");
     let (header_id, _num) = issue_invoice(&fx, "ded-1", fx.party_id).await;
 
-    let first = dispatch_cmd(&fx, "ded-1", dispatch_spec(header_id)).await.unwrap();
+    let first = dispatch_cmd(&fx, "ded-1", dispatch_spec(header_id))
+        .await
+        .unwrap();
     let first_out = committed(&Ok(first));
 
     // Same key → replay, same intent.
-    let replay = dispatch_cmd(&fx, "ded-1", dispatch_spec(header_id)).await.unwrap();
+    let replay = dispatch_cmd(&fx, "ded-1", dispatch_spec(header_id))
+        .await
+        .unwrap();
     match replay {
         Execution::Replay { .. } => {}
         other => panic!("expected replay, got {other:?}"),
     }
-    assert_eq!(
-        count_where(&fx, "delivery_intents", "").await,
-        1
-    );
+    assert_eq!(count_where(&fx, "delivery_intents", "").await, 1);
 
     // New key, identical delivery params → dedupe onto the pinned intent.
     let second = dispatch_ok(&fx, "ded-2", dispatch_spec(header_id)).await;
@@ -860,12 +854,7 @@ async fn dispatch_replay_and_param_dedupe() {
     assert_eq!(count_where(&fx, "delivery_intents", "").await, 1);
     // The job enqueue dedupes too — still exactly one leased job.
     assert_eq!(
-        count_where(
-            &fx,
-            "jobs",
-            &format!("WHERE handler = '{DELIVER_HANDLER}'")
-        )
-        .await,
+        count_where(&fx, "jobs", &format!("WHERE handler = '{DELIVER_HANDLER}'")).await,
         1
     );
 
@@ -1155,7 +1144,10 @@ async fn retryable_failure_recovers_with_same_document_number() {
     // Intent still QUEUED with the typed failure recorded.
     let intent = get_intent(&fx, intent_id).await;
     assert_eq!(intent.status, IntentState::Queued);
-    assert_eq!(intent.last_error_code.as_deref(), Some("DEPENDENCY_UNAVAILABLE"));
+    assert_eq!(
+        intent.last_error_code.as_deref(),
+        Some("DEPENDENCY_UNAVAILABLE")
+    );
     assert_eq!(intent.last_error_reason.as_deref(), Some("smtp_timeout"));
     assert_eq!(intent.attempt_count, 1);
     let failed_attempt = query_value(
@@ -1287,15 +1279,25 @@ async fn permanent_failure_dead_letters_to_workitem_then_requeue() {
     assert_eq!(sync_receipt.state.as_str(), "SUCCEEDED");
     let projected = sync_receipt.result.clone().expect("sync result");
     assert_eq!(
-        projected["projected"].as_array().map(|a| a.len()).unwrap_or(0),
+        projected["projected"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0),
         1
     );
     assert!(count_where(&fx, "work_items", "").await >= 1);
 
     // A live intent refuses requeue; the dead one accepts a fresh job.
     denied(
-        &service::requeue(&fx.harness.registry, &fx.owner_ctx, "rq-live", RequeueSpec { intent_id: Uuid::new_v4() })
-            .await,
+        &service::requeue(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "rq-live",
+            RequeueSpec {
+                intent_id: Uuid::new_v4(),
+            },
+        )
+        .await,
         "RESOURCE_NOT_FOUND",
         "delivery_intent",
     );
@@ -1404,7 +1406,7 @@ async fn recipient_failures_are_typed_and_atomic() {
         .await
         .expect("phone channel");
         // A channel owned by a different party — for the scope proof. It
-    // hangs off a holder party so party_phone stays PHONE-only.
+        // hangs off a holder party so party_phone stays PHONE-only.
         let holder = Uuid::new_v4();
         ht.exec(&format!(
             "INSERT INTO parties (party_id, entity_id, display_name, party_kind, \
@@ -1591,7 +1593,9 @@ async fn tenant_ddl_guards_hold() {
     // needed so the intended guard is the one that fires).
     expect_violation(
         &fx,
-        format!("UPDATE {intents_t} SET document_number = 'HACK-1' WHERE intent_id = '{intent_id}'"),
+        format!(
+            "UPDATE {intents_t} SET document_number = 'HACK-1' WHERE intent_id = '{intent_id}'"
+        ),
         "frozen_column_violation",
     )
     .await;

@@ -1121,7 +1121,9 @@ async fn legacy_unknown_sources_are_marked_not_invented() {
         out["journals"][0]["provenance"].as_str().unwrap(),
         "BACKFILLED"
     );
-    assert!(out["journals"][0]["migration"]["present"].as_bool().unwrap());
+    assert!(out["journals"][0]["migration"]["present"]
+        .as_bool()
+        .unwrap());
     assert_eq!(
         out["journals"][0]["migration"]["disposition"]
             .as_str()
@@ -1154,7 +1156,9 @@ async fn legacy_unknown_sources_are_marked_not_invented() {
     // window_precedes_retained_history on the manifest's coverage.
     let m = &captured["manifest"];
     let mblock = &m["coverage"]["books"][0];
-    assert!(mblock["window_precedes_retained_history"].as_bool().unwrap());
+    assert!(mblock["window_precedes_retained_history"]
+        .as_bool()
+        .unwrap());
 }
 
 /// The mirror of the backdate: a post-dated journal (accounting_date >

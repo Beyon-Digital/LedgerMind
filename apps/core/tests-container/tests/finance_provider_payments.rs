@@ -121,8 +121,9 @@ use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 use payments_base::connector::{
-    sandbox_webhook, EntryDirection, ProviderPaymentStatus, ProviderStatus, ScriptedSandboxConnector,
-    SettlementEntry, SettlementEntryKind, SettlementReport, SubmitOutcome,
+    sandbox_webhook, EntryDirection, ProviderPaymentStatus, ProviderStatus,
+    ScriptedSandboxConnector, SettlementEntry, SettlementEntryKind, SettlementReport,
+    SubmitOutcome,
 };
 use payments_base::error::ProviderError;
 use payments_base::service as psp;
@@ -247,9 +248,7 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(core_lib::finance::settlements::ddl::TENANT_DDL)
         .await
         .expect("settlements ddl");
-    ht.exec(banking_ddl::TENANT_DDL)
-        .await
-        .expect("banking ddl");
+    ht.exec(banking_ddl::TENANT_DDL).await.expect("banking ddl");
     // The K03 recon surface the settlement feed must be visible to.
     ht.exec(core_lib::finance::reconciliation::service::ddl::TENANT_DDL)
         .await
@@ -437,8 +436,7 @@ async fn fixture(label: &str) -> Option<Fx> {
     )
     .await;
     let bank_r = committed_bank(&exec);
-    let feed_bank_account_id: Uuid =
-        bank_r["bank_account_id"].as_str().unwrap().parse().unwrap();
+    let feed_bank_account_id: Uuid = bank_r["bank_account_id"].as_str().unwrap().parse().unwrap();
 
     docs::upsert_series(
         &harness.registry,
@@ -496,13 +494,7 @@ fn scopes_sql(scopes: &[&str]) -> String {
     )
 }
 
-async fn catalog_assign(
-    h: &FinanceHarness,
-    user: Uuid,
-    tenant_id: Uuid,
-    role: &str,
-    scopes: &str,
-) {
+async fn catalog_assign(h: &FinanceHarness, user: Uuid, tenant_id: Uuid, role: &str, scopes: &str) {
     h.registry
         .catalog
         .execute_unprepared(&format!(
@@ -848,10 +840,7 @@ async fn open_sandbox_connection(fx: &Fx, key: &str) -> Uuid {
     r["connection_id"].as_str().unwrap().parse().unwrap()
 }
 
-fn webhook_spec(
-    connection_key: &str,
-    wh: &payments_base::connector::SignedWebhook,
-) -> WebhookSpec {
+fn webhook_spec(connection_key: &str, wh: &payments_base::connector::SignedWebhook) -> WebhookSpec {
     WebhookSpec {
         provider: PROVIDER.into(),
         connection_key: connection_key.into(),
@@ -1046,10 +1035,7 @@ async fn sandbox_dispatch_settles_end_to_end() {
         payment_field(&fx, payment_id, "intent_id").await,
         intent_id.to_string()
     );
-    assert_eq!(
-        payment_field(&fx, payment_id, "amount").await,
-        "1000.0000"
-    );
+    assert_eq!(payment_field(&fx, payment_id, "amount").await, "1000.0000");
     assert_eq!(
         effect_state(&fx, &format!("psp-submit:{intent_id}")).await,
         "CONFIRMED"
@@ -1064,15 +1050,8 @@ async fn sandbox_dispatch_settles_end_to_end() {
         1,
         "exactly one payment booked"
     );
-    let jp = journal_lines(
-        &fx,
-        &payment_field(&fx, payment_id, "journal_id").await,
-    )
-    .await;
-    assert_eq!(
-        jp, "2100:1000.0000:0.0000,1000:0.0000:1000.0000",
-        "{jp}"
-    );
+    let jp = journal_lines(&fx, &payment_field(&fx, payment_id, "journal_id").await).await;
+    assert_eq!(jp, "2100:1000.0000:0.0000,1000:0.0000:1000.0000", "{jp}");
     // Inbox message completed — one processed row per delivered event.
     assert_eq!(
         count_where(
@@ -1127,8 +1106,13 @@ async fn webhook_replay_and_out_of_order_never_double_books() {
         settle_event_data(&provider_ref, "1000.0000"),
     );
     committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-a", webhook_spec(CONN_KEY, &wh_sub))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-a",
+            webhook_spec(CONN_KEY, &wh_sub),
+        )
+        .await,
     );
     let wh_set = sandbox_webhook(
         WEBHOOK_SECRET,
@@ -1138,8 +1122,13 @@ async fn webhook_replay_and_out_of_order_never_double_books() {
         settle_event_data(&provider_ref, "1000.0000"),
     );
     committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-b", webhook_spec(CONN_KEY, &wh_set))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-b",
+            webhook_spec(CONN_KEY, &wh_set),
+        )
+        .await,
     );
     assert_eq!(dispatch_field(&fx, dispatch_id, "state").await, "SETTLED");
     assert_eq!(count_where(&fx, "payment_records", "").await, 1);
@@ -1147,8 +1136,13 @@ async fn webhook_replay_and_out_of_order_never_double_books() {
     // Exact replay — same event id re-delivered under a NEW command key:
     // the inbox dedupe + provider_events claim both fire; nothing moves.
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-b2", webhook_spec(CONN_KEY, &wh_set))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-b2",
+            webhook_spec(CONN_KEY, &wh_set),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "deduplicated");
     assert_eq!(count_where(&fx, "payment_records", "").await, 1);
@@ -1164,8 +1158,13 @@ async fn webhook_replay_and_out_of_order_never_double_books() {
         settle_event_data(&provider_ref, "1000.0000"),
     );
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-c", webhook_spec(CONN_KEY, &wh_set2))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-c",
+            webhook_spec(CONN_KEY, &wh_set2),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "superseded");
     assert_eq!(
@@ -1183,8 +1182,13 @@ async fn webhook_replay_and_out_of_order_never_double_books() {
         settle_event_data(&provider_ref, "1000.0000"),
     );
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-d", webhook_spec(CONN_KEY, &wh_acc))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-d",
+            webhook_spec(CONN_KEY, &wh_acc),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "superseded");
     assert_eq!(dispatch_field(&fx, dispatch_id, "state").await, "SETTLED");
@@ -1267,8 +1271,13 @@ async fn unverified_or_unregistered_webhook_parks_workitem() {
     );
     bad.signature = "deadbeef".repeat(8);
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-bad", webhook_spec(CONN_KEY, &bad))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-bad",
+            webhook_spec(CONN_KEY, &bad),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "parked_unverifiable");
     assert_eq!(
@@ -1290,8 +1299,13 @@ async fn unverified_or_unregistered_webhook_parks_workitem() {
         settle_event_data(&provider_ref, "1000.0000"),
     );
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-stale", webhook_spec(CONN_KEY, &wh_stale))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-stale",
+            webhook_spec(CONN_KEY, &wh_stale),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "parked_unverifiable");
 
@@ -1353,12 +1367,7 @@ async fn outcome_unknown_parks_then_reconcile_resolves_once() {
         "OUTCOME_UNKNOWN"
     );
     assert_eq!(
-        count_where(
-            &fx,
-            "dead_letters",
-            "WHERE dedupe_key LIKE 'EFFECT:%'"
-        )
-        .await,
+        count_where(&fx, "dead_letters", "WHERE dedupe_key LIKE 'EFFECT:%'").await,
         1
     );
     assert_eq!(
@@ -1431,12 +1440,7 @@ async fn outcome_unknown_parks_then_reconcile_resolves_once() {
     assert_eq!(count_where(&fx, "payment_records", "").await, 1);
     assert_eq!(count_where(&fx, "payment_source_events", "").await, 1);
     assert_eq!(
-        count_where(
-            &fx,
-            "dead_letters",
-            "WHERE resolved_at IS NOT NULL"
-        )
-        .await,
+        count_where(&fx, "dead_letters", "WHERE resolved_at IS NOT NULL").await,
         1,
         "the parking dead-letter resolves with the reconcile"
     );
@@ -1486,7 +1490,10 @@ async fn attest_resolves_parked_dispatch() {
         .await,
     );
     let dispatch_id: Uuid = r["dispatch_id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(dispatch_field(&fx, dispatch_id, "reconciliation").await, "PARKED");
+    assert_eq!(
+        dispatch_field(&fx, dispatch_id, "reconciliation").await,
+        "PARKED"
+    );
 
     // Operator attests the provider definitively failed the submission.
     let r = committed_psp(
@@ -1574,8 +1581,13 @@ async fn states_are_distinct_and_failed_is_terminal() {
         settle_event_data(&provider_ref, "750.0000"),
     );
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-f", webhook_spec(CONN_KEY, &wh))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-f",
+            webhook_spec(CONN_KEY, &wh),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "applied");
     assert_eq!(dispatch_field(&fx, dispatch_id, "state").await, "FAILED");
@@ -1584,8 +1596,7 @@ async fn states_are_distinct_and_failed_is_terminal() {
         "FAILED"
     );
     assert_eq!(
-        count_where(&fx, "work_items", "WHERE item_type = 'psp.dispatch.failed'")
-            .await,
+        count_where(&fx, "work_items", "WHERE item_type = 'psp.dispatch.failed'").await,
         1
     );
     assert_eq!(count_where(&fx, "payment_records", "").await, 0);
@@ -1600,8 +1611,13 @@ async fn states_are_distinct_and_failed_is_terminal() {
         settle_event_data(&provider_ref, "750.0000"),
     );
     let r = committed_psp(
-        &psp::receive_webhook(&fx.harness.registry, &fx.owner_ctx, "wh-late", webhook_spec(CONN_KEY, &wh))
-            .await,
+        &psp::receive_webhook(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "wh-late",
+            webhook_spec(CONN_KEY, &wh),
+        )
+        .await,
     );
     assert_eq!(r["outcome"].as_str().unwrap(), "conflict");
     assert_eq!(
@@ -1669,10 +1685,7 @@ async fn live_dispatch_denied_absent_activation_approval() {
     );
     // Nothing was attempted — no submit call, no effect, no dispatch row.
     assert_eq!(connector.submit_calls(), 0);
-    assert_eq!(
-        count_where(&fx, "provider_dispatches", "").await,
-        0
-    );
+    assert_eq!(count_where(&fx, "provider_dispatches", "").await, 0);
     assert_eq!(
         count_where(
             &fx,

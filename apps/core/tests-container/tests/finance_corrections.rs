@@ -1043,10 +1043,7 @@ async fn credit_apply_preserves_residual_math() {
         "30.0000|0.0000|EXHAUSTED"
     );
     // The apply itself posted no journal — allocation events are the fact.
-    assert_eq!(
-        count_where(&fx, "book_journals", "").await,
-        journals_before
-    );
+    assert_eq!(count_where(&fx, "book_journals", "").await, journals_before);
     assert_eq!(
         count_where(
             &fx,
@@ -1470,7 +1467,10 @@ async fn vendor_refund_returns_money_and_reopens_bill() {
     assert_eq!(rf["direction"].as_str().unwrap(), "IN");
     // Bill A reopens in full (whole-allocation reversal), B stays settled.
     assert_eq!(item_state(&fx, "ap", item_a).await, "0.0000|600.0000|OPEN");
-    assert_eq!(item_state(&fx, "ap", item_b).await, "400.0000|0.0000|SETTLED");
+    assert_eq!(
+        item_state(&fx, "ap", item_b).await,
+        "400.0000|0.0000|SETTLED"
+    );
     // Journal truth: DR bank / CR vendor advance — money came back.
     let jr = journal_lines(&fx, rf["journal_id"].as_str().unwrap()).await;
     assert_eq!(jr, "1000:600.0000:0.0000,1500:0.0000:600.0000", "{jr}");
@@ -1481,10 +1481,7 @@ async fn vendor_refund_returns_money_and_reopens_bill() {
         payment_id.to_string()
     );
     assert_eq!(payment_field(&fx, refund_id, "direction").await, "IN");
-    assert_eq!(
-        payment_field(&fx, refund_id, "settlement_side").await,
-        "AP"
-    );
+    assert_eq!(payment_field(&fx, refund_id, "settlement_side").await, "AP");
 
     teardown(&fx).await;
 }
@@ -1530,7 +1527,10 @@ async fn whole_receipt_reversal_reopens_exact() {
         .await,
     );
     let payment_id: Uuid = r["payment_id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(item_state(&fx, "ar", item1).await, "120.0000|0.0000|SETTLED");
+    assert_eq!(
+        item_state(&fx, "ar", item1).await,
+        "120.0000|0.0000|SETTLED"
+    );
     assert_eq!(item_state(&fx, "ar", item2).await, "80.0000|40.0000|OPEN");
 
     // Reverse the whole receipt — every standing allocation reopens.
@@ -1621,12 +1621,7 @@ async fn whole_receipt_reversal_reopens_exact() {
     .await;
     denied(&exec, "FORBIDDEN");
     assert_eq!(
-        count_where(
-            &fx,
-            "ar_allocation_events",
-            "WHERE kind = 'REVERSAL'"
-        )
-        .await,
+        count_where(&fx, "ar_allocation_events", "WHERE kind = 'REVERSAL'").await,
         2
     );
     assert_eq!(
@@ -1833,7 +1828,7 @@ async fn correction_wrong_amount_no_stranded_residual() {
         count_where(
             &fx,
             "payment_records",
-            "WHERE kind = 'RECEIPT' AND source_ref = 'rcpt-w-fixed'", 
+            "WHERE kind = 'RECEIPT' AND source_ref = 'rcpt-w-fixed'",
         )
         .await,
         1
@@ -1869,12 +1864,20 @@ async fn correction_wrong_party_moves_money() {
         &record_receipt(
             &fx,
             "r-pty",
-            receipt_spec(&fx, "rcpt-pty", "120.0000", vec![target(item_a, "120.0000")]),
+            receipt_spec(
+                &fx,
+                "rcpt-pty",
+                "120.0000",
+                vec![target(item_a, "120.0000")],
+            ),
         )
         .await,
     );
     let payment_id: Uuid = r["payment_id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(item_state(&fx, "ar", item_a).await, "120.0000|0.0000|SETTLED");
+    assert_eq!(
+        item_state(&fx, "ar", item_a).await,
+        "120.0000|0.0000|SETTLED"
+    );
 
     let rc = committed(
         &correct_payment(
@@ -1900,7 +1903,10 @@ async fn correction_wrong_party_moves_money() {
     assert!(rc["corrected_payment_id"].as_str().is_some());
     // A's item reopens in full; B's settles.
     assert_eq!(item_state(&fx, "ar", item_a).await, "0.0000|120.0000|OPEN");
-    assert_eq!(item_state(&fx, "ar", item_b).await, "120.0000|0.0000|SETTLED");
+    assert_eq!(
+        item_state(&fx, "ar", item_b).await,
+        "120.0000|0.0000|SETTLED"
+    );
 
     teardown(&fx).await;
 }
@@ -1956,10 +1962,7 @@ async fn correction_replay_is_byte_stable() {
         count_where(&fx, "payment_records", "WHERE kind = 'RECEIPT'").await,
         2
     );
-    assert_eq!(
-        count_where(&fx, "settlement_corrections", "").await,
-        1
-    );
+    assert_eq!(count_where(&fx, "settlement_corrections", "").await, 1);
 
     teardown(&fx).await;
 }
@@ -2075,10 +2078,7 @@ async fn concurrent_corrections_linearize() {
         count_where(&fx, "payment_records", "WHERE kind = 'RECEIPT'").await,
         2 // original + winning correction
     );
-    assert_eq!(
-        count_where(&fx, "settlement_corrections", "").await,
-        1
-    );
+    assert_eq!(count_where(&fx, "settlement_corrections", "").await, 1);
 
     teardown(&fx).await;
 }
@@ -2154,12 +2154,7 @@ async fn provider_chargeback_dedupes_under_redelivery() {
     assert!(cb2["deduplicated"].as_bool().unwrap());
     assert_eq!(cb2["payment_id"], cb["payment_id"]);
     assert_eq!(
-        count_where(
-            &fx,
-            "payment_records",
-            "WHERE kind = 'CHARGEBACK'"
-        )
-        .await,
+        count_where(&fx, "payment_records", "WHERE kind = 'CHARGEBACK'").await,
         1
     );
     assert_eq!(
@@ -2309,12 +2304,7 @@ async fn credit_note_void_unwind_reopens_items() {
     );
     // The unwind is append-only: REVERSAL events, never edits.
     assert_eq!(
-        count_where(
-            &fx,
-            "ar_allocation_events",
-            "WHERE kind = 'REVERSAL'"
-        )
-        .await,
+        count_where(&fx, "ar_allocation_events", "WHERE kind = 'REVERSAL'").await,
         1
     );
 

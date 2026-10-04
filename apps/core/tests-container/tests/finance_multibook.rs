@@ -672,12 +672,11 @@ async fn batch_posts_all_books_atomically() {
     .await
     .expect("batch");
     let journals = match &exec {
-        Execution::Committed { receipt, .. } => {
-            receipt.result.as_ref().expect("batch result")["journals"]
-                .as_array()
-                .expect("journals array")
-                .len()
-        }
+        Execution::Committed { receipt, .. } => receipt.result.as_ref().expect("batch result")
+            ["journals"]
+            .as_array()
+            .expect("journals array")
+            .len(),
         _ => panic!("batch should commit"),
     };
     assert_eq!(journals, 3, "one journal per mapped book");
@@ -726,18 +725,14 @@ async fn batch_posts_all_books_atomically() {
     )
     .await
     .unwrap();
-    assert!(
-        rate_link
-            .try_get::<Option<String>>("", "r")
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        rate_link
-            .try_get::<Option<String>>("", "ri")
-            .unwrap()
-            .is_some()
-    );
+    assert!(rate_link
+        .try_get::<Option<String>>("", "r")
+        .unwrap()
+        .is_some());
+    assert!(rate_link
+        .try_get::<Option<String>>("", "ri")
+        .unwrap()
+        .is_some());
 }
 
 /// Secondary journals never pollute the legacy read surface: the chart's

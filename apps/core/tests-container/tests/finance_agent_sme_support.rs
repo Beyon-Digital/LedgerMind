@@ -172,7 +172,10 @@ pub async fn fixture(label: &str) -> Option<Fx> {
         owner,
         mapped.entity_id,
         "copilot-sme-full",
-        &COPILOT_CAPS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &COPILOT_CAPS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
         "vault://copilot/a02-full",
         None,
     )
@@ -183,7 +186,10 @@ pub async fn fixture(label: &str) -> Option<Fx> {
         owner,
         mapped.entity_id,
         "copilot-sme-readonly",
-        &READONLY_CAPS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &READONLY_CAPS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
         "vault://copilot/a02-ro",
         None,
     )
@@ -609,7 +615,13 @@ async fn draft(fx: &Fx, key: &str, spec: dty::DraftSpec) -> (Uuid, i64) {
     )
 }
 
-async fn issue_at(fx: &Fx, key: &str, header_id: Uuid, version: i64, day: &str) -> serde_json::Value {
+async fn issue_at(
+    fx: &Fx,
+    key: &str,
+    header_id: Uuid,
+    version: i64,
+    day: &str,
+) -> serde_json::Value {
     let exec = docs::issue_document(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -1013,7 +1025,13 @@ pub async fn bank_line_by_ref(fx: &Fx, reference: &str) -> Uuid {
     .unwrap()
 }
 
-pub async fn row_field(fx: &Fx, table: &str, key_col: &str, key: Uuid, col: &str) -> Option<String> {
+pub async fn row_field(
+    fx: &Fx,
+    table: &str,
+    key_col: &str,
+    key: Uuid,
+    col: &str,
+) -> Option<String> {
     query_value(
         fx,
         &format!(

@@ -571,7 +571,15 @@ async fn draft_issue_posts_atomically() {
 
     // Evidence snapshot exists + durable snapshot row holds the payload.
     assert_eq!(
-        count_where(&fx, "evidence_objects", &format!("WHERE checksum_sha256 = '{}'", out["snapshot_digest"].as_str().unwrap())).await,
+        count_where(
+            &fx,
+            "evidence_objects",
+            &format!(
+                "WHERE checksum_sha256 = '{}'",
+                out["snapshot_digest"].as_str().unwrap()
+            )
+        )
+        .await,
         1
     );
     let snap = query_value(
@@ -587,7 +595,12 @@ async fn draft_issue_posts_atomically() {
     let snap_digest = snap.split('|').next().unwrap().to_string();
     assert_eq!(snap_digest, out["snapshot_digest"].as_str().unwrap());
     assert_eq!(
-        count_where(&fx, "commercial_document_fulfillments", &format!("WHERE header_id = '{hid}' AND state = 'NOT_STARTED'")).await,
+        count_where(
+            &fx,
+            "commercial_document_fulfillments",
+            &format!("WHERE header_id = '{hid}' AND state = 'NOT_STARTED'")
+        )
+        .await,
         1
     );
 
@@ -762,15 +775,7 @@ async fn concurrent_numbering_has_no_duplicates_or_gaps() {
     }
     let expected: BTreeSet<i64> = (1..=N as i64).collect();
     assert_eq!(numbers, expected, "exactly 1..N, no dups, no gaps");
-    assert_eq!(
-        count_where(
-            &fx,
-            "commercial_series_counters",
-            ""
-        )
-        .await,
-        1
-    );
+    assert_eq!(count_where(&fx, "commercial_series_counters", "").await, 1);
     assert_eq!(count_where(&fx, "book_journals", "").await, N as i64);
 
     teardown(&fx).await;
@@ -912,7 +917,11 @@ async fn corrections_void_and_cancel_replace() {
     )
     .await;
     let out = committed(&exec);
-    let cn_id: Uuid = out["correction_header_id"].as_str().unwrap().parse().unwrap();
+    let cn_id: Uuid = out["correction_header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(out["document_number"].as_str().unwrap(), "CN-2026-1");
     assert_eq!(
         count_where(
@@ -1073,13 +1082,7 @@ async fn quote_fulfillment_and_idempotent_draft() {
     let r = committed(&Ok(exec));
     assert_eq!(r["header_id"].as_str().unwrap(), qid.to_string());
 
-    let out = issue(
-        &fx,
-        "i-q1",
-        qid,
-        qv,
-    )
-    .await;
+    let out = issue(&fx, "i-q1", qid, qv).await;
     assert_eq!(out["document_number"].as_str().unwrap(), "Q-2026-1");
     assert!(out["journal_id"].is_null(), "quote must not post");
     assert_eq!(count_where(&fx, "book_journals", "").await, 0);

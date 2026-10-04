@@ -516,8 +516,7 @@ impl worker::JobHandler for CountingJob {
         &'c self,
         _tx: &'c DatabaseTransaction,
         job: &'c JobRow,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, Failure>> + Send + 'c>>
-    {
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, Failure>> + Send + 'c>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.ran.lock().unwrap().insert(job.job_id);
@@ -567,11 +566,13 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
 
     // --- state worth recovering: a committed journal, a queued job, a
     // staged outbox event, plus the catalog identity/membership rows.
-    let Execution::Committed { receipt, .. } =
-        service::post_journal(&h.registry, &fx.owner_ctx, posting_input(&fx, "r01-restore-post"))
-            .await
-            .expect("post commits")
-    else {
+    let Execution::Committed { receipt, .. } = service::post_journal(
+        &h.registry,
+        &fx.owner_ctx,
+        posting_input(&fx, "r01-restore-post"),
+    )
+    .await
+    .expect("post commits") else {
         panic!("fresh key commits")
     };
     let journal_id = service::journal_identity(&receipt.command_id);
@@ -688,13 +689,9 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
     // replays the recorded outcome byte-for-byte — never re-executes.
     let Execution::Replay {
         receipt: replayed, ..
-    } = service::post_journal(
-        &registry_b,
-        &ctx_b,
-        posting_input(&fx, "r01-restore-post"),
-    )
-    .await
-    .expect("replay resolves")
+    } = service::post_journal(&registry_b, &ctx_b, posting_input(&fx, "r01-restore-post"))
+        .await
+        .expect("replay resolves")
     else {
         panic!("a restored idempotency key must replay, not re-execute")
     };
@@ -711,8 +708,7 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
         posting_input(&fx, "r01-restore-accept"),
     )
     .await
-    .expect("fresh post commits on restored tenant")
-    else {
+    .expect("fresh post commits on restored tenant") else {
         panic!("new key commits")
     };
     assert_eq!(count_in(&dst_pool, &fx.tenant, "book_journals").await, 2);
@@ -863,7 +859,13 @@ async fn multi_instance_workers_never_share_a_lease_and_stale_fencing_is_rejecte
     let stale_lease: Lease = claimed_a[0].lease(60_000);
     let err = scoped(&h.registry, &fx.owner_ctx, move |tx| {
         Box::pin(async move {
-            queue::complete(tx, fenced_id, &stale_lease, serde_json::json!({"dead": true})).await
+            queue::complete(
+                tx,
+                fenced_id,
+                &stale_lease,
+                serde_json::json!({"dead": true}),
+            )
+            .await
         })
     })
     .await
@@ -932,14 +934,9 @@ async fn restarted_worker_reclaims_the_dead_lease_and_runs_it_once() {
     // The restarted/next instance drains it — one run, one completion.
     let counter = Arc::new(CountingJob::default());
     let handlers = worker_registry(&counter);
-    let report = worker::run_jobs_once(
-        &registry_b,
-        &fx.owner_ctx,
-        &handlers,
-        &spec("worker-b", 8),
-    )
-    .await
-    .expect("restart drain");
+    let report = worker::run_jobs_once(&registry_b, &fx.owner_ctx, &handlers, &spec("worker-b", 8))
+        .await
+        .expect("restart drain");
     assert_eq!(report.claimed, 1);
     assert_eq!(report.completed, 1);
     assert_eq!(report.lease_lost, 0);
@@ -949,9 +946,7 @@ async fn restarted_worker_reclaims_the_dead_lease_and_runs_it_once() {
     // The dead owner's finalize is still rejected after the reclaim.
     let stale_lease = claimed_a[0].lease(0);
     let err = scoped(&h.registry, &fx.owner_ctx, move |tx| {
-        Box::pin(async move {
-            queue::heartbeat(tx, job_id, &stale_lease).await
-        })
+        Box::pin(async move { queue::heartbeat(tx, job_id, &stale_lease).await })
     })
     .await
     .expect_err("dead worker's heartbeat is fenced");
@@ -975,11 +970,10 @@ async fn bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials() {
     // Env mutation is scoped to this test; the file's other tests never
     // read the COPILOT_* namespace. Saved values restore at the end.
     let saved_provider = std::env::var("COPILOT_LM_PROVIDER").ok();
-    let saved_azure: Vec<(&str, Option<String>)> =
-        core_lib::copilot::lm::AZURE_OPENAI_VARS
-            .iter()
-            .map(|v| (*v, std::env::var(v).ok()))
-            .collect();
+    let saved_azure: Vec<(&str, Option<String>)> = core_lib::copilot::lm::AZURE_OPENAI_VARS
+        .iter()
+        .map(|v| (*v, std::env::var(v).ok()))
+        .collect();
     std::env::set_var("COPILOT_LM_PROVIDER", "mock");
     for var in core_lib::copilot::lm::AZURE_OPENAI_VARS {
         std::env::remove_var(var);
@@ -1006,11 +1000,13 @@ async fn bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials() {
         return;
     };
     let fx = ops_fixture(&h, "r01-mock").await;
-    let Execution::Committed { receipt, .. } =
-        service::post_journal(&h.registry, &fx.owner_ctx, posting_input(&fx, "r01-mock-post"))
-            .await
-            .expect("post commits under mock provider")
-    else {
+    let Execution::Committed { receipt, .. } = service::post_journal(
+        &h.registry,
+        &fx.owner_ctx,
+        posting_input(&fx, "r01-mock-post"),
+    )
+    .await
+    .expect("post commits under mock provider") else {
         panic!("fresh key commits")
     };
     assert_eq!(receipt.state.as_str(), "SUCCEEDED");
@@ -1021,8 +1017,7 @@ async fn bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials() {
         posting_input(&fx, "r01-mock-post"),
     )
     .await
-    .expect("idempotent replay under mock provider")
-    else {
+    .expect("idempotent replay under mock provider") else {
         panic!("same key replays")
     };
 

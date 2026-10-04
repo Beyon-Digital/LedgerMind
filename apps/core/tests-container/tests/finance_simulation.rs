@@ -395,10 +395,7 @@ fn capture_spec(fx: &Fx<'_>) -> CaptureSpec {
     }
 }
 
-async fn capture_manifest(
-    fx: &Fx<'_>,
-    key: &str,
-) -> (Uuid, Value) {
+async fn capture_manifest(fx: &Fx<'_>, key: &str) -> (Uuid, Value) {
     let out = temporal::service::capture_snapshot(
         &fx.harness.registry,
         &fx.owner_ctx,
@@ -487,13 +484,8 @@ async fn run_scenario(
     key: &str,
     scenario_id: Uuid,
 ) -> Result<Value, simulation::SimulationError> {
-    let out = service::run_scenario(
-        &fx.harness.registry,
-        ctx,
-        key,
-        RunSpec { scenario_id },
-    )
-    .await?;
+    let out =
+        service::run_scenario(&fx.harness.registry, ctx, key, RunSpec { scenario_id }).await?;
     let core_lib::finance::commands::uow::Execution::Committed { receipt, .. } = out else {
         panic!("expected committed execution");
     };
@@ -596,8 +588,12 @@ async fn simulation_context_is_a_one_way_downgrade() {
     // `uow::execute`, `posting::service::post_journal`,
     // `workflow::approval::request`, `resolve_*` all take the resolved
     // context, so scenario code cannot reach them).
-    assert!(fx.owner_ctx.has_capability(authorization::capability::REPORT_EXPORT));
-    assert!(fx.owner_ctx.has_capability(authorization::capability::JOURNAL_POST));
+    assert!(fx
+        .owner_ctx
+        .has_capability(authorization::capability::REPORT_EXPORT));
+    assert!(fx
+        .owner_ctx
+        .has_capability(authorization::capability::JOURNAL_POST));
     // The route is likewise uncarried — open_routing_target needs a
     // &ResolvedRoute which the sim type never exposes.
 }
@@ -610,13 +606,30 @@ async fn scenario_open_pins_the_manifest_and_discloses() {
     let harness = FinanceHarness::boot("x04-open").await.expect("docker");
     let fx = fixture(&harness, "x04open").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
-    post(&fx, posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
+    post(
+        &fx,
+        posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
 
-    let res = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "plan-A")).await;
+    let res = open_scenario(
+        &fx,
+        &fx.owner_ctx,
+        "open-1",
+        open_spec(manifest_id, "plan-A"),
+    )
+    .await;
     let scenario_id = Uuid::parse_str(res["scenario_id"].as_str().unwrap()).unwrap();
-    assert_eq!(res["manifest_id"].as_str().unwrap(), manifest_id.to_string());
+    assert_eq!(
+        res["manifest_id"].as_str().unwrap(),
+        manifest_id.to_string()
+    );
     assert_eq!(res["status"].as_str().unwrap(), "OPEN");
     assert_eq!(res["disclosure"].as_str().unwrap(), SCENARIO_DISCLOSURE);
     assert_eq!(res["assumptions"]["growth_pct"].as_str().unwrap(), "10");
@@ -684,7 +697,11 @@ async fn hypothetical_post_validates_like_the_real_ledger() {
     let harness = FinanceHarness::boot("x04-hypo").await.expect("docker");
     let fx = fixture(&harness, "x04hypo").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
     let opened = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "plan")).await;
     let scenario_id = Uuid::parse_str(opened["scenario_id"].as_str().unwrap()).unwrap();
@@ -748,7 +765,11 @@ async fn hypothetical_post_validates_like_the_real_ledger() {
     )
     .await
     .expect_err("foreign currency rejected");
-    assert!(err.reason().contains("currency_mismatch"), "{}", err.reason());
+    assert!(
+        err.reason().contains("currency_mismatch"),
+        "{}",
+        err.reason()
+    );
 
     // Unknown + inactive accounts rejected identically.
     let err = post_hypo(
@@ -845,11 +866,11 @@ async fn hostile_writes_inside_scenario_transactions_are_rejected() {
          (account_number, account_name, account_type, current_balance, is_active) \
          VALUES ('9100','Hostile','ASSET',0,true)"
             .to_string(),
-        format!("UPDATE books SET name = 'hostile' WHERE id = '{}'", fx.book_id),
         format!(
-            "DELETE FROM fiscal_periods WHERE id = '{}'",
-            fx.period_id
+            "UPDATE books SET name = 'hostile' WHERE id = '{}'",
+            fx.book_id
         ),
+        format!("DELETE FROM fiscal_periods WHERE id = '{}'", fx.period_id),
     ];
     for probe in &probes {
         let ht = fx.harness.begin_tx(&fx.tenant).await;
@@ -858,7 +879,8 @@ async fn hostile_writes_inside_scenario_transactions_are_rejected() {
             .expect("guc");
         let err = ht.exec(probe).await.expect_err("guard must reject");
         assert!(
-            err.to_string().contains("simulation_no_authoritative_write"),
+            err.to_string()
+                .contains("simulation_no_authoritative_write"),
             "probe must hit the guard, got: {err}"
         );
         ht.rollback().await.expect("rollback");
@@ -888,8 +910,16 @@ async fn hypothetical_writes_never_land_in_real_tables() {
     let harness = FinanceHarness::boot("x04-noreal").await.expect("docker");
     let fx = fixture(&harness, "x04noreal").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
-    post(&fx, posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
+    post(
+        &fx,
+        posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
 
     let before = real_ledger_counts(&fx).await;
@@ -944,11 +974,19 @@ async fn pinned_baseline_ignores_postings_after_the_pin() {
     let harness = FinanceHarness::boot("x04-pin").await.expect("docker");
     let fx = fixture(&harness, "x04pin").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
 
     // AFTER the pin: a real posting lands in the books…
-    post(&fx, posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000"),
+    )
+    .await;
 
     // …but the scenario over that manifest never sees it.
     let opened = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "s")).await;
@@ -987,8 +1025,16 @@ async fn run_folds_diff_and_discloses_assumptions() {
     let harness = FinanceHarness::boot("x04-diff").await.expect("docker");
     let fx = fixture(&harness, "x04diff").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
-    post(&fx, posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
+    post(
+        &fx,
+        posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
 
     let opened = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "s")).await;
@@ -1046,7 +1092,9 @@ async fn run_folds_diff_and_discloses_assumptions() {
         .expect("report read");
     assert_eq!(report["disclosure"].as_str().unwrap(), SCENARIO_DISCLOSURE);
     assert_eq!(
-        report["source_cutoff"]["accounting_cutoff"].as_str().unwrap(),
+        report["source_cutoff"]["accounting_cutoff"]
+            .as_str()
+            .unwrap(),
         CUTOFF
     );
     assert_eq!(report["assumptions"]["note"].as_str().unwrap(), "what-if");
@@ -1066,8 +1114,16 @@ async fn resource_limit_trips_park_the_run() {
     let harness = FinanceHarness::boot("x04-limits").await.expect("docker");
     let fx = fixture(&harness, "x04limits").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
-    post(&fx, posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
+    post(
+        &fx,
+        posting_input(&fx, "p2", POST_DATE, "2000", "1000", "60.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
 
     // A limit tighter than the pinned baseline → PARKED, not unbounded.
@@ -1133,7 +1189,11 @@ async fn apply_emits_reviewed_proposals_never_history() {
     let harness = FinanceHarness::boot("x04-apply").await.expect("docker");
     let fx = fixture(&harness, "x04apply").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
     let opened = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "s")).await;
     let scenario_id = Uuid::parse_str(opened["scenario_id"].as_str().unwrap()).unwrap();
@@ -1204,10 +1264,7 @@ async fn apply_emits_reviewed_proposals_never_history() {
 
     // Proposals are REAL approvals in REQUESTED state bound to the
     // scenario, plus approver work items — never journal rows.
-    assert_eq!(
-        count_rows(&fx, "approvals", "").await,
-        approvals_before + 2
-    );
+    assert_eq!(count_rows(&fx, "approvals", "").await, approvals_before + 2);
     assert_eq!(
         count_rows(&fx, "work_items", "").await,
         work_items_before + 2
@@ -1252,7 +1309,10 @@ async fn apply_emits_reviewed_proposals_never_history() {
         .expect("proposals list");
     let items = list["proposals"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["disclosure"].as_str().unwrap(), SCENARIO_DISCLOSURE);
+    assert_eq!(
+        items[0]["disclosure"].as_str().unwrap(),
+        SCENARIO_DISCLOSURE
+    );
     assert_eq!(
         items[0]["payload"]["book_id"].as_str().unwrap(),
         fx.book_id.to_string()
@@ -1305,8 +1365,13 @@ async fn read_perimeter_is_audit_read_gated_and_scoped() {
         service::list_batches(&fx.harness.registry, &fx.viewer_ctx, scenario_id).await,
         service::list_runs(&fx.harness.registry, &fx.viewer_ctx, scenario_id, None).await,
         service::list_proposals(&fx.harness.registry, &fx.viewer_ctx, scenario_id, None).await,
-        service::get_diff_report(&fx.harness.registry, &fx.viewer_ctx, scenario_id, Uuid::new_v4())
-            .await,
+        service::get_diff_report(
+            &fx.harness.registry,
+            &fx.viewer_ctx,
+            scenario_id,
+            Uuid::new_v4(),
+        )
+        .await,
     ] {
         let err = res.expect_err("viewer denied");
         assert_eq!(err.code(), "FORBIDDEN");
@@ -1337,7 +1402,11 @@ async fn append_only_artifacts_reject_mutation() {
     let harness = FinanceHarness::boot("x04-append").await.expect("docker");
     let fx = fixture(&harness, "x04append").await;
 
-    post(&fx, posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000")).await;
+    post(
+        &fx,
+        posting_input(&fx, "p1", POST_DATE, "1000", "4000", "100.0000"),
+    )
+    .await;
     let (manifest_id, _) = capture_manifest(&fx, "cap-1").await;
     let opened = open_scenario(&fx, &fx.owner_ctx, "open-1", open_spec(manifest_id, "s")).await;
     let scenario_id = Uuid::parse_str(opened["scenario_id"].as_str().unwrap()).unwrap();

@@ -67,10 +67,10 @@ use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
 
 use core_lib::finance::commands::uow::Execution;
-use core_lib::finance::settlements::service as c05;
-use core_lib::finance::settlements::types as st;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types as mdty;
+use core_lib::finance::settlements::service as c05;
+use core_lib::finance::settlements::types as st;
 use core_lib::finance::{authorization, context, identity};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
@@ -311,25 +311,33 @@ async fn fixture() -> Option<Fx> {
           description, source_event_id, command_id) \
          VALUES ('{journal_id}', '{}', '{}', '{june_period_id}', 1, '{AS_OF}', \
           'opening balance', '{}', '{cmd}')",
-        book.id, mapped.entity_id, Uuid::new_v4()
+        book.id,
+        mapped.entity_id,
+        Uuid::new_v4()
     ))
     .await
     .expect("journal seed");
     for (ordinal, acct, number, debit, credit) in [
         (1, cash_account_id, BANK_ACCOUNT, "50000.0000", "0.0000"),
-        (2, {
-            ht.tx
-                .query_one(Statement::from_string(
-                    sea_orm::DbBackend::Postgres,
-                    "SELECT id::text AS v FROM chart_of_accounts WHERE account_number = '4000'"
-                        .to_string(),
-                ))
-                .await
-                .expect("acct")
-                .and_then(|r| r.try_get::<Option<String>>("", "v").ok().flatten())
-                .and_then(|s| Uuid::parse_str(&s).ok())
-                .expect("revenue acct")
-        }, REVENUE, "0.0000", "50000.0000"),
+        (
+            2,
+            {
+                ht.tx
+                    .query_one(Statement::from_string(
+                        sea_orm::DbBackend::Postgres,
+                        "SELECT id::text AS v FROM chart_of_accounts WHERE account_number = '4000'"
+                            .to_string(),
+                    ))
+                    .await
+                    .expect("acct")
+                    .and_then(|r| r.try_get::<Option<String>>("", "v").ok().flatten())
+                    .and_then(|s| Uuid::parse_str(&s).ok())
+                    .expect("revenue acct")
+            },
+            REVENUE,
+            "0.0000",
+            "50000.0000",
+        ),
     ] {
         ht.exec(&format!(
             "INSERT INTO book_journal_lines \
@@ -692,20 +700,33 @@ async fn x02_expected_cash_never_counts_as_available() {
     .expect("positions");
 
     let acct = &pos["accounts"][0];
-    assert_eq!(acct["account_id"].as_str().unwrap(), fx.cash_account_id.to_string());
+    assert_eq!(
+        acct["account_id"].as_str().unwrap(),
+        fx.cash_account_id.to_string()
+    );
     // Confirmed book balance 50,000 — restricted 1,000 → available 49,000.
     // The 7,000 AR expectation exists ONLY under `expected`, never inside
     // `available`.
     assert_eq!(acct["book_balance"].as_str().unwrap(), "50000.0000");
     assert_eq!(acct["restricted"].as_str().unwrap(), "1000.0000");
     assert_eq!(acct["available"].as_str().unwrap(), "49000.0000");
-    assert_eq!(pos["totals"]["confirmed"]["available"].as_str().unwrap(), "49000.0000");
-    assert_eq!(pos["totals"]["expected"]["inflows"].as_str().unwrap(), "7000.0000");
+    assert_eq!(
+        pos["totals"]["confirmed"]["available"].as_str().unwrap(),
+        "49000.0000"
+    );
+    assert_eq!(
+        pos["totals"]["expected"]["inflows"].as_str().unwrap(),
+        "7000.0000"
+    );
     // The read names the states separately — no blendable total exists.
-    assert!(pos["totals"]["confirmed"].get("expected_including").is_none());
+    assert!(pos["totals"]["confirmed"]
+        .get("expected_including")
+        .is_none());
     assert_eq!(
         pos["disclosures"].as_array().unwrap(),
-        &serde_json::json!(["expected_cash_is_not_available_funds"]).as_array().unwrap()[..]
+        &serde_json::json!(["expected_cash_is_not_available_funds"])
+            .as_array()
+            .unwrap()[..]
     );
 }
 
@@ -730,9 +751,18 @@ async fn x02_available_never_leaks_scheduled_or_expected() {
     // Available funds: only confirmed balance minus declared restrictions.
     // Scheduled commitment 5,000 sits in `scheduled`; expected 9,000 in
     // `expected` — neither touches `available`.
-    assert_eq!(pos["totals"]["confirmed"]["available"].as_str().unwrap(), "50000.0000");
-    assert_eq!(pos["totals"]["scheduled"]["outflows"].as_str().unwrap(), "5000.0000");
-    assert_eq!(pos["totals"]["expected"]["inflows"].as_str().unwrap(), "9000.0000");
+    assert_eq!(
+        pos["totals"]["confirmed"]["available"].as_str().unwrap(),
+        "50000.0000"
+    );
+    assert_eq!(
+        pos["totals"]["scheduled"]["outflows"].as_str().unwrap(),
+        "5000.0000"
+    );
+    assert_eq!(
+        pos["totals"]["expected"]["inflows"].as_str().unwrap(),
+        "9000.0000"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -782,8 +812,14 @@ async fn x02_forecast_manifest_carries_cutoff_and_assumptions() {
 
     // Manifest — the cutoff + snapshot the forecast was computed under.
     let manifest = &run["manifest"];
-    assert_eq!(manifest["cutoff"]["accounting_cutoff"].as_str().unwrap(), AS_OF);
-    assert!(manifest["cutoff"]["snapshot"].as_str().unwrap().contains(':'));
+    assert_eq!(
+        manifest["cutoff"]["accounting_cutoff"].as_str().unwrap(),
+        AS_OF
+    );
+    assert!(manifest["cutoff"]["snapshot"]
+        .as_str()
+        .unwrap()
+        .contains(':'));
     assert!(manifest["cutoff"]["read_at"].as_str().is_some());
     // Every contributing source carries a watermark + freshness verdict.
     let kinds: Vec<&str> = manifest["sources"]
@@ -813,7 +849,10 @@ async fn x02_forecast_manifest_carries_cutoff_and_assumptions() {
         .collect();
     assert!(assumption_ids.contains(&assumption_id));
     // Confidence basis names what the projection is — deterministic fold.
-    assert_eq!(manifest["confidence"]["basis"].as_str().unwrap(), "DETERMINISTIC_INPUTS");
+    assert_eq!(
+        manifest["confidence"]["basis"].as_str().unwrap(),
+        "DETERMINISTIC_INPUTS"
+    );
     assert_eq!(run["kind"].as_str().unwrap(), "DETERMINISTIC_13W");
     assert_eq!(run["horizon_weeks"].as_i64().unwrap(), 13);
 }
@@ -1112,7 +1151,9 @@ async fn x02_suggestion_apply_creates_c05_intent_requiring_approval() {
     };
     assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
     assert_eq!(
-        receipt.result.as_ref().unwrap()["lifecycle"].as_str().unwrap(),
+        receipt.result.as_ref().unwrap()["lifecycle"]
+            .as_str()
+            .unwrap(),
         "APPROVED"
     );
 
@@ -1180,10 +1221,7 @@ async fn x02_apply_denies_when_confirmed_cover_short() {
     let reason = denied(&err, "FORBIDDEN");
     assert!(reason.contains("insufficient_confirmed_funds"), "{reason}");
     // No intent row exists — treasury never bypasses the cover check.
-    assert_eq!(
-        count_where(&fx, "payment_intents", "WHERE 1=1").await,
-        0
-    );
+    assert_eq!(count_where(&fx, "payment_intents", "WHERE 1=1").await, 0);
     // The suggestion stays PROPOSED — a denied apply is not consumption.
     assert_eq!(
         query_value(
@@ -1207,8 +1245,14 @@ async fn x02_cover_includes_prior_scheduled_commitments() {
     declare_usd_cash(&fx).await;
     let beneficiary_id = register_beneficiary(&fx).await;
     // Confirmed 50,000; a 30,000 scheduled commitment already stands.
-    seed_approved_intent(&fx, beneficiary_id, "30000.0000", "2026-06-17", fx.cash_account_id)
-        .await;
+    seed_approved_intent(
+        &fx,
+        beneficiary_id,
+        "30000.0000",
+        "2026-06-17",
+        fx.cash_account_id,
+    )
+    .await;
     let item = seed_ap_item(&fx, "30000.0000", "2026-06-21", "USD").await;
 
     let sug = committed(
@@ -1323,8 +1367,13 @@ async fn x02_capability_gates_hold() {
     declare_usd_cash(&fx).await;
 
     // DATA_ENTRY lacks audit:read — cannot read positions or forecasts.
-    let err = service::cash_positions(&fx.harness.registry, &fx.denied_ctx, fx.entity_id, fx.book_id)
-        .await;
+    let err = service::cash_positions(
+        &fx.harness.registry,
+        &fx.denied_ctx,
+        fx.entity_id,
+        fx.book_id,
+    )
+    .await;
     match err {
         Err(e) => assert_eq!(e.code(), "FORBIDDEN"),
         Ok(_) => panic!("positions readable without audit:read"),
@@ -1511,7 +1560,10 @@ async fn x02_scenario_evaluation_separate_and_labeled() {
         )
         .await,
     );
-    assert_eq!(eval["model_kind"].as_str().unwrap(), "SCENARIO_DETERMINISTIC_OVERLAY");
+    assert_eq!(
+        eval["model_kind"].as_str().unwrap(),
+        "SCENARIO_DETERMINISTIC_OVERLAY"
+    );
     assert_eq!(
         eval["disclosure"].as_str().unwrap(),
         "UNCERTAINTY_ESTIMATE_NOT_A_GUARANTEE"
@@ -1533,7 +1585,10 @@ async fn x02_scenario_evaluation_separate_and_labeled() {
         )
         .await,
     );
-    assert_eq!(run_after["projection_digest"].as_str().unwrap(), base_digest);
+    assert_eq!(
+        run_after["projection_digest"].as_str().unwrap(),
+        base_digest
+    );
     assert_eq!(
         query_value(
             &fx,
@@ -1550,11 +1605,9 @@ async fn x02_scenario_evaluation_separate_and_labeled() {
     // the no-guarantee marker on every week.
     let weeks = eval["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 13);
-    assert!(
-        weeks
-            .iter()
-            .all(|w| w["disclosure"].as_str().unwrap() == "UNCERTAINTY_ESTIMATE_NOT_A_GUARANTEE")
-    );
+    assert!(weeks
+        .iter()
+        .all(|w| w["disclosure"].as_str().unwrap() == "UNCERTAINTY_ESTIMATE_NOT_A_GUARANTEE"));
     // Receipt haircut: expected_in week1 is 7000*0.8 = 5600.
     assert_eq!(weeks[1]["expected_in"].as_str().unwrap(), "5600.0000");
     // Extra outflow lands on week 2.
@@ -1642,16 +1695,14 @@ async fn x02_unconverted_currency_disclosed_never_silent() {
     // Functional totals are USD-only; the EUR account's book balance IS
     // confirmed (book_journals carry functional amounts directly) —
     // 50,000 USD + 40,000 functional from the EUR journal = 90,000.
-    assert_eq!(
-        run["opening"]["confirmed"].as_str().unwrap(),
-        "90000.0000"
-    );
+    assert_eq!(run["opening"]["confirmed"].as_str().unwrap(), "90000.0000");
     // The EUR receivable has no stored rate → disclosed, never blended.
     let unconv = run["manifest"]["unconverted"].as_array().unwrap();
     assert!(
         unconv
             .iter()
-            .any(|u| u["currency"].as_str().unwrap() == "EUR" && u["state"].as_str().unwrap() == "EXPECTED_IN"),
+            .any(|u| u["currency"].as_str().unwrap() == "EUR"
+                && u["state"].as_str().unwrap() == "EXPECTED_IN"),
         "{unconv:?}"
     );
     assert_eq!(run["weeks"][0]["expected_in"].as_str().unwrap(), "0.0000");
@@ -1673,7 +1724,10 @@ async fn x02_unconverted_currency_disclosed_never_silent() {
         .find(|a| a["currency"].as_str().unwrap() == "EUR")
         .expect("eur account row");
     assert_eq!(eur["book_balance"].as_str().unwrap(), "20000.0000");
-    assert_eq!(eur["book_balance_functional"].as_str().unwrap(), "40000.0000");
+    assert_eq!(
+        eur["book_balance_functional"].as_str().unwrap(),
+        "40000.0000"
+    );
 }
 
 #[tokio::test]
@@ -1725,7 +1779,10 @@ async fn x02_fx_folds_with_stored_rate_provenance() {
     // EUR 1,000 × 2.0 = USD 2,000 — due 6-20 sits in the current week's
     // remainder, which folds into week 1's expected_in; the manifest
     // carries the bound rate provenance.
-    assert_eq!(run["weeks"][1]["expected_in"].as_str().unwrap(), "2000.0000");
+    assert_eq!(
+        run["weeks"][1]["expected_in"].as_str().unwrap(),
+        "2000.0000"
+    );
     let fx_prov = run["manifest"]["fx_provenance"].as_array().unwrap();
     assert!(
         fx_prov
@@ -1734,7 +1791,10 @@ async fn x02_fx_folds_with_stored_rate_provenance() {
                 && p["rate_version_id"].as_str().unwrap() == version_id.to_string()),
         "{fx_prov:?}"
     );
-    assert!(run["manifest"]["unconverted"].as_array().unwrap().is_empty());
+    assert!(run["manifest"]["unconverted"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 // ---------------------------------------------------------------------------

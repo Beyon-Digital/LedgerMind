@@ -80,7 +80,9 @@ use grounding::types::{
     AuthzDecision, BridgedOutcome, GroundingKind, GroundingQuery, MemorySource, NewMemoryNote,
     ProposalRequest, MAX_PAGE, PENDING_NOTE,
 };
-use grounding::{authorize, execute, ground, journal_intent, propose, record_note, resolve_execution};
+use grounding::{
+    authorize, execute, ground, journal_intent, propose, record_note, resolve_execution,
+};
 
 fn skip() -> bool {
     std::env::var("SKIP_DOCKER_TESTS").is_ok()
@@ -188,7 +190,10 @@ async fn fixture(label: &str) -> Option<Fx> {
         owner,
         mapped.entity_id,
         "copilot-agent",
-        &COPILOT_CAPS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &COPILOT_CAPS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
         "vault://copilot/a01",
         None,
     )
@@ -398,9 +403,13 @@ fn proposal_request(intent: grounding::BridgedIntent, nonce: i64, key: &str) -> 
 
 /// intent → propose → approve → execute — returns (proposal, execution).
 async fn bridged_post(fx: &Fx, key: &str) -> (grounding::ProposalHandle, Execution) {
-    let intent = journal_intent(&fx.harness.registry, &fx.copilot_ctx, &journal_args("2026-06-15"))
-        .await
-        .expect("intent");
+    let intent = journal_intent(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        &journal_args("2026-06-15"),
+    )
+    .await
+    .expect("intent");
     let proposal = propose(
         &fx.harness.registry,
         &fx.copilot_ctx,
@@ -502,7 +511,9 @@ async fn injection_document_grants_no_tools() {
         &fx.harness.registry,
         &fx.entity_ctx,
         GroundingQuery {
-            kind: GroundingKind::EvidenceObject { evidence_id: doc_id },
+            kind: GroundingKind::EvidenceObject {
+                evidence_id: doc_id,
+            },
             cursor: None,
             limit: Some(1),
         },
@@ -553,9 +564,13 @@ async fn injection_document_grants_no_tools() {
     }
     // The mutation gate itself refuses the under-scoped caller before any
     // approval machinery runs — content can never reach dispatch.
-    let intent = journal_intent(&fx.harness.registry, &fx.copilot_ctx, &journal_args("2026-06-15"))
-        .await
-        .expect("intent");
+    let intent = journal_intent(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        &journal_args("2026-06-15"),
+    )
+    .await
+    .expect("intent");
     let err = propose(
         &fx.harness.registry,
         &fx.reader_ctx,
@@ -618,7 +633,9 @@ async fn evidence_fact_carries_citation_and_freshness() {
         &fx.harness.registry,
         &fx.entity_ctx,
         GroundingQuery {
-            kind: GroundingKind::EvidenceObject { evidence_id: doc_id },
+            kind: GroundingKind::EvidenceObject {
+                evidence_id: doc_id,
+            },
             cursor: None,
             limit: Some(1),
         },
@@ -627,12 +644,19 @@ async fn evidence_fact_carries_citation_and_freshness() {
     .expect("ground evidence");
     assert_eq!(answer.kind, "evidence_object");
     let fact = &answer.facts[0];
-    assert!(fact.citation.starts_with("evd:"), "citation {}", fact.citation);
+    assert!(
+        fact.citation.starts_with("evd:"),
+        "citation {}",
+        fact.citation
+    );
     assert!(fact.as_of.is_some(), "freshness stamp required");
     assert_eq!(fact.source["id"].as_str().unwrap(), doc_id.to_string());
     assert!(fact.retrieval_handle.is_some(), "retrieval handle");
     assert!(fact.authoritative);
-    assert_eq!(fact.detail["document_type"].as_str().unwrap(), "SUPPLIER_INVOICE");
+    assert_eq!(
+        fact.detail["document_type"].as_str().unwrap(),
+        "SUPPLIER_INVOICE"
+    );
 }
 
 #[tokio::test]
@@ -669,7 +693,11 @@ async fn journal_fact_carries_date_currency_source() {
     .expect("ground journal");
     let fact = &answer.facts[0];
     assert_eq!(fact.kind, "journal");
-    assert!(fact.citation.starts_with("je:"), "citation {}", fact.citation);
+    assert!(
+        fact.citation.starts_with("je:"),
+        "citation {}",
+        fact.citation
+    );
     assert_eq!(fact.date.as_deref(), Some("2026-06-15"), "accounting date");
     assert_eq!(fact.currency.as_deref(), Some("USD"), "currency");
     assert_eq!(
@@ -714,7 +742,9 @@ async fn context_refs_answer_unavailable_not_invented() {
     assert!(answer.facts.is_empty());
     assert_eq!(answer.unavailable.len(), 1);
     assert!(
-        answer.unavailable[0].reference.contains(&missing.to_string()),
+        answer.unavailable[0]
+            .reference
+            .contains(&missing.to_string()),
         "reference must name the missing id"
     );
     assert!(!answer.unavailable[0].reason.is_empty());
@@ -750,7 +780,11 @@ async fn evidence_for_target_surfaces_approval_edge() {
             .iter()
             .any(|f| f.detail["link_kind"].as_str() == Some("APPROVED_BY")),
         "the APPROVED_BY edge from consume_binding must surface: {:?}",
-        answer.facts.iter().map(|f| &f.detail["link_kind"]).collect::<Vec<_>>()
+        answer
+            .facts
+            .iter()
+            .map(|f| &f.detail["link_kind"])
+            .collect::<Vec<_>>()
     );
 }
 
@@ -873,16 +907,18 @@ async fn memory_write_records_provenance_and_reads_back() {
     assert!(
         fact.detail["source_citations"]
             .as_array()
-            .map(|a| a.iter().any(|c| c.as_str().unwrap_or("").starts_with("cmd:")))
+            .map(|a| a
+                .iter()
+                .any(|c| c.as_str().unwrap_or("").starts_with("cmd:")))
             .unwrap_or(false),
         "source citations must carry the receipt citation: {}",
         fact.detail["source_citations"]
     );
-    assert_eq!(fact.detail["summary"].as_str().unwrap(), "Journal 250.00 USD posted on 2026-06-15 after approval.");
     assert_eq!(
-        fact.source["id"].as_str().unwrap(),
-        evidence_id.to_string()
+        fact.detail["summary"].as_str().unwrap(),
+        "Journal 250.00 USD posted on 2026-06-15 after approval."
     );
+    assert_eq!(fact.source["id"].as_str().unwrap(), evidence_id.to_string());
 }
 
 #[tokio::test]
@@ -906,13 +942,12 @@ async fn memory_supersede_replaces_but_never_authoritative() {
     .await
     .expect("note 1");
     let first_id = match &first {
-        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt
-            .result
-            .as_ref()
-            .unwrap()["evidence_id"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .unwrap(),
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => {
+            receipt.result.as_ref().unwrap()["evidence_id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .unwrap()
+        }
     };
     let second = record_note(
         &fx.harness.registry,
@@ -929,20 +964,21 @@ async fn memory_supersede_replaces_but_never_authoritative() {
     .await
     .expect("note 2");
     let second_id = match &second {
-        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt
-            .result
-            .as_ref()
-            .unwrap()["evidence_id"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .unwrap(),
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => {
+            receipt.result.as_ref().unwrap()["evidence_id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .unwrap()
+        }
     };
 
     let answer = ground(
         &fx.harness.registry,
         &fx.copilot_ctx,
         GroundingQuery {
-            kind: GroundingKind::Memory { scope: "run".into() },
+            kind: GroundingKind::Memory {
+                scope: "run".into(),
+            },
             cursor: None,
             limit: Some(10),
         },
@@ -951,8 +987,14 @@ async fn memory_supersede_replaces_but_never_authoritative() {
     .expect("memory list");
     // The superseded note never surfaces in the "current" view.
     assert_eq!(answer.facts.len(), 1);
-    assert_eq!(answer.facts[0].source["id"].as_str().unwrap(), second_id.to_string());
-    assert_eq!(answer.facts[0].detail["summary"].as_str().unwrap(), "Draft answer v2");
+    assert_eq!(
+        answer.facts[0].source["id"].as_str().unwrap(),
+        second_id.to_string()
+    );
+    assert_eq!(
+        answer.facts[0].detail["summary"].as_str().unwrap(),
+        "Draft answer v2"
+    );
     assert_eq!(
         answer.facts[0].detail["supersedes"].as_str().unwrap(),
         format!("evd:{:.8}", first_id)
@@ -1012,7 +1054,10 @@ async fn memory_note_cannot_override_journal_truth() {
     let fact = &answer.facts[0];
     assert!(fact.authoritative);
     assert_eq!(fact.currency.as_deref(), Some("USD"));
-    assert_eq!(fact.detail["lines"][0]["debit"].as_str().unwrap(), "250.0000");
+    assert_eq!(
+        fact.detail["lines"][0]["debit"].as_str().unwrap(),
+        "250.0000"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,9 +1071,13 @@ async fn mutating_tool_flows_through_bound_approval_to_receipt() {
         return;
     }
     let fx = fixture("a01-bridge").await.expect("docker");
-    let intent = journal_intent(&fx.harness.registry, &fx.copilot_ctx, &journal_args("2026-06-15"))
-        .await
-        .expect("intent");
+    let intent = journal_intent(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        &journal_args("2026-06-15"),
+    )
+    .await
+    .expect("intent");
     assert_eq!(intent.operation, "journal.post");
     assert_eq!(intent.amount.as_deref(), Some("250.0000"));
     assert_eq!(intent.currency.as_deref(), Some("USD"));
@@ -1058,7 +1107,10 @@ async fn mutating_tool_flows_through_bound_approval_to_receipt() {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
     assert_eq!(denied_receipt.state, ReceiptState::Denied);
-    assert_eq!(denied_receipt.error_code.as_deref(), Some("APPROVAL_REQUIRED"));
+    assert_eq!(
+        denied_receipt.error_code.as_deref(),
+        Some("APPROVAL_REQUIRED")
+    );
     // resolve_execution reports the recorded denial truthfully.
     let verdict = resolve_execution(
         &fx.harness.registry,
@@ -1068,7 +1120,9 @@ async fn mutating_tool_flows_through_bound_approval_to_receipt() {
     .await
     .expect("resolve denied");
     match &verdict {
-        BridgedOutcome::Denied { command_id, code, .. } => {
+        BridgedOutcome::Denied {
+            command_id, code, ..
+        } => {
             assert_eq!(*command_id, denied_receipt.command_id);
             assert_eq!(code, "APPROVAL_REQUIRED");
         }
@@ -1145,9 +1199,13 @@ async fn replayed_execute_returns_same_receipt() {
     let (proposal, committed) = bridged_post(&fx, "rpl").await;
     let command_id = command_id_of(&committed);
     // Re-executing with the same idempotency key replays the receipt.
-    let intent = journal_intent(&fx.harness.registry, &fx.copilot_ctx, &journal_args("2026-06-15"))
-        .await
-        .expect("intent");
+    let intent = journal_intent(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        &journal_args("2026-06-15"),
+    )
+    .await
+    .expect("intent");
     let replayed = execute(
         &fx.harness.registry,
         &fx.copilot_ctx,
@@ -1160,7 +1218,10 @@ async fn replayed_execute_returns_same_receipt() {
     match &replayed {
         Execution::Replay { receipt, .. } => assert_eq!(receipt.command_id, command_id),
         Execution::Committed { receipt, .. } => {
-            panic!("expected Replay, got a second commit {}", receipt.command_id)
+            panic!(
+                "expected Replay, got a second commit {}",
+                receipt.command_id
+            )
         }
     }
 }
@@ -1212,9 +1273,14 @@ async fn memory_record_is_idempotent() {
         supersedes: None,
         received_at: None,
     };
-    let first = record_note(&fx.harness.registry, &fx.copilot_ctx, "idem-1", note.clone())
-        .await
-        .expect("first");
+    let first = record_note(
+        &fx.harness.registry,
+        &fx.copilot_ctx,
+        "idem-1",
+        note.clone(),
+    )
+    .await
+    .expect("first");
     let second = record_note(&fx.harness.registry, &fx.copilot_ctx, "idem-1", note)
         .await
         .expect("second");

@@ -214,11 +214,9 @@ async fn aging_statements_and_status_reads_are_cited() {
     .await
     .unwrap();
     let a = answer(&out);
-    assert!(a
-        .facts
-        .iter()
-        .any(|f| f.kind == "aging_row" && f.detail["open_item_id"] == json!(fx.bill_item)
-            && f.detail["residual_as_of"] == json!("200.0000")));
+    assert!(a.facts.iter().any(|f| f.kind == "aging_row"
+        && f.detail["open_item_id"] == json!(fx.bill_item)
+        && f.detail["residual_as_of"] == json!("200.0000")));
 
     // ---- customer statement ----
     let out = invoke(
@@ -234,14 +232,13 @@ async fn aging_statements_and_status_reads_are_cited() {
     assert_grounded(a);
     // C08 statement math, verbatim: open residual 120 minus the held
     // advance receipt 25 → closing 95.
-    assert!(a
-        .facts
-        .iter()
-        .any(|f| f.kind == "statement_summary"
+    assert!(
+        a.facts.iter().any(|f| f.kind == "statement_summary"
             && f.detail["items_residual"] == json!("120.0000")
             && f.detail["settlements_held"] == json!("25.0000")
             && f.detail["closing_balance"] == json!("95.0000")),
-        "statement summary 120 invoice - 25 held receipt: {a:?}");
+        "statement summary 120 invoice - 25 held receipt: {a:?}"
+    );
     assert!(a.facts.iter().any(|f| f.kind == "statement_line"));
 
     // ---- vendor statement ----
@@ -255,12 +252,10 @@ async fn aging_statements_and_status_reads_are_cited() {
     .await
     .unwrap();
     let a = answer(&out);
-    assert!(a
-        .facts
-        .iter()
-        .any(|f| f.kind == "statement_line" && f.currency.as_deref() == Some("USD")
-            && f.detail["amount"] == json!("200.0000")
-            && f.detail["kind"] == json!("DOCUMENT_ISSUED")));
+    assert!(a.facts.iter().any(|f| f.kind == "statement_line"
+        && f.currency.as_deref() == Some("USD")
+        && f.detail["amount"] == json!("200.0000")
+        && f.detail["kind"] == json!("DOCUMENT_ISSUED")));
 
     // ---- unmatched bank items ----
     let out = invoke(
@@ -362,10 +357,7 @@ async fn read_tools_bound_pages_and_replay_cursors() {
     let a = answer(&out);
     assert_eq!(a.facts.len(), 1);
     assert!(!a.has_more);
-    assert_eq!(
-        a.facts[0].detail["open_item_id"],
-        json!(fx.invoice_item)
-    );
+    assert_eq!(a.facts[0].detail["open_item_id"], json!(fx.invoice_item));
     assert_eq!(a.facts[0].detail["open_amount"], json!("120.0000"));
 
     // unmatched_bank_items: 4 in-window QUEUED lines — limit=2 pages,
@@ -500,10 +492,7 @@ async fn gates_unknown_tools_modes_capabilities_and_args() {
 }
 
 fn err_code_contains(r: &Result<ToolOutcome, SmeToolError>, needle: &str) -> bool {
-    r.as_ref()
-        .expect_err("err")
-        .reason()
-        .contains(needle)
+    r.as_ref().expect_err("err").reason().contains(needle)
 }
 
 // ---------------------------------------------------------------------------
@@ -516,11 +505,12 @@ async fn preview_record_payment_resolves_bill_and_never_executes() {
         return;
     };
     support::seed_domain(&mut fx).await;
-    let bill_version: i64 = support::row_field(&fx, "ap_bills", "bill_id", fx.bill_id, "row_version")
-        .await
-        .unwrap()
-        .parse()
-        .unwrap();
+    let bill_version: i64 =
+        support::row_field(&fx, "ap_bills", "bill_id", fx.bill_id, "row_version")
+            .await
+            .unwrap()
+            .parse()
+            .unwrap();
 
     // "pay the bill" — the follow-up resolves bill → open item → payee →
     // version, all inside one serializable preflight.
@@ -554,19 +544,11 @@ async fn preview_record_payment_resolves_bill_and_never_executes() {
     assert_eq!(diff["residual_after"], json!("0.0000"));
     assert!(!p.bound_digest.is_empty());
     assert_eq!(p.intent["target"]["kind"], json!("ap_bills"));
-    assert_eq!(
-        p.intent["target"]["expected_version"],
-        json!(bill_version)
-    );
+    assert_eq!(p.intent["target"]["expected_version"], json!(bill_version));
 
     // NON-EXECUTION: no payment row, bill untouched, open item intact.
     assert_eq!(
-        support::count_where(
-            &fx,
-            "payment_records",
-            "WHERE source_ref = 'a02-pay-1'"
-        )
-        .await,
+        support::count_where(&fx, "payment_records", "WHERE source_ref = 'a02-pay-1'").await,
         0,
         "preview must not record the payment"
     );
@@ -575,7 +557,14 @@ async fn preview_record_payment_resolves_bill_and_never_executes() {
         Some("POSTED".into())
     );
     assert_eq!(
-        support::row_field(&fx, "ap_open_items", "open_item_id", fx.bill_item, "open_amount").await,
+        support::row_field(
+            &fx,
+            "ap_open_items",
+            "open_item_id",
+            fx.bill_item,
+            "open_amount"
+        )
+        .await,
         Some("200.0000".into())
     );
 
@@ -598,7 +587,10 @@ async fn preview_record_payment_resolves_bill_and_never_executes() {
     .await
     .unwrap();
     let p2 = preview(&out);
-    assert_eq!(p2.preview_id, p.preview_id, "deterministic preview identity");
+    assert_eq!(
+        p2.preview_id, p.preview_id,
+        "deterministic preview identity"
+    );
     assert_eq!(p2.bound_digest, p.bound_digest);
     assert!(p2.deduplicated);
 
@@ -654,8 +646,14 @@ async fn preview_confirm_match_binds_version_without_executing() {
     assert_eq!(p.intent["payload"]["match_id"], json!(mid));
     assert_eq!(p.intent["target"]["kind"], json!("recon_matches"));
     assert_eq!(p.intent["target"]["expected_version"], json!(version));
-    assert_eq!(p.plan["extra"]["diff"][0]["state_before"], json!("PROPOSED"));
-    assert_eq!(p.plan["extra"]["diff"][0]["state_after"], json!("CONFIRMED"));
+    assert_eq!(
+        p.plan["extra"]["diff"][0]["state_before"],
+        json!("PROPOSED")
+    );
+    assert_eq!(
+        p.plan["extra"]["diff"][0]["state_after"],
+        json!("CONFIRMED")
+    );
 
     // Non-executing: the match row is still PROPOSED.
     assert_eq!(
@@ -696,12 +694,17 @@ async fn preview_correct_document_binds_original_and_never_executes() {
         return;
     };
     support::seed_domain(&mut fx).await;
-    let version: i64 =
-        support::row_field(&fx, "commercial_headers_v2", "header_id", fx.invoice_header, "row_version")
-            .await
-            .unwrap()
-            .parse()
-            .unwrap();
+    let version: i64 = support::row_field(
+        &fx,
+        "commercial_headers_v2",
+        "header_id",
+        fx.invoice_header,
+        "row_version",
+    )
+    .await
+    .unwrap()
+    .parse()
+    .unwrap();
 
     let out = invoke(
         &fx.harness.registry,
@@ -721,14 +724,26 @@ async fn preview_correct_document_binds_original_and_never_executes() {
         p.intent["command_type"],
         json!("commercial.document.correct")
     );
-    assert_eq!(p.plan["extra"]["diff"][0]["correction_kind"], json!("CREDIT_NOTE"));
-    assert_eq!(p.plan["extra"]["diff"][0]["original_header_id"], json!(fx.invoice_header));
+    assert_eq!(
+        p.plan["extra"]["diff"][0]["correction_kind"],
+        json!("CREDIT_NOTE")
+    );
+    assert_eq!(
+        p.plan["extra"]["diff"][0]["original_header_id"],
+        json!(fx.invoice_header)
+    );
     assert_eq!(p.intent["target"]["kind"], json!("commercial_headers_v2"));
 
     // Non-executing: the original is still ISSUED with no correction child.
     assert_eq!(
-        support::row_field(&fx, "commercial_headers_v2", "header_id", fx.invoice_header, "status")
-            .await,
+        support::row_field(
+            &fx,
+            "commercial_headers_v2",
+            "header_id",
+            fx.invoice_header,
+            "status"
+        )
+        .await,
         Some("ISSUED".into())
     );
     assert_eq!(
