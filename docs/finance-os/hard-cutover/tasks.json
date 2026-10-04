@@ -120,8 +120,40 @@
     "HC-T03",
     "HC-T06"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "9bc9b9f216d46036ae58e34f6b8e4902a8b15044",
+    "artifacts": [
+     "apps/core/src/finance/commands/authority.rs",
+     "apps/core/src/finance/commands/envelope.rs",
+     "apps/core/src/finance/commands/uow.rs",
+     "apps/core/src/finance/posting/bridge.rs",
+     "apps/core/src/finance/books/legs.rs",
+     "apps/core/src/finance/receivables/rows.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/src/accounting/service.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "docs/finance-os/hard-cutover/evidence/hc02-authority-and-fences.md",
+     "docs/finance-os/hard-cutover/evidence/hc02-container-suite.log"
+    ],
+    "results": {
+     "public_authority_and_claims": {
+      "result": "PASS",
+      "executed": 197,
+      "failed": 0,
+      "skipped": 0,
+      "command": "sorted 321-op authority registry gates uow::execute (unmapped_operation deny); journal.post = journal:post cap + claim + approval_bound verify (integrity-only in-tx, lifecycle to handler); executor-principal claim match (claim_principal_mismatch rollback); suites: finance_commands 24/24, finance_authorization 14/14, finance_posting 17/17, finance_agent_enterprise 11/11, finance_agent_grounding 14/14 + domain suites"
+     },
+     "book_kind_and_period_fences": {
+      "result": "PASS",
+      "executed": 604,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml \u2192 suites=63 executed=604 ignored=0 FINANCE-GATE-PASS; bridge rejects non-PRIMARY, legs rejects non-SECONDARY, secondary_book_issue_rejected 0 journal lines, cross_book_settlement_rejected FORBIDDEN book_mismatch, concurrent_allocations_linearize_without_drift (ON CONFLICT all-indexes fix), legacy_write_fenced on migration_state=ACTIVE"
+     }
+    }
+   },
    "required_checks": [
     "public_authority_and_claims",
     "book_kind_and_period_fences"
