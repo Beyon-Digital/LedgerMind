@@ -608,6 +608,17 @@
         ],
         "result": "11/0/0 lane + schema_diff 1/1; 581/0/0 container reported; clippy+fmt clean"
       }
+    },
+    "R03": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "cddceec",
+        "commands": [
+          "gate re-run: fmt+cargo test+clippy both+full container suite+turbo lint+vitest+golden_parity"
+        ],
+        "result": "CONDITIONAL-ACCEPT on 78410acb: scoped self-hosted release cleared under R-1..R-9; zero blocking findings; 593/0/0 container, 197/0/0 lib, 276/276 vitest; public release/live money/statutory still gated on owner/provider signoffs",
+        "gate_approval": "CONDITIONAL-ACCEPT"
+      }
     }
   }
 }

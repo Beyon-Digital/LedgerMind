@@ -22,7 +22,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | G02 | SME backend accepted: invoice→receipt→bank-match and bill→payment→bank-match journeys | C08, K03, K04, A02 |
 | O06 | Operations accepted: expenses/procurement/inventory/projects reuse kernels | O01, O04, O05 |
 | E08 | Enterprise backend acceptance gate | integration-review | E07, O06 | merged_verified | devin/e08-gate (PR #105) | 1eabf9f | verification/E08; REJECT→ACCEPT after B-1 fix |
-| R03 | Release readiness (scoped SME release may be reviewed after G02+R01+R02) | E08, R01, R02, X05, A03, X02, X03 |
+| R03 | Production/public-release readiness review | release-review | E08, R01, R02, X05, A03, X02, X03 | merged_verified | devin/r03-gate (PR #108) | cddceec | verification/R03; CONDITIONAL-ACCEPT — scoped self-hosted cleared, R-1..R-9 |
 
 ## Work packages
 
@@ -78,7 +78,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | A03 | Controlled specialist-agent + automation profiles | copilot | E08, X01, A02 | merged_verified | devin/a03-copilot (PR #107) | 0e30af2 | copilot/enterprise/ + proposals/A03 |
 | R01 | Self-hosted/local operational + recovery readiness | operations | G02 | merged_verified | devin/r01-operations (PR #102) | 205e44e | operations/ + proposals/R01; findings F-01/F-02/F-03 |
 | R02 | OSS governance, supply-chain inventory, contributor docs | documentation | P01 | merged_verified | devin/r02-oss-docs (PR #59) | a9fe36b | oss/ + proposals/R02 |
-| R03 | **Production/public-release readiness review** | release-review | E08, R01, R02, X05, A03, X02, X03 | planned | — | — | — |
+| R03 | Production/public-release readiness review | release-review | E08, R01, R02, X05, A03, X02, X03 | merged_verified | devin/r03-gate (PR #108) | cddceec | verification/R03; CONDITIONAL-ACCEPT — scoped self-hosted cleared, R-1..R-9 |
 
 ## Rules of engagement (summary — handoff §3 is normative)
 
@@ -158,3 +158,4 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 - 2026-10-04 E08 merged_verified: gate ACCEPT v2 (PR #105); B-1 = controller schema_diff sort defect (5097c72); 54/54 links, 570/0/0 container
 - 2026-10-04 X04 merged_verified: scenario engine (PR #106, 12/12); 3-leg isolation (downgraded ctx + app.simulation_run guards + hostile-write probes); proposals-only promotion
 - 2026-10-04 A03 merged_verified: enterprise agent profiles (PR #107, 11/11); profiles = strict verified subsets of sme contracts; effects only produce P10 action_previews; eval harness refuses production provenance; register_handlers/dispatch_due aspirational (no production Registry call site — same as all lanes)
+- 2026-10-04 R03 merged_verified: final gate CONDITIONAL-ACCEPT (PR #108); 593/0/0 container, all prior gates stand; still gated: public release (license OPEN), live PSP, statutory, jurisdiction packs, multi-instance, human-principal profiles, X04 transport — PROGRAM COMPLETE 51/51
