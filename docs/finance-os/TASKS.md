@@ -21,7 +21,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | P12 | Foundation accepted: migrated tenants, confinement, primary-book parity, periods, receipts, jobs, evidence, workflow | P02, P11, P08, P09 |
 | G02 | SME backend accepted: invoice→receipt→bank-match and bill→payment→bank-match journeys | C08, K03, K04, A02 |
 | O06 | Operations accepted: expenses/procurement/inventory/projects reuse kernels | O01, O04, O05 |
-| E08 | Enterprise accepted: FX, secondary books, schedules, intercompany, consolidation, close | E07, O06 |
+| E08 | Enterprise backend acceptance gate | integration-review | E07, O06 | merged_verified | devin/e08-gate (PR #105) | 1eabf9f | verification/E08; REJECT→ACCEPT after B-1 fix |
 | R03 | Release readiness (scoped SME release may be reviewed after G02+R01+R02) | E08, R01, R02, X05, A03, X02, X03 |
 
 ## Work packages
@@ -69,7 +69,7 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 | E05 | Intercompany saga + counterpart reconciliation | intercompany | E01 | merged_verified | PR #92 | fc2e715 | 10/0/0 intercompany + 29/0/0 jobs + schema_diff green |
 | E06 | Consolidation runs, source manifests, eliminations | consolidation | E05, E02 | merged_verified | #94 | 71a22f6 | finance_consolidation 8/0/0, schema_diff+clippy+fmt green |
 | E07 | Close, reopen + source-versioned control orchestration | close | E06, E03, E04 | merged_verified | devin/e07-close (PR #104) | bd8baca | close/ + proposals/E07 |
-| E08 | **Enterprise backend acceptance gate** | integration-review | E07, O06 | planned | — | — | — |
+| E08 | Enterprise backend acceptance gate | integration-review | E07, O06 | merged_verified | devin/e08-gate (PR #105) | 1eabf9f | verification/E08; REJECT→ACCEPT after B-1 fix |
 | X01 | Deterministic financial controls + observability | controls | G02 | merged_verified | #96 | fcdba9f | finance_controls 12/0/0, schema_diff+clippy+fmt green |
 | X02 | Treasury + clearly separated cash forecasting | treasury | E01, X01, C05, C08, K03 | merged_verified | devin/x02-treasury (PR #103) | 0459170 | treasury/ + proposals/X02 |
 | X03 | Temporal report snapshots + complete source lineage | temporal | G02, P09 | planned | — | — | — |
@@ -155,3 +155,4 @@ Validate: `python docs/finance-os/verify_execution_plan.py --state docs/finance-
 - 2026-10-04 E03 merged_verified: assets schedules (PR #101, 8/8); trigger-name idempotency fix at integration
 - 2026-10-04 X02 merged_verified: treasury + cash forecasting (PR #103, 16/16); confirmed/scheduled/expected structurally separated; scenario store CHECK-enforced no-guarantee disclosure
 - 2026-10-04 E07 merged_verified: close orchestration (PR #104, 13/13); live re-eval under period locks, cached readiness cannot bypass; reopen needs digest-bound approval; receivables allocation flake seen again (known X01-disclosed)
+- 2026-10-04 E08 merged_verified: gate ACCEPT v2 (PR #105); B-1 = controller schema_diff sort defect (5097c72); 54/54 links, 570/0/0 container

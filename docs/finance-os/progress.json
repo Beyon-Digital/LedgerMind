@@ -577,6 +577,17 @@
         ],
         "result": "13/0/0 lane incl posting/close barrier race both directions; 549/0/0 container reported; clippy+fmt clean"
       }
+    },
+    "E08": {
+      "state": "merged_verified",
+      "evidence": {
+        "integrated_sha": "1eabf9f",
+        "commands": [
+          "gate re-run: fmt+cargo test+clippy both+full container suite"
+        ],
+        "result": "ACCEPT v2 @ 5097c72 after B-1 fix (schema_diff sort); 570/0/0 container incl vault_integration; 54/54 journey links",
+        "gate_approval": "ACCEPT"
+      }
     }
   }
 }
