@@ -31,6 +31,7 @@ pub mod reconciliation;
 pub mod reporting;
 pub mod revenue;
 pub mod settlements;
+pub mod simulation;
 pub mod temporal;
 pub mod treasury;
 pub mod workflow;

@@ -17,8 +17,8 @@ use crate::finance::temporal::types::SnapshotManifest;
 
 use super::digest;
 use super::error::SimulationError;
-use super::rowutil::{req_i64, stmt};
 use super::rows::{self, BaselineInsert};
+use super::rowutil::{req_i64, stmt};
 use super::types::SimulationLimits;
 
 /// A pinned fact read out of `book_journal_lines` under the manifest.
@@ -69,7 +69,11 @@ async fn count_pinned(
             vec![
                 book_id.to_string().into(),
                 head.into(),
-                manifest.accounting_cutoff.format("%Y-%m-%d").to_string().into(),
+                manifest
+                    .accounting_cutoff
+                    .format("%Y-%m-%d")
+                    .to_string()
+                    .into(),
                 manifest
                     .window_from
                     .map(|d| d.format("%Y-%m-%d").to_string())
@@ -112,7 +116,11 @@ async fn fetch_pinned(
             vec![
                 book_id.to_string().into(),
                 head.into(),
-                manifest.accounting_cutoff.format("%Y-%m-%d").to_string().into(),
+                manifest
+                    .accounting_cutoff
+                    .format("%Y-%m-%d")
+                    .to_string()
+                    .into(),
                 manifest
                     .window_from
                     .map(|d| d.format("%Y-%m-%d").to_string())
@@ -171,10 +179,7 @@ pub async fn materialize(
         rows::insert_baseline_line(
             tx,
             &BaselineInsert {
-                baseline_line_id: digest::baseline_line_identity(
-                    &scenario_id,
-                    &p.source_line_id,
-                ),
+                baseline_line_id: digest::baseline_line_identity(&scenario_id, &p.source_line_id),
                 scenario_id,
                 book_id,
                 source_journal_id: p.source_journal_id,

@@ -296,14 +296,10 @@ pub async fn post_journal(
                         .into_command()
                 })?;
             if scenario.status != STATUS_OPEN {
-                return Err(
-                    SimulationError::forbidden("scenario_not_open").into_command(),
-                );
+                return Err(SimulationError::forbidden("scenario_not_open").into_command());
             }
             if Some(scenario.book_id) != inv.context.book_id() {
-                return Err(
-                    SimulationError::forbidden("book_scope_mismatch").into_command(),
-                );
+                return Err(SimulationError::forbidden("book_scope_mismatch").into_command());
             }
             // Storage-level isolation + the downgrade for the domain fn.
             engage_simulation_guard(tx)
@@ -380,14 +376,10 @@ pub async fn run_scenario(
                         .into_command()
                 })?;
             if scenario.status != STATUS_OPEN {
-                return Err(
-                    SimulationError::forbidden("scenario_not_open").into_command(),
-                );
+                return Err(SimulationError::forbidden("scenario_not_open").into_command());
             }
             if Some(scenario.book_id) != inv.context.book_id() {
-                return Err(
-                    SimulationError::forbidden("book_scope_mismatch").into_command(),
-                );
+                return Err(SimulationError::forbidden("book_scope_mismatch").into_command());
             }
             let limits = scenario.limits.clone();
             engage_simulation_guard(tx)
@@ -495,9 +487,7 @@ pub async fn run_scenario(
                 .await
                 .map_err(SimulationError::into_command)?;
             let batch_count = batches.len() as i64;
-            if hypo_count > limits.max_hypothetical_lines
-                || batch_count > limits.max_batches
-            {
+            if hypo_count > limits.max_hypothetical_lines || batch_count > limits.max_batches {
                 let reason = if hypo_count > limits.max_hypothetical_lines {
                     format!(
                         "hypothetical_line_cap:{}>{}",
@@ -598,7 +588,10 @@ pub async fn run_scenario(
                     "source_cutoff": scenario.source_cutoff,
                     "disclosure": SCENARIO_DISCLOSURE,
                 }),
-                vec![bid("SIMULATION_RUN", run_id), bid("SIMULATION_DIFF_REPORT", report_id)],
+                vec![
+                    bid("SIMULATION_RUN", run_id),
+                    bid("SIMULATION_DIFF_REPORT", report_id),
+                ],
                 vec![
                     effect(
                         "SIMULATION_RUN",
@@ -669,14 +662,10 @@ pub async fn apply_scenario(
                         .into_command()
                 })?;
             if scenario.status != STATUS_OPEN {
-                return Err(
-                    SimulationError::forbidden("scenario_not_open").into_command(),
-                );
+                return Err(SimulationError::forbidden("scenario_not_open").into_command());
             }
             if Some(scenario.book_id) != inv.context.book_id() {
-                return Err(
-                    SimulationError::forbidden("book_scope_mismatch").into_command(),
-                );
+                return Err(SimulationError::forbidden("book_scope_mismatch").into_command());
             }
             engage_simulation_guard(tx)
                 .await
@@ -686,9 +675,7 @@ pub async fn apply_scenario(
                 .map_err(SimulationError::into_command)?;
             let plans = apply::plan_promotions(&entity_id, &scenario.book_id, &batches);
             if plans.is_empty() {
-                return Err(
-                    SimulationError::forbidden("nothing_to_promote").into_command(),
-                );
+                return Err(SimulationError::forbidden("nothing_to_promote").into_command());
             }
             let latest_run = rows::latest_run(tx, scenario.scenario_id)
                 .await
@@ -757,14 +744,9 @@ pub async fn apply_scenario(
                     .find(|b| b.batch_id == plan.batch_id)
                     .map(|b| b.row_version)
                     .unwrap_or(1);
-                if !rows::cas_batch_status(
-                    tx,
-                    plan.batch_id,
-                    batch_row_version,
-                    BATCH_PROMOTED,
-                )
-                .await
-                .map_err(SimulationError::into_command)?
+                if !rows::cas_batch_status(tx, plan.batch_id, batch_row_version, BATCH_PROMOTED)
+                    .await
+                    .map_err(SimulationError::into_command)?
                 {
                     return Err(SimulationError::version_conflict(
                         "simulation_journal_batches",
@@ -836,9 +818,7 @@ pub async fn get_scenario(
         Box::pin(async move {
             let s = rows::get_scenario(tx, entity_id, scenario_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_scenarios", scenario_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_scenarios", scenario_id))?;
             Ok(rows::scenario_json(&s))
         })
     })
@@ -879,9 +859,7 @@ pub async fn list_batches(
         Box::pin(async move {
             let s = rows::get_scenario(tx, entity_id, scenario_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_scenarios", scenario_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_scenarios", scenario_id))?;
             let batches = rows::list_batches(tx, scenario_id).await?;
             Ok(json!({
                 "spec_version": SPEC_VERSION,
@@ -909,9 +887,7 @@ pub async fn list_runs(
             // Entity-scoped scenario check first (no cross-entity leak).
             rows::get_scenario(tx, entity_id, scenario_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_scenarios", scenario_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_scenarios", scenario_id))?;
             let rows_ = rows::list_runs(tx, scenario_id, lim).await?;
             Ok(json!({
                 "spec_version": SPEC_VERSION,
@@ -938,14 +914,10 @@ pub async fn get_diff_report(
             // Entity-scoped scenario check first (no cross-entity leak).
             rows::get_scenario(tx, entity_id, scenario_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_scenarios", scenario_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_scenarios", scenario_id))?;
             let report = rows::get_diff_report(tx, scenario_id, run_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_diff_reports", run_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_diff_reports", run_id))?;
             Ok(report)
         })
     })
@@ -966,9 +938,7 @@ pub async fn list_proposals(
         Box::pin(async move {
             rows::get_scenario(tx, entity_id, scenario_id)
                 .await?
-                .ok_or_else(|| {
-                    SimulationError::not_found("simulation_scenarios", scenario_id)
-                })?;
+                .ok_or_else(|| SimulationError::not_found("simulation_scenarios", scenario_id))?;
             let rows_ = rows::list_proposals(tx, scenario_id, lim).await?;
             Ok(json!({
                 "spec_version": SPEC_VERSION,

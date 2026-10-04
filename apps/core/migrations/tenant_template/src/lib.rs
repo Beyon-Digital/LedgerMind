@@ -57,6 +57,7 @@ mod m20261003_000146_create_finance_temporal;
 mod m20261003_000148_create_finance_treasury;
 mod m20261004_000147_create_finance_assets;
 mod m20261004_000149_create_finance_close;
+mod m20261004_000150_create_finance_simulation;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -119,6 +120,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261004_000147_create_finance_assets::Migration),
             Box::new(m20261003_000148_create_finance_treasury::Migration),
             Box::new(m20261004_000149_create_finance_close::Migration),
+            Box::new(m20261004_000150_create_finance_simulation::Migration),
         ]
     }
 }

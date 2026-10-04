@@ -97,11 +97,9 @@ fn row_to_manifest(r: &sea_orm::QueryResult) -> Result<SnapshotManifest, Simulat
                 .map_err(|_| SimulationError::dependency("manifest_window_from"))
         })
         .transpose()?;
-    let accounting_cutoff = chrono::NaiveDate::parse_from_str(
-        &req_str(r, "accounting_cutoff")?,
-        "%Y-%m-%d",
-    )
-    .map_err(|_| SimulationError::dependency("manifest_cutoff"))?;
+    let accounting_cutoff =
+        chrono::NaiveDate::parse_from_str(&req_str(r, "accounting_cutoff")?, "%Y-%m-%d")
+            .map_err(|_| SimulationError::dependency("manifest_cutoff"))?;
     let recorded_at: DateTime<Utc> = r
         .try_get("", "recorded_at")
         .map_err(|e| SimulationError::retryable(format!("recorded_at:{e}")))?;

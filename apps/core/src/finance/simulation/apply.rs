@@ -64,11 +64,7 @@ pub fn plan_one(entity_id: &Uuid, book_id: &Uuid, batch: &Batch) -> PromotionPla
 }
 
 /// Plans for every batch still in `HYPOTHETICAL` status.
-pub fn plan_promotions(
-    entity_id: &Uuid,
-    book_id: &Uuid,
-    batches: &[Batch],
-) -> Vec<PromotionPlan> {
+pub fn plan_promotions(entity_id: &Uuid, book_id: &Uuid, batches: &[Batch]) -> Vec<PromotionPlan> {
     batches
         .iter()
         .filter(|b| b.status == super::types::BATCH_HYPOTHETICAL)

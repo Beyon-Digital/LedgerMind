@@ -51,9 +51,8 @@ async fn resolve_accounts(
                 vec![line.account_number.clone().into()],
             ))
             .await?;
-        let row = row.ok_or_else(|| {
-            SimulationError::not_found("chart_of_accounts", &line.account_number)
-        })?;
+        let row = row
+            .ok_or_else(|| SimulationError::not_found("chart_of_accounts", &line.account_number))?;
         let active: bool = row
             .try_get("", "is_active")
             .map_err(|e| SimulationError::retryable(format!("account_decode:{e}")))?;

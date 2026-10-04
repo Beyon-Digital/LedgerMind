@@ -94,10 +94,7 @@ impl SimulationLimits {
         let get = |k: &str| -> Result<Option<i64>, &'static str> {
             match obj.get(k) {
                 None | Some(Value::Null) => Ok(None),
-                Some(n) => n
-                    .as_i64()
-                    .map(Some)
-                    .ok_or("limit_not_integer"),
+                Some(n) => n.as_i64().map(Some).ok_or("limit_not_integer"),
             }
         };
         let d = Self::default();

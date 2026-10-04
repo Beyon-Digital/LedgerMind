@@ -93,8 +93,7 @@ const RUN_COLS: &str = "run_id::text AS run_id, \
 
 fn row_to_scenario(r: &sea_orm::QueryResult) -> Result<Scenario, SimulationError> {
     let limits_raw = req_json(r, "limits")?;
-    let limits = SimulationLimits::from_json(&limits_raw)
-        .map_err(SimulationError::dependency)?;
+    let limits = SimulationLimits::from_json(&limits_raw).map_err(SimulationError::dependency)?;
     Ok(Scenario {
         scenario_id: req_uuid(r, "scenario_id")?,
         entity_id: req_uuid(r, "entity_id")?,
@@ -347,7 +346,10 @@ pub struct BatchInsert {
 }
 
 /// Insert the validated hypothetical batch header.
-pub async fn insert_batch(tx: &DatabaseTransaction, b: &BatchInsert) -> Result<(), SimulationError> {
+pub async fn insert_batch(
+    tx: &DatabaseTransaction,
+    b: &BatchInsert,
+) -> Result<(), SimulationError> {
     tx.execute(stmt(
         "INSERT INTO simulation_journal_batches \
          (batch_id, scenario_id, entity_id, book_id, ordinal, description, \
@@ -551,6 +553,7 @@ pub struct BaselineInsert {
 }
 
 /// Count of materialized baseline lines.
+#[allow(dead_code)]
 pub async fn count_baseline_lines(
     tx: &DatabaseTransaction,
     scenario_id: Uuid,
@@ -619,7 +622,10 @@ pub async fn insert_run(tx: &DatabaseTransaction, r: &RunInsert) -> Result<(), S
 }
 
 /// Next run sequence number inside a scenario (1-based).
-pub async fn next_run_seq(tx: &DatabaseTransaction, scenario_id: Uuid) -> Result<i32, SimulationError> {
+pub async fn next_run_seq(
+    tx: &DatabaseTransaction,
+    scenario_id: Uuid,
+) -> Result<i32, SimulationError> {
     let row = tx
         .query_one(stmt(
             "SELECT COALESCE(MAX(run_seq), 0) + 1 AS n FROM simulation_runs \
@@ -633,6 +639,7 @@ pub async fn next_run_seq(tx: &DatabaseTransaction, scenario_id: Uuid) -> Result
 }
 
 /// Read one run.
+#[allow(dead_code)]
 pub async fn get_run(
     tx: &DatabaseTransaction,
     scenario_id: Uuid,

@@ -65,7 +65,10 @@ pub fn req_json(row: &QueryResult, col: &str) -> Result<serde_json::Value, Simul
 
 /// Optional JSONB column (selected `::text`, decoded here).
 #[allow(dead_code)]
-pub fn opt_json(row: &QueryResult, col: &str) -> Result<Option<serde_json::Value>, SimulationError> {
+pub fn opt_json(
+    row: &QueryResult,
+    col: &str,
+) -> Result<Option<serde_json::Value>, SimulationError> {
     opt_str(row, col)?
         .map(|s| {
             serde_json::from_str(&s)
