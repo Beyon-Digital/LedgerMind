@@ -59,6 +59,8 @@ mod m20261004_000147_create_finance_assets;
 mod m20261004_000149_create_finance_close;
 mod m20261004_000150_create_finance_simulation;
 mod m20261004_000151_create_finance_agent_enterprise;
+mod m20261005_000152_create_worker_heartbeats;
+mod m20261005_000153_posting_line_keyset_indexes;
 
 use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
 use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
@@ -123,6 +125,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261004_000149_create_finance_close::Migration),
             Box::new(m20261004_000150_create_finance_simulation::Migration),
             Box::new(m20261004_000151_create_finance_agent_enterprise::Migration),
+            Box::new(m20261005_000152_create_worker_heartbeats::Migration),
+            Box::new(m20261005_000153_posting_line_keyset_indexes::Migration),
         ]
     }
 }

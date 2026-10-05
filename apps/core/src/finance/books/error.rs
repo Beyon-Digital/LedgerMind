@@ -44,6 +44,10 @@ impl BooksError {
         &self.reason
     }
 
+    pub fn next_action(&self) -> &'static str {
+        self.next_action
+    }
+
     /// Denied by authority, kind, or scope (a non-SECONDARY book in a
     /// secondary-only path, a cross-entity book, a capability miss).
     pub fn forbidden(reason: impl Into<String>) -> Self {

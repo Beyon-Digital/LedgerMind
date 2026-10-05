@@ -385,7 +385,8 @@ fn app_router_inner(
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
-        .merge(api::api_router(media_max_bytes));
+        .merge(api::api_router(media_max_bytes))
+        .merge(api::v2::v2_router());
     if local.is_some() {
         router = router
             .merge(local::http::router())
