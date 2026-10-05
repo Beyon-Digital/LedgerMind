@@ -104,7 +104,7 @@ pub async fn advance_book_head(
         ),
     )
     .await?
-        .ok_or_else(|| PostingError::retryable("head_advance_readback"))?;
+    .ok_or_else(|| PostingError::retryable("head_advance_readback"))?;
     row_text(&row, "head")?
         .parse::<i64>()
         .map_err(|_| PostingError::retryable("head_decode"))
@@ -163,8 +163,22 @@ pub async fn insert_journal_lines(
     const MAX_CHUNK: usize = 500;
     // Cast suffix per column, matching the historical single-row statement.
     const CASTS: [&str; COLS] = [
-        "::uuid", "::uuid", "::uuid", "", "::uuid", "", "::date", "::numeric", "::numeric", "",
-        "::numeric", "::numeric", "", "::uuid", "::jsonb", "::uuid",
+        "::uuid",
+        "::uuid",
+        "::uuid",
+        "",
+        "::uuid",
+        "",
+        "::date",
+        "::numeric",
+        "::numeric",
+        "",
+        "::numeric",
+        "::numeric",
+        "",
+        "::uuid",
+        "::jsonb",
+        "::uuid",
     ];
     for chunk in lines.chunks(MAX_CHUNK) {
         let mut binds: Vec<sea_orm::Value> = Vec::with_capacity(chunk.len() * COLS);

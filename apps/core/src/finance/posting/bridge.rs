@@ -398,10 +398,7 @@ async fn verify_dimension_sets(
             "SELECT id::text FROM dimension_sets \
              WHERE id = ANY($1::uuid[]) AND entity_id = $2::uuid",
             [
-                ids.iter()
-                    .map(|i| i.to_string())
-                    .collect::<Vec<_>>()
-                    .into(),
+                ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into(),
                 entity_id.to_string().into(),
             ],
         ),
