@@ -351,8 +351,49 @@
     "HC-T12",
     "HC-T13"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "a433534a7785b128ea081211940cdc09189a0989",
+    "artifacts": [
+     "apps/core/src/finance/copilot/act_gate.rs",
+     "apps/core/src/finance/copilot/grounding/bridge.rs",
+     "apps/core/src/copilot/capabilities.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/mcp.rs",
+     "apps/core/src/api/mod.rs",
+     "apps/core/tests-container/tests/finance_copilot_model_tools.rs",
+     "apps/core/tests-container/tests/finance_copilot_act_gate.rs",
+     "apps/core/tests-container/tests/finance_copilot_scoped_context.rs",
+     "apps/core/tests-container/tests/finance_copilot_support.rs",
+     "apps/core/tests-container/tests/copilot_evals.rs",
+     "docs/finance-os/hard-cutover/evidence/hc06-copilot-mcp.md",
+     "docs/finance-os/hard-cutover/patches/hc06-api-capabilities-report.patch",
+     "docs/finance-os/hard-cutover/evidence/hc06-07-container-suite.log"
+    ],
+    "results": {
+     "model_visible_finance_tools": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "shared_act_gate": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "scoped_durable_context": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "model_visible_finance_tools",
     "shared_act_gate",
@@ -370,8 +411,52 @@
     "HC-T16",
     "HC-T17"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "a433534a7785b128ea081211940cdc09189a0989",
+    "artifacts": [
+     "packages/api-client/src/finance-v2.ts",
+     "packages/api-client/src/http.ts",
+     "packages/api-client/src/idempotency.ts",
+     "packages/api-client/src/errors.ts",
+     "apps/web/src/lib/finance.ts",
+     "apps/mobile/src/lib/finance.ts",
+     "apps/core/src/lib.rs",
+     "apps/core/tests-container/tests/infrastructure_gate.rs",
+     "docs/finance-os/hard-cutover/evidence/hc07-clients.md",
+     "docs/finance-os/hard-cutover/evidence/hc06-07-container-suite.log"
+    ],
+    "results": {
+     "supported_client_builds": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "canonical_client_calls": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "browser_cors_sse": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "legacy_assertions_ported": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "supported_client_builds",
     "canonical_client_calls",
