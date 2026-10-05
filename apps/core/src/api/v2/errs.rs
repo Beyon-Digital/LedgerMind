@@ -5,6 +5,7 @@
 use crate::api::v2::wire::{domain_err, DomainErr};
 
 domain_err!(
+    crate::finance::accounts::error::AccountsError,
     crate::finance::assets::error::AssetsError,
     crate::finance::authorization::error::AuthorizationError,
     crate::finance::banking::error::BankingError,

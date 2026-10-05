@@ -2,6 +2,7 @@
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
+pub mod accounts;
 pub mod assets;
 pub mod banking;
 pub mod books;
@@ -40,6 +41,7 @@ use axum::Router;
 
 pub fn router() -> Router<AppState> {
     let r = Router::new()
+        .merge(accounts::router())
         .merge(assets::router())
         .merge(banking::router())
         .merge(books::router())

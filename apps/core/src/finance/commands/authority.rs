@@ -258,6 +258,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("controls.evaluate", p(&["policy:manage"], false, &[])),
     ("controls.seed", p(&["policy:manage"], false, &[])),
+    ("core.accounts.upsert", p(&["journal:post"], false, &[])),
     (
         "corrections.credit.apply",
         p(&["invoice:correct", "payment:record"], false, &[]),
