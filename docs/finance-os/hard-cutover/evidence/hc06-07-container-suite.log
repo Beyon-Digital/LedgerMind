@@ -1,0 +1,1583 @@
+   Compiling unicode-ident v1.0.24
+   Compiling cfg-if v1.0.4
+   Compiling memchr v2.8.3
+   Compiling equivalent v1.0.2
+   Compiling libc v0.2.189
+   Compiling itoa v1.0.18
+   Compiling pin-project-lite v0.2.17
+   Compiling once_cell v1.21.4
+   Compiling hashbrown v0.17.1
+   Compiling futures-core v0.3.34
+   Compiling log v0.4.34
+   Compiling proc-macro2 v1.0.107
+   Compiling scopeguard v1.2.0
+   Compiling libm v0.2.16
+   Compiling zmij v1.0.23
+   Compiling lock_api v0.4.14
+   Compiling futures-io v0.3.34
+   Compiling futures-sink v0.3.34
+   Compiling bitflags v2.13.1
+   Compiling slab v0.4.12
+   Compiling futures-channel v0.3.34
+   Compiling fnv v1.0.7
+   Compiling quote v1.0.47
+   Compiling indexmap v2.14.0
+   Compiling strsim v0.11.1
+   Compiling futures-task v0.3.34
+   Compiling syn v2.0.119
+   Compiling syn v3.0.4
+   Compiling tracing-core v0.1.36
+   Compiling jobserver v0.1.35
+   Compiling errno v0.3.14
+   Compiling socket2 v0.6.5
+   Compiling signal-hook-registry v1.4.8
+   Compiling cc v1.4.4
+   Compiling num-traits v0.2.19
+   Compiling mio v1.2.2
+   Compiling getrandom v0.2.17
+   Compiling serde_json v1.0.151
+   Compiling typenum v1.20.1
+   Compiling rand_core v0.10.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling getrandom v0.4.3
+   Compiling subtle v2.6.1
+   Compiling percent-encoding v2.3.2
+   Compiling writeable v0.6.4
+   Compiling num-integer v0.1.47
+   Compiling litemap v0.8.3
+   Compiling utf8_iter v1.0.4
+   Compiling form_urlencoded v1.2.2
+   Compiling num-bigint v0.4.8
+   Compiling icu_properties_data v2.3.0
+   Compiling icu_normalizer_data v2.3.0
+   Compiling aho-corasick v1.1.5
+   Compiling allocator-api2 v0.2.21
+   Compiling zeroize v1.9.0
+   Compiling regex-syntax v0.8.11
+   Compiling generic-array v0.14.7
+   Compiling openssl-probe v0.2.1
+   Compiling ryu v1.0.23
+   Compiling iana-time-zone v0.1.65
+   Compiling openssl-sys v0.9.117
+   Compiling crossbeam-utils v0.8.22
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling getrandom v0.3.4
+   Compiling cmake v0.1.58
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling digest v0.10.7
+   Compiling httparse v1.10.1
+   Compiling time-macros v0.2.32
+   Compiling uuid v1.25.0
+   Compiling rand_core v0.6.4
+   Compiling aws-lc-sys v0.44.0
+   Compiling powerfmt v0.2.0
+   Compiling synstructure v0.13.2
+   Compiling chacha20 v0.10.1
+   Compiling ring v0.17.14
+   Compiling rustls-pki-types v1.15.1
+   Compiling rand v0.10.2
+   Compiling regex-automata v0.4.18
+   Compiling foreign-types-shared v0.1.1
+   Compiling tower-service v0.3.3
+   Compiling foreign-types v0.3.2
+   Compiling openssl v0.10.81
+   Compiling untrusted v0.9.0
+   Compiling try-lock v0.2.5
+   Compiling parking v2.2.1
+   Compiling time v0.3.55
+   Compiling atomic-waker v1.1.2
+   Compiling cpufeatures v0.2.17
+   Compiling native-tls v0.2.18
+   Compiling want v0.3.1
+   Compiling num-rational v0.4.2
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling zerocopy-derive v0.8.56
+   Compiling futures-macro v0.3.34
+   Compiling zerofrom-derive v0.1.7
+   Compiling futures-util v0.3.34
+   Compiling zerofrom v0.1.8
+   Compiling tracing-attributes v0.1.31
+   Compiling zerocopy v0.8.56
+   Compiling yoke-derive v0.8.2
+   Compiling tracing v0.1.44
+   Compiling thiserror-impl v2.0.20
+   Compiling yoke v0.8.3
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling openssl-macros v0.1.1
+   Compiling thiserror v2.0.20
+   Compiling hybrid-array v0.4.14
+   Compiling zerotrie v0.2.5
+   Compiling zerovec v0.11.8
+   Compiling num-iter v0.1.46
+   Compiling num-complex v0.4.6
+   Compiling httpdate v1.0.3
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling tinyvec_macros v0.1.1
+   Compiling icu_collections v2.3.0
+   Compiling byteorder v1.5.0
+   Compiling icu_locale_core v2.3.0
+   Compiling serde v1.0.229
+   Compiling tinyvec v1.12.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling num v0.4.3
+   Compiling regex v1.13.1
+   Compiling serde_core v1.0.229
+   Compiling bytes v1.12.1
+   Compiling smallvec v1.15.2
+   Compiling chrono v0.4.45
+   Compiling either v1.18.0
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling icu_provider v2.3.1
+   Compiling rand_chacha v0.3.1
+   Compiling tokio v1.53.1
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling http v1.5.0
+   Compiling rand v0.8.7
+   Compiling http-body v1.1.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling cmov v0.5.4
+   Compiling ipnet v2.12.1
+   Compiling http-body-util v0.1.5
+   Compiling ctutils v0.4.2
+   Compiling unicode-normalization v0.1.25
+   Compiling block-buffer v0.12.1
+   Compiling url v2.5.8
+   Compiling crypto-common v0.2.2
+   Compiling const-oid v0.10.2
+   Compiling darling_core v0.20.11
+   Compiling linux-raw-sys v0.12.1
+   Compiling ucd-trie v0.1.7
+   Compiling pest v2.9.0
+   Compiling digest v0.11.3
+   Compiling hashbrown v0.16.1
+   Compiling anyhow v1.0.104
+   Compiling half v2.7.1
+   Compiling rustix v1.1.4
+   Compiling futures-executor v0.3.34
+   Compiling webpki-roots v1.0.9
+   Compiling mime v0.3.17
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling arrow-buffer v56.2.1
+   Compiling futures v0.3.34
+   Compiling serde_urlencoded v0.7.1
+   Compiling sha2 v0.10.9
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling colorchoice v1.0.5
+   Compiling foldhash v0.1.5
+   Compiling anstyle-query v1.1.5
+   Compiling unicode-bidi v0.3.18
+   Compiling arrow-schema v56.2.1
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling unicode-properties v0.1.4
+   Compiling anstyle v1.0.14
+   Compiling hashbrown v0.15.5
+   Compiling darling_macro v0.20.11
+   Compiling anstream v1.0.0
+   Compiling stringprep v0.1.5
+   Compiling darling v0.20.11
+   Compiling arrow-data v56.2.1
+   Compiling tokio-util v0.7.19
+   Compiling ahash v0.8.12
+   Compiling hmac v0.13.0
+   Compiling md-5 v0.11.0
+   Compiling sha2 v0.11.0
+   Compiling async-trait v0.1.92
+   Compiling atoi v2.0.0
+   Compiling fallible-iterator v0.2.0
+   Compiling h2 v0.4.19
+   Compiling lazy_static v1.5.0
+   Compiling heck v0.4.1
+   Compiling postgres-protocol v0.6.12
+   Compiling arrow-array v56.2.1
+   Compiling tokio-stream v0.1.19
+   Compiling tower v0.5.3
+   Compiling pin-project-internal v1.1.13
+   Compiling event-listener v5.4.2
+   Compiling hmac v0.12.1
+   Compiling encoding_rs v0.8.35
+   Compiling postgres-types v0.2.14
+   Compiling darling_core v0.23.0
+   Compiling hex v0.4.3
+   Compiling clap_lex v1.1.0
+   Compiling unicase v2.9.0
+   Compiling pin-project v1.1.13
+   Compiling lexical-util v1.0.7
+   Compiling home v0.5.12
+   Compiling toml_edit v0.25.13+spec-1.1.0
+   Compiling clap_builder v4.6.6
+   Compiling rust_decimal v1.42.1
+   Compiling bigdecimal v0.4.10
+   Compiling strum_macros v0.26.4
+   Compiling clap_derive v4.6.4
+   Compiling darling_macro v0.23.0
+   Compiling rand_core v0.9.5
+   Compiling rand_chacha v0.9.0
+   Compiling darling v0.23.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling hyper v1.11.0
+   Compiling arrow-select v56.2.1
+   Compiling strum v0.26.3
+   Compiling tower-http v0.6.11
+   Compiling clap v4.6.6
+   Compiling itertools v0.14.0
+   Compiling concurrent-queue v2.5.0
+   Compiling zstd-sys v2.0.16+zstd.1.5.7
+   Compiling unicode-width v0.2.2
+   Compiling crc-catalog v2.5.0
+   Compiling rand v0.9.5
+   Compiling crc v3.4.0
+   Compiling getrandom v0.1.16
+   Compiling hyper-util v0.1.20
+   Compiling lexical-parse-integer v1.0.6
+   Compiling lexical-write-integer v1.0.6
+   Compiling hashlink v0.10.0
+   Compiling tokio-native-tls v0.3.1
+   Compiling futures-intrusive v0.5.0
+   Compiling crossbeam-queue v0.3.13
+   Compiling memo-map v0.3.3
+   Compiling web-time v1.1.0
+   Compiling dotenvy v0.15.7
+   Compiling glob v0.3.4
+   Compiling unsynn v0.3.0
+   Compiling sqlx-core v0.8.6
+   Compiling lexical-write-float v1.0.6
+   Compiling lexical-parse-float v1.0.6
+   Compiling hyper-tls v0.6.0
+   Compiling rand_core v0.5.1
+   Compiling hkdf v0.12.4
+   Compiling sea-query-derive v0.4.3
+   Compiling async-stream-impl v0.3.6
+   Compiling thiserror-impl v1.0.69
+   Compiling inherent v1.0.14
+   Compiling twox-hash v2.1.3
+   Compiling rustls-native-certs v0.8.4
+   Compiling md-5 v0.10.6
+   Compiling ordered-float v4.6.0
+   Compiling spin v0.9.9
+   Compiling whoami v1.6.1
+   Compiling dyn-clone v1.0.20
+   Compiling proc-macro2-diagnostics v0.10.1
+   Compiling thiserror v1.0.69
+   Compiling sea-query v0.32.7
+   Compiling sqlx-postgres v0.8.6
+   Compiling async-stream v0.3.6
+   Compiling rand_chacha v0.2.2
+   Compiling lexical-core v1.0.6
+   Compiling psy-facet-macro-types v0.1.1
+   Compiling colored v2.2.0
+   Compiling sharded-slab v0.1.7
+   Compiling type-safe-id v0.3.2
+   Compiling itertools v0.15.0
+   Compiling matchers v0.2.0
+   Compiling lz4-sys v1.11.1+lz4-1.10.0
+   Compiling tracing-log v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling waker-fn v1.2.0
+   Compiling const-fnv1a-hash v1.1.0
+   Compiling simd-adler32 v0.3.10
+   Compiling arrayvec v0.5.2
+   Compiling impls v1.0.3
+   Compiling adler2 v2.0.1
+   Compiling typed-arena v2.0.2
+   Compiling event-listener v2.5.3
+   Compiling nu-ansi-term v0.50.3
+   Compiling futures-lite v1.13.0
+   Compiling async-channel v1.9.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling pretty v0.12.5
+   Compiling miniz_oxide v0.8.9
+   Compiling mixtrics v0.2.5
+   Compiling psy-facet-core v0.1.1
+   Compiling derive_more-impl v2.1.1
+   Compiling psy-facet-macro-parse v0.1.1
+   Compiling psy-baml-ids v0.1.1
+   Compiling sqlx v0.8.6
+   Compiling psy-internal-baml-diagnostics v0.1.1
+   Compiling rand v0.7.3
+   Compiling ouroboros_macro v0.18.5
+   Compiling arrow-cast v56.2.1
+   Compiling serde_qs v0.8.5
+   Compiling memoffset v0.9.1
+   Compiling crc32fast v1.5.1
+   Compiling minijinja v2.24.0
+   Compiling mime_guess v2.0.5
+   Compiling sea-bae v0.2.2
+   Compiling derive_builder_core v0.20.2
+   Compiling pest_meta v2.9.0
+   Compiling bincode v1.3.3
+   Compiling secrecy v0.10.3
+   Compiling test-log-core v0.2.21
+   Compiling darling_core v0.21.3
+   Compiling num_cpus v1.17.0
+   Compiling env_filter v2.0.0
+   Compiling fastrand v2.5.0
+   Compiling base64 v0.13.1
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling aliasable v0.1.3
+   Compiling infer v0.2.3
+   Compiling static_assertions v1.1.0
+   Compiling unsafe-libyaml v0.2.11
+   Compiling zlib-rs v0.6.7
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling darling_macro v0.21.3
+   Compiling psy-baml-types v0.1.1
+   Compiling ouroboros v0.18.5
+   Compiling http-types v2.12.0
+   Compiling zstd-safe v7.2.4
+   Compiling flate2 v1.1.9
+   Compiling zstd v0.13.3
+   Compiling alloc-stdlib v0.2.4
+   Compiling pest_generator v2.9.0
+   Compiling env_logger v0.11.11
+   Compiling foyer-common v0.20.1
+   Compiling test-log-macros v0.2.21
+   Compiling derive_builder_macro v0.20.2
+   Compiling sea-orm-macros v1.1.20
+   Compiling async-graphql-value v7.2.1
+   Compiling foyer-intrusive-collections v0.10.0-dev
+   Compiling flatbuffers v25.12.19
+   Compiling sea-query-binder v0.7.0
+   Compiling derive_more v2.1.1
+   Compiling psy-facet-macros-impl v0.1.1
+   Compiling crossbeam-epoch v0.9.20
+   Compiling sea-schema-derive v0.3.0
+   Compiling arc-swap v1.9.2
+   Compiling toon v0.1.2
+   Compiling quick-xml v0.31.0
+   Compiling strum_macros v0.27.2
+   Compiling ref-cast-impl v1.0.27
+   Compiling sha1 v0.10.7
+   Compiling serde_derive_internals v0.30.0
+   Compiling nanorand v0.7.0
+   Compiling csv-core v0.1.13
+   Compiling simdutf8 v0.1.5
+   Compiling cmsketch v0.2.4
+   Compiling num-modular v0.6.5
+   Compiling option-ext v0.2.0
+   Compiling data-encoding v2.11.1
+   Compiling minimal-lexical v0.2.1
+   Compiling num-order v1.2.0
+   Compiling nom v7.1.3
+   Compiling schemars_derive v1.2.2
+   Compiling tungstenite v0.29.0
+   Compiling fastant v0.1.11
+   Compiling sea-orm v1.1.20
+   Compiling strum v0.27.2
+   Compiling dirs-sys v0.5.0
+   Compiling foyer-memory v0.20.1
+   Compiling flume v0.11.1
+   Compiling csv v1.4.0
+   Compiling ref-cast v1.0.27
+   Compiling sea-schema v0.16.2
+   Compiling psy-internal-baml-jinja v0.1.1
+   Compiling crossbeam-deque v0.8.7
+   Compiling pest_derive v2.9.0
+   Compiling arrow-ipc v56.2.1
+   Compiling async-graphql-parser v7.2.1
+   Compiling derive_builder v0.20.2
+   Compiling test-log v0.2.21
+   Compiling lz4 v1.28.1
+   Compiling portable-atomic v1.15.0
+   Compiling prettyplease v0.2.37
+   Compiling brotli-decompressor v5.0.3
+   Compiling darling v0.21.3
+   Compiling io-uring v0.7.14
+   Compiling tempfile v3.27.0
+   Compiling core_affinity v0.8.3
+   Compiling psy-facet-macros v0.1.1
+   Compiling psy-facet-path v0.1.1
+   Compiling sea-orm-cli v1.1.20
+   Compiling console v0.15.11
+   Compiling serde_with_macros v3.22.0
+   Compiling polling v3.11.0
+   Compiling fs4 v0.13.1
+   Compiling event-listener-strategy v0.5.4
+   Compiling webpki-roots v0.26.11
+   Compiling psy-bstd v0.1.1
+   Compiling socks v0.3.4
+   Compiling structmeta-derive v0.3.0
+   Compiling ordered-float v2.10.1
+   Compiling futures-lite v2.6.1
+   Compiling ascii_utils v0.9.3
+   Compiling futures-timer v3.0.4
+   Compiling integer-encoding v3.0.4
+   Compiling smallvec v2.0.0-alpha.12
+   Compiling number_prefix v0.4.0
+   Compiling psy-facet-reflect v0.1.1
+   Compiling thrift v0.17.0
+   Compiling indicatif v0.17.11
+   Compiling rstest_macros v0.25.0
+   Compiling async-io v2.6.0
+   Compiling structmeta v0.3.0
+   Compiling async-graphql-derive v7.2.1
+   Compiling serde_with v3.22.0
+   Compiling fast_chemail v0.9.6
+   Compiling sea-orm-migration v1.1.20
+   Compiling psy-jsonish v0.1.1
+   Compiling async-lock v3.4.2
+   Compiling foyer-storage v0.20.1
+   Compiling psy-facet v0.1.1
+   Compiling bon-macros v3.7.0
+   Compiling brotli v8.0.4
+   Compiling handlebars v6.4.4
+   Compiling schemars v1.2.2
+   Compiling rayon-core v1.13.0
+   Compiling eventsource-stream v0.2.3
+   Compiling arrow-csv v56.2.1
+   Compiling multer v3.1.0
+   Compiling tokio-tungstenite v0.29.0
+   Compiling dirs v6.0.0
+   Compiling snap v1.1.2
+   Compiling bamltype-derive v0.1.1
+   Compiling arrow-json v56.2.1
+   Compiling lz4_flex v0.11.6
+   Compiling arrow-string v56.2.1
+   Compiling arrow-ord v56.2.1
+   Compiling arrow-row v56.2.1
+   Compiling arrow-arith v56.2.1
+   Compiling tracing-futures v0.2.5
+   Compiling terminal_size v0.4.4
+   Compiling axum-core v0.5.6
+   Compiling nanoid v0.4.0
+   Compiling serde_repr v0.1.21
+   Compiling ordered-float v5.5.0
+   Compiling serde_path_to_error v0.1.20
+   Compiling asynk-strim v0.1.5
+   Compiling static_assertions_next v1.1.2
+   Compiling RustyXML v0.3.0
+   Compiling as-any v0.3.2
+   Compiling matchit v0.8.4
+   Compiling parquet v56.2.1
+   Compiling async-graphql v7.2.1
+   Compiling bollard-stubs v1.47.1-rc.27.3.1
+   Compiling axum v0.8.9
+   Compiling dsir-macros v0.1.1
+   Compiling bon v3.7.0
+   Compiling arrow v56.2.1
+   Compiling kdam v0.6.4
+   Compiling bamltype v0.1.1
+   Compiling foyer v0.20.1
+   Compiling rayon v1.12.0
+   Compiling rstest v0.25.0
+   Compiling parse-display-derive v0.9.1
+   Compiling hyperlocal v0.9.1
+   Compiling xattr v1.6.1
+   Compiling combine v4.6.7
+   Compiling simple_asn1 v0.6.4
+   Compiling enum_dispatch v0.3.13
+   Compiling rustls-pemfile v2.2.0
+   Compiling filetime v0.2.29
+   Compiling sha1_smol v1.0.1
+   Compiling core v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core)
+   Compiling jsonwebtoken v9.3.1
+   Compiling async-graphql-axum v7.2.1
+   Compiling tokio-tar v0.3.1
+   Compiling parse-display v0.9.1
+   Compiling global-catalog-migration v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core/migrations/global_catalog)
+   Compiling tenant-template-migration v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core/migrations/tenant_template)
+   Compiling etcetera v0.10.0
+   Compiling docker_credential v1.4.0
+   Compiling redis v0.32.7
+   Compiling aws-lc-rs v1.18.0
+   Compiling rustls v0.23.43
+   Compiling rustls-webpki v0.103.15
+   Compiling tokio-rustls v0.26.4
+   Compiling rustls-platform-verifier v0.7.0
+   Compiling ureq v2.12.1
+   Compiling hyper-rustls v0.27.9
+   Compiling reqwest v0.12.28
+   Compiling reqwest v0.13.4
+   Compiling bollard v0.18.1
+   Compiling azure_core v0.21.0
+   Compiling hf-hub v0.4.3
+   Compiling rig-core v0.31.0
+   Compiling testcontainers v0.24.0
+   Compiling azure_svc_blobstorage v0.21.0
+   Compiling azure_storage v0.21.0
+   Compiling testcontainers-modules v0.12.1
+   Compiling azure_storage_blobs v0.21.0
+   Compiling dsir v0.1.1
+   Compiling core-container-tests v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core/tests-container)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 20s
+warning: the following packages contain code that will be rejected by a future version of Rust: dsir v0.1.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (../../target/debug/deps/core_container_tests-b77580a0d927990a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api_v2_surface.rs (../../target/debug/deps/api_v2_surface-4b140ac26248a454)
+
+running 2 tests
+test v2_sme_money_in_journey ... ok
+test v2_typed_contracts_recovery_and_isolation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.94s
+
+     Running tests/commands_integration.rs (../../target/debug/deps/commands_integration-bbc95acb9789c6b2)
+
+running 1 test
+test native_commit_end_to_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.65s
+
+     Running tests/contacts_integration.rs (../../target/debug/deps/contacts_integration-384b9b7e5a207cce)
+
+running 1 test
+test contacts_crud_is_tenant_scoped ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.17s
+
+     Running tests/copilot_evals.rs (../../target/debug/deps/copilot_evals-abc5cddf9dd69396)
+
+running 1 test
+test copilot_eval_matrix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.04s
+
+     Running tests/copilot_integration.rs (../../target/debug/deps/copilot_integration-de6118d04274d97a)
+
+running 3 tests
+test malformed_model_output_persists_nothing ... ok
+test advisory_output_leaves_ledger_tables_byte_identical ... ok
+test gate_routes_acceptance_and_denies_wrong_scope ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.33s
+
+     Running tests/copilot_runs.rs (../../target/debug/deps/copilot_runs-aea389fa339cff7f)
+
+running 27 tests
+test cancelled_run_keeps_no_late_answer ... ok
+test ask_mode_denies_write_tool_calls ... ok
+test claim_then_cancel_is_write_in_progress_and_settles_cancelled ... ok
+test cancelled_run_stales_pending_proposals ... ok
+test cancel_before_claim_wins ... ok
+test cancel_during_inference_stages_no_write ... ok
+test cancelled_run_is_terminal ... ok
+test cancelled_queued_run_never_executes ... ok
+test conversations_are_owner_scoped ... ok
+test committed_receipt_replays_lost_settle ... ok
+test expired_proposal_never_resolves_for_other_owner ... ok
+test expired_proposal_resolves_stale ... ok
+test expired_proposal_sweep_resumes_run ... ok
+test gate_domain_rejection_never_settles_committed ... ok
+test mutation_tool_gates_through_proposal_and_resumes_on_approval ... ok
+test oversized_ref_lists_are_rejected ... ok
+test park_failure_rolls_back_atomically ... ok
+test read_tool_executes_inline_and_audits ... ok
+test recovered_gate_rejection_never_settles_committed ... ok
+test recovery_resumes_stranded_work_under_its_owner ... ok
+test rejected_proposal_writes_nothing_and_completes ... ok
+test run_creation_is_idempotent_on_key ... ok
+test steps_used_counts_model_turns_not_messages ... ok
+test stranded_gate_effect_retries_exactly_once ... ok
+test stranded_internal_effect_recovers_ambiguous ... ok
+test summary_fold_is_cas_guarded ... ok
+test text_run_completes_with_ordered_events ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.12s
+
+     Running tests/db_routing.rs (../../target/debug/deps/db_routing-aa725e652dd70d11)
+
+running 1 test
+test cross_tenant_invisibility_and_bootstrap_idempotency ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.13s
+
+     Running tests/finance_agent_enterprise.rs (../../target/debug/deps/finance_agent_enterprise-a25ea56b20bffcea)
+
+running 11 tests
+test eval_run_scores_within_caps_and_reports ... ok
+test eval_harness_refuses_production_data_and_uncapped_spend ... ok
+test profiles_are_strict_subsets ... ok
+test mapped_legacy_import_reviews_then_runs ... ok
+test cancelled_automation_cancels_its_jobs ... ok
+test durable_automation_emits_constrained_jobs ... ok
+test out_of_profile_emission_dead_letters ... ok
+test eval_run_budget_exhausts_instead_of_overrunning ... ok
+test emitted_preview_is_an_artifact_never_a_ledger_write ... ok
+test profile_gate_denies_outside_allowlist_even_when_prompted ... ok
+test unmappable_legacy_import_lands_disabled_and_never_activates ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.62s
+
+     Running tests/finance_agent_enterprise_support.rs (../../target/debug/deps/finance_agent_enterprise_support-04a4d8e94d5101b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/finance_agent_grounding.rs (../../target/debug/deps/finance_agent_grounding-9300536e9ae5edcf)
+
+running 14 tests
+test memory_record_is_idempotent ... ok
+test evidence_fact_carries_citation_and_freshness ... ok
+test injection_document_grants_no_tools ... ok
+test context_refs_answer_unavailable_not_invented ... ok
+test evidence_for_target_surfaces_approval_edge ... ok
+test memory_note_cannot_override_journal_truth ... ok
+test journal_fact_carries_date_currency_source ... ok
+test memory_supersede_replaces_but_never_authoritative ... ok
+test memory_write_records_provenance_and_reads_back ... ok
+test mutating_tool_flows_through_bound_approval_to_receipt ... ok
+test provenance_walk_is_bounded ... ok
+test replayed_execute_returns_same_receipt ... ok
+test unbounded_query_refused_before_connecting ... ok
+test verdict_surfaces_pending_not_retryable_failure ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.99s
+
+     Running tests/finance_agent_sme.rs (../../target/debug/deps/finance_agent_sme-4c22808fbcdb7a1c)
+
+running 8 tests
+test preview_confirm_match_binds_version_without_executing ... ok
+test unavailable_is_a_valid_answer ... ok
+test cash_movement_answers_cited_figures_and_deltas ... ok
+test aging_statements_and_status_reads_are_cited ... ok
+test read_tools_bound_pages_and_replay_cursors ... ok
+test preview_correct_document_binds_original_and_never_executes ... ok
+test gates_unknown_tools_modes_capabilities_and_args ... ok
+test preview_record_payment_resolves_bill_and_never_executes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.98s
+
+     Running tests/finance_agent_sme_evals.rs (../../target/debug/deps/finance_agent_sme_evals-093abd9c991be1f0)
+
+running 1 test
+test sme_eval_matrix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.07s
+
+     Running tests/finance_agent_sme_support.rs (../../target/debug/deps/finance_agent_sme_support-3c4918e43b4c7bb0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/finance_authorization.rs (../../target/debug/deps/finance_authorization-dea0a4209fe49b58)
+
+running 14 tests
+test recovery_rechecks_narrow_claim_never_regrants ... ok
+test expired_claims_and_outstanding_bound ... ok
+test claim_scope_cannot_widen_past_context ... ok
+test rescope_version_bump_invalidates_inflight_claim ... ok
+test scoped_role_mapping_gates_by_membership_scopes ... ok
+test local_channel_uses_same_catalog_authority ... ok
+test committed_acceptance_survives_later_revocation ... ok
+test claim_binds_and_consumes_exactly_one_operation ... ok
+test resolved_context_binds_catalog_truth ... ok
+test resolution_never_opens_tenant_connection ... ok
+test revocation_linearizes_before_inflight_acceptance ... ok
+test execution_binding_verified_inside_tenant_tx ... ok
+test worker_principal_re_resolves_and_revocation_stops_it ... ok
+test wrong_entity_references_cannot_rebind ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.95s
+
+     Running tests/finance_bank_import.rs (../../target/debug/deps/finance_bank_import-0d68400be9308b31)
+
+running 14 tests
+test banking_commands_require_bank_import_capability ... ok
+test bank_account_open_replays_and_conflicts ... ok
+test csv_and_ofx_parse_equivalent_statement ... ok
+test ambiguous_equal_value_rows_preserved ... ok
+test commit_replay_and_claim_dedupe ... ok
+test closed_account_rejects_imports ... ok
+test concurrent_imports_of_same_source_linearize ... ok
+test all_malformed_import_completes_with_zero_lines ... ok
+test import_commit_never_posts ... ok
+test malformed_rows_surface_and_import_continues ... ok
+test qfx_and_ofx_xml_variants_parse ... ok
+test reimport_same_source_does_not_duplicate ... ok
+test staged_parse_commit_are_separate_phases ... ok
+test stage_payload_is_bounded_and_content_hashed ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.30s
+
+     Running tests/finance_close.rs (../../target/debug/deps/finance_close-cb92a8be2572ef0a)
+
+running 13 tests
+test cached_readiness_cannot_bypass_live_blocker ... ok
+test locked_period_never_reopens ... ok
+test denied_commit_persists_its_gate_snapshot ... ok
+test definition_specs_validate_totally ... ok
+test ddl_is_idempotent_and_append_only_guards_fire ... ok
+test hard_blocker_holds_with_soft_checks_green ... ok
+test close_definition_lifecycle_is_versioned ... ok
+test evidence_and_signoff_gate_commit ... ok
+test posting_racing_close_serializes ... ok
+test readiness_is_source_versioned_and_stale_flagged ... ok
+test reopen_invalidates_dependent_snapshots_and_accepts_postings ... ok
+test signoffs_stale_when_source_moves ... ok
+test soft_blocker_holds_without_policy_or_note ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.77s
+
+     Running tests/finance_commands.rs (../../target/debug/deps/finance_commands-9ac586d86e7d01e4)
+
+running 24 tests
+test authority::tests::journal_post_requires_capability_and_claim ... ok
+test authority::tests::every_operation_resolves_its_policy ... ok
+test authority::tests::registry_is_strictly_sorted_and_unique ... ok
+test digest::tests::identities_are_deterministic_and_distinct ... ok
+test digest::tests::canonical_json_is_order_and_null_stable ... ok
+test digest::tests::payload_digest_binds_meaning_not_formatting ... ok
+test digest::tests::sha256_matches_fips_vectors ... ok
+test claim_binds_command_and_is_consumed ... ok
+test concurrent_same_key_submissions_linearize ... ok
+test committed_command_writes_receipt_effects_audit_atomically ... ok
+test effect_identities_are_deterministic_and_recomputable ... ok
+test envelope_scope_violations_reject_before_any_write ... ok
+test claim_digest_mismatch_denies_and_audits ... ok
+test killed_backend_mid_uow_leaves_nothing_and_recovery_is_truthful ... ok
+test cross_actor_replay_is_forbidden_without_leak ... ok
+test ledger_semantic_failure_rolls_back_entire_uow ... ok
+test loser_reclaims_after_winner_rollback ... ok
+test mid_uow_failure_leaves_no_partial_state ... ok
+test posting_scope_takes_period_guards_in_lock_order ... ok
+test recorded_denial_is_terminal_and_replays ... ok
+test recovery_resolves_by_stable_identities ... ok
+test same_key_different_payload_is_idempotency_conflict ... ok
+test replay_returns_byte_stable_outcome_never_reexecutes ... ok
+test silo_tenant_executes_identically ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.32s
+
+     Running tests/finance_consolidation.rs (../../target/debug/deps/finance_consolidation-24484b9a88155f93)
+
+running 8 tests
+test eur_subsidiary_translates_at_pinned_rate ... ok
+test minority_ownership_is_unsupported ... ok
+test member_add_requires_source_membership ... ok
+test unmatched_intercompany_blocks_completeness ... ok
+test complete_run_eliminates_matched_pair_and_preserves_drilldown ... ok
+test unreviewed_rule_blocks_and_self_review_denied ... ok
+test run_replay_is_idempotent ... ok
+test missing_subsidiary_makes_run_incomplete_not_silent ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.69s
+
+     Running tests/finance_context.rs (../../target/debug/deps/finance_context-10a9087418732b79)
+
+running 7 tests
+test provisioning_defaults_and_gates ... ok
+test one_active_primary_concurrent_rejection ... ok
+test dimension_sets_membership_and_ownership ... ok
+test functional_currency_immutable_after_first_posting ... ok
+test ddl_constraints_hold ... ok
+test concurrent_period_overlap_rejected ... ok
+test period_state_machine_and_guard ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.43s
+
+     Running tests/finance_controls.rs (../../target/debug/deps/finance_controls-adc70a9ab145fe98)
+
+running 12 tests
+test x01_registry_versioning ... ok
+test x01_acked_reopens_on_material_change ... ok
+test x01_capability_gates ... ok
+test x01_resolution_requires_new_source_evidence ... ok
+test x01_full_control_set_and_health ... ok
+test x01_evaluation_writes_no_domain_state ... ok
+test x01_acknowledge_is_not_repair ... ok
+test x01_firing_materializes_deduped_workitem ... ok
+test x01_stale_source_reports_unavailable ... ok
+test x01_terminal_item_reopens_while_anomaly_fires ... ok
+test x01_unavailable_preserves_open_findings ... ok
+test x01_verdict_carries_policy_and_thresholds_flip ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.91s
+
+     Running tests/finance_copilot_act_gate.rs (../../target/debug/deps/finance_copilot_act_gate-73277387e3fdd16b)
+
+running 13 tests
+test act_run_cancelled_before_approval_writes_nothing ... ok
+test act_gate_denies_unresolvable_principal ... ok
+test approval_binds_exact_plan_and_rejects_mutation ... ok
+test act_gate_replays_same_execution_id ... ok
+test act_gate_fails_on_unactivated_tenant ... ok
+test act_run_proposal_executes_exactly_once_on_approve ... ok
+test act_gate_commits_journal_with_bound_approval ... ok
+test act_run_re_resolves_authority_at_execution ... ok
+test ask_mode_never_stages_a_write ... ok
+test command_gate_journal_uses_shared_act_gate ... ok
+test command_gate_scope_check_precedes_canonical ... ok
+test revoked_approval_denies_execution ... ok
+test untrusted_payload_cannot_widen_scope_or_principal ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.48s
+
+     Running tests/finance_copilot_model_tools.rs (../../target/debug/deps/finance_copilot_model_tools-8f2eddc9d0962cd2)
+
+running 5 tests
+test sme_absent_on_unactivated_tenant ... ok
+test sme_advertised_for_capable_principal ... ok
+test mcp_tools_list_matches_invocable_set ... ok
+test sme_gated_by_membership_and_capability ... ok
+test durable_analyze_run_executes_sme_read_with_cited_facts ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.07s
+
+     Running tests/finance_copilot_scoped_context.rs (../../target/debug/deps/finance_copilot_scoped_context-50adfd961e4ffccf)
+
+running 4 tests
+test memory_content_cannot_widen_authority ... ok
+test scoped_memory_records_with_provenance_and_never_becomes_fact ... ok
+test superseded_note_leaves_current_view_not_history ... ok
+test memory_is_scoped_and_entity_bound ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.95s
+
+     Running tests/finance_copilot_support.rs (../../target/debug/deps/finance_copilot_support-ababa9ecf50518ab)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/finance_corrections.rs (../../target/debug/deps/finance_corrections-d3fa638fd76b70a6)
+
+running 14 tests
+test credit_residual_partial_applies ... ok
+test credit_apply_preserves_residual_math ... ok
+test debit_note_apply_consumes_bill ... ok
+test correction_wrong_amount_no_stranded_residual ... ok
+test correction_wrong_party_moves_money ... ok
+test credit_note_void_unwind_reopens_items ... ok
+test concurrent_corrections_linearize ... ok
+test correction_replay_is_byte_stable ... ok
+test refund_clawback_frees_and_consumes ... ok
+test reversal_with_unapplied_residual_mirrors_whole ... ok
+test provider_chargeback_dedupes_under_redelivery ... ok
+test whole_receipt_reversal_reopens_exact ... ok
+test vendor_refund_returns_money_and_reopens_bill ... ok
+test refund_within_unapplied_needs_no_clawback ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.07s
+
+     Running tests/finance_delivery.rs (../../target/debug/deps/finance_delivery-3b2e85fb2247e2bc)
+
+running 11 tests
+test dispatch_guards_hold ... ok
+test deliver_once_sends_records_and_receipts ... ok
+test crash_mid_delivery_recovers_without_double_send ... ok
+test dispatch_replay_and_param_dedupe ... ok
+test recipient_failures_are_typed_and_atomic ... ok
+test permanent_failure_dead_letters_to_workitem_then_requeue ... ok
+test dispatch_pins_intent_artifact_and_job ... ok
+test delivery_failure_does_not_reverse_invoice ... ok
+test render_is_deterministic_and_content_addressed ... ok
+test retryable_failure_recovers_with_same_document_number ... ok
+test tenant_ddl_guards_hold ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.37s
+
+     Running tests/finance_documents.rs (../../target/debug/deps/finance_documents-b225af6c83f4edcd)
+
+running 6 tests
+test corrections_void_and_cancel_replace ... ok
+test quote_fulfillment_and_idempotent_draft ... ok
+test failed_issue_leaves_nothing_posted ... ok
+test frozen_snapshot_rejects_in_place_edits ... ok
+test draft_issue_posts_atomically ... ok
+test concurrent_numbering_has_no_duplicates_or_gaps ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.71s
+
+     Running tests/finance_evidence.rs (../../target/debug/deps/finance_evidence-d8f2f8b6f746a90b)
+
+running 20 tests
+test digest::tests::evidence_id_is_deterministic_and_scope_bound ... ok
+test digest::tests::run_id_binds_parser_and_output ... ok
+test digest::tests::length_prefixing_blocks_boundary_collisions ... ok
+test digest::tests::link_id_binds_the_effect_ordinal ... ok
+test cross_scope_references_fail_closed_without_leak ... ok
+test links_are_typed_append_only_edges ... ok
+test effect_links_address_ordinals ... ok
+test keyset_pagination_orders_and_exhausts ... ok
+test book_bound_contexts_fail_closed_on_other_books ... ok
+test concurrent_identical_records_resolve_to_one_object ... ok
+test lifecycle_hold_redact_and_eligibility ... ok
+test extraction_preserves_original_and_reviews_once ... ok
+test payloads_are_write_once_and_never_deleted ... ok
+test provenance_walks_ancestors_and_descendants ... ok
+test record_validates_input_and_verifies_vault_source ... ok
+test supersedes_chains_and_cycle_rejection ... ok
+test silo_tenant_uses_the_same_kernel ... ok
+test versions_append_only_and_dedupe_identical_content ... ok
+test writes_run_inside_the_uow ... ok
+test record_is_deterministic_and_dedupes_per_scope ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.57s
+
+     Running tests/finance_expenses.rs (../../target/debug/deps/finance_expenses-70ed60de33b9515a)
+
+running 8 tests
+test policy_deny_is_recorded_and_never_posts ... ok
+test duplicate_receipt_flags_review_workitem ... ok
+test approved_claim_posts_exactly_one_payable ... ok
+test posted_claim_voids_through_correction_lifecycle ... ok
+test mileage_rates_version_by_effective_date ... ok
+test rejected_claim_never_touches_the_ledger ... ok
+test concurrent_posts_commit_single_payable ... ok
+test personal_and_card_paid_lines_split ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.19s
+
+     Running tests/finance_extensions.rs (../../target/debug/deps/finance_extensions-ec2309e6cafed82f)
+
+running 19 tests
+test x05_manifest_accepts_valid_country_pack ... ok
+test x05_manifest_denies_unknown_fields_at_every_level ... ok
+test x05_manifest_rejects_country_pack_schema_ownership ... ok
+test x05_manifest_rejects_untrusted_kinds ... ok
+test x05_manifest_rejects_malformed_fields ... ok
+test x05_register_persists_manifest_and_event ... ok
+test x05_compat_out_of_range_blocks_activation ... ok
+test x05_capability_gating ... ok
+test x05_activation_records_reviewer_provenance ... ok
+test x05_append_config_extends_effective_window ... ok
+test x05_capability_gradation_sandbox_vs_production ... ok
+test x05_manifest_drift_conflicts ... ok
+test x05_provider_review_unlocks_production ... ok
+test x05_suspend_stops_advertisement ... ok
+test x05_single_active_version_per_pack ... ok
+test x05_trusted_module_round_trip ... ok
+test x05_unavailable_pack_never_advertised ... ok
+test x05_unreviewed_config_blocks_then_review_unlocks ... ok
+test x05_unsupported_effective_dates_block_activation ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.86s
+
+     Running tests/finance_fx.rs (../../target/debug/deps/finance_fx-4d3016ad5804fa2f)
+
+running 8 tests
+test feed_update_never_rewrites_posted ... ok
+test missing_rate_blocks_then_manual_unblocks ... ok
+test replay_binds_stored_version_not_today ... ok
+test allocation_reverse_restores_carry ... ok
+test partial_settlement_proportional_carry ... ok
+test revaluation_versioned_and_reversed ... ok
+test duplicate_settlement_recognizes_nothing ... ok
+test baseline_settlement_recognizes_ten ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.23s
+
+     Running tests/finance_harness_faults.rs (../../target/debug/deps/finance_harness_faults-a233bab699dbb455)
+
+running 3 tests
+test lock_cycle_yields_one_deadlock_victim ... ok
+test blocked_lock_request_fails_deterministically ... ok
+test terminate_backend_drops_uncommitted_work ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s
+
+     Running tests/finance_harness_fixtures.rs (../../target/debug/deps/finance_harness_fixtures-18fbf1e8055d1f92)
+
+running 3 tests
+test broken_fixture_fails_loudly ... ok
+test pool_and_silo_fixtures_provision_and_round_trip ... ok
+test pool_tenants_are_isolated_and_teardown_leaves_nothing ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.04s
+
+     Running tests/finance_harness_gate.rs (../../target/debug/deps/finance_harness_gate-791c1564f50660e4)
+
+running 2 tests
+test gate_decision_truth_table ... ok
+test probe_reflects_engine ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/finance_harness_race.rs (../../target/debug/deps/finance_harness_race-41eb429bc934e565)
+
+running 3 tests
+test real_commit_race_exactly_one_winner ... ok
+test staged_commit_race_on_silo_tenant ... ok
+test staged_commit_race_single_winner_every_round ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.56s
+
+     Running tests/finance_harness_replay.rs (../../target/debug/deps/finance_harness_replay-857f9e64e7710fee)
+
+running 2 tests
+test replayed_execution_id_dedupes_without_rewriting ... ok
+test stale_version_replay_is_a_version_conflict ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s
+
+     Running tests/finance_identity.rs (../../target/debug/deps/finance_identity-87168b7c6b14d8f1)
+
+running 5 tests
+test organization_archives_only_with_current_version ... ok
+test service_principal_lifecycle ... ok
+test directory_reads_are_entity_confined ... ok
+test legacy_map_is_idempotent_and_repairable ... ok
+test legacy_tenant_maps_without_access_expansion ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.74s
+
+     Running tests/finance_identity_provisioning.rs (../../target/debug/deps/finance_identity_provisioning-bc0dec1dbdc5d7b9)
+
+running 7 tests
+test create_organization_replays_idempotently ... ok
+test provision_company_reaches_active ... ok
+test partial_failure_is_inactive_and_repairable ... ok
+test operations_are_requester_scoped ... ok
+test concurrent_same_key_converges ... ok
+test replay_stable_ids_and_multi_company ... ok
+test existing_org_requires_admin_and_scopes_membership ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.38s
+
+     Running tests/finance_intercompany.rs (../../target/debug/deps/finance_intercompany-6ce9147d00a66beb)
+
+running 10 tests
+test intercompany::tests::ddl_is_idempotent ... ok
+test sender_context_never_commits_counterpart_side ... ok
+test full_saga_reaches_reconciled_across_two_databases ... ok
+test cross_organization_counterpart_is_forbidden ... ok
+test foreign_functional_counterpart_books_through_bound_rate ... ok
+test replay_and_redelivery_never_duplicate_due_to_due_from ... ok
+test crash_between_sides_is_compensated_as_new_effect ... ok
+test accept_requires_bound_approved_counterpart_approval ... ok
+test counterpart_rejection_drives_compensation_required ... ok
+test side_commit_alone_leaves_visibly_partial_operation ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.94s
+
+     Running tests/finance_inventory.rs (../../target/debug/deps/finance_inventory-3878872c43f20e27)
+
+running 15 tests
+test landed_cost_adjustment_moves_average ... ok
+test backdated_movement_before_issue_rejects ... ok
+test failed_issue_rolls_back_stock_and_ledger ... ok
+test concurrent_issues_cannot_violate_stock_policy ... ok
+test reservation_overallocate_fails_and_consume_drains ... ok
+test receipt_replay_does_not_double_add ... ok
+test return_issue_restores_at_average ... ok
+test issue_on_empty_stock_denied ... ok
+test transfer_cancel_returns_remainder_to_origin ... ok
+test transfer_preserves_qty_value_through_in_transit ... ok
+test stock_take_qty_adjustment_derives_value ... ok
+test uom_conversion_folds_in_base_units ... ok
+test weighted_average_full_draw_clears_value ... ok
+test weighted_average_layer_math_exact ... ok
+test zero_value_and_zero_qty_rules ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.46s
+
+     Running tests/finance_jobs.rs (../../target/debug/deps/finance_jobs-e117cc6d6f30156f)
+
+running 29 tests
+test ambiguous_submit_parks_non_idempotent ... ok
+test competing_workers_claim_disjoint_jobs ... ok
+test cancellation_pre_and_post_claim ... ok
+test effect_cancellation_semantics ... ok
+test claim_and_enqueue_bounds_enforced ... ok
+test delivery_retries_then_dead_letters ... ok
+test dead_letters_are_durable_and_resolvable ... ok
+test ambiguous_idempotent_redrives_safely ... ok
+test effect_happy_path_confirms_once ... ok
+test enqueue_dedupe_and_digest_conflict ... ok
+test expired_lease_reclaims_and_fencing_blocks_dead_owner ... ok
+test idempotent_effect_reclaims_under_same_provider_key ... ok
+test inbox_dedupes_replays_and_rejects_digest_mismatch ... ok
+test inbox_process_records_receipt_and_replay_is_deduped ... ok
+test inbox_poison_dead_letters ... ok
+test killed_backend_mid_finalize_reclaims_the_job ... ok
+test max_inflight_bounds_live_leases ... ok
+test multi_channel_deliveries_are_independent ... ok
+test non_idempotent_expired_lease_parks_and_reconciles ... ok
+test outbox_drains_exactly_once ... ok
+test outbox_stages_atomically_inside_command_uow ... ok
+test poison_dead_letters_immediately ... ok
+test restage_dedupes_and_digest_drift_conflicts ... ok
+test restaged_effect_dedupes_on_execution_key ... ok
+test retry_then_dead_letter_and_workitem_event ... ok
+test rolled_back_uow_leaves_no_substrate_rows ... ok
+test run_jobs_once_executes_exactly_once ... ok
+test unregistered_handler_dead_letters ... ok
+test silo_tenant_jobs_roundtrip ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.44s
+
+     Running tests/finance_migration.rs (../../target/debug/deps/finance_migration-b24f01738668bd85)
+
+running 15 tests
+test activation_gated_on_verified_state_and_pass_parity ... ok
+test interrupted_backfill_resumes_without_duplicated_postings ... ok
+test full_cutover_path_postcheck_and_retired_fence ... ok
+test external_scan_reports_parked_effects_and_work_item ... ok
+test deterministic_id_mapping_stability ... ok
+test changed_inputs_invalidate_approval_at_activation ... ok
+test already_migrated_rerun_is_noop ... ok
+test fresh_tenant_expand_backfill_verify_activate ... ok
+test operator_gate_denies_members_but_status_is_readable ... ok
+test parity_report_correctness_on_seeded_legacy ... ok
+test quiesce_fences_every_financial_write_at_db_level ... ok
+test replay_context_is_projection_only ... ok
+test restore_rehearsal_and_rollback_lifts_fence ... ok
+test rollback_disables_without_destroying ... ok
+test preflight_blocks_on_empty_stream_and_reviews ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.87s
+
+     Running tests/finance_multibook.rs (../../target/debug/deps/finance_multibook-6459060e3df0c72c)
+
+running 13 tests
+test batch_posts_all_books_atomically ... ok
+test adjustment_gate_requires_active_secondary ... ok
+test draft_book_and_draft_map_are_denied ... ok
+test cross_entity_book_writes_are_denied ... ok
+test conversion_without_rate_is_denied ... ok
+test batch_failure_rolls_back_everything ... ok
+test adjust_leg_uses_book_lines ... ok
+test initialize_denied_without_bound_approval ... ok
+test map_activation_supersedes_prior_version ... ok
+test initialize_uses_declared_opening ... ok
+test replay_binds_the_same_rows ... ok
+test secondary_journals_never_pollute_legacy ... ok
+test secondary_only_adjustment_is_isolated ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.64s
+
+     Running tests/finance_operations.rs (../../target/debug/deps/finance_operations-71a76a9a45a03ad9)
+
+running 5 tests
+test bootstrap_rerun_is_a_noop_and_health_reports_liveness_only ... ok
+test restarted_worker_reclaims_the_dead_lease_and_runs_it_once ... ok
+test bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials ... ok
+test multi_instance_workers_never_share_a_lease_and_stale_fencing_is_rejected ... ok
+test restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.43s
+
+     Running tests/finance_parties.rs (../../target/debug/deps/finance_parties-0838b07ba06caa32)
+
+running 12 tests
+test import_never_merges_duplicate_names ... ok
+test commands_replay_via_receipt ... ok
+test concurrent_party_updates_serialize ... ok
+test beneficiary_retire_invalidates_too ... ok
+test catalog_terms_and_account_roles ... ok
+test bank_detail_change_invalidates_pending_approval ... ok
+test import_preserves_contact_identity ... ok
+test beneficiary_revision_chain_is_append_only ... ok
+test legacy_contact_map_resolves_forever ... ok
+test party_multi_role_lifecycle ... ok
+test party_update_version_conflict ... ok
+test writes_require_party_write ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.51s
+
+     Running tests/finance_payables.rs (../../target/debug/deps/finance_payables-28c7a26eb25bb7d2)
+
+running 17 tests
+test beneficiary_move_blocks_declared_payment_apply ... ok
+test beneficiary_revision_move_invalidates_pending_post ... ok
+test concurrent_posts_one_commits ... ok
+test debit_note_settlement_applies_to_bill_item ... ok
+test cancel_revokes_pending_approval ... ok
+test concurrent_applies_never_overallocate ... ok
+test concurrent_submits_converge_on_one_approval ... ok
+test bill_full_lifecycle_posts_and_materializes ... ok
+test duplicate_reference_conflicts_dedupe_and_override ... ok
+test fuzzy_duplicate_flags_review_and_legitimate_clears ... ok
+test hold_blocks_apply_and_release_restores ... ok
+test payment_applies_reduce_balance_and_settle ... ok
+test rejected_bill_never_posts_then_resubmit_posts ... ok
+test sod_blocks_requester_self_approval ... ok
+test vendor_statement_aggregates_open_items ... ok
+test voided_bill_absorbs_residual_on_close ... ok
+test write_off_posts_relief_and_reversal_reopens ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.40s
+
+     Running tests/finance_posting.rs (../../target/debug/deps/finance_posting-881229daf69fc66e)
+
+running 20 tests
+test authority::tests::journal_post_requires_capability_and_claim ... ok
+test authority::tests::every_operation_resolves_its_policy ... ok
+test authority::tests::registry_is_strictly_sorted_and_unique ... ok
+test digest::tests::canonical_json_is_order_and_null_stable ... ok
+test digest::tests::payload_digest_binds_meaning_not_formatting ... ok
+test digest::tests::identities_are_deterministic_and_distinct ... ok
+test digest::tests::sha256_matches_fips_vectors ... ok
+test post_journal_commits_event_and_book_projections ... ok
+test first_posting_stamps_currency_gate ... ok
+test period_gate_rejects_before_any_write ... ok
+test plan_validation_rejects_before_any_write ... ok
+test activated_tenant_posts_and_reads_canonical ... ok
+test posting_share_lock_blocks_close_for_update ... ok
+test concurrent_posts_to_same_book_commit ... ok
+test legacy_bridge_projection_parity ... ok
+test replay_is_byte_stable_and_writes_nothing ... ok
+test unknown_command_type_rejects_without_projection ... ok
+test unmapped_command_type_rejects_at_commit ... ok
+test uow_rolls_back_ledger_writes_when_posting_fails ... ok
+test wrong_lane_command_type_rejects_at_commit ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.22s
+
+     Running tests/finance_procure_to_pay.rs (../../target/debug/deps/finance_procure_to_pay-caa996489398ae2c)
+
+running 14 tests
+test inside_tolerance_audited_pass ... ok
+test outside_tolerance_reject_is_terminal ... ok
+test partial_bills_consume_partial_quantity ... ok
+test over_receipt_breach_frees_only_after_approval ... ok
+test apply_replay_converges_without_double_consume ... ok
+test outside_price_tolerance_parks_then_approves ... ok
+test apply_denies_foreign_and_terminal_bills ... ok
+test inventory_ap_tie_out_agrees ... ok
+test racing_bills_never_double_consume ... ok
+test receive_stock_folds_goods_and_binds_source ... ok
+test return_reduces_billable_remainder ... ok
+test same_receipt_not_billed_twice_beyond_qty ... ok
+test three_way_binds_explicit_receipt_lines ... ok
+test two_way_match_consumes_received_quantity ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.07s
+
+     Running tests/finance_procurement.rs (../../target/debug/deps/finance_procurement-1b67423bed2e61f7)
+
+running 26 tests
+test convert_then_approve_releases_reservation_once ... ok
+test duplicate_receipt_dedupes_idempotent ... ok
+test capability_gates_writes ... ok
+test conversion_guards ... ok
+test cancel_requisition_releases_reservation ... ok
+test golden_path_commitment_chain ... ok
+test cancellation_releases_only_outstanding ... ok
+test cross_entity_reads_nothing ... ok
+test mark_billed_dedupes_and_conflicts ... ok
+test mark_paid_bounded_by_billed ... ok
+test over_receipt_parks_then_decision ... ok
+test over_receipt_reject_discards ... ok
+test parked_requisition_retries_after_headroom_frees ... ok
+test partial_receipt_and_bill_states_tracked ... ok
+test po_approval_produces_zero_ledger_effect ... ok
+test po_reject_releases_sourced_reservation ... ok
+test racing_requisitions_cannot_both_commit ... ok
+test rejected_requisition_re_requests ... ok
+test return_unwinds_unbilled_only ... ok
+test receipt_ref_conflict_parks_workitem ... ok
+test same_key_replays_verbatim ... ok
+test soft_budget_commits_over_limit ... ok
+test service_acceptance_and_no_return ... ok
+test stage_journal_recomputes_row ... ok
+test standalone_po_commit_and_cancel ... ok
+test unbudgeted_po_commits_nothing ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.29s
+
+     Running tests/finance_projects.rs (../../target/debug/deps/finance_projects-d1e26e00db067433)
+
+running 13 tests
+test allocation_run_distributes_pool_exactly ... ok
+test approval_intent_occurrence_creates_bound_approval ... ok
+test manual_renewal_parks_template_at_term ... ok
+test commitment_release_restores_headroom ... ok
+test privacy_gates_worker_breakdown ... ok
+test missed_occurrences_visible_and_repairable ... ok
+test pnl_separates_posted_committed_forecast ... ok
+test racing_commitments_cannot_overspend_hard_budget ... ok
+test template_change_applies_prospectively ... ok
+test wip_evaluation_and_gated_recognition ... ok
+test retried_occurrence_generates_no_duplicate_invoice ... ok
+test unpriced_time_carries_no_money ... ok
+test soft_budget_reports_overspend ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.82s
+
+     Running tests/finance_provider_payments.rs (../../target/debug/deps/finance_provider_payments-1c60faeab5b2a294)
+
+running 8 tests
+test unverified_or_unregistered_webhook_parks_workitem ... ok
+test live_dispatch_denied_absent_activation_approval ... ok
+test attest_resolves_parked_dispatch ... ok
+test settlement_feed_lands_deduped_bank_lines_for_recon ... ok
+test outcome_unknown_parks_then_reconcile_resolves_once ... ok
+test sandbox_dispatch_settles_end_to_end ... ok
+test webhook_replay_and_out_of_order_never_double_books ... ok
+test states_are_distinct_and_failed_is_terminal ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.22s
+
+     Running tests/finance_receivables.rs (../../target/debug/deps/finance_receivables-357884c2537404bc)
+
+running 19 tests
+test list_cursor_survives_oversized_limit ... ok
+test materialize_at_issue_frozen_and_idempotent ... ok
+test balance_matches_event_recomputation ... ok
+test dispute_promise_resolve_flow ... ok
+test partial_receipts_settle_open_item ... ok
+test concurrent_allocations_linearize_without_drift ... ok
+test cross_book_settlement_rejected ... ok
+test credit_note_applies_through_allocation ... ok
+test quote_conversion_is_bounded ... ok
+test secondary_book_issue_rejected ... ok
+test void_settled_invoice_reverses_then_absorbs ... ok
+test reversal_reopens_dispute_workitem ... ok
+test void_written_off_item_denied ... ok
+test voided_document_closes_open_item ... ok
+test voided_credit_cannot_apply ... ok
+test void_multi_allocation_reverses_all ... ok
+test zero_gross_invoice_materializes_as_noop ... ok
+test write_off_posts_and_reversal_reopens ... ok
+test zero_gross_credit_note_issues_clean ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.90s
+
+     Running tests/finance_reconciliation.rs (../../target/debug/deps/finance_reconciliation-bf715f170b3386cf)
+
+running 11 tests
+test idempotent_replay_is_byte_stable ... ok
+test close_refuses_when_balance_tie_fails ... ok
+test adjustment_posts_journal_with_evidence_and_dedupes ... ok
+test committed_match_undo_is_reversal_not_delete ... ok
+test line_ignore_and_park_dispositions ... ok
+test reimport_same_statement_line_never_double_books ... ok
+test match_commit_books_payment_and_allocates_in_one_tx ... ok
+test close_out_ties_balances_and_resolves_all_lines ... ok
+test two_sessions_same_account_conflict ... ok
+test reject_frees_line_before_commit ... ok
+test session_open_attaches_and_resumes ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.89s
+
+     Running tests/finance_revenue.rs (../../target/debug/deps/finance_revenue-b088a6a67069f3ed)
+
+running 14 tests
+test contract_events_append_only ... ok
+test annual_invoice_defers_revenue ... ok
+test modification_cumulative_catchup ... ok
+test modification_writes_new_version ... ok
+test billing_and_recognition_are_independent ... ok
+test inactive_account_refused ... ok
+test credit_bounded_by_deferred_position ... ok
+test capability_gates_hold ... ok
+test posting_before_schedule_refused ... ok
+test position_reconciles_at_every_step ... ok
+test racing_recognition_converges ... ok
+test recognition_occurrence_idempotent ... ok
+test scan_enqueues_due_jobs_idempotently ... ok
+test unbounded_profile_reports_unavailable ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.65s
+
+     Running tests/finance_schedules.rs (../../target/debug/deps/finance_schedules-2c948bf3bd788e85)
+
+running 8 tests
+test disposal_links_reversal_correctly ... ok
+test unreviewed_lease_profile_reports_disabled ... ok
+test changed_assumptions_preserve_posted_history ... ok
+test whole_schedule_replay_idempotent ... ok
+test impairment_posts_approved_adjustment ... ok
+test accrual_settlement_and_prepaid_completion ... ok
+test schedule_retry_cannot_repost_period ... ok
+test capability_and_scope_denied ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.57s
+
+     Running tests/finance_settlements.rs (../../target/debug/deps/finance_settlements-8b3206f9c19e5b23)
+
+running 13 tests
+test ap_journey_payment_allocates ... ok
+test beneficiary_move_denies_release ... ok
+test deposit_receipt_unapplied_then_apply ... ok
+test expired_approval_denies_release ... ok
+test chargeback_records_money_event_and_review ... ok
+test concurrent_unapplied_applies_linearize ... ok
+test live_release_parks_disabled ... ok
+test ar_journey_receipts_dedupe_and_reopen ... ok
+test manual_receipt_flags_duplicate_review ... ok
+test prepare_approve_release_sandbox_executes ... ok
+test provider_event_dedupes_under_new_key ... ok
+test refund_consumes_unapplied_residual ... ok
+test overpayment_lands_as_unapplied_cash ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.74s
+
+     Running tests/finance_simulation.rs (../../target/debug/deps/finance_simulation-6ff569fa22de768b)
+
+running 12 tests
+test hostile_writes_inside_scenario_transactions_are_rejected ... ok
+test read_perimeter_is_audit_read_gated_and_scoped ... ok
+test pinned_baseline_ignores_postings_after_the_pin ... ok
+test simulation::context::tests::surface_exposes_only_authority_free_accessors ... ok
+test resource_limit_trips_park_the_run ... ok
+test append_only_artifacts_reject_mutation ... ok
+test hypothetical_writes_never_land_in_real_tables ... ok
+test apply_emits_reviewed_proposals_never_history ... ok
+test hypothetical_post_validates_like_the_real_ledger ... ok
+test run_folds_diff_and_discloses_assumptions ... ok
+test scenario_open_pins_the_manifest_and_discloses ... ok
+test simulation_context_is_a_one_way_downgrade ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.63s
+
+     Running tests/finance_sme_reports.rs (../../target/debug/deps/finance_sme_reports-3d1116b175278e13)
+
+running 23 tests
+test sme_aging_paginates_and_replays_under_snapshot ... ok
+test sme_aging_respects_cutoff_and_partial_allocations ... ok
+test sme_aging_credit_note_allocations_respect_cutoff ... ok
+test sme_aging_cursor_rejects_wrong_filter ... ok
+test sme_control_tie_out_clean_book ... ok
+test sme_control_tie_out_excludes_future_dated_notes ... ok
+test sme_aging_replay_survives_item_updates ... ok
+test sme_control_tie_out_detects_planted_imbalance ... ok
+test sme_control_tie_out_follows_note_journal_account ... ok
+test sme_control_tie_out_unmapped_role_is_typed_gap ... ok
+test sme_corrected_payment_releases_original_advance ... ok
+test sme_cursor_rejects_tampered_fields ... ok
+test sme_customer_statement_reconciles ... ok
+test sme_late_note_settlement_excluded_from_replay ... ok
+test sme_releases_survive_journal_free_close ... ok
+test sme_money_snapshot_projects_with_sources ... ok
+test sme_reports_book_scope_cannot_be_broadened ... ok
+test sme_report_snapshot_is_immune_to_concurrent_posting ... ok
+test sme_reports_never_cross_currencies ... ok
+test sme_reports_require_capability ... ok
+test sme_statement_includes_from_day_lines ... ok
+test sme_statement_pages_across_groups_and_ranks ... ok
+test sme_vendor_statement_reconciles ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.58s
+
+     Running tests/finance_temporal.rs (../../target/debug/deps/finance_temporal-e6ab2e8af3c16fc9)
+
+running 10 tests
+test backdated_posting_changes_accounting_view_only ... ok
+test postdated_posting_is_the_recorded_only_mirror ... ok
+test paged_snapshot_consistent_under_concurrent_backdate ... ok
+test legacy_unknown_sources_are_marked_not_invented ... ok
+test lineage_drilldown_resolves_figure_to_source ... ok
+test manifests_are_immutable_and_reads_write_nothing ... ok
+test capability_gates_hold_on_every_surface ... ok
+test manifest_records_cutoffs_versions_and_dedupes ... ok
+test spec_validation_fails_closed ... ok
+test snapshot_tokens_reject_forgery_and_drift ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.19s
+
+     Running tests/finance_treasury.rs (../../target/debug/deps/finance_treasury-367665140068f147)
+
+running 16 tests
+test x02_forecast_fold_exact_per_source ... ok
+test x02_apply_requires_declared_funding_account ... ok
+test x02_deterministic_projection_reproduces_from_manifest ... ok
+test x02_apply_denies_when_confirmed_cover_short ... ok
+test x02_capability_gates_hold ... ok
+test x02_available_never_leaks_scheduled_or_expected ... ok
+test x02_cover_includes_prior_scheduled_commitments ... ok
+test x02_expected_cash_never_counts_as_available ... ok
+test x02_forecast_manifest_carries_cutoff_and_assumptions ... ok
+test x02_fx_folds_with_stored_rate_provenance ... ok
+test x02_replay_same_key_returns_same_receipt ... ok
+test x02_scenario_evaluation_separate_and_labeled ... ok
+test x02_suggestion_apply_creates_c05_intent_requiring_approval ... ok
+test x02_stale_source_forecast_disclosed ... ok
+test x02_unconverted_currency_disclosed_never_silent ... ok
+test x02_withdrawn_assumption_never_folds ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.18s
+
+     Running tests/finance_workflow.rs (../../target/debug/deps/finance_workflow-c6da83bc9860debc)
+
+running 11 tests
+test approval_binds_only_matching_digest_and_scope ... ok
+test approval_revoke_is_terminal_and_authorized ... ok
+test preview_materialize_then_execute_inside_window ... ok
+test approval_sod_self_approval_denied ... ok
+test policy_evaluation_is_deterministic_versioned_explainable ... ok
+test dead_letter_projects_workitem_and_resolves_source_driven ... ok
+test concurrent_approver_steps_linearize ... ok
+test approval_expiry_marks_and_denies ... ok
+test stale_preview_rejection_marks_and_denies ... ok
+test workitem_lifecycle_transitions_and_required_control ... ok
+test workitem_single_owner_claim_under_competition ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.81s
+
+     Running tests/infrastructure_gate.rs (../../target/debug/deps/infrastructure_gate-647ccbe8996e7888)
+
+running 4 tests
+test ci_evidence_forbids_skip_opt_out ... ok
+test opt_out_requires_explicit_truthy ... ok
+test docker_engine_present ... ok
+test mounted_server_surface ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.69s
+
+     Running tests/perf_bench.rs (../../target/debug/deps/perf_bench-d859f37e30155968)
+
+running 1 test
+test paged_reads_flat_statements_at_depth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s
+
+     Running tests/perf_posting.rs (../../target/debug/deps/perf_posting-23893ef1e3554d0b)
+
+running 3 tests
+test contention_invariants ... ok
+test measured_bulk_queries ... ok
+test canonical_reads_measured ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.20s
+
+     Running tests/reads_integration.rs (../../target/debug/deps/reads_integration-215f11f086b2bcd2)
+
+running 2 tests
+test reads_render_exact_money_and_pages ... ok
+test account_ledger_pages_over_500_rows ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.58s
+
+     Running tests/schema_diff.rs (../../target/debug/deps/schema_diff-36f210011fcbeb38)
+
+running 1 test
+test seaorm_sets_cover_alembic_head_ddl ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+
+     Running tests/vault_integration.rs (../../target/debug/deps/vault_integration-303ee645e4ab9144)
+
+running 1 test
+test vault_cross_tenant_denial_and_own_document_success ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.30s
+
+     Running tests/worker_host.rs (../../target/debug/deps/worker_host-7076a1ce5c2c581d)
+
+running 7 tests
+test worker_process_execution ... ok
+test readiness_epoch_gate ... ok
+test local_worker_lifecycle ... ok
+test truthful_parking ... ok
+test worker_fencing_recovery ... ok
+test graceful_shutdown_drains_inflight ... ok
+test tenant_fair_scheduling ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.65s
+
+   Doc-tests core_container_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+run-suite-counted: suites=70 executed=648 (passed=648 failed=0) ignored=0 rc=0 elapsed=657s
+FINANCE-GATE-PASS
