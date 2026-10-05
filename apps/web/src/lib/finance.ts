@@ -10,6 +10,9 @@ import {
   commandIdempotencyKey,
   financeV2,
   financeV2Api,
+  formatScaled,
+  isMoneyString,
+  scaledMoney,
   unwrapV2Read,
   type CallOptions,
   type ExecutionResult,
@@ -71,6 +74,14 @@ interface AccountsPage {
 
 const MAX_ACCOUNT_PAGES = 40; // 200/page → 8k accounts; honest cap, not a loop forever.
 
+/** Completeness guard ported from the retired accounts-page fixture (HC11-B):
+ * a row missing any rendered field is dropped rather than surfaced as a
+ * placeholder row — the wire is typed, but a partial projection must never
+ * render a half-empty account. */
+function isCompleteBookAccount(row: BookAccount): boolean {
+  return Boolean(row.account_number && row.account_name && row.balance);
+}
+
 /** Full chart of accounts for the book — `reads/core/accounts` is keyset-
  * paged on (account_number, id); the UI lists the whole chart, so we fold
  * pages here (bounded). */
@@ -85,7 +96,7 @@ export async function listBookAccounts(
       { book_id: bookId, limit: 200, cursor },
       options,
     )) as AccountsPage;
-    accounts.push(...(res.items ?? []));
+    accounts.push(...(res.items ?? []).filter(isCompleteBookAccount));
     if (!res.next_cursor) break;
     cursor = res.next_cursor;
   }
@@ -120,9 +131,11 @@ export async function getBookAccount(
   accountId: string,
   options: CallOptions = {},
 ): Promise<BookAccount | null> {
-  return (await financeV2Api.reads.account(accountId, { book_id: bookId }, options)) as
-    | BookAccount
-    | null;
+  return (await financeV2Api.reads.account(
+    accountId,
+    { book_id: bookId },
+    options,
+  )) as BookAccount | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +202,64 @@ export async function listAccountLines(
       next_cursor: typeof res.page?.next_cursor === "string" ? res.page.next_cursor : null,
       has_more: res.page?.has_more === true,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Money display + journal-entry draft gates (ported HC11-B fixtures)
+// ---------------------------------------------------------------------------
+
+/** Non-blocking marker shown when a wire value is not a Monetary_String —
+ * the retired MoneyCell contract: flag the cell, never substitute a numeric
+ * approximation. */
+export const INVALID_MONEY_MARKER = "—";
+
+/** Display guard for money arriving off the wire: a valid Monetary_String
+ * renders verbatim (the server already returns canonical scale-4 form);
+ * anything else renders {@link INVALID_MONEY_MARKER}. */
+export function displayMoney(value: string | undefined | null): string {
+  const trimmed = (value ?? "").trim();
+  return isMoneyString(trimmed) ? trimmed : INVALID_MONEY_MARKER;
+}
+
+export interface JournalDraftLine {
+  debit: string;
+  credit: string;
+}
+
+export interface JournalTotals {
+  debitTotal: string;
+  creditTotal: string;
+  difference: string;
+  /** Exact-decimal debit total equals credit total. */
+  balanced: boolean;
+  /** Every non-empty amount parses as a Monetary_String. */
+  valid: boolean;
+}
+
+/** Exact-decimal totals for journal line drafts — the retired
+ * JournalEntryForm `computeTotals` contract (HC11-B): empty fields read as
+ * zero, an unparseable amount marks the draft invalid (totals still computed
+ * over the parseable amounts), and the entry is `balanced` iff the
+ * exact-decimal debit total equals the credit total — the submit gate. */
+export function journalTotals(lines: readonly JournalDraftLine[]): JournalTotals {
+  let valid = true;
+  let debits = 0n;
+  let credits = 0n;
+  for (const line of lines) {
+    const debit = (line.debit ?? "").trim();
+    const credit = (line.credit ?? "").trim();
+    if (debit !== "" && !isMoneyString(debit)) valid = false;
+    if (credit !== "" && !isMoneyString(credit)) valid = false;
+    debits += scaledMoney(debit || "0");
+    credits += scaledMoney(credit || "0");
+  }
+  return {
+    debitTotal: formatScaled(debits),
+    creditTotal: formatScaled(credits),
+    difference: formatScaled(debits - credits),
+    balanced: debits === credits,
+    valid,
   };
 }
 

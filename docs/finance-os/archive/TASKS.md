@@ -1,4 +1,9 @@
-# Finance OS — Task Ledger (canonical)
+# Finance OS — Task Ledger (SUPERSEDED — archived)
+
+> **Superseded 2026-10-05 by `docs/finance-os/hard-cutover/tasks.json`, the sole
+> mutable state ledger for the Finance OS program (ADR-0010 hard cutover).**
+> This file is preserved as historical evidence of the earlier implementation
+> wave (RM-20); do not update it or read it as current state.
 
 Single source of truth for work-package state. Mirrors `execution-plan.json`
 (the DAG) + `progress.json` (machine-readable state). **Only the controller**

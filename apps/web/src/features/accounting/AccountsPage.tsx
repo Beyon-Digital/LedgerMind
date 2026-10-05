@@ -16,6 +16,8 @@ import {
 import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
 import {
+  displayMoney,
+  journalTotals,
   listBookAccounts,
   postJournalEntry,
   usePrimaryBook,
@@ -125,7 +127,7 @@ interface EntryLine {
   credit: string;
 }
 
-function JournalEntryModal({
+export function JournalEntryModal({
   open,
   bookId,
   onClose,
@@ -159,9 +161,16 @@ function JournalEntryModal({
     setLines((current) =>
       current.map((line, lineIndex) => (lineIndex === index ? { ...line, ...patch } : line)),
     );
+  // The exact-decimal balance gate (the retired form's submit contract):
+  // posting stays disabled while debits do not equal credits or an amount
+  // fails to parse — the server still validates, but an unbalanced entry
+  // never leaves the client.
+  const totals = journalTotals(lines);
+  const canSubmit = totals.balanced && totals.valid && !post.isPending;
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
+    if (!canSubmit) return;
     try {
       // Money-affecting: no optimistic balances — wait for the server, then
       // invalidate only what a journal post can affect.
@@ -199,7 +208,12 @@ function JournalEntryModal({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" form="journal-entry-form" loading={post.isPending}>
+          <Button
+            type="submit"
+            form="journal-entry-form"
+            loading={post.isPending}
+            disabled={!canSubmit}
+          >
             Post entry
           </Button>
         </>
@@ -262,6 +276,14 @@ function JournalEntryModal({
         >
           + Add line
         </button>
+        <Text
+          variant="small"
+          style={{ color: "var(--lm-text-secondary)" }}
+          data-testid="journal-totals"
+        >
+          Debits {totals.debitTotal} · Credits {totals.creditTotal}
+          {!totals.balanced ? ` · Difference ${totals.difference}` : ""}
+        </Text>
         {error ? (
           <Surface tone="secondary" radius="md" style={{ padding: 10 }} role="alert">
             <Text variant="small" style={{ color: "var(--lm-danger-default)" }}>
@@ -348,7 +370,7 @@ export function AccountsPage(): React.JSX.Element {
               label: account.is_active ? "Active" : "Inactive",
               tone: account.is_active ? "success" : "neutral",
             }}
-            trailingTop={account.balance}
+            trailingTop={displayMoney(account.balance)}
             onClick={() =>
               navigate(`/app/accounting/accounts/${encodeURIComponent(account.account_number)}`)
             }

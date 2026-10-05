@@ -1,14 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
+import { Badge, Button, DataCard, ErrorState, PageHeader, RecordRow } from "@finops/ui";
 import {
-  Badge,
-  Button,
-  DataCard,
-  ErrorState,
-  PageHeader,
-  RecordRow,
-} from "@finops/ui";
-import { findAccountByNumber, listAccountLines, usePrimaryBook } from "../../lib/finance";
+  displayMoney,
+  findAccountByNumber,
+  listAccountLines,
+  usePrimaryBook,
+} from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
@@ -72,7 +70,7 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
       <PageHeader
         title={account ? `${account.account_number} · ${account.account_name}` : "Account"}
         subtitle={
-          account ? `Current balance ${account.balance}` : "Loading account details…"
+          account ? `Current balance ${displayMoney(account.balance)}` : "Loading account details…"
         }
         actions={
           <>
@@ -111,7 +109,7 @@ export function AccountDetailPage({ number }: { number: string }): React.JSX.Ele
             key={line.line_id}
             title={line.journal_description || "Journal entry"}
             subtitle={shortDate(line.posted_at)}
-            trailingTop={line.debit !== "0.0000" ? line.debit : line.credit}
+            trailingTop={displayMoney(line.debit !== "0.0000" ? line.debit : line.credit)}
             trailingBottom={line.reversal_of ? `${line.currency} · reversal` : line.currency}
           />
         ))}

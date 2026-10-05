@@ -1,4 +1,9 @@
-# LedgerMind Finance OS — Backend Implementation Handoff
+# LedgerMind Finance OS — Backend Implementation Handoff (SUPERSEDED)
+
+> **Superseded 2026-10-05 by `hard-cutover/HANDOFF.md` + ADR-0010.** This is
+> the historical handoff of the earlier implementation wave; its compatibility
+> and indefinite-retention rules apply only where they do not conflict with
+> the hard cutover to one canonical finance runtime.
 
 **Version:** 1.0.0  
 **Prepared:** 2 October 2026  

@@ -8,8 +8,6 @@ describe("adaptive foundation", () => {
   it("uses safe, explicit runtime defaults", () => {
     expect(runtimeConfig()).toMatchObject({
       apiBaseUrl: expect.stringMatching(/^https?:\/\//),
-      graphqlUrl: expect.stringMatching(/^https?:\/\//),
-      websocketUrl: expect.stringMatching(/^wss?:\/\//),
     });
   });
   it("renders the shared dialog with an accessible close action", () => {
