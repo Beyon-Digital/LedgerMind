@@ -1,0 +1,368 @@
+//! HC05 — the standard worker composition.
+//!
+//! One function, [`standard_host`], binds every supported handler type,
+//! outbox channel, effect connector, and per-entity lane into a
+//! [`WorkerHost`]. The hosted `core-worker` binary and the embedded
+//! local/desktop runtime (`src/local`) both compose through this — two
+//! deployments, one dispatch table, so a handler registered for hosted
+//! fleets can never drift out of the local runtime's reach.
+//!
+//! What gets bound (HANDOFF §6 HC05 "cover all supported accepted handler
+//! types"):
+//!
+//! - **Jobs** — enterprise automation/eval handlers lifted from
+//!   `enterprise::register_handlers` into ctx-free [`StaticJob`]
+//!   factories (one source of truth for the `(name, version)` contract),
+//!   plus the ctx-bound handlers (`revenue` billing/recognition execute,
+//!   `projects` recurring generate) bound per claimed row under that
+//!   row's freshly resolved entity authority.
+//! - **Inbox** — `intercompany.v1` connector-assigned handler name →
+//!   [`intercompany::IcInbox`].
+//! - **Outbox** — `intercompany` channel → [`intercompany::IcTransport`]
+//!   behind [`VersionedOutboxAdapter`] (contract_version 1). Deliveries
+//!   on unregistered channels stay PENDING — truthful, not claimed then
+//!   failed.
+//! - **Effects** — nothing is registered by default: unclaimed
+//!   connectors stay APPROVED; [`WorkerHost::builder`]'s
+//!   `disabled_connector` parks a named provider truthfully.
+//! - **Lanes** — `automations.due` (due-dispatch emits
+//!   `agent.automation.run` jobs), `revenue.schedule.scan`,
+//!   `projects.recurring.scan`, `banking.import.process`,
+//!   `migration.backfill.batch`. Self-claiming lanes (banking,
+//!   migration) own their job names — those rows are never in the
+//!   JobBook's claim allowlist, so the generic dispatcher cannot steal
+//!   them.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use crate::db::DbRegistry;
+use crate::finance::authorization::ResolvedExecutionContext;
+use crate::finance::context::values::AccountingDate;
+use crate::finance::copilot::enterprise::{self, EvalCaseRow, ModelAdapter, ModelResponse};
+use crate::finance::{banking, intercompany, migration, projects, revenue};
+
+use super::host;
+use super::worker::{
+    CtxInbox, CtxJob, InboxBook, InboxHandler, JobBook, JobHandler, Registry, StaticJob,
+    VersionedOutboxAdapter,
+};
+use super::{ClaimSpec, JobsError};
+
+// ---------------------------------------------------------------------------
+// The eval adapter seam — no provider-backed ModelAdapter exists in-tree
+// yet, so the composition binds an explicit "unbound" adapter: eval jobs
+// park truthfully (permanent FEATURE_UNAVAILABLE `eval_model_unbound`) in
+// dead-letters instead of silently skipping or half-executing.
+// ---------------------------------------------------------------------------
+
+struct UnboundModelAdapter;
+
+impl ModelAdapter for UnboundModelAdapter {
+    fn evaluate<'a>(
+        &'a self,
+        _case: &'a EvalCaseRow,
+        _model: &'a str,
+        _max_tokens: i64,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<ModelResponse, enterprise::EnterpriseError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async {
+            Err(enterprise::EnterpriseError::feature_unavailable(
+                "eval_model_unbound",
+            ))
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-entity lanes — the sweeps and self-claiming drains that make up the
+// scheduled surface (§6 HC05: "due schedules" + lane drains).
+// ---------------------------------------------------------------------------
+
+/// `agent_automations` due dispatch — claims due automations and emits
+/// `agent.automation.run` jobs inside one tenant tx.
+struct AutomationsDue;
+
+impl host::PerEntityLane for AutomationsDue {
+    fn name(&self) -> &'static str {
+        "automations.due"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        let limit = spec.limit;
+        Box::pin(async move {
+            let dispatches = enterprise::dispatch_due(registry, ctx, limit)
+                .await
+                .map_err(|e| JobsError::dependency(format!("dispatch_due:{e}")))?;
+            Ok(host::LaneReport {
+                processed: dispatches.len(),
+                completed: dispatches.len(),
+                detail: Some(format!("emitted:{}", dispatches.len())),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `revenue.schedule.scan` — enqueues due billing/recognition events as
+/// durable jobs (idempotency-keyed per entity per day).
+struct RevenueScheduleScan;
+
+impl host::PerEntityLane for RevenueScheduleScan {
+    fn name(&self) -> &'static str {
+        "revenue.schedule.scan"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        let spec = revenue::ScanSpec {
+            contract_id: None,
+            kind: "ALL".into(),
+            as_of: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
+            enqueue: true,
+        };
+        let idem = format!(
+            "worker:revenue-scan:{}:{}",
+            ctx.entity_id(),
+            chrono::Utc::now().format("%Y-%m-%d")
+        );
+        Box::pin(async move {
+            revenue::service::scan_schedule(registry, ctx, &idem, spec)
+                .await
+                .map_err(|e| JobsError::dependency(format!("revenue_scan:{e:?}")))?;
+            Ok(host::LaneReport {
+                processed: 1,
+                completed: 1,
+                detail: Some("scanned".into()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `projects.recurring.scan` — materializes due occurrences and enqueues
+/// generation jobs.
+struct RecurringScan;
+
+impl host::PerEntityLane for RecurringScan {
+    fn name(&self) -> &'static str {
+        "projects.recurring.scan"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        _spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        let spec = projects::RecurringScanSpec {
+            template_id: None,
+            as_of: AccountingDate::from_naive(chrono::Utc::now().date_naive()),
+            enqueue: true,
+        };
+        let idem = format!(
+            "worker:recurring-scan:{}:{}",
+            ctx.entity_id(),
+            chrono::Utc::now().format("%Y-%m-%d")
+        );
+        Box::pin(async move {
+            projects::service::scan_recurring(registry, ctx, &idem, spec)
+                .await
+                .map_err(|e| JobsError::dependency(format!("recurring_scan:{e:?}")))?;
+            Ok(host::LaneReport {
+                processed: 1,
+                completed: 1,
+                detail: Some("scanned".into()),
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `banking.import.process` — the lane self-claims its own job names
+/// (`claim_scoped` filters by handler + entity); the host just drives it
+/// once per entity per pass. Job rows for this handler are never claimed
+/// by the generic dispatcher (not in `JobBook`).
+struct BankingImports;
+
+impl host::PerEntityLane for BankingImports {
+    fn name(&self) -> &'static str {
+        "banking.import.process"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        let spec = spec.clone();
+        Box::pin(async move {
+            let runs = banking::service::run_imports_once(registry, ctx, &spec)
+                .await
+                .map_err(|e| JobsError::dependency(format!("bank_imports:{e:?}")))?;
+            let completed = runs.iter().filter(|r| r.succeeded).count();
+            Ok(host::LaneReport {
+                processed: runs.len(),
+                completed,
+                failed: runs.len() - completed,
+                detail: None,
+                ..Default::default()
+            })
+        })
+    }
+}
+
+/// `migration.backfill.batch` — replay-context-driven lane drain.
+struct MigrationBackfill;
+
+impl host::PerEntityLane for MigrationBackfill {
+    fn name(&self) -> &'static str {
+        "migration.backfill.batch"
+    }
+    fn drive<'a>(
+        &'a self,
+        registry: &'a DbRegistry,
+        ctx: &'a ResolvedExecutionContext,
+        spec: &'a ClaimSpec,
+        _stop: &'a AtomicBool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<host::LaneReport, JobsError>> + Send + 'a>,
+    > {
+        let spec = spec.clone();
+        Box::pin(async move {
+            let runs = migration::service::run_backfill_once(registry, ctx, &spec)
+                .await
+                .map_err(|e| JobsError::dependency(format!("backfill:{e:?}")))?;
+            let completed = runs.iter().filter(|r| r.succeeded).count();
+            Ok(host::LaneReport {
+                processed: runs.len(),
+                completed,
+                failed: runs.len() - completed,
+                detail: None,
+                ..Default::default()
+            })
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Composition
+// ---------------------------------------------------------------------------
+
+/// Bind the standard job dispatch table — every accepted `(name,
+/// version)` a worker may claim. Split out so tests embedders can extend
+/// rather than rewrite.
+pub fn standard_jobs(registry: Arc<DbRegistry>) -> JobBook {
+    // `enterprise::register_handlers` still owns the lane's exact
+    // registrations — we lift the two bound handlers into ctx-free
+    // factories (`StaticJob`), keeping one source of truth for the
+    // (name, version) contract.
+    let mut reg = Registry::default();
+    enterprise::register_handlers(&mut reg, registry, Arc::new(UnboundModelAdapter));
+    let mut book = JobBook::default();
+    for (name, version) in [
+        (enterprise::handler::AUTOMATION_RUN, enterprise::handler::VERSION_V1),
+        (enterprise::handler::EVAL_RUN, enterprise::handler::VERSION_V1),
+    ] {
+        let handler = reg
+            .resolve(name, version)
+            .unwrap_or_else(|| panic!("enterprise handler {name}@{version}"));
+        book.register(name, version, Arc::new(StaticJob(handler)));
+    }
+    // ctx-bound handlers: bound per claimed row under that row's own
+    // freshly-resolved entity authority.
+    book.register(
+        revenue::BILLING_EXECUTE_HANDLER,
+        revenue::HANDLER_V1,
+        Arc::new(CtxJob(|ctx: &ResolvedExecutionContext| {
+            Arc::new(revenue::jobs::BillingExecuteHandler::new(ctx.clone()))
+                as Arc<dyn JobHandler>
+        })),
+    );
+    book.register(
+        revenue::RECOGNITION_EXECUTE_HANDLER,
+        revenue::HANDLER_V1,
+        Arc::new(CtxJob(|ctx: &ResolvedExecutionContext| {
+            Arc::new(revenue::jobs::RecognitionExecuteHandler::new(ctx.clone()))
+                as Arc<dyn JobHandler>
+        })),
+    );
+    book.register(
+        projects::recurring::GENERATE_HANDLER,
+        projects::recurring::GENERATE_HANDLER_VERSION,
+        Arc::new(CtxJob(|ctx: &ResolvedExecutionContext| {
+            Arc::new(projects::jobs::RecurringGenerateHandler::new(ctx.clone()))
+                as Arc<dyn JobHandler>
+        })),
+    );
+    book
+}
+
+/// The standard inbox dispatch table — connector-assigned handler names.
+pub fn standard_inbox(registry: Arc<DbRegistry>) -> InboxBook {
+    let mut book = InboxBook::default();
+    book.register(
+        "intercompany.v1",
+        Arc::new(CtxInbox(move |ctx: &ResolvedExecutionContext| {
+            Arc::new(intercompany::IcInbox::new(registry.clone(), ctx.clone()))
+                as Arc<dyn InboxHandler>
+        })),
+    );
+    book
+}
+
+/// Compose the standard worker host: every supported handler type,
+/// channel, connector posture, and lane, under the given host config.
+/// `disabled_connectors` is the operator kill-switch — named connectors
+/// dispatch to a parked provider truthfully rather than calling out.
+pub fn standard_host(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+) -> host::WorkerHost {
+    let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
+        .jobs(standard_jobs(registry.clone()))
+        .inbox(standard_inbox(registry.clone()))
+        // "intercompany" is the only registered outbox adapter — events
+        // on channels with no adapter stay PENDING truthfully rather
+        // than being claimed and parked.
+        .outbox_channel(
+            intercompany::types::CHANNEL,
+            Arc::new(VersionedOutboxAdapter {
+                inner: Arc::new(intercompany::IcTransport::new(registry.clone())),
+                max_contract_version: 1,
+            }),
+        )
+        .lane(Arc::new(AutomationsDue))
+        .lane(Arc::new(RevenueScheduleScan))
+        .lane(Arc::new(RecurringScan))
+        .lane(Arc::new(BankingImports))
+        .lane(Arc::new(MigrationBackfill));
+    for connector in disabled_connectors {
+        builder = builder.disabled_connector(connector);
+    }
+    builder.build()
+}
