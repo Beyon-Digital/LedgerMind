@@ -256,13 +256,21 @@ async fn fixture(label: &str) -> Option<Jx> {
     .expect("chart seed");
     ht.commit().await.expect("fixture commit");
 
+    // Media backend for the evidence-anchored import path (HC10-G): a
+    // per-test local bucket so `POST /api/v1/media` + `evidence.register`
+    // + `banking.import.stage{evidence_id}` run the real upload chain.
+    let media_root = std::env::temp_dir().join(format!("pj-media-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&media_root).expect("media root");
     let router = axum::Router::new()
         .merge(core_lib::api::v2::v2_router())
+        .merge(core_lib::api::api_router(4 * 1024 * 1024))
         .with_state(core_lib::AppState {
             schema: Arc::new(core_lib::graphql::build_schema()),
             registry: Some(harness.registry.clone()),
             auth_verifier: None,
-            media_backend: None,
+            media_backend: Some(Arc::new(core_lib::media::MediaBackend::Local {
+                root: media_root,
+            })),
             runner: None,
             local: None,
         });
@@ -476,10 +484,10 @@ async fn get_settlement(c: &V2Client, domain: &str, id: &str) -> Value {
 
 /// CSV bank statement for the journey — exercised via the typed
 /// `banking.import.*` command surface (stage → parse → commit).
-// The wire surface stages `content` as a byte array capped at
-// MAX_BATCH_ITEMS (100) elements — staged CSVs must fit in 100 bytes, so
-// the statements below use single-letter columns with currency defaulted
-// in the mapping.
+// Inline `content` rides the wire as a byte array bounded by
+// MAX_INLINE_CONTENT_BYTES (8 KiB) — these tiny statements keep the
+// single-letter columns; the multi-KB statement journey goes through the
+// media + evidence-anchored path instead (hc10g_*).
 fn t07_csv() -> String {
     "d,a\n\
      2026-06-21,120\n\
@@ -588,33 +596,50 @@ async fn session_lines(c: &V2Client, session_id: &str) -> Vec<Value> {
         .clone()
 }
 
-/// Proposed matches after `recon.candidates.generate` — the wire result
-/// carries `candidate_id`s, and a match's public identity is the
-/// deterministic digest of (session, candidate). Returns
-/// `(match_id, left bank_line_ids, right payment_record ids)` in
-/// proposal order. `linked_payment_id` only lands on the row at COMMIT;
-/// at PROPOSED the payment linkage lives in the bound `allocations`.
+/// Proposed matches of a session, listed through the public
+/// `reconciliation.session_matches` read (HC10-G) — `match_id`s arrive
+/// verbatim off the wire, no client-side digest of (session, candidate).
+/// Returns `(match_id, left bank_line_ids, right payment_record ids)`.
+/// `linked_payment_id` only lands on the row at COMMIT; at PROPOSED the
+/// payment linkage lives in the bound `allocations`.
 async fn proposed_matches(
     c: &V2Client,
     session_id: &str,
-    gen: &Value,
 ) -> Vec<(String, Vec<String>, Vec<String>)> {
-    let session_uuid = Uuid::parse_str(session_id).expect("session uuid");
+    // Page the session's open matches — a small page size on purpose so
+    // the keyset `cursor` path is exercised on multi-proposal sessions.
+    let mut rows = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut query = vec![
+            ("session_id", session_id.to_string()),
+            ("limit", "2".to_string()),
+        ];
+        if !cursor.is_empty() {
+            query.push(("cursor", cursor.clone()));
+        }
+        let qrefs: Vec<(&str, &str)> =
+            query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (status, body) = c
+            .read("reconciliation", "session_matches", &qrefs, None)
+            .await;
+        assert_eq!(status, OK, "{body}");
+        rows.extend(
+            body["data"]["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        match body["data"]["next_cursor"].as_str() {
+            Some(next) => cursor = next.to_string(),
+            None => break,
+        }
+    }
     let mut out = Vec::new();
-    for cand in gen["receipt"]["result"]["candidates"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
-        let candidate_id = cand["candidate_id"]
-            .as_str()
-            .expect("candidate_id on proposal")
-            .to_string();
-        let match_id = core_lib::finance::reconciliation::service::digest::match_identity(
-            &session_uuid,
-            &candidate_id,
-        )
-        .to_string();
+    for m in rows {
+        let match_id = m["match_id"].as_str().expect("match_id").to_string();
+        // Line-level membership still comes from `match_left_lines`; the
+        // session_matches row itself is what surfaced the match_id.
         let (status, ll) = c
             .read(
                 "reconciliation",
@@ -637,18 +662,9 @@ async fn proposed_matches(
                     .collect()
             })
             .unwrap_or_default();
-        let (status, fm) = c
-            .read(
-                "reconciliation",
-                "fetch_match",
-                &[("match_id", match_id.as_str())],
-                None,
-            )
-            .await;
-        assert_eq!(status, OK, "{fm}");
-        let allocations = fm["data"]["allocations"]["allocations"]
+        let allocations = m["allocations"]["allocations"]
             .as_array()
-            .or_else(|| fm["data"]["allocations"].as_array())
+            .or_else(|| m["allocations"].as_array())
             .cloned()
             .unwrap_or_default();
         let right: Vec<String> = allocations
@@ -943,13 +959,12 @@ async fn hc_t07_money_in_public_journey() {
         .await;
     let session_id = result_id(&body, "session_id", "RECON_SESSION");
 
-    let gen = c
-        .must(
-            "recon.candidates.generate",
-            "t07-recon-gen",
-            json!({ "session_id": session_id, "policy": std_policy() }),
-        )
-        .await;
+    c.must(
+        "recon.candidates.generate",
+        "t07-recon-gen",
+        json!({ "session_id": session_id, "policy": std_policy() }),
+    )
+    .await;
 
     // Every line must resolve: credit lines link to the posted payments,
     // the debit fee line takes an explicit adjustment, and any line the
@@ -961,7 +976,7 @@ async fn hc_t07_money_in_public_journey() {
     let mut resolved: std::collections::HashSet<String> = Default::default();
     let mut used_payments: std::collections::HashSet<String> = Default::default();
     let mut linked_ids: Vec<String> = Vec::new();
-    for (match_id, left, right) in proposed_matches(c, &session_id, &gen).await {
+    for (match_id, left, right) in proposed_matches(c, &session_id).await {
         // Committing one proposal supersedes overlapping proposals for the
         // same lines; a payment already linked by a committed match can
         // never be linked a second time — skip competing proposals.
@@ -1789,18 +1804,17 @@ async fn hc_t08_money_out_public_journey() {
         )
         .await;
     let session_id = result_id(&body, "session_id", "RECON_SESSION");
-    let gen = c
-        .must(
-            "recon.candidates.generate",
-            "t08-recon-gen",
-            json!({ "session_id": session_id, "policy": std_policy() }),
-        )
-        .await;
+    c.must(
+        "recon.candidates.generate",
+        "t08-recon-gen",
+        json!({ "session_id": session_id, "policy": std_policy() }),
+    )
+    .await;
     let lines = session_lines(c, &session_id).await;
     assert_eq!(lines.len(), 1, "{lines:?}");
     // The engine proposes several candidates over the single line —
     // commit the one that links the recorded sandbox payment.
-    let proposals = proposed_matches(c, &session_id, &gen).await;
+    let proposals = proposed_matches(c, &session_id).await;
     let (match_id, _left, _right) = proposals
         .iter()
         .find(|(_, _, right)| right.iter().any(|p| p == &sandbox_payment))
@@ -2033,4 +2047,258 @@ async fn prepare_intent(
         approval_id,
         bound_revision,
     }
+}
+
+/// CSV mapping for the multi-KB statement — real column names, not the
+/// single-letter shape the old 100-item list decode forced.
+fn g_csv_mapping() -> Value {
+    json!({
+        "encoding": "utf-8",
+        "delimiter": ",",
+        "has_header": true,
+        "date_format": "%Y-%m-%d",
+        "decimal_separator": ".",
+        "columns": {
+            "booking_date": "booking_date",
+            "amount": "amount",
+            "description": "description",
+            "reference": "reference"
+        },
+        "amount_mode": "SIGNED",
+        "sign_rule": {"negative_is_debit": true},
+        "currency_default": "USD",
+        "timezone": "UTC"
+    })
+}
+
+/// HC10-G — a REAL statement through the evidence-anchored import path
+/// plus the public proposed-matches read.
+///
+/// G1: the staged CSV is several KB — far over the old 100-item list cap
+/// the wire decode used to apply, and over the 8 KiB inline bound — so
+/// it rides the codebase's established large-payload convention end to
+/// end: `POST /api/v1/media` (raw bytes) → `evidence.register` (anchored
+/// + checksum-verified) → `banking.import.stage{evidence_id}` (the
+/// service resolves + re-verifies the bytes itself). Parse + commit run
+/// through the same public commands as the inline path.
+///
+/// G2: `reconciliation.session_matches` lists the session's open
+/// matches; the listed `match_id` is fed verbatim to
+/// `recon.match.confirm` + `recon.match.commit` — no client-side digest.
+#[tokio::test]
+async fn hc10g_import_evidence_ref_and_session_matches_read() {
+    let Some(fx) = fixture("hc10g").await else {
+        return;
+    };
+    let c = &fx.owner;
+
+    // -- setup: chart, a customer + invoice so a real receipt exists to
+    //        reconcile the imported bank line against ------------------
+    upsert_series(c, "INVOICE", "INV-STD", "INV-").await;
+    let chart = chart(c).await;
+    seed_account_roles(c, fx.book_id, &chart).await;
+    let customer = create_party(c, "g-party", "Acme Wholesale", &["CUSTOMER"]).await;
+    let bank_account_id = open_bank_account(c, "g-bank", &chart["1000"]).await;
+    let header_id = draft_doc(c, "g-draft", "INVOICE", &customer, "1500.0000").await;
+    let version = header_version(&get_header(c, &header_id).await);
+    c.must(
+        "commercial.document.issue",
+        "g-issue",
+        json!({
+            "header_id": header_id,
+            "expected_version": version,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-20"
+        }),
+    )
+    .await;
+    let body = c
+        .must(
+            "receivables.open_item.materialize",
+            "g-item",
+            json!({ "header_id": header_id }),
+        )
+        .await;
+    let open_item_id = result_id(&body, "open_item_id", "AR_OPEN_ITEM");
+    let rcpt = c
+        .must(
+            "payments.receipt.record",
+            "g-rcpt",
+            json!({
+                "source_ref": "wire-acme-1500",
+                "amount": "1500.0000",
+                "currency": "USD",
+                "party_id": customer,
+                "book_id": fx.book_id.to_string(),
+                "funding_account_id": chart["1000"],
+                "accounting_date": "2026-06-21",
+                "channel": "MANUAL",
+                "targets": []
+            }),
+        )
+        .await;
+    let payment_id = result_id(&rcpt, "payment_id", "PAYMENT");
+    c.must(
+        "payments.unapplied.apply",
+        "g-apply",
+        json!({
+            "payment_id": payment_id,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-21",
+            "targets": [{"open_item_id": open_item_id, "amount": "1500.0000"}]
+        }),
+    )
+    .await;
+
+    // -- G1: a real statement — 400 rows ≈ 24 KiB, far over both the old
+    //        100-item decode cap and the 8 KiB inline bound -------------
+    let mut csv = String::from("booking_date,amount,description,reference\n");
+    csv.push_str("2026-06-21,1500.00,Acme Wholesale wire,REF-1500\n");
+    for i in 0..400u32 {
+        let day = (i % 28) + 1;
+        let amount = if i % 7 == 0 {
+            format!("-{}.00", i + 10)
+        } else {
+            format!("{}.00", i + 10)
+        };
+        csv.push_str(&format!(
+            "2026-06-{day:02},{amount},Statement row {i:04} with a realistic narrative,REF-{i:04}\n"
+        ));
+    }
+    let bytes = csv.into_bytes();
+    assert!(
+        bytes.len() > 8 * 1024,
+        "statement is genuinely multi-KB: {} bytes",
+        bytes.len()
+    );
+
+    // Upload the bytes through the media surface — the same flow every
+    // binary payload uses; the response row is everything
+    // evidence.register needs (bucket, key, checksum).
+    let (status, body) = c.post_media("statement-06.csv", "text/csv", &bytes).await;
+    assert_eq!(status, OK, "{body}");
+    let media = &body["object"];
+    let media_id = media["id"].as_str().expect("media object id");
+    assert_eq!(
+        media["size_bytes"].as_i64().unwrap() as usize,
+        bytes.len(),
+        "media row recorded the full upload: {body}"
+    );
+    let evidence = c
+        .must(
+            "evidence.register",
+            "g-evidence",
+            json!({
+                "document_type": "BANK_STATEMENT",
+                "origin_channel": "BATCH_IMPORT",
+                "retention_class": "ACCOUNTING",
+                "book_id": fx.book_id.to_string(),
+                "source_media_object_id": media_id,
+                "source_bucket": media["bucket"].as_str().unwrap(),
+                "source_object_key": media["object_key"].as_str().unwrap(),
+                "checksum_sha256": media["checksum_sha256"].as_str().unwrap(),
+                "encryption_status": "UNENCRYPTED",
+                "detail": {"statement": "2026-06"},
+                "size_bytes": bytes.len() as i64
+            }),
+        )
+        .await;
+    let evidence_id = evidence["receipt"]["result"]["evidence_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&evidence, "evidence_object"))
+        .expect("evidence id");
+
+    // Stage by evidence reference — `content` is absent, the service
+    // resolves + re-verifies the bytes through the evidence anchor.
+    let body = c
+        .must(
+            "banking.import.stage",
+            "g-stage",
+            json!({
+                "bank_account_id": bank_account_id,
+                "source_kind": "CSV",
+                "source_name": "statement-06.csv",
+                "evidence_id": evidence_id,
+                "parser_name": "csv",
+                "parser_version": 1,
+                "mapping": g_csv_mapping()
+            }),
+        )
+        .await;
+    let import_id = body["receipt"]["result"]["import_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "BANK_IMPORT"))
+        .expect("import id");
+    // The staged import adopts the client's own evidence row (content-
+    // addressed dedupe converges on the registered object).
+    let (status, imp) = c
+        .read("banking", "get_import", &[("import_id", &import_id)], None)
+        .await;
+    assert_eq!(status, OK, "{imp}");
+    assert_eq!(
+        imp["data"]["import"]["evidence_id"]
+            .as_str()
+            .or_else(|| imp["data"]["evidence_id"].as_str()),
+        Some(evidence_id.as_str()),
+        "staged import carries the registered evidence id: {imp}"
+    );
+
+    c.must(
+        "banking.import.parse",
+        "g-parse",
+        json!({ "import_id": import_id }),
+    )
+    .await;
+    c.must(
+        "banking.import.commit",
+        "g-commit",
+        json!({ "import_id": import_id }),
+    )
+    .await;
+
+    // -- G2: session + candidates + the new public read -----------------
+    let body = c
+        .must(
+            "recon.session.open",
+            "g-recon-open",
+            json!({
+                "bank_account_id": bank_account_id,
+                "window_start": "2026-06-20",
+                "window_end": "2026-06-30",
+                "opening_balance": "1000.0000",
+                "closing_balance": "2500.0000",
+                "statement_reference": "STMT-G-06"
+            }),
+        )
+        .await;
+    let session_id = result_id(&body, "session_id", "RECON_SESSION");
+    c.must(
+        "recon.candidates.generate",
+        "g-recon-gen",
+        json!({ "session_id": session_id, "policy": std_policy() }),
+    )
+    .await;
+
+    // The new read lists proposed matches — the listed match_id must be
+    // the same identity recon.match.confirm/commit accept.
+    let proposals = proposed_matches(c, &session_id).await;
+    assert!(
+        !proposals.is_empty(),
+        "candidates generated for the session: {proposals:?}"
+    );
+    let (match_id, left, _right) = proposals
+        .iter()
+        .find(|(_, _, right)| right.iter().any(|p| p == &payment_id))
+        .unwrap_or_else(|| panic!("a proposal links the recorded payment: {proposals:?}"));
+    assert!(!left.is_empty(), "proposal binds a bank line: {proposals:?}");
+    let m = confirm_and_commit(c, match_id, "g-m1").await;
+    assert_eq!(
+        m["linked_payment_id"]
+            .as_str()
+            .or_else(|| m["match"]["linked_payment_id"].as_str()),
+        Some(payment_id.as_str()),
+        "listed match_id committed verbatim, linked the payment: {m}"
+    );
 }

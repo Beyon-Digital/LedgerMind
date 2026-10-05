@@ -28,6 +28,11 @@ pub const MAX_TEXT_LEN: usize = 4096;
 /// Largest accepted source payload — 4 MiB. The raw bytes sit on the
 /// `bank_imports` row (BYTEA), never in the command payload (64 KiB).
 pub const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+/// Largest `content` byte list accepted INLINE on the `banking.import.stage`
+/// wire payload — 8 KiB keeps the worst-case JSON encoding (~4 chars/byte,
+/// ~32 KiB) inside the 64 KiB envelope bound. Larger statements stage by
+/// `evidence_id` reference instead (media-anchored bytes, server-resolved).
+pub const MAX_INLINE_CONTENT_BYTES: usize = 8 * 1024;
 /// Largest accepted mapping template — 16 KiB (workflow JSON bound).
 pub const MAX_MAPPING_BYTES: usize = 16 * 1024;
 /// Largest staged-row count per import — parser output is bounded by the
@@ -172,10 +177,12 @@ impl ImportSourceKind {
 
 /// `banking.import.stage` input. `content` is the raw source bytes —
 /// stored verbatim on the import row for provenance (§12.1 + P09
-/// evidence); `mapping` is the caller-declared field template the parser
-/// applies verbatim (CSV) or `{}` for self-describing formats (OFX/QFX).
-/// `parser_name`/`parser_version` pin the adapter — never guessed from
-/// content.
+/// evidence) — either decoded from the wire (inline, bounded by
+/// `MAX_INLINE_CONTENT_BYTES`) or resolved server-side from the
+/// evidence-anchored media object the caller named. `mapping` is the
+/// caller-declared field template the parser applies verbatim (CSV) or
+/// `{}` for self-describing formats (OFX/QFX). `parser_name`/
+/// `parser_version` pin the adapter — never guessed from content.
 #[derive(Debug, Clone)]
 pub struct ImportStageSpec {
     pub bank_account_id: Uuid,

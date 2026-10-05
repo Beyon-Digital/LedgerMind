@@ -104,10 +104,21 @@ async fn c_banking_import_stage(
     wire::command(state, headers, body, "banking.import.stage", |c| {
         Box::pin(async move {
             let spec_v = specs::decode_importstagespec(c)?;
-            Ok(
-                crate::finance::banking::service::stage_import(c.registry, c.ctx, c.key(), spec_v)
-                    .await?,
+            // Optional `evidence_id` names the evidence-anchored media
+            // object the statement bytes live under — the wire's
+            // established convention for payloads that outgrow the 64KB
+            // command envelope (the media upload + evidence.register
+            // chain), resolved + verified server-side by the service.
+            let evidence_v = c.opt_uuid("evidence_id")?;
+            Ok(crate::finance::banking::service::stage_import(
+                c.registry,
+                c.ctx,
+                c.key(),
+                spec_v,
+                evidence_v,
+                c.media.as_deref(),
             )
+            .await?)
         })
     })
     .await

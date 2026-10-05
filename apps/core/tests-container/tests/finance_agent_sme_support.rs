@@ -911,6 +911,8 @@ async fn stage_and_drive(
             parser_version: 1,
             mapping: csv_mapping(),
         },
+        None,
+        None,
     )
     .await
     .expect("stage import");

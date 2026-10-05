@@ -1022,15 +1022,40 @@ pub fn decode_importstagespec_v(
             "source_kind",
         )?,
         source_name: string_field(v, "source_name")?,
-        content: list_field(v, "content", i64_v)?
-            .into_iter()
-            .map(u8::try_from)
-            .collect::<Result<Vec<u8>, _>>()
-            .map_err(|_| ApiErr::invalid_field("content", "int_range"))?,
+        content: decode_import_content_v(v)?,
         parser_name: string_field(v, "parser_name")?,
         parser_version: i32_field(v, "parser_version")?,
         mapping: value_field(v, "mapping")?,
     })
+}
+
+/// Inline `content` for `banking.import.stage` — an optional byte list
+/// bounded by `MAX_INLINE_CONTENT_BYTES` (this op's own limit, not the
+/// generic `MAX_BATCH_ITEMS` collection cap). Absent/empty means the
+/// caller stages by `evidence_id` instead; both bounds stay fail-closed
+/// and explicit — no silent truncation.
+fn decode_import_content_v(v: &Value) -> Result<Vec<u8>, ApiErr> {
+    const FIELD: &str = "content";
+    const CAP: usize = crate::finance::banking::types::MAX_INLINE_CONTENT_BYTES;
+    let items = match v.get(FIELD) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        _ => return Err(ApiErr::invalid_field(FIELD, "expected_array")),
+    };
+    if items.len() > CAP {
+        return Err(ApiErr::invalid_field(
+            FIELD,
+            format!("inline_too_large:max:{CAP}"),
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            i64_v(item)
+                .and_then(|n| u8::try_from(n).map_err(|_| ApiErr::invalid_field(FIELD, "int_range")))
+                .map_err(|e| e.field(FIELD))
+        })
+        .collect()
 }
 
 #[allow(dead_code)]

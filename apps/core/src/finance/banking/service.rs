@@ -22,6 +22,7 @@
 //! All mutating commands require the `bank:import` capability — the
 //! §12 lane gate. Committing a bank line NEVER posts a journal.
 
+use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
 use super::accounts;
@@ -38,6 +39,7 @@ use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution};
 use crate::finance::context::error as vocab;
 use crate::finance::jobs::{self, ClaimSpec, Failure, FailureClass, JobRow, Lease};
+use crate::media::MediaBackend;
 
 const CONTRACT_VERSION: u32 = 1;
 
@@ -224,18 +226,115 @@ pub async fn update_bank_account(
     .map_err(BankingError::from)
 }
 
+/// `banking.import.stage` byte-source resolution — the codebase's
+/// established large-payload convention (media object + evidence anchor,
+/// the same `media.upload` → `evidence.register` chain every other binary
+/// payload follows). The evidence object is fetched in scope (entity +
+/// book gate), must be a BANK_STATEMENT anchored to a media row, and the
+/// fetched bytes are pinned to the media row's recorded checksum — the
+/// whole provenance chain is server-verified. This runs as a read-only
+/// prelude BEFORE `uow::execute` (same pattern as
+/// `books::batch_scope_books`): object storage never holds the command
+/// transaction open, and the staged sha256 recomputes over the resolved
+/// bytes inside the command regardless.
+async fn resolve_stage_source(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    evidence_id: Uuid,
+    media: Option<&MediaBackend>,
+) -> Result<Vec<u8>, BankingError> {
+    let backend = media.ok_or_else(|| BankingError::dependency("media_backend_unconfigured"))?;
+    let target: Target = open_routing_target(registry, ctx.route())
+        .await
+        .map_err(BankingError::from)?;
+    let owned = ctx.clone();
+    let (object_key, checksum) =
+        routing::with_tenant_connection(registry, target, move |tx| {
+            Box::pin(async move {
+                let evidence = crate::finance::evidence::objects::fetch_in_scope(
+                    tx,
+                    &owned,
+                    evidence_id,
+                )
+                .await
+                .map_err(BankingError::from)?;
+                if evidence.document_type != "BANK_STATEMENT" {
+                    return Err(BankingError::forbidden("statement_evidence_kind"));
+                }
+                let media_id = evidence
+                    .source_media_object_id
+                    .ok_or_else(|| BankingError::forbidden("statement_evidence_unanchored"))?;
+                let row = tx
+                    .query_one(super::rowutil::stmt(
+                        "SELECT checksum_sha256, object_key FROM media_objects \
+                         WHERE id = $1::uuid",
+                        vec![media_id.to_string().into()],
+                    ))
+                    .await
+                    .map_err(BankingError::storage)?
+                    .ok_or_else(|| BankingError::not_found("media_object", media_id))?;
+                let checksum: String = row
+                    .try_get("", "checksum_sha256")
+                    .map_err(BankingError::storage)?;
+                if checksum != evidence.checksum_sha256 {
+                    return Err(BankingError::forbidden("statement_evidence_drift"));
+                }
+                let object_key: String = row
+                    .try_get("", "object_key")
+                    .map_err(BankingError::storage)?;
+                Ok::<_, BankingError>((object_key, checksum))
+            })
+        })
+        .await?;
+    // The cap is the banking domain's, not the upload ceiling — a
+    // statement object past MAX_CONTENT_BYTES is rejected, never trimmed.
+    let bytes = match backend
+        .get(&object_key, super::types::MAX_CONTENT_BYTES as u64)
+        .await
+    {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(BankingError::forbidden("statement_source_missing")),
+        Err(crate::media::MediaBackendError::TooLarge { .. }) => {
+            return Err(BankingError::forbidden("content_too_large"))
+        }
+        Err(e) => return Err(BankingError::dependency(format!("media:{e}"))),
+    };
+    if digest::sha256_bytes_hex(&bytes) != checksum {
+        return Err(BankingError::forbidden("statement_source_checksum"));
+    }
+    Ok(bytes)
+}
+
 /// `banking.import.stage` — the import claim: content bytes + pinned
 /// parser + declared mapping recorded atomically with the evidence
 /// object and the pipeline job. The payload carries sha256 + byte count
 /// only — raw content lives on the import row + evidence, never in a
 /// command payload (the 64KB envelope bound would reject real files).
+///
+/// Byte source — exactly one of:
+///   - `content`   — small inline byte list (wire cap
+///     `MAX_INLINE_CONTENT_BYTES`); empty/absent means the evidence path.
+///   - `source_evidence` — `evidence_id` naming an evidence-anchored
+///     media object; the service resolves + verifies the bytes itself
+///     (`resolve_stage_source`). This is the path for real statements
+///     (KBs–MBs) that could never fit a command envelope.
 pub async fn stage_import(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
     idempotency_key: &str,
-    spec: ImportStageSpec,
+    mut spec: ImportStageSpec,
+    source_evidence: Option<Uuid>,
+    media: Option<&MediaBackend>,
 ) -> Result<Execution, BankingError> {
     require_bank_import(ctx)?;
+    match (spec.content.is_empty(), source_evidence) {
+        (true, Some(evidence_id)) => {
+            spec.content = resolve_stage_source(registry, ctx, evidence_id, media).await?;
+        }
+        (true, None) => return Err(BankingError::forbidden("content_source_required")),
+        (false, Some(_)) => return Err(BankingError::forbidden("content_source_ambiguous")),
+        (false, None) => {}
+    }
     if spec.content.is_empty() || spec.content.len() > super::types::MAX_CONTENT_BYTES {
         return Err(BankingError::forbidden("content_bounds"));
     }
