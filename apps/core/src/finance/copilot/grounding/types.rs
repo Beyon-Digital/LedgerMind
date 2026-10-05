@@ -40,6 +40,10 @@ pub const MEMORY_DOCUMENT_TYPE: &str = "AGENT_MEMORY";
 pub const OP_MEMORY_RECORD: &str = "agent.memory.record";
 /// The existing copilot tool this lane bridges onto bound approvals (§16.3).
 pub const JOURNAL_TOOL: &str = "submit_journal_entry";
+/// The taxed-entry copilot tool — already expanded into journal lines by the
+/// tool dispatch layer, so it bridges onto the same `journal.post` command
+/// (the posting plan validates each line's `tax` object).
+pub const TAXED_JOURNAL_TOOL: &str = "post_taxed_entry";
 /// The generic command `submit_journal_entry` resolves onto.
 pub const JOURNAL_OPERATION: &str = "journal.post";
 /// Contract version of the mapped command surface.

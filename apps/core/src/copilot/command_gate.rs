@@ -28,6 +28,7 @@ use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::{self, DbRegistry};
+use crate::finance::copilot::act_gate::{self, ActVerdict};
 use crate::ledger;
 
 /// The required operation scope per copilot-initiated command action; deny by
@@ -92,13 +93,43 @@ impl GateOutcome {
 pub struct GateResult {
     /// True iff the action was forwarded to the native commit path.
     pub submitted: bool,
-    /// True iff denied because the required scope was absent from ctx.scopes
-    /// (nothing audited, nothing forwarded).
+    /// True iff refused without writing: either the required scope was
+    /// absent from ctx.scopes (nothing audited, nothing forwarded) or the
+    /// canonical authority fence denied the dispatch (audited, forwarded,
+    /// refused).
     pub authorization_denied: bool,
     /// Forwarding outcome when submitted.
     pub status: Option<GateOutcome>,
     /// Id of the COMMAND_SUBMITTED audit record written before forwarding.
     pub audit_id: Option<Uuid>,
+}
+
+/// What `forward` produced — a legacy/canonical commit outcome plus the two
+/// verdict flags `CommitOutcome` cannot express: a canonical *denial* (the
+/// authority fence refused; nothing was written) and a canonical *pending*
+/// verdict (committed-but-unverifiable — never a retryable failure).
+struct ForwardOutcome {
+    commit: ledger::CommitOutcome,
+    denied: bool,
+    ambiguous: bool,
+}
+
+impl ForwardOutcome {
+    fn from_commit(commit: ledger::CommitOutcome) -> Self {
+        Self {
+            commit,
+            denied: false,
+            ambiguous: false,
+        }
+    }
+
+    fn from_act(result: act_gate::ActGateResult) -> Self {
+        Self {
+            denied: result.verdict == ActVerdict::Denied,
+            ambiguous: result.verdict == ActVerdict::Ambiguous,
+            commit: result.to_commit_outcome(),
+        }
+    }
 }
 
 impl GateResult {
@@ -195,8 +226,17 @@ pub async fn submit(
     let outcome = forward(registry, ctx, action, execution_id).await?;
     Ok(GateResult {
         submitted: true,
-        authorization_denied: false,
-        status: Some(GateOutcome::from_commit(outcome)),
+        // A canonical-fence refusal is still `authorization_denied` to the
+        // caller: the dispatch was refused without writing, the honest
+        // verdict the durable settlement records.
+        authorization_denied: outcome.denied,
+        // Ambiguous (committed-but-unverified) carries no status verdict —
+        // the envelope's `submitted`-only shape surfaces `Ambiguous`.
+        status: if outcome.ambiguous {
+            None
+        } else {
+            Some(GateOutcome::from_commit(outcome.commit))
+        },
         audit_id: audit.id,
     })
 }
@@ -206,7 +246,7 @@ async fn forward(
     ctx: &TenantContext,
     action: ScopeGatedAction,
     execution_id: Option<Uuid>,
-) -> Result<ledger::CommitOutcome, CopilotStoreError> {
+) -> Result<ForwardOutcome, CopilotStoreError> {
     let Some(command_type) = command_type_for(&action.name) else {
         return Err(CopilotStoreError::Persistence(
             crate::errors::PersistenceError::Storage(format!(
@@ -215,27 +255,26 @@ async fn forward(
             )),
         ));
     };
-    // HC03 lane split: on an activated tenant, journal actions post
-    // through the canonical runtime. The wire payload is the same
-    // `accounting::journal_payload` object; the execution id anchors the
-    // idempotency key so a retried dispatch replays the recorded outcome
-    // instead of re-applying the effect — the same guarantee the legacy
-    // `idx_events_execution_id` dedupe provided.
+    // HC06: on an activated tenant, journal actions dispatch through the
+    // shared Act gate — the TRUE copilot channel (`resolve_mcp`, MCP-class
+    // claims) onto `journal_intent → bound approval → decide → journal.post`.
+    // The execution id anchors every command's idempotency key so a retried
+    // dispatch replays recorded receipts instead of re-staging — the same
+    // guarantee the legacy `idx_events_execution_id` dedupe provided.
     let canonical_runtime = crate::accounting::canonical::activated(registry, ctx).await?;
     if canonical_runtime && command_type == ledger::projections::BOOK_JOURNAL_ENTRY {
-        let idempotency_key = match execution_id {
-            Some(eid) => format!("copilot:{eid}"),
-            None => format!("copilot:{}", action.aggregate_id),
+        let tool = match action.name.as_str() {
+            "bookManualJournalEntry" => "submit_journal_entry",
+            // `postTaxedEntry` dispatches the already-expanded journal
+            // payload (per-line `tax` objects passthrough) under the
+            // taxed-entry tool's own authority (`tax:write`).
+            "postTaxedEntry" => "post_taxed_entry",
+            _ => unreachable!(),
         };
-        return crate::accounting::canonical::post_wire_journal(
-            registry,
-            ctx,
-            crate::finance::authorization::RequestChannel::Rest,
-            &action.payload,
-            &idempotency_key,
-        )
-        .await
-        .map_err(CopilotStoreError::Persistence);
+        return act_gate::submit_journal(registry, ctx, tool, &action.payload, execution_id)
+            .await
+            .map(ForwardOutcome::from_act)
+            .map_err(CopilotStoreError::Persistence);
     }
     let target = db::routing::resolve_target(registry, ctx).await?;
     let cmd = ledger::CommitCommand {
@@ -263,7 +302,7 @@ async fn forward(
     })
     .await;
     match result {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => Ok(ForwardOutcome::from_commit(outcome)),
         Err(e) => {
             // A concurrent same-execution dispatch may have committed while
             // this transaction aborted on `idx_events_execution_id` — the
@@ -273,16 +312,18 @@ async fn forward(
                 if let Ok(Some(version)) =
                     committed_execution_version(registry, ctx, execution_id).await
                 {
-                    return Ok(ledger::CommitOutcome::deduplicated(version));
+                    return Ok(ForwardOutcome::from_commit(
+                        ledger::CommitOutcome::deduplicated(version),
+                    ));
                 }
             }
             // Degrade-don't-raise parity with the perimeter resolvers:
             // downstream failures become a failure OUTCOME, never a raised
             // error.
-            Ok(ledger::CommitOutcome::failure(
+            Ok(ForwardOutcome::from_commit(ledger::CommitOutcome::failure(
                 ledger::EXECUTION_CODE_VALIDATION_ERROR,
                 e.to_string(),
-            ))
+            )))
         }
     }
 }
