@@ -1,9 +1,11 @@
 //! The command surface of `finance::receivables` — every write is a typed
 //! command through `uow::execute` (receipt + effects + audit + outbox in
-//! the same tx). Commands that post a journal (write-off, and reversal of
-//! a write-off) declare `envelope.posting` so the UoW takes period guards
-//! in contract order before the handler; allocation commands never post
-//! (the money journal is the payments lane's).
+//! the same tx). Commands that post a journal declare `envelope.posting`
+//! so the UoW takes period guards in contract order before the handler —
+//! write-off, reversal of a write-off, and allocation apply/reverse on
+//! payment-backed settlements (the advance↔control reclass composed from
+//! `settlements::payments`; document-sourced settlements carry no parked
+//! cash and post nothing).
 //!
 //! Capability mapping (the fixed §8.1 vocabulary — no receivables token
 //! exists yet; contract-impact records the proposed `ar:*` split):
@@ -27,6 +29,8 @@ use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, Posting
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
+use crate::finance::settlements::payments as settlement_payments;
+use crate::finance::settlements::types::SettlementSide;
 
 use super::allocations;
 use super::conversions;
@@ -218,12 +222,53 @@ pub async fn apply_allocation(
             })).collect::<Vec<_>>(),
         }),
     };
-    let env = envelope(ctx, OP_APPLY, idempotency_key, payload, None, None);
+    // Receipt-sourced applies can post the advance→control reclass when
+    // the settlement is parked cash — the UoW needs the settlement's book
+    // before it can take its period guard in contract order. A settlement
+    // that does not exist yet (lazy create) can never be payment-backed.
+    let posting = match &spec.source {
+        SettlementSourceSpec::Receipt {
+            source_ref,
+            accounting_date,
+            ..
+        } => settlement_book(registry, ctx, SettlementKind::Receipt, source_ref)
+            .await?
+            .map(|book_id| PostingScope {
+                accounting_date: *accounting_date,
+                book_ids: vec![book_id],
+            }),
+        SettlementSourceSpec::CreditNote { .. } => None,
+    };
+    let env = envelope(ctx, OP_APPLY, idempotency_key, payload, None, posting);
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let outcome = allocations::apply(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(ReceivableError::into_command)?;
+            // Parked-cash reclass — the same journal leg
+            // `payments.unapplied.apply` posts; `None` for settlements
+            // that never carried a payment record (lazy receipts,
+            // credit-note documents — nothing was parked to reclass).
+            let applied = outcome
+                .allocations
+                .iter()
+                .fold(Decimal::ZERO, |acc, a| acc + a.amount);
+            let leg = match &spec.source {
+                SettlementSourceSpec::Receipt { accounting_date, .. } => {
+                    settlement_payments::reclass_apply_for_settlement(
+                        tx,
+                        &inv,
+                        SettlementSide::Ar,
+                        &outcome.settlement_id,
+                        applied,
+                        &outcome.residual,
+                        accounting_date,
+                    )
+                    .await
+                    .map_err(crate::finance::settlements::error::SettlementError::into_command)?
+                }
+                SettlementSourceSpec::CreditNote { .. } => None,
+            };
             let mut effects = vec![effect(
                 EFFECT_SETTLEMENT,
                 "settlement:0".into(),
@@ -241,6 +286,15 @@ pub async fn apply_allocation(
                 bids.push(bid("AR_ALLOCATION", a.allocation_id));
                 bids.push(bid("AR_OPEN_ITEM", a.open_item_id));
             }
+            if let Some(leg) = &leg {
+                bids.push(bid("BOOK_JOURNAL", leg.journal_id));
+                effects.push(effect(
+                    EFFECT_JOURNAL,
+                    "journal:0".into(),
+                    Some(leg.book_id),
+                    Some(leg.journal_id.to_string()),
+                ));
+            }
             Ok(uow::succeeded(
                 serde_json::json!({
                     "settlement_id": outcome.settlement_id.to_string(),
@@ -254,6 +308,8 @@ pub async fn apply_allocation(
                         "open_amount": money(&a.open_amount),
                         "lifecycle": a.lifecycle.as_str(),
                     })).collect::<Vec<_>>(),
+                    "payment_id": opt_s(leg.as_ref().map(|l| l.payment_id.to_string())),
+                    "journal_id": opt_s(leg.as_ref().map(|l| l.journal_id.to_string())),
                 }),
                 bids,
                 effects,
@@ -298,18 +354,48 @@ pub async fn reverse_allocation(
             let outcome = allocations::reverse(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(ReceivableError::into_command)?;
+            // Mirror the apply-side reclass: parked cash moves back to
+            // advance when the allocation consumed a payment-backed
+            // settlement (`payments.allocation.reverse` semantics).
+            let leg = settlement_payments::reclass_reverse_for_settlement(
+                tx,
+                &inv,
+                SettlementSide::Ar,
+                &outcome.allocation_id,
+                &outcome.settlement_id,
+                outcome.amount,
+                &outcome.settlement_residual,
+                &spec.book_id,
+                &spec.accounting_date,
+            )
+            .await
+            .map_err(crate::finance::settlements::error::SettlementError::into_command)?;
             let mut effects = vec![effect(
                 EFFECT_ALLOCATION,
                 "reversal:0".into(),
                 None,
                 Some(outcome.reversal_id.to_string()),
             )];
+            let mut bids = vec![
+                bid("AR_ALLOCATION", outcome.reversal_id),
+                bid("AR_OPEN_ITEM", outcome.open_item_id),
+            ];
             if let Some(jid) = outcome.reversal_journal_id {
+                bids.push(bid("BOOK_JOURNAL", jid));
                 effects.push(effect(
                     EFFECT_JOURNAL,
                     "journal:0".into(),
                     Some(spec.book_id),
                     Some(jid.to_string()),
+                ));
+            }
+            if let Some(leg) = &leg {
+                bids.push(bid("BOOK_JOURNAL", leg.journal_id));
+                effects.push(effect(
+                    EFFECT_JOURNAL,
+                    "journal:reclass".into(),
+                    Some(leg.book_id),
+                    Some(leg.journal_id.to_string()),
                 ));
             }
             Ok(uow::succeeded(
@@ -323,11 +409,10 @@ pub async fn reverse_allocation(
                     "item_lifecycle": outcome.item_lifecycle.as_str(),
                     "settlement_residual": money(&outcome.settlement_residual),
                     "reversal_journal_id": opt_s(outcome.reversal_journal_id.map(|j| j.to_string())),
+                    "payment_id": opt_s(leg.as_ref().map(|l| l.payment_id.to_string())),
+                    "journal_id": opt_s(leg.as_ref().map(|l| l.journal_id.to_string())),
                 }),
-                vec![
-                    bid("AR_ALLOCATION", outcome.reversal_id),
-                    bid("AR_OPEN_ITEM", outcome.open_item_id),
-                ],
+                bids,
                 effects,
             ))
         })
@@ -696,6 +781,29 @@ where
                 .await
                 .map_err(ReceivableError::from)?;
             f(tx).await
+        })
+    })
+    .await
+}
+
+/// The apply envelope's posting scope needs the settlement's book
+/// before `uow::execute` runs — a plain read (no lock) on the
+/// payment-sourced settlement's `book_id`. `None` means the settlement
+/// does not exist yet, i.e. the command may lazily create it and the
+/// apply cannot post a reclass at all.
+async fn settlement_book(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    kind: SettlementKind,
+    source_ref: &str,
+) -> Result<Option<Uuid>, ReceivableError> {
+    let entity = ctx.entity_id();
+    let source_ref = source_ref.to_string();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            rows::get_settlement_by_ref(tx, &entity, kind, &source_ref)
+                .await
+                .map(|s| s.and_then(|s| s.book_id))
         })
     })
     .await

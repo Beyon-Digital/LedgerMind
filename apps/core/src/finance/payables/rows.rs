@@ -938,6 +938,29 @@ pub async fn get_settlement_for_update(
     row.map(|r| decode_settlement(&r)).transpose()
 }
 
+pub async fn get_settlement_by_ref(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    kind: SettlementKind,
+    source_ref: &str,
+) -> Result<Option<SettlementSource>, PayableError> {
+    let row = tx
+        .query_one(ru::stmt(
+            &format!(
+                "SELECT {SETTLEMENT_COLUMNS} FROM ap_settlement_sources \
+                 WHERE entity_id = $1::uuid AND kind = $2 AND source_ref = $3"
+            ),
+            vec![
+                entity_id.to_string().into(),
+                kind.as_str().into(),
+                source_ref.into(),
+            ],
+        ))
+        .await
+        .map_err(PayableError::storage)?;
+    row.map(|r| decode_settlement(&r)).transpose()
+}
+
 pub async fn get_settlement_by_ref_for_update(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,

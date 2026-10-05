@@ -132,6 +132,186 @@ async fn role_account(
     super::rowutil::req_str(&row, "account_number")
 }
 
+// ---------------------------------------------------------------------------
+// advance ↔ control reclass machinery — one leg builder for every caller
+// ---------------------------------------------------------------------------
+
+/// The money leg a payment-backed allocation moved: identity of the
+/// posted reclass journal plus the restamped payment record.
+pub struct SettlementMoneyLeg {
+    pub payment_id: Uuid,
+    pub book_id: Uuid,
+    pub journal_id: Uuid,
+}
+
+/// Shared journal behind every advance↔control reclass — resolves the
+/// two role accounts on the payment's book/currency and commits the
+/// two-line journal under `journal_key` (`commit_journal` keeps it
+/// synthetic-idempotent via `{idempotency_key}#{journal_key}`).
+#[allow(clippy::too_many_arguments)]
+async fn reclass_journal(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    payment: &PaymentRecord,
+    debit_role: AccountRole,
+    credit_role: AccountRole,
+    amount: Decimal,
+    accounting_date: &AccountingDate,
+    description: &str,
+    journal_key: &str,
+) -> Result<Uuid, SettlementError> {
+    let currency = crate::finance::context::CurrencyCode::parse(&payment.currency)
+        .map_err(SettlementError::from)?;
+    let debit = role_account(tx, &payment.book_id, debit_role, currency.as_str()).await?;
+    let credit = role_account(tx, &payment.book_id, credit_role, currency.as_str()).await?;
+    let lines = vec![
+        json!({"account_number": debit, "debit": format_money(&amount), "credit": format_money(&Decimal::ZERO)}),
+        json!({"account_number": credit, "debit": format_money(&Decimal::ZERO), "credit": format_money(&amount)}),
+    ];
+    let (journal_id, _n) = commit_journal(
+        tx,
+        inv,
+        payment.book_id,
+        accounting_date,
+        description,
+        lines,
+        journal_key,
+    )
+    .await
+    .map_err(SettlementError::from)?;
+    Ok(journal_id)
+}
+
+/// The `payments.unapplied.apply` money leg, reusable by any command
+/// that allocates a payment-backed settlement's residual directly
+/// (the lane-level `*.allocation.apply` ops): `DR customer-advance /
+/// CR AR-control` (AR) or `DR AP-control / CR vendor-advance` (AP)
+/// for `applied`, then the record's unapplied restamps to `residual`
+/// and an `UnappliedApplied` event narrates — identical account
+/// resolution, directions, and identity conventions as
+/// `payments.unapplied.apply`. Settlements with no `payment_records`
+/// row never parked cash — `Ok(None)`, no reclass.
+pub async fn reclass_apply_for_settlement(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    side: SettlementSide,
+    settlement_id: &Uuid,
+    applied: Decimal,
+    residual: &Decimal,
+    accounting_date: &AccountingDate,
+) -> Result<Option<SettlementMoneyLeg>, SettlementError> {
+    if applied.is_zero() {
+        return Ok(None);
+    }
+    let Some(payment) = rows::get_payment_by_settlement(tx, settlement_id).await? else {
+        return Ok(None);
+    };
+    let payment = rows::get_payment_for_update(tx, &payment.payment_id)
+        .await?
+        .ok_or_else(|| SettlementError::not_found("payment_records", payment.payment_id))?;
+    let (debit_role, credit_role) = match side {
+        SettlementSide::Ar => (AccountRole::CustomerAdvance, AccountRole::ArControl),
+        SettlementSide::Ap => (AccountRole::ApControl, AccountRole::VendorAdvance),
+    };
+    let journal_id = reclass_journal(
+        tx,
+        inv,
+        &payment,
+        debit_role,
+        credit_role,
+        applied,
+        accounting_date,
+        &format!("unapplied cash apply {}", payment.source_ref),
+        &format!("pay:{}#apply:{}", payment.payment_id, inv.command_id),
+    )
+    .await?;
+    let payment = rows::update_payment_unapplied(tx, &payment, residual).await?;
+    rows::append_payment_event(
+        tx,
+        &payment,
+        PaymentEventKind::UnappliedApplied,
+        &json!({
+            "applied": format_money(&applied),
+            "settlement_residual": format_money(residual),
+            "journal_id": journal_id.to_string(),
+        }),
+        &inv.command_id,
+    )
+    .await?;
+    Ok(Some(SettlementMoneyLeg {
+        payment_id: payment.payment_id,
+        book_id: payment.book_id,
+        journal_id,
+    }))
+}
+
+/// The `payments.allocation.reverse` money leg, reusable by any
+/// command that reverses a payment-backed allocation directly: `DR
+/// AR-control / CR customer-advance` (AR) or `DR vendor-advance /
+/// CR AP-control` (AP) for `amount`, unapplied restamps to `residual`,
+/// `AllocationReversed` event — same dedupe key
+/// `pay:{payment}#reverse:{alloc}` `payments.allocation.reverse` uses,
+/// so composing here or there can never double-post. `Ok(None)` when
+/// no payment record backs the settlement (document-to-document
+/// allocations carry no parked cash to return).
+#[allow(clippy::too_many_arguments)]
+pub async fn reclass_reverse_for_settlement(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    side: SettlementSide,
+    allocation_id: &Uuid,
+    settlement_id: &Uuid,
+    amount: Decimal,
+    residual: &Decimal,
+    book_id: &Uuid,
+    accounting_date: &AccountingDate,
+) -> Result<Option<SettlementMoneyLeg>, SettlementError> {
+    let Some(payment) = rows::get_payment_by_settlement(tx, settlement_id).await? else {
+        return Ok(None);
+    };
+    let payment = rows::get_payment_for_update(tx, &payment.payment_id)
+        .await?
+        .ok_or_else(|| SettlementError::not_found("payment_records", "linked"))?;
+    if payment.book_id != *book_id {
+        return Err(SettlementError::forbidden("book_mismatch"));
+    }
+    let (debit_role, credit_role) = match side {
+        SettlementSide::Ar => (AccountRole::ArControl, AccountRole::CustomerAdvance),
+        SettlementSide::Ap => (AccountRole::VendorAdvance, AccountRole::ApControl),
+    };
+    let journal_id = reclass_journal(
+        tx,
+        inv,
+        &payment,
+        debit_role,
+        credit_role,
+        amount,
+        accounting_date,
+        &format!("allocation reversal {}", payment.source_ref),
+        &format!("pay:{}#reverse:{}", payment.payment_id, allocation_id),
+    )
+    .await?;
+    let payment = rows::update_payment_unapplied(tx, &payment, residual).await?;
+    rows::append_payment_event(
+        tx,
+        &payment,
+        PaymentEventKind::AllocationReversed,
+        &json!({
+            "allocation_id": allocation_id.to_string(),
+            "amount": format_money(&amount),
+            "settlement_residual": format_money(residual),
+            "journal_id": journal_id.to_string(),
+        }),
+        &inv.command_id,
+    )
+    .await?;
+    Ok(Some(SettlementMoneyLeg {
+        payment_id: payment.payment_id,
+        book_id: *book_id,
+        journal_id,
+    }))
+}
+
 /// The party must exist in this entity and hold the live role the kind
 /// demands (CUSTOMER for receipts, VENDOR for payments).
 async fn require_party_role(
@@ -926,45 +1106,19 @@ pub async fn apply_unapplied(
         .fold(Decimal::ZERO, |acc, t| acc + t.amount);
 
     // Reclass journal: AR — DR customer advance / CR AR control;
-    // AP — DR AP control / CR vendor advance.
-    let (debit_role, credit_role) = match payment.settlement_side {
-        SettlementSide::Ar => (AccountRole::CustomerAdvance, AccountRole::ArControl),
-        SettlementSide::Ap => (AccountRole::ApControl, AccountRole::VendorAdvance),
-    };
-    let currency = crate::finance::context::CurrencyCode::parse(&payment.currency)
-        .map_err(SettlementError::from)?;
-    let debit = role_account(tx, &payment.book_id, debit_role, currency.as_str()).await?;
-    let credit = role_account(tx, &payment.book_id, credit_role, currency.as_str()).await?;
-    let lines = vec![
-        json!({"account_number": debit, "debit": format_money(&applied), "credit": format_money(&Decimal::ZERO)}),
-        json!({"account_number": credit, "debit": format_money(&Decimal::ZERO), "credit": format_money(&applied)}),
-    ];
-    let desc = format!("unapplied cash apply {}", payment.source_ref);
-    let (journal_id, _n) = commit_journal(
+    // AP — DR AP control / CR vendor advance. Shared with the lane-level
+    // `*.allocation.apply` commands via `reclass_apply_for_settlement`.
+    let leg = reclass_apply_for_settlement(
         tx,
         inv,
-        payment.book_id,
+        payment.settlement_side,
+        &payment.settlement_id,
+        applied,
+        &outcome_residual,
         &spec.accounting_date,
-        &desc,
-        lines,
-        &format!("pay:{}#apply:{}", payment.payment_id, inv.command_id),
-    )
-    .await
-    .map_err(SettlementError::from)?;
-
-    let payment = rows::update_payment_unapplied(tx, &payment, &outcome_residual).await?;
-    rows::append_payment_event(
-        tx,
-        &payment,
-        PaymentEventKind::UnappliedApplied,
-        &json!({
-            "applied": format_money(&applied),
-            "settlement_residual": format_money(&outcome_residual),
-            "journal_id": journal_id.to_string(),
-        }),
-        &inv.command_id,
     )
     .await?;
+    let journal_id = leg.map(|l| l.journal_id.to_string());
 
     Ok(payment_outcome(json!({
         "deduplicated": false,
@@ -974,7 +1128,7 @@ pub async fn apply_unapplied(
         "allocated_total": format_money(&applied),
         "settlement_residual": format_money(&outcome_residual),
         "unapplied_amount": format_money(&outcome_residual),
-        "journal_id": journal_id.to_string(),
+        "journal_id": journal_id,
         "allocations": allocation_json,
     })))
 }
@@ -1093,9 +1247,23 @@ async fn finish_reversal(
         settlement_residual,
         amount,
     } = *facts;
-    let Some(payment) = rows::get_payment_by_settlement(tx, &settlement_id).await? else {
-        // An allocation created outside the payments lane — the lane's
-        // reversal already ran; there is no money record to restamp.
+    // Reclass via the shared machinery — the same leg the lane-level
+    // `*.allocation.reverse` commands post. `None` when no payment
+    // record backs the settlement (the lane's reversal already ran;
+    // there is no money record to restamp).
+    let Some(leg) = reclass_reverse_for_settlement(
+        tx,
+        inv,
+        side,
+        &allocation_id,
+        &settlement_id,
+        amount,
+        &settlement_residual,
+        &spec.book_id,
+        &spec.accounting_date,
+    )
+    .await?
+    else {
         return Ok(payment_outcome_ok(json!({
             "deduplicated": false,
             "payment_id": null,
@@ -1107,64 +1275,16 @@ async fn finish_reversal(
             "allocations": [],
         })));
     };
-    let payment = rows::get_payment_for_update(tx, &payment.payment_id)
-        .await?
-        .ok_or_else(|| SettlementError::not_found("payment_records", "linked"))?;
-    if payment.book_id != spec.book_id {
-        return Err(SettlementError::forbidden("book_mismatch"));
-    }
-
-    // Reclass: AR — DR AR control / CR customer advance;
-    // AP — DR vendor advance / CR AP control.
-    let (debit_role, credit_role) = match side {
-        SettlementSide::Ar => (AccountRole::ArControl, AccountRole::CustomerAdvance),
-        SettlementSide::Ap => (AccountRole::VendorAdvance, AccountRole::ApControl),
-    };
-    let currency = crate::finance::context::CurrencyCode::parse(&payment.currency)
-        .map_err(SettlementError::from)?;
-    let debit = role_account(tx, &payment.book_id, debit_role, currency.as_str()).await?;
-    let credit = role_account(tx, &payment.book_id, credit_role, currency.as_str()).await?;
-    let lines = vec![
-        json!({"account_number": debit, "debit": format_money(&amount), "credit": format_money(&Decimal::ZERO)}),
-        json!({"account_number": credit, "debit": format_money(&Decimal::ZERO), "credit": format_money(&amount)}),
-    ];
-    let desc = format!("allocation reversal {}", payment.source_ref);
-    let (journal_id, _n) = commit_journal(
-        tx,
-        inv,
-        payment.book_id,
-        &spec.accounting_date,
-        &desc,
-        lines,
-        &format!("pay:{}#reverse:{}", payment.payment_id, allocation_id),
-    )
-    .await
-    .map_err(SettlementError::from)?;
-
-    let payment = rows::update_payment_unapplied(tx, &payment, &settlement_residual).await?;
-    rows::append_payment_event(
-        tx,
-        &payment,
-        PaymentEventKind::AllocationReversed,
-        &json!({
-            "allocation_id": allocation_id.to_string(),
-            "amount": format_money(&amount),
-            "settlement_residual": format_money(&settlement_residual),
-            "journal_id": journal_id.to_string(),
-        }),
-        &inv.command_id,
-    )
-    .await?;
 
     Ok(payment_outcome(json!({
         "deduplicated": false,
-        "payment_id": payment.payment_id.to_string(),
+        "payment_id": leg.payment_id.to_string(),
         "allocation_id": allocation_id.to_string(),
         "settlement_id": settlement_id.to_string(),
         "item_open_amount": format_money(&item_open_amount),
         "settlement_residual": format_money(&settlement_residual),
         "unapplied_amount": format_money(&settlement_residual),
-        "journal_id": journal_id.to_string(),
+        "journal_id": leg.journal_id.to_string(),
         "allocations": [],
     })))
 }
