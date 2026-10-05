@@ -166,6 +166,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
 
+      - name: Free runner disk for the container suite
+        shell: bash
+        # The counted suite spawns ~66 postgres testcontainers sequentially;
+        # each writes WAL/temp into the Docker overlay while the restored
+        # target cache already consumes multiple GB. Reclaim the bundled
+        # toolchains the suite never uses (~20GB) so postgres cannot hit
+        # ENOSPC mid-suite (observed: pg_wal/xlogtemp + copydir failures).
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+            "$AGENT_TOOLSDIRECTORY" || true
+          docker system prune -af --volumes || true
+          df -h /
+
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@1.97.1
         with:

@@ -239,8 +239,42 @@
     "HC-T11",
     "HC-T26"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/api/v2/mod.rs",
+     "packages/api-client/src/finance-v2.generated.ts",
+     "packages/api-client/src/finance-v2.ts",
+     "apps/core/tests-container/tests/api_v2_surface.rs",
+     "apps/core/src/lib.rs",
+     "docs/finance-os/hard-cutover/patches/hc04-shared-books-error-accessor.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "typed_public_contracts": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "sme_public_journeys": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "accepted_api_inventory": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "typed_public_contracts",
     "sme_public_journeys",
@@ -259,8 +293,47 @@
     "HC-T15",
     "HC-T21"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/jobs/host.rs",
+     "apps/core/src/finance/jobs/worker.rs",
+     "apps/core/src/finance/jobs/compose.rs",
+     "apps/core/src/bin/core_worker.rs",
+     "apps/core/src/local/embedded.rs",
+     "apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.rs",
+     "apps/core/tests-container/tests/worker_host.rs",
+     "docs/finance-os/hard-cutover/evidence/hc05-worker-host.md",
+     "docs/finance-os/hard-cutover/evidence/hc05-container-suite.log",
+     "docs/finance-os/hard-cutover/patches/hc05-tenant-template-worker-heartbeats.patch",
+     "docs/finance-os/hard-cutover/patches/hc05-local-worker-wiring.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "worker_process_execution": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "worker_fencing_recovery": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "local_worker_lifecycle": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "worker_process_execution",
     "worker_fencing_recovery",
@@ -320,8 +393,53 @@
     "HC-T21",
     "HC-T22"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/migration/mod.rs",
+     "apps/core/tests-container/tests/finance_migration.rs",
+     "docs/finance-os/hard-cutover/cutover-plan.json",
+     "docs/finance-os/hard-cutover/evidence/hc08-operator-cutover.md",
+     "docs/finance-os/hard-cutover/evidence/hc08-shared-surfaces.md",
+     "docs/finance-os/hard-cutover/patches/hc08-authority-registry.patch",
+     "docs/finance-os/hard-cutover/patches/hc08-schema-diff-tables.patch",
+     "docs/finance-os/hard-cutover/patches/hc08-tenant-template-sync.patch",
+     "apps/core/src/finance/commands/authority.rs",
+     "apps/core/tests-container/tests/schema_diff.rs",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "resumable_operator_upgrade": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "financial_parity": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "old_writer_fence": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "restore_and_activation_rehearsal": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "resumable_operator_upgrade",
     "financial_parity",
@@ -339,8 +457,36 @@
    "acceptance_ids": [
     "HC-T25"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/posting/bridge.rs",
+     "apps/core/src/finance/posting/rows.rs",
+     "apps/core/tests-container/tests/perf_posting.rs",
+     "apps/core/migrations/tenant_template/src/m20261005_000153_posting_line_keyset_indexes.rs",
+     "docs/finance-os/hard-cutover/evidence/hc09-measured-bulk-queries.md",
+     "docs/finance-os/hard-cutover/evidence/hc09-perf-posting.log",
+     "docs/finance-os/hard-cutover/patches/hc09-0001-posting-line-keyset-indexes.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "measured_bulk_queries": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "contention_invariants": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
    "required_checks": [
     "measured_bulk_queries",
     "contention_invariants"

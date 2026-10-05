@@ -401,6 +401,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "treasury_suggestions",
             "units_of_measure",
             "work_items",
+            "worker_heartbeats",
             "workspace_preferences",
         ]
     );
