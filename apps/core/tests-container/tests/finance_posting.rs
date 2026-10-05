@@ -381,7 +381,10 @@ async fn normalized_rows(fx: &Fx<'_>, sql_fragment: &str) -> Vec<String> {
     let sql = sql_fragment
         .replace("{ple}", &fx.tenant.table("projected_ledger_entries"))
         .replace("{coa}", &fx.tenant.table("chart_of_accounts"))
-        .replace("{tax}", &fx.tenant.table("tax_postings"));
+        .replace("{tax}", &fx.tenant.table("tax_postings"))
+        .replace("{bjl}", &fx.tenant.table("book_journal_lines"))
+        .replace("{bj}", &fx.tenant.table("book_journals"))
+        .replace("{events}", &fx.tenant.table("events"));
     let rows = pool
         .query_all(Statement::from_string(sea_orm::DbBackend::Postgres, sql))
         .await
@@ -419,11 +422,13 @@ async fn wait_for_lock_waiter(fx: &Fx<'_>, needle: &str) -> bool {
 // tests
 // ---------------------------------------------------------------------------
 
-/// Happy path: a balanced posting commits the ledger event AND both
-/// projection sets atomically, names its rows through the effect
-/// identities, advances the book head, and stamps first_posted_at.
+/// Happy path: a balanced posting commits the ledger event AND the
+/// canonical book projection atomically (HC03: the legacy projection
+/// tables are NOT written on the canonical lane), names its rows through
+/// the effect identities, advances the book head, and stamps
+/// first_posted_at.
 #[tokio::test]
-async fn post_journal_commits_event_and_both_projection_sets() {
+async fn post_journal_commits_event_and_book_projections() {
     if skip() {
         return;
     }
@@ -466,10 +471,10 @@ async fn post_journal_commits_event_and_both_projection_sets() {
     assert_eq!(biz[1]["id"].as_str().unwrap(), "1");
     assert_eq!(biz[1]["kind"].as_str().unwrap(), "journal_number");
 
-    // Row counts — one event, two projected lines, one book journal + 2
-    // lines + head row.
+    // Row counts — one event, one book journal + 2 lines + head row.
+    // HC03: the canonical lane never writes the legacy projection tables.
     assert_eq!(count_rows(&fx, "events", "").await, 1);
-    assert_eq!(count_rows(&fx, "projected_ledger_entries", "").await, 2);
+    assert_eq!(count_rows(&fx, "projected_ledger_entries", "").await, 0);
     assert_eq!(count_rows(&fx, "book_journals", "").await, 1);
     assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 2);
     assert_eq!(count_rows(&fx, "book_heads", "").await, 1);
@@ -526,7 +531,8 @@ async fn post_journal_commits_event_and_both_projection_sets() {
         journal_id.to_string()
     );
 
-    // New projections agree with legacy balances exactly (§25).
+    // HC03: the canonical balance is the book-line sum; the legacy cache
+    // column stays at its seed value (never written on this lane).
     let bal = pool
         .query_one(Statement::from_string(
             sea_orm::DbBackend::Postgres,
@@ -538,7 +544,7 @@ async fn post_journal_commits_event_and_both_projection_sets() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(bal.try_get::<String>("", "b").unwrap(), "100.0000");
+    assert_eq!(bal.try_get::<String>("", "b").unwrap(), "0.0000");
     let sum = pool
         .query_one(Statement::from_string(
             sea_orm::DbBackend::Postgres,
@@ -897,7 +903,9 @@ async fn concurrent_posts_to_same_book_commit() {
     assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 8);
     assert_eq!(count_rows(&fx, "command_receipts", "").await, 4);
 
-    // Balances = the exact sum of the four postings.
+    // Balances = the exact sum of the four postings. HC03: the
+    // canonical lane derives balances from book_journal_lines; the
+    // legacy current_balance cache stays untouched.
     let pool = fx.harness.pool_conn().await;
     let bal = pool
         .query_one(Statement::from_string(
@@ -913,7 +921,7 @@ async fn concurrent_posts_to_same_book_commit() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(bal.try_get::<String>("", "b").unwrap(), "-400.0000");
+    assert_eq!(bal.try_get::<String>("", "b").unwrap(), "0.0000");
     assert_eq!(bal.try_get::<String>("", "s").unwrap(), "-400.0000");
 }
 
@@ -987,9 +995,12 @@ async fn posting_share_lock_blocks_close_for_update() {
     assert_eq!(err.code(), "PERIOD_CLOSED");
 }
 
-/// Legacy-path parity (§18): a journal posted through the kernel produces
-/// projections identical to an equivalent direct `ledger::commit` — same
-/// projected lines, balances, and tax rows.
+/// Canonical↔legacy semantic parity (§18, HC03): a journal posted through
+/// the kernel lands in `book_journal_lines` carrying the same semantic
+/// content the legacy direct-commit projector writes into
+/// `projected_ledger_entries` — same lines, balances, and tax attribution,
+/// modulo the table that stores them. The canonical lane must NOT write
+/// the legacy projection tables at all.
 #[tokio::test]
 async fn legacy_bridge_projection_parity() {
     if skip() {
@@ -1063,79 +1074,338 @@ async fn legacy_bridge_projection_parity() {
         ht.commit().await.expect("direct commit");
     }
 
-    // Projection rows agree exactly across the two paths.
+    // Journal lines agree semantically across lanes — the canonical store
+    // keeps description on the journal head, the legacy store on the line.
     assert_eq!(
         normalized_rows(
             &fx_a,
+            "SELECT a.account_number || '|' || e.debit_amount::text || '|' || \
+             e.credit_amount::text || '|' || COALESCE(j.description,'') AS row_repr \
+             FROM {bjl} e JOIN {bj} j ON j.id = e.journal_id \
+             JOIN {coa} a ON a.id = e.account_id ORDER BY 1"
+        )
+        .await,
+        normalized_rows(
+            &fx_b,
             "SELECT a.account_number || '|' || e.debit_amount::text || '|' || \
              e.credit_amount::text || '|' || COALESCE(e.description,'') AS row_repr \
              FROM {ple} e JOIN {coa} a ON a.id = e.account_id ORDER BY 1"
         )
         .await,
-        normalized_rows(
-            &fx_b,
-            "SELECT a.account_number || '|' || e.debit_amount::text || '|' || \
-             e.credit_amount::text || '|' || COALESCE(e.description,'') AS row_repr \
-             FROM {ple} e JOIN {coa} a ON a.id = e.account_id ORDER BY 1"
-        )
-        .await,
-        "projected_ledger_entries must be identical modulo ids"
-    );
-    assert_eq!(
-        normalized_rows(
-            &fx_a,
-            "SELECT account_number || '|' || account_name || '|' || account_type || '|' || \
-             current_balance::text AS row_repr FROM {coa} ORDER BY 1"
-        )
-        .await,
-        normalized_rows(
-            &fx_b,
-            "SELECT account_number || '|' || account_name || '|' || account_type || '|' || \
-             current_balance::text AS row_repr FROM {coa} ORDER BY 1"
-        )
-        .await,
-        "chart_of_accounts must be identical modulo ids"
-    );
-    assert_eq!(
-        normalized_rows(
-            &fx_a,
-            "SELECT tax_code || '|' || component_name || '|' || direction || '|' || \
-             taxed_line_seq::text || '|' || base_amount::text || '|' || tax_amount::text \
-             AS row_repr FROM {tax} ORDER BY 1"
-        )
-        .await,
-        normalized_rows(
-            &fx_b,
-            "SELECT tax_code || '|' || component_name || '|' || direction || '|' || \
-             taxed_line_seq::text || '|' || base_amount::text || '|' || tax_amount::text \
-             AS row_repr FROM {tax} ORDER BY 1"
-        )
-        .await,
-        "tax_postings must be identical modulo ids"
+        "canonical book_journal_lines must carry the legacy projection's semantic rows"
     );
 
-    // And the book-aware side is additionally complete: per-account sums in
-    // book_journal_lines equal the legacy balances.
-    let pool = fx_a.harness.pool_conn().await;
-    let diff = pool
+    // HC03: the canonical lane never writes the legacy projection tables.
+    assert_eq!(
+        count_rows(&fx_a, "projected_ledger_entries", "").await,
+        0,
+        "canonical lane must not write projected_ledger_entries"
+    );
+    assert_eq!(
+        count_rows(&fx_a, "tax_postings", "").await,
+        0,
+        "canonical lane must not write tax_postings"
+    );
+
+    // The event carries the canonical provenance tag replay decoders use.
+    assert_eq!(
+        normalized_rows(
+            &fx_a,
+            "SELECT COALESCE((metadata->>'runtime'),'') AS row_repr FROM {events} ORDER BY 1"
+        )
+        .await,
+        vec!["canonical".to_string()],
+        "canonical events must tag metadata.runtime"
+    );
+    assert_eq!(
+        normalized_rows(
+            &fx_b,
+            "SELECT COALESCE((metadata->>'runtime'),'') AS row_repr FROM {events} ORDER BY 1"
+        )
+        .await,
+        vec!["legacy".to_string()],
+        "legacy events must tag metadata.runtime"
+    );
+
+    // Chart master rows agree modulo ids (the balance is tracked per-lane).
+    assert_eq!(
+        normalized_rows(
+            &fx_a,
+            "SELECT account_number || '|' || account_name || '|' || account_type \
+             AS row_repr FROM {coa} ORDER BY 1"
+        )
+        .await,
+        normalized_rows(
+            &fx_b,
+            "SELECT account_number || '|' || account_name || '|' || account_type \
+             AS row_repr FROM {coa} ORDER BY 1"
+        )
+        .await,
+        "chart_of_accounts master rows must be identical modulo ids"
+    );
+
+    // Balances agree across lanes: canonical book-line sums equal the
+    // legacy materialized cache (posted accounts only; unposted stay 0).
+    assert_eq!(
+        normalized_rows(
+            &fx_a,
+            "SELECT a.account_number || '|' || \
+             COALESCE(SUM(e.debit_amount - e.credit_amount),0)::numeric(28,4)::text \
+             AS row_repr FROM {coa} a LEFT JOIN {bjl} e ON e.account_id = a.id \
+             GROUP BY a.account_number ORDER BY 1"
+        )
+        .await,
+        normalized_rows(
+            &fx_b,
+            "SELECT account_number || '|' || current_balance::text AS row_repr \
+             FROM {coa} ORDER BY 1"
+        )
+        .await,
+        "canonical book sums must equal the legacy current_balance cache"
+    );
+
+    // Tax attribution agrees: canonical tax_snapshot decodes to the same
+    // rows the legacy tax_postings table stores.
+    assert_eq!(
+        normalized_rows(
+            &fx_a,
+            "SELECT (tax_snapshot->>'code') || '|' || \
+             COALESCE((tax_snapshot->>'component'),'') || '|' || \
+             (tax_snapshot->>'direction') || '|' || \
+             COALESCE(((tax_snapshot->>'line_seq')::int),0)::text || '|' || \
+             (tax_snapshot->>'base_amount') || '|' || \
+             (CASE WHEN debit_amount <> 0 THEN debit_amount \
+                   ELSE credit_amount END)::text AS row_repr \
+             FROM {bjl} WHERE tax_snapshot IS NOT NULL ORDER BY 1"
+        )
+        .await,
+        normalized_rows(
+            &fx_b,
+            "SELECT tax_code || '|' || component_name || '|' || direction || '|' || \
+             taxed_line_seq::text || '|' || base_amount::text || '|' || tax_amount::text \
+             AS row_repr FROM {tax} ORDER BY 1"
+        )
+        .await,
+        "tax_snapshot decode must equal the legacy tax_postings rows"
+    );
+}
+
+/// §6.6/HC-T04: the dispatch registry rejects an unmapped command type at
+/// the commit boundary — no event is appended, no projection implied.
+#[tokio::test]
+async fn unmapped_command_type_rejects_at_commit() {
+    if skip() {
+        return;
+    }
+    let harness = FinanceHarness::boot("p07-unmapped").await.expect("docker");
+    let fx = fixture(&harness, "p07-unmapped").await;
+
+    let aggregate = Uuid::new_v4();
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let outcome = ledger::command::commit(
+        &ht.tx,
+        ledger::command::CommitCommand {
+            user_id: fx.owner.to_string(),
+            command_type: "TOTALLY_UNKNOWN_OP".into(),
+            aggregate_id: aggregate,
+            expected_version: 0,
+            raw_json_payload: "{}".into(),
+            execution_id: None,
+            canonical_runtime: false,
+        },
+    )
+    .await
+    .expect("commit call");
+    ht.commit().await.expect("tx");
+    assert!(!outcome.success, "unmapped command must not report success");
+    assert!(
+        outcome
+            .tracking_error
+            .contains("unmapped_command_type:TOTALLY_UNKNOWN_OP"),
+        "unexpected error: {}",
+        outcome.tracking_error
+    );
+    // Nothing was appended — the reject happens before the event write.
+    let pool = fx.harness.pool_conn().await;
+    let n = pool
         .query_one(Statement::from_string(
             sea_orm::DbBackend::Postgres,
             format!(
-                "SELECT COUNT(*)::bigint AS n FROM (\
-                   SELECT l.account_number, \
-                          SUM(l.debit_amount - l.credit_amount) AS net, \
-                          a.current_balance \
-                   FROM {} l JOIN {} a ON a.id = l.account_id \
-                   GROUP BY l.account_number, a.current_balance) q \
-                 WHERE q.net <> q.current_balance",
-                fx_a.tenant.table("book_journal_lines"),
-                fx_a.tenant.table("chart_of_accounts")
+                "SELECT COUNT(*)::bigint AS n FROM {} WHERE aggregate_id = '{aggregate}'",
+                fx.tenant.table("events")
             ),
         ))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(diff.try_get::<i64>("", "n").unwrap(), 0);
+    assert_eq!(n.try_get::<i64>("", "n").unwrap(), 0);
+}
+
+/// HC-T04: a command mapped on the canonical lane but not the legacy one
+/// rejects when it arrives on the wrong lane — SECONDARY_BOOK_JOURNAL_ENTRY
+/// owns secondary-book posting only through the canonical dispatcher.
+#[tokio::test]
+async fn wrong_lane_command_type_rejects_at_commit() {
+    if skip() {
+        return;
+    }
+    let harness = FinanceHarness::boot("p07-wronglane").await.expect("docker");
+    let fx = fixture(&harness, "p07-wronglane").await;
+
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let outcome = ledger::command::commit(
+        &ht.tx,
+        ledger::command::CommitCommand {
+            user_id: fx.owner.to_string(),
+            command_type: ledger::projections::SECONDARY_BOOK_JOURNAL_ENTRY.into(),
+            aggregate_id: Uuid::new_v4(),
+            expected_version: 0,
+            raw_json_payload: "{}".into(),
+            execution_id: None,
+            canonical_runtime: false,
+        },
+    )
+    .await
+    .expect("commit call");
+    ht.commit().await.expect("tx");
+    assert!(!outcome.success);
+    assert!(
+        outcome
+            .tracking_error
+            .contains("unsupported_command_lane:SECONDARY_BOOK_JOURNAL_ENTRY:legacy"),
+        "unexpected error: {}",
+        outcome.tracking_error
+    );
+}
+
+/// HC-T05/T09/T10: an activated tenant posts REST wire journals through
+/// the canonical runtime — book_journal_lines populated, legacy tables
+/// untouched, retry-by-idempotency-key replays without a duplicate post.
+#[tokio::test]
+async fn activated_tenant_posts_and_reads_canonical() {
+    if skip() {
+        return;
+    }
+    let harness = FinanceHarness::boot("p07-canonical").await.expect("docker");
+    let fx = fixture(&harness, "p07-canonical").await;
+
+    // Activate the tenant — the profile row exists (map_existing_tenant
+    // seeded it 'MAPPED'); flipping the flag opens the canonical lane.
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "UPDATE {} SET migration_state = 'ACTIVE'",
+        fx.tenant.table("legal_entity_profile")
+    ))
+    .await
+    .expect("activate");
+
+    let ctx = fx.tenant.ctx(&fx.owner.to_string());
+    let spec = core_lib::accounting::JournalEntrySpec {
+        description: "HC03 canonical post".into(),
+        value_date: POST_DATE.into(),
+        lines: vec![
+            core_lib::accounting::JournalLineSpec {
+                account_number: "1000".into(),
+                debit_amount: "75.0000".into(),
+                credit_amount: "0.0000".into(),
+                account_name: None,
+                account_type: None,
+                tax: None,
+            },
+            core_lib::accounting::JournalLineSpec {
+                account_number: "4000".into(),
+                debit_amount: "0.0000".into(),
+                credit_amount: "75.0000".into(),
+                account_name: None,
+                account_type: None,
+                tax: None,
+            },
+        ],
+    };
+    let outcome = core_lib::accounting::post_journal_entry(&fx.harness.registry, &ctx, &spec)
+        .await
+        .expect("canonical post");
+    assert!(outcome.success, "post failed: {}", outcome.tracking_error);
+
+    // Canonical store holds the lines; the legacy surface stays empty.
+    assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 2);
+    assert_eq!(count_rows(&fx, "projected_ledger_entries", "").await, 0);
+    assert_eq!(
+        normalized_rows(
+            &fx,
+            "SELECT COALESCE((metadata->>'runtime'),'') AS row_repr FROM {events} \
+             WHERE (metadata->>'command_type') = 'BOOK_JOURNAL_ENTRY' ORDER BY 1"
+        )
+        .await,
+        vec!["canonical".to_string()]
+    );
+
+    // Canonical read path: account balance comes from book_journal_lines,
+    // never the legacy current_balance cache (which stays 0).
+    let accounts = core_lib::accounting::list_accounts(&fx.harness.registry, &ctx)
+        .await
+        .expect("list accounts");
+    let cash = accounts
+        .iter()
+        .find(|a| a.account_number == "1000")
+        .expect("cash account");
+    assert_eq!(cash.balance, "75.0000");
+
+    // The trial balance rides the canonical lane too.
+    let tb = core_lib::accounting::trial_balance(
+        &fx.harness.registry,
+        &ctx,
+        &core_lib::accounting::ReportRange::default(),
+    )
+    .await
+    .expect("trial balance");
+    let tb_cash = tb
+        .rows
+        .iter()
+        .find(|r| r.account_number == "1000")
+        .expect("cash row");
+    assert_eq!(tb_cash.debit_total, "75.0000");
+    assert_eq!(tb_cash.credit_total, "0.0000");
+
+    // Overview's aggregates, money flow, and recent-activity feed all ride
+    // the canonical lane (derived-table FROM + journal-head description).
+    let ov = core_lib::accounting::overview(&fx.harness.registry, &ctx)
+        .await
+        .expect("overview");
+    assert_eq!(ov.total_assets, "75.0000");
+    assert_eq!(ov.net_income, "75.0000");
+    assert_eq!(ov.activity.len(), 2, "one activity row per posted line");
+    assert!(
+        ov.activity
+            .iter()
+            .all(|a| a.description == "HC03 canonical post"),
+        "activity description must come from the journal head"
+    );
+    assert!(
+        ov.activity.iter().any(|a| a.debit_amount == "75.0000")
+            && ov.activity.iter().any(|a| a.credit_amount == "75.0000"),
+        "both legs appear in recent activity"
+    );
+
+    // Retry identity (HC-T09): re-posting the same JournalPosting returns
+    // the stored receipt verbatim — same command, same result, no new
+    // journal rows (the canonical dedupe path).
+    let input = standard_input(&fx, "k-canonical-replay");
+    let Execution::Committed { receipt: r1, .. } =
+        post(&fx, input.clone()).await.expect("first post")
+    else {
+        panic!()
+    };
+    let Execution::Replay { receipt: r2, .. } = post(&fx, input).await.expect("replay post") else {
+        panic!("expected replay, not re-execution");
+    };
+    assert_eq!(
+        r2.command_id, r1.command_id,
+        "replay keeps command identity"
+    );
+    assert_eq!(r2.result, r1.result, "replay is byte-stable");
+    // One journal per committed command — the replay added none.
+    assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 4);
 }
 
 /// §6.6: an unmapped command type routed at the bridge rejects — the legacy

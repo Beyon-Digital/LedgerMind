@@ -60,13 +60,26 @@ impl RootQuery {
             .map_err(persistence_error)?;
         let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
             Box::pin(async move {
+                // HC03: activated tenants read the canonical book-scoped
+                // balance, never the retired cache column.
+                let lane = crate::accounting::canonical::scope(tx).await?;
+                let balance_col = match lane {
+                    crate::accounting::canonical::LaneScope::Legacy => {
+                        "current_balance".to_string()
+                    }
+                    _ => crate::accounting::canonical::balance_expr(
+                        lane.canonical_book(),
+                        "chart_of_accounts",
+                    ),
+                };
                 let rows = tx
                     .query_all(Statement::from_string(
                         DbBackend::Postgres,
-                        "SELECT id::text AS id, account_number, account_name, \
-                         current_balance::text AS current_balance \
-                         FROM chart_of_accounts"
-                            .to_string(),
+                        format!(
+                            "SELECT id::text AS id, account_number, account_name, \
+                             {balance_col}::text AS current_balance \
+                             FROM chart_of_accounts"
+                        ),
                     ))
                     .await
                     .map_err(pe_storage)?;
@@ -122,11 +135,30 @@ impl RootQuery {
             .map_err(persistence_error)?;
         let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
             Box::pin(async move {
+                // HC03: activated tenants read book-scoped lines; the
+                // projected table is legacy-only there.
+                let lane = crate::accounting::canonical::scope(tx).await?;
+                let count_sql = match lane {
+                    crate::accounting::canonical::LaneScope::Legacy => {
+                        "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string()
+                    }
+                    _ => format!(
+                        "SELECT count(*)::text AS n FROM book_journal_lines \
+                         WHERE book_id = '{}'",
+                        lane.canonical_book()
+                    ),
+                };
+                let (entries_from, desc_col) = match lane {
+                    crate::accounting::canonical::LaneScope::Legacy => {
+                        ("projected_ledger_entries e".to_string(), "e.description")
+                    }
+                    _ => (
+                        crate::accounting::canonical::ledger_from(lane.canonical_book()),
+                        "j.description",
+                    ),
+                };
                 let count_row = tx
-                    .query_one(Statement::from_string(
-                        DbBackend::Postgres,
-                        "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string(),
-                    ))
+                    .query_one(Statement::from_string(DbBackend::Postgres, count_sql))
                     .await
                     .map_err(pe_storage)?
                     .ok_or_else(|| PersistenceError::Storage("count row missing".into()))?;
@@ -139,11 +171,13 @@ impl RootQuery {
                 let rows = tx
                     .query_all(Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT id::text AS id, posted_at, description, \
-                         debit_amount::text AS debit_amount, \
-                         credit_amount::text AS credit_amount \
-                         FROM projected_ledger_entries \
-                         ORDER BY posted_at ASC, id ASC LIMIT $1 OFFSET $2",
+                        format!(
+                            "SELECT e.id::text AS id, e.posted_at, {desc_col} AS description, \
+                             e.debit_amount::text AS debit_amount, \
+                             e.credit_amount::text AS credit_amount \
+                             FROM {entries_from} \
+                             ORDER BY e.posted_at ASC, e.id ASC LIMIT $1 OFFSET $2"
+                        ),
                         [i64::from(limit).into(), i64::from(offset).into()],
                     ))
                     .await
@@ -320,7 +354,7 @@ impl RootMutation {
     ) -> Result<types::TransactionStatus> {
         // Serialize VERBATIM: line amounts stay the client-supplied strings —
         // no float parsing anywhere on this boundary (Requirement 8.1).
-        let payload = serde_json::json!({
+        let payload_json = serde_json::json!({
             "description": input.description,
             "value_date": input.value_date,
             "lines": input.lines.iter().map(|l| serde_json::json!({
@@ -328,22 +362,43 @@ impl RootMutation {
                 "debit_amount": l.debit_amount,
                 "credit_amount": l.credit_amount,
             })).collect::<Vec<_>>(),
-        })
-        .to_string();
+        });
 
-        let user_id = required_tenant(ctx)?.user_id;
-        let cmd = ledger::CommitCommand {
-            user_id,
-            command_type: BOOK_JOURNAL_ENTRY_COMMAND.to_string(),
-            aggregate_id: uuid::Uuid::new_v4(),
-            expected_version: 0,
-            raw_json_payload: payload,
-            execution_id: None,
-            // LM-PAR-01: legacy direct writer — fails closed once the
-            // tenant's canonical books are activated.
-            canonical_runtime: false,
-        };
-        let outcome = commit_command(ctx, cmd).await;
+        let aggregate = uuid::Uuid::new_v4();
+        let tenant = required_tenant(ctx)?;
+        let registry = required_registry(ctx)?;
+        // HC03: activated tenants post through the canonical runtime —
+        // same wire payload, claim-bound, dedupe via the journal identity.
+        let outcome =
+            match crate::accounting::canonical::activated(registry.as_ref(), &tenant).await {
+                Ok(true) => {
+                    match crate::accounting::canonical::post_wire_journal(
+                        registry.as_ref(),
+                        &tenant,
+                        crate::finance::authorization::RequestChannel::Graphql,
+                        &payload_json,
+                        &format!("legacy:{aggregate}"),
+                    )
+                    .await
+                    {
+                        Ok(o) => o,
+                        Err(e) => degraded(&format!("{e:?}")),
+                    }
+                }
+                Ok(false) => {
+                    let cmd = ledger::CommitCommand {
+                        user_id: tenant.user_id.clone(),
+                        command_type: BOOK_JOURNAL_ENTRY_COMMAND.to_string(),
+                        aggregate_id: aggregate,
+                        expected_version: 0,
+                        raw_json_payload: payload_json.to_string(),
+                        execution_id: None,
+                        canonical_runtime: false,
+                    };
+                    commit_command(ctx, cmd).await
+                }
+                Err(e) => degraded(&format!("{e:?}")),
+            };
         Ok(types::TransactionStatus {
             success: outcome.success,
             aggregate_version: outcome.dynamic_version,
@@ -374,7 +429,19 @@ impl RootMutation {
         })
         .to_string();
 
-        let user_id = required_tenant(ctx)?.user_id;
+        let tenant = required_tenant(ctx)?;
+        let user_id = tenant.user_id.clone();
+        let registry = required_registry(ctx)?;
+        // HC03: marker command — recorded verbatim on either lane; the
+        // lane flag follows the tenant's activation state.
+        let canonical_runtime =
+            match crate::accounting::canonical::activated(registry.as_ref(), &tenant).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = degraded(&format!("{e:?}"));
+                    false
+                }
+            };
         let cmd = ledger::CommitCommand {
             user_id,
             command_type: RECONCILIATION_OVERRIDE_COMMAND.to_string(),
@@ -382,7 +449,7 @@ impl RootMutation {
             expected_version: 0,
             raw_json_payload: payload,
             execution_id: None,
-            canonical_runtime: false,
+            canonical_runtime,
         };
         let outcome = commit_command(ctx, cmd).await;
         Ok(types::ReconciliationStatus {
@@ -553,8 +620,11 @@ impl RootMutation {
 
 /// Domain command names carried into `events.command_type`/`event_type`
 /// (reference contract, Requirement 4.1 of the perimeter spec).
-pub const BOOK_JOURNAL_ENTRY_COMMAND: &str = "BOOK_JOURNAL_ENTRY";
-pub const RECONCILIATION_OVERRIDE_COMMAND: &str = "RECONCILIATION_OVERRIDE";
+/// Perimeter command-type names — aliases of the dispatch registry's
+/// canonical constants (`ledger::projections`), kept under the historical
+/// names for the resolver surface.
+pub const BOOK_JOURNAL_ENTRY_COMMAND: &str = ledger::projections::BOOK_JOURNAL_ENTRY;
+pub const RECONCILIATION_OVERRIDE_COMMAND: &str = ledger::projections::RECONCILIATION_OVERRIDE;
 
 /// Route one command through the native handler inside a tenant-scoped
 /// transaction. Mirrors the reference resilience contract: downstream failure

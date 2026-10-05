@@ -215,6 +215,28 @@ async fn forward(
             )),
         ));
     };
+    // HC03 lane split: on an activated tenant, journal actions post
+    // through the canonical runtime. The wire payload is the same
+    // `accounting::journal_payload` object; the execution id anchors the
+    // idempotency key so a retried dispatch replays the recorded outcome
+    // instead of re-applying the effect — the same guarantee the legacy
+    // `idx_events_execution_id` dedupe provided.
+    let canonical_runtime = crate::accounting::canonical::activated(registry, ctx).await?;
+    if canonical_runtime && command_type == ledger::projections::BOOK_JOURNAL_ENTRY {
+        let idempotency_key = match execution_id {
+            Some(eid) => format!("copilot:{eid}"),
+            None => format!("copilot:{}", action.aggregate_id),
+        };
+        return crate::accounting::canonical::post_wire_journal(
+            registry,
+            ctx,
+            crate::finance::authorization::RequestChannel::Rest,
+            &action.payload,
+            &idempotency_key,
+        )
+        .await
+        .map_err(CopilotStoreError::Persistence);
+    }
     let target = db::routing::resolve_target(registry, ctx).await?;
     let cmd = ledger::CommitCommand {
         user_id: ctx.user_id.clone(),
@@ -227,9 +249,10 @@ async fn forward(
         expected_version: action.expected_version,
         raw_json_payload: action.payload.to_string(),
         execution_id,
-        // LM-PAR-01: legacy direct writer — fails closed once the
-        // tenant's canonical books are activated.
-        canonical_runtime: false,
+        // HC03: marker commands ride either lane; the flag records which
+        // runtime appended them and keeps the write inside the post-HC02
+        // lane fence on activated tenants.
+        canonical_runtime,
     };
     let result = db::with_tenant_connection(registry, target, |tx| {
         Box::pin(async move {

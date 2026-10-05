@@ -30,3 +30,19 @@ rust_decimal = "1.37.2"
 # Scripted copilot LMs share dsir's exact-pinned tree.
 dsir = "0.1.1"
 rig-core = "0.31.0"
+
+# Slim profiles (mirror apps/core/Cargo.toml): the container suite links
+# 60+ test binaries against the whole dep tree — full debuginfo pushes each
+# binary to ~600MB+ and blows past a dev box's disk. Dependencies ship zero
+# debuginfo; the test crate keeps line tables for backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test.package."*"]
+debug = false

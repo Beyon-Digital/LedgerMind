@@ -629,7 +629,7 @@ async fn step_context_seed(
                 accounting_timezone: &timezone,
                 migration_state: "SEEDED",
             };
-            seed::seed_tenant_context(tx, &profile, &preferences).await
+            seed::seed_tenant_context(tx, &profile, &preferences, tenant_id).await
         })
     })
     .await

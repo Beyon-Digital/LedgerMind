@@ -610,6 +610,35 @@ pub async fn tax_report(
 
     let rows = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // HC03: on an activated tenant `tax_postings` is never written —
+            // the canonical runtime stores the same wire tax object verbatim
+            // as `tax_snapshot` on each book_journal_line. Decode it back into
+            // the tax_postings row shape (code, direction, base, per-line
+            // seq, registration) so the report's grouping/aggregates are
+            // byte-identical across lanes. No fallback: an activated tenant
+            // reads only its primary book.
+            let lane = crate::accounting::canonical::scope(tx)
+                .await
+                .map_err(db_err)?;
+            let tax_source = match lane {
+                crate::accounting::canonical::LaneScope::Legacy => {
+                    "tax_postings".to_string()
+                }
+                _ => format!(
+                    "(SELECT tax_snapshot->>'code' AS tax_code, \
+                            journal_id AS journal_entry_id, \
+                            COALESCE((tax_snapshot->>'line_seq')::int, 0) AS taxed_line_seq, \
+                            (tax_snapshot->>'base_amount')::numeric AS base_amount, \
+                            CASE WHEN debit_amount <> 0 THEN debit_amount \
+                                 ELSE credit_amount END AS tax_amount, \
+                            tax_snapshot->>'direction' AS direction, \
+                            NULLIF(tax_snapshot->>'registration_id', '')::uuid AS registration_id, \
+                            posted_at \
+                     FROM book_journal_lines \
+                     WHERE book_id = '{}' AND tax_snapshot IS NOT NULL) tax_postings",
+                    lane.canonical_book()
+                ),
+            };
             // Each taxed input line posts one row per component carrying the
             // same base — group by the line identity first so the base counts
             // once per (entry, line), then aggregate per code.
@@ -625,7 +654,7 @@ pub async fn tax_report(
                               MAX(base_amount) AS base, \
                               COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
                               COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
-                       FROM tax_postings \
+                       FROM {tax_source} \
                        WHERE TRUE {clause} \
                        GROUP BY tax_code, journal_entry_id, taxed_line_seq \
                      ) per_line \

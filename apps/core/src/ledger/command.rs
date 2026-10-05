@@ -15,7 +15,12 @@
 //!    float-parsed, Requirement 8.1); `unique_aggregate_version` is the
 //!    concurrency backstop under racing writers.
 //! 4. Apply projections for known commands in the SAME transaction
-//!    (Requirement 8.5); any projection error rolls everything back.
+//!    (Requirement 8.5); any projection error rolls everything back. The
+//!    [`dispatch`] registry decides per lane: legacy commits run the legacy
+//!    projectors, canonical commits append lineage only — their UoW handler
+//!    writes canonical book rows in the same transaction — and unmapped
+//!    command types reject BEFORE the insert instead of reporting success
+//!    for recorded-but-unprojected work (HC03).
 //!
 //! Failure never propagates as an error return from `commit` — every failure
 //! mode degrades to [`CommitOutcome`] with `success=false` and non-empty
@@ -25,6 +30,7 @@
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
+use super::dispatch;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 
 /// Valid inclusive range for `expected_version` (Requirement 8.3) — mirrors
@@ -159,6 +165,35 @@ pub async fn commit(
         return Ok(outcome);
     }
 
+    // Step 1.5 — dispatch gate (HC03). Only registered command types may
+    // append, and only on a lane they're registered for. Rejection happens
+    // before dedupe/head reads and the event insert: unknown work can no
+    // longer be recorded-but-unprojected while reporting success.
+    let lane = match dispatch::disposition(&cmd.command_type) {
+        Some(d) if cmd.canonical_runtime => d.canonical,
+        Some(d) => d.legacy,
+        None => {
+            return Ok(CommitOutcome::failure(
+                EXECUTION_CODE_VALIDATION_ERROR,
+                format!("unmapped_command_type:{}", cmd.command_type),
+            ));
+        }
+    };
+    if matches!(lane, dispatch::Lane::Unsupported) {
+        return Ok(CommitOutcome::failure(
+            EXECUTION_CODE_VALIDATION_ERROR,
+            format!(
+                "unsupported_command_lane:{}:{}",
+                cmd.command_type,
+                if cmd.canonical_runtime {
+                    "canonical"
+                } else {
+                    "legacy"
+                }
+            ),
+        ));
+    }
+
     // Execution-identity dedupe: a retried AI dispatch carries the same
     // `execution_id`; if its event already exists inside this schema, the
     // prior commit is the answer — no second effect can be appended.
@@ -214,6 +249,13 @@ pub async fn commit(
     let mut metadata = serde_json::json!({
         "user_id": cmd.user_id,
         "command_type": cmd.command_type,
+        // Which runtime appended this event — replay/migration decoders
+        // distinguish canonical-written history from legacy-written.
+        "runtime": if cmd.canonical_runtime {
+            "canonical"
+        } else {
+            "legacy"
+        },
     });
     if let Some(execution_id) = cmd.execution_id {
         metadata["execution_id"] = serde_json::json!(execution_id.to_string());
@@ -267,19 +309,28 @@ pub async fn commit(
     // projections; the BIGSERIAL `id` is storage-internal.
     let event_id: String = inserted.try_get("", "event_id")?;
 
-    // Step 4 — projections in the SAME transaction (Req 8.5). Unknown command
-    // types are recorded-but-unprojected (event store is the source of truth).
-    if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
-        super::projections::apply_journal_entry(
-            tx,
-            &event_id,
-            &cmd.aggregate_id.to_string(),
-            &cmd.raw_json_payload,
-        )
-        .await?;
-    } else if cmd.command_type == super::projections::ACCOUNT_UPSERT {
-        super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload)
+    // Step 4 — projections in the SAME transaction (Req 8.5), resolved by
+    // the dispatch registry. `External`/`Marker` lanes append only: the
+    // canonical UoW handler already wrote its book rows in this
+    // transaction, and markers are recorded-by-design. Unmapped types and
+    // wrong-lane submissions were rejected at Step 1.5 — nothing reaches
+    // here unhandled.
+    match lane {
+        dispatch::Lane::Projector(dispatch::ProjectorKind::JournalEntry) => {
+            super::projections::apply_journal_entry(
+                tx,
+                &event_id,
+                &cmd.aggregate_id.to_string(),
+                &cmd.raw_json_payload,
+            )
             .await?;
+        }
+        dispatch::Lane::Projector(dispatch::ProjectorKind::AccountUpsert) => {
+            super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload)
+                .await?;
+        }
+        dispatch::Lane::External | dispatch::Lane::Marker => {}
+        dispatch::Lane::Unsupported => unreachable!("gated at step 1.5"),
     }
 
     Ok(OutcomeBuilder::committed_i64(new_version))

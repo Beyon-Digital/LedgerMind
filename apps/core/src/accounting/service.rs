@@ -19,22 +19,27 @@ use crate::errors::PersistenceError;
 use crate::ledger;
 use crate::render;
 
+use super::canonical;
 use super::reports;
 use super::types::*;
 use super::validation::{validate_journal_entry, JournalValidationError};
 
 /// Command type managing chart-of-accounts rows (projection-handled).
-pub const ACCOUNT_UPSERT_COMMAND: &str = "ACCOUNT_UPSERT";
+/// Alias of the dispatch registry's canonical constant — single definition
+/// lives in `ledger::projections` (HC03).
+pub const ACCOUNT_UPSERT_COMMAND: &str = crate::ledger::projections::ACCOUNT_UPSERT;
 
 /// Deterministic account stream id — SHA-256 of `{tenant_id}:{number}` folded
 /// into an RFC-4122-versioned UUID, so one stream exists per
 /// (tenant, account_number) and concurrent creates can't fork the event
 /// history: the loser fails its `expected_version` check instead of
-/// committing a shadow stream the chart row never adopts.
-fn account_stream_id(ctx: &TenantContext, account_number: &str) -> Uuid {
+/// committing a shadow stream the chart row never adopts. Same hash on
+/// either lane so a seeded account and a user-upserted one share one
+/// event stream.
+fn account_stream_id_for_tenant(tenant_id: &str, account_number: &str) -> Uuid {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    hasher.update(ctx.tenant_id.as_bytes());
+    hasher.update(tenant_id.as_bytes());
     hasher.update(b":");
     hasher.update(account_number.trim().as_bytes());
     let digest = hasher.finalize();
@@ -115,6 +120,131 @@ where
     db::with_tenant_connection::<T, AccountingError, _>(registry, target, f).await
 }
 
+/// `chart_of_accounts` select whose `current_balance` column means the
+/// same thing on either lane — the stored cache column on a legacy
+/// tenant, the summed primary-book line balance on an activated one
+/// (HC03; `canonical_book` is nil when an activated tenant has no
+/// PRIMARY book, so the sum is zero, never a legacy read).
+fn account_select(lane: &canonical::LaneScope, tail: &str) -> String {
+    let balance = match lane {
+        canonical::LaneScope::Legacy => "current_balance".to_string(),
+        lane => canonical::balance_expr(lane.canonical_book(), "chart_of_accounts"),
+    };
+    format!(
+        "SELECT id::text AS id, account_number, account_name, \
+         account_type, {balance}::text AS current_balance, is_active \
+         FROM chart_of_accounts{tail}"
+    )
+}
+
+/// Resolve the account stream (aggregate id, expected head version) for a
+/// chart row: the row's own id plus its event-stream head when present,
+/// else the deterministic fresh stream at version 0.
+async fn account_stream(
+    tx: &sea_orm::DatabaseTransaction,
+    tenant_id: &str,
+    account_number: &str,
+) -> Result<(String, i32), sea_orm::DbErr> {
+    let existing = crate::db::observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id::text AS id FROM chart_of_accounts \
+             WHERE account_number = $1::varchar",
+            [account_number.to_string().into()],
+        ),
+    )
+    .await?;
+    match existing {
+        Some(row) => {
+            let id: String = row.try_get("", "id")?;
+            let head_row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT COALESCE(MAX(version), 0)::text AS head \
+                     FROM events WHERE aggregate_id = $1::uuid",
+                    [id.clone().into()],
+                ),
+            )
+            .await?;
+            let head: i64 = head_row
+                .and_then(|r| r.try_get::<String>("", "head").ok())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            Ok((id, head as i32))
+        }
+        None => Ok((
+            account_stream_id_for_tenant(tenant_id, account_number).to_string(),
+            0,
+        )),
+    }
+}
+
+/// Seed the starter chart through `ACCOUNT_UPSERT` commits — the single
+/// write path for account-master rows on either runtime lane (HC03).
+/// Runs on the caller's tenant-scoped transaction so provisioning stays
+/// atomic, lands the seeds in the event history, and keeps the old
+/// ON CONFLICT DO NOTHING re-provision semantics via upsert.
+pub async fn seed_starter_chart(
+    tx: &sea_orm::DatabaseTransaction,
+    tenant_id: &str,
+    business_type: &str,
+) -> Result<(), sea_orm::DbErr> {
+    let mut accounts = vec![
+        ("1000", "Cash", "ASSET"),
+        ("1100", "Accounts receivable", "ASSET"),
+        ("1200", "Bank", "ASSET"),
+        ("1400", "Recoverable tax", "ASSET"),
+        ("2000", "Accounts payable", "LIABILITY"),
+        ("2100", "Tax payable", "LIABILITY"),
+        ("3000", "Owner equity", "EQUITY"),
+        ("4000", "Sales revenue", "REVENUE"),
+        ("6000", "Operating expenses", "EXPENSE"),
+    ];
+    if business_type == "retail" {
+        accounts.extend([
+            ("1300", "Inventory", "ASSET"),
+            ("5000", "Cost of goods sold", "EXPENSE"),
+            ("6100", "Inventory adjustment", "EXPENSE"),
+        ]);
+    }
+    let canonical_runtime = matches!(
+        canonical::scope(tx).await?,
+        canonical::LaneScope::Canonical { .. }
+    );
+    for (number, name, kind) in accounts {
+        let (aggregate_id, expected_version) = account_stream(tx, tenant_id, number).await?;
+        let payload = serde_json::json!({
+            "account_number": number,
+            "account_name": name,
+            "account_type": kind,
+            "is_active": true,
+        });
+        let outcome = ledger::commit(
+            tx,
+            ledger::CommitCommand {
+                user_id: String::new(),
+                command_type: ledger::projections::ACCOUNT_UPSERT.to_string(),
+                aggregate_id: Uuid::parse_str(&aggregate_id)
+                    .map_err(|e| sea_orm::DbErr::Custom(format!("aggregate_id: {e}")))?,
+                expected_version,
+                raw_json_payload: payload.to_string(),
+                execution_id: None,
+                canonical_runtime,
+            },
+        )
+        .await?;
+        if !outcome.success {
+            return Err(sea_orm::DbErr::Custom(format!(
+                "seed_starter_chart:{number}:{}",
+                outcome.tracking_error
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn map_account_row(row: &sea_orm::QueryResult) -> Result<Account, AccountingError> {
     let balance_text: String = row
         .try_get("", "current_balance")
@@ -155,10 +285,12 @@ pub async fn list_accounts(
                 tx,
                 Statement::from_string(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, \
-                     account_type, current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts ORDER BY account_number ASC, id ASC"
-                        .to_string(),
+                    account_select(
+                        &super::canonical::scope(tx)
+                            .await
+                            .map_err(AccountingError::storage)?,
+                        " ORDER BY account_number ASC, id ASC",
+                    ),
                 ),
             )
             .await
@@ -182,9 +314,12 @@ pub async fn get_account(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, \
-                     account_type, current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    account_select(
+                        &super::canonical::scope(tx)
+                            .await
+                            .map_err(AccountingError::storage)?,
+                        " WHERE account_number = $1::varchar",
+                    ),
                     [number.into()],
                 ),
             )
@@ -220,10 +355,12 @@ pub async fn list_accounts_by_numbers(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, \
-                     account_type, current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts \
-                     WHERE account_number = ANY($1::varchar[])",
+                    account_select(
+                        &super::canonical::scope(tx)
+                            .await
+                            .map_err(AccountingError::storage)?,
+                        " WHERE account_number = ANY($1::varchar[])",
+                    ),
                     [unique.into()],
                 ),
             )
@@ -282,43 +419,13 @@ pub async fn upsert_account(
     // Resolve the account stream head (None ⇒ new stream). The stream id is
     // deterministic so concurrent creates converge on one stream — the second
     // commit fails its expected_version check instead of forking history.
+    let tenant_id = ctx.tenant_id.clone();
     let number = spec.account_number.clone();
-    let fresh_stream_id = account_stream_id(ctx, &spec.account_number).to_string();
     let stream = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let existing = crate::db::observe::query_one(
-                tx,
-                Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    "SELECT id::text AS id FROM chart_of_accounts \
-                     WHERE account_number = $1::varchar",
-                    [number.clone().into()],
-                ),
-            )
-            .await
-            .map_err(AccountingError::storage)?;
-            match existing {
-                Some(row) => {
-                    let id: String = row.try_get("", "id").map_err(AccountingError::storage)?;
-                    let head_row = crate::db::observe::query_one(
-                        tx,
-                        Statement::from_sql_and_values(
-                            DbBackend::Postgres,
-                            "SELECT COALESCE(MAX(version), 0)::text AS head \
-                             FROM events WHERE aggregate_id = $1::uuid",
-                            [id.clone().into()],
-                        ),
-                    )
-                    .await
-                    .map_err(AccountingError::storage)?;
-                    let head: i64 = head_row
-                        .and_then(|r| r.try_get::<String>("", "head").ok())
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0);
-                    Ok((id, head as i32))
-                }
-                None => Ok((fresh_stream_id.clone(), 0)),
-            }
+            account_stream(tx, &tenant_id, &number)
+                .await
+                .map_err(AccountingError::storage)
         })
     })
     .await?;
@@ -381,6 +488,21 @@ pub async fn post_journal_entry(
     let validated = validate_journal_entry(spec).map_err(AccountingError::Validation)?;
     let payload = journal_payload(&validated);
     let aggregate = Uuid::new_v4().to_string();
+    // HC03: activated tenants post through the canonical runtime — the
+    // same validated wire payload becomes a claim-bound typed journal on
+    // the primary book; replay/dedupe semantics are preserved via the
+    // idempotency key (the journal aggregate id).
+    if canonical::activated(registry, ctx).await? {
+        return canonical::post_wire_journal(
+            registry,
+            ctx,
+            crate::finance::authorization::RequestChannel::Rest,
+            &payload,
+            &format!("legacy:{aggregate}"),
+        )
+        .await
+        .map_err(AccountingError::Persistence);
+    }
     commit(
         registry,
         ctx,
@@ -402,6 +524,14 @@ async fn commit(
     expected_version: i32,
     payload: serde_json::Value,
 ) -> Result<ledger::CommitOutcome, AccountingError> {
+    // HC03: the lane follows the tenant — ACCOUNT_UPSERT is the
+    // canonical account-master write on both lanes, so flipping this
+    // flag keeps it working after activation. BOOK_JOURNAL_ENTRY callers
+    // route to `canonical::post_wire_journal` before reaching here on an
+    // activated tenant; one that still arrives is rejected by the
+    // dispatch gate (unsupported on the canonical lane is impossible
+    // here — the flag only turns true when activated).
+    let canonical_runtime = canonical::activated(registry, ctx).await?;
     let cmd = ledger::CommitCommand {
         user_id: ctx.user_id.clone(),
         command_type: command_type.to_string(),
@@ -409,9 +539,7 @@ async fn commit(
         expected_version,
         raw_json_payload: payload.to_string(),
         execution_id: None,
-        // LM-PAR-01: legacy direct writer — fails closed once the
-        // tenant's canonical books are activated.
-        canonical_runtime: false,
+        canonical_runtime,
     };
     let target = db::routing::resolve_target(registry, ctx).await?;
     let outcome = db::with_tenant_connection(registry, target, |tx| {
@@ -471,14 +599,33 @@ async fn account_activity(
     };
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // Lane split (HC03): activated tenants read book-scoped lines;
+            // the legacy projected table is not consulted. `bounds` and
+            // `type_clause` reference e./a. aliases that exist on both lanes.
+            let lane = super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?;
+            let (entries_from, balance_col) = match lane {
+                super::canonical::LaneScope::Legacy => (
+                    "projected_ledger_entries e ON e.account_id = a.id".to_string(),
+                    "a.current_balance".to_string(),
+                ),
+                _ => (
+                    format!(
+                        "book_journal_lines e ON e.account_id = a.id AND e.book_id = '{}'",
+                        lane.canonical_book()
+                    ),
+                    super::canonical::balance_expr(lane.canonical_book(), "a"),
+                ),
+            };
             let sql = format!(
                 "SELECT a.id::text AS id, a.account_number, a.account_name, \
                  a.account_type, a.is_active, \
                  COALESCE(SUM(e.debit_amount), 0)::text AS debit_total, \
                  COALESCE(SUM(e.credit_amount), 0)::text AS credit_total, \
-                 a.current_balance::text AS current_balance \
+                 {balance_col}::text AS current_balance \
                  FROM chart_of_accounts a \
-                 LEFT JOIN projected_ledger_entries e ON e.account_id = a.id {bounds} \
+                 LEFT JOIN {entries_from} {bounds} \
                  WHERE a.is_active {type_clause} \
                  GROUP BY a.id, a.account_number, a.account_name, a.account_type, \
                           a.is_active, a.current_balance \
@@ -560,22 +707,37 @@ async fn current_balances(
 ) -> Result<Vec<reports::AccountTotals>, AccountingError> {
     scoped(registry, ctx, |tx| {
         Box::pin(async move {
+            // Lane split (HC03): the canonical lane sums book-scoped
+            // journal lines on the primary book.
+            let entries_from = match super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?
+            {
+                super::canonical::LaneScope::Legacy => {
+                    "projected_ledger_entries".to_string()
+                }
+                lane => format!(
+                    "book_journal_lines WHERE book_id = '{}'",
+                    lane.canonical_book()
+                ),
+            };
             let rows = crate::db::observe::query_all(
                 tx,
                 Statement::from_string(
                     DbBackend::Postgres,
-                    "SELECT c.id::text AS id, c.account_number, c.account_name, c.account_type, \
-                     COALESCE(s.debit_total, 0)::text AS debit_total, \
-                     COALESCE(s.credit_total, 0)::text AS credit_total \
-                     FROM chart_of_accounts c \
-                     LEFT JOIN ( \
-                         SELECT account_id, SUM(debit_amount) AS debit_total, \
-                                SUM(credit_amount) AS credit_total \
-                         FROM projected_ledger_entries GROUP BY account_id \
-                     ) s ON s.account_id = c.id \
-                     WHERE c.is_active \
-                     ORDER BY c.account_number ASC, c.id ASC"
-                        .to_string(),
+                    format!(
+                        "SELECT c.id::text AS id, c.account_number, c.account_name, c.account_type, \
+                         COALESCE(s.debit_total, 0)::text AS debit_total, \
+                         COALESCE(s.credit_total, 0)::text AS credit_total \
+                         FROM chart_of_accounts c \
+                         LEFT JOIN ( \
+                             SELECT account_id, SUM(debit_amount) AS debit_total, \
+                                    SUM(credit_amount) AS credit_total \
+                             FROM {entries_from} GROUP BY account_id \
+                         ) s ON s.account_id = c.id \
+                         WHERE c.is_active \
+                         ORDER BY c.account_number ASC, c.id ASC"
+                    ),
                 ),
             )
             .await
@@ -658,13 +820,16 @@ pub async fn general_ledger(
     let range_owned = range.clone();
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // Lane split (HC03): entries/balances read canonical
+            // book-scoped lines on activated tenants.
+            let lane = super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?;
             let account_row = crate::db::observe::query_one(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, \
-                     account_type, current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    account_select(&lane, " WHERE account_number = $1::varchar"),
                     [number.clone().into()],
                 ),
             )
@@ -687,9 +852,20 @@ pub async fn general_ledger(
                     tx,
                     Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
-                         FROM projected_ledger_entries \
-                         WHERE account_id = $1::uuid AND posted_at < $2",
+                        &match lane {
+                            super::canonical::LaneScope::Legacy => {
+                                "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                                 FROM projected_ledger_entries \
+                                 WHERE account_id = $1::uuid AND posted_at < $2"
+                                    .to_string()
+                            }
+                            _ => format!(
+                                "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                                 FROM book_journal_lines \
+                                 WHERE account_id = $1::uuid AND book_id = '{}' AND posted_at < $2",
+                                lane.canonical_book()
+                            ),
+                        },
                         [account.id.clone().into(), bound.into()],
                     ),
                 )
@@ -704,11 +880,25 @@ pub async fn general_ledger(
             let mut values: Vec<sea_orm::Value> = vec![account.id.clone().into()];
             let bounds = bound_clauses(&range_owned, &mut values)?;
             values.push(i64::from(limit).into());
+            // Canonical lane: book-scoped lines + the journal header for
+            // the description the legacy table denormalized.
+            let (entries_from, journal_col, desc_col) = match lane {
+                super::canonical::LaneScope::Legacy => (
+                    "projected_ledger_entries e".to_string(),
+                    "e.journal_entry_id",
+                    "e.description",
+                ),
+                _ => (
+                    super::canonical::ledger_from(lane.canonical_book()),
+                    "e.journal_id",
+                    "j.description",
+                ),
+            };
             let sql = format!(
-                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
-                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                "SELECT e.id::text AS id, {journal_col}::text AS journal_entry_id, \
+                 e.posted_at, {desc_col} AS description, e.debit_amount::text AS debit_amount, \
                  e.credit_amount::text AS credit_amount \
-                 FROM projected_ledger_entries e \
+                 FROM {entries_from} \
                  WHERE e.account_id = $1::uuid {bounds} \
                  ORDER BY e.posted_at ASC, e.id ASC LIMIT ${}",
                 values.len()
@@ -793,13 +983,24 @@ pub async fn ledger_page(
     };
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // Lane split (HC03): page+count read book-scoped lines on
+            // activated tenants.
+            let lane = super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?;
+            let count_sql = match lane {
+                super::canonical::LaneScope::Legacy => {
+                    "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string()
+                }
+                _ => format!(
+                    "SELECT count(*)::text AS n FROM book_journal_lines WHERE book_id = '{}'",
+                    lane.canonical_book()
+                ),
+            };
             let total_count = if include_count {
                 let row = crate::db::observe::query_one(
                     tx,
-                    Statement::from_string(
-                        DbBackend::Postgres,
-                        "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string(),
-                    ),
+                    Statement::from_string(DbBackend::Postgres, count_sql),
                 )
                 .await
                 .map_err(AccountingError::storage)?;
@@ -824,12 +1025,24 @@ pub async fn ledger_page(
                 );
             }
             values.push(i64::from(limit).into());
+            let (entries_from, journal_col, desc_col) = match lane {
+                super::canonical::LaneScope::Legacy => (
+                    "projected_ledger_entries e".to_string(),
+                    "e.journal_entry_id",
+                    "e.description",
+                ),
+                _ => (
+                    super::canonical::ledger_from(lane.canonical_book()),
+                    "e.journal_id",
+                    "j.description",
+                ),
+            };
             let sql = format!(
-                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
-                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                "SELECT e.id::text AS id, {journal_col}::text AS journal_entry_id, \
+                 e.posted_at, {desc_col} AS description, e.debit_amount::text AS debit_amount, \
                  e.credit_amount::text AS credit_amount, \
                  a.account_number, a.account_name \
-                 FROM projected_ledger_entries e \
+                 FROM {entries_from} \
                  JOIN chart_of_accounts a ON a.id = e.account_id \
                  WHERE TRUE{keyset} \
                  ORDER BY e.posted_at DESC, e.id DESC LIMIT ${}",
@@ -926,13 +1139,16 @@ pub async fn account_ledger_page(
     };
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // Lane split (HC03): window/opening read canonical
+            // book-scoped lines on activated tenants.
+            let lane = super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?;
             let account_row = crate::db::observe::query_one(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT id::text AS id, account_number, account_name, \
-                     account_type, current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts WHERE account_number = $1::varchar",
+                    account_select(&lane, " WHERE account_number = $1::varchar"),
                     [number.clone().into()],
                 ),
             )
@@ -957,11 +1173,23 @@ pub async fn account_ledger_page(
             values.push(i64::from(limit).into());
             // DESC window fetch over idx_ledger_account_posted_id — newest
             // `limit` rows, then reversed to chronological for display.
+            let (entries_from, journal_col, desc_col) = match lane {
+                super::canonical::LaneScope::Legacy => (
+                    "projected_ledger_entries e".to_string(),
+                    "e.journal_entry_id",
+                    "e.description",
+                ),
+                _ => (
+                    super::canonical::ledger_from(lane.canonical_book()),
+                    "e.journal_id",
+                    "j.description",
+                ),
+            };
             let sql = format!(
-                "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
-                 e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
+                "SELECT e.id::text AS id, {journal_col}::text AS journal_entry_id, \
+                 e.posted_at, {desc_col} AS description, e.debit_amount::text AS debit_amount, \
                  e.credit_amount::text AS credit_amount \
-                 FROM projected_ledger_entries e \
+                 FROM {entries_from} \
                  WHERE e.account_id = $1::uuid{keyset} \
                  ORDER BY e.posted_at DESC, e.id DESC LIMIT ${}",
                 values.len()
@@ -994,9 +1222,21 @@ pub async fn account_ledger_page(
                     tx,
                     Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
-                         FROM projected_ledger_entries \
-                         WHERE account_id = $1::uuid AND (posted_at, id) < ($2, $3::uuid)",
+                        &match lane {
+                            super::canonical::LaneScope::Legacy => {
+                                "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                                 FROM projected_ledger_entries \
+                                 WHERE account_id = $1::uuid AND (posted_at, id) < ($2, $3::uuid)"
+                                    .to_string()
+                            }
+                            _ => format!(
+                                "SELECT COALESCE(SUM(debit_amount - credit_amount), 0)::text AS bal \
+                                 FROM book_journal_lines \
+                                 WHERE account_id = $1::uuid AND book_id = '{}' \
+                                 AND (posted_at, id) < ($2, $3::uuid)",
+                                lane.canonical_book()
+                            ),
+                        },
                         [
                             account.id.clone().into(),
                             (*posted_at).into(),
@@ -1086,20 +1326,45 @@ pub async fn overview(
 ) -> Result<Overview, AccountingError> {
     scoped(registry, ctx, |tx| {
         Box::pin(async move {
-            // Position aggregates + income statement total from stored
-            // current_balance (full-history net, no entry scan).
+            // Lane split (HC03): positions sum canonical book lines on
+            // activated tenants; the stored cache column is legacy-only.
+            let lane = super::canonical::scope(tx)
+                .await
+                .map_err(AccountingError::storage)?;
+            let balance_col = match lane {
+                super::canonical::LaneScope::Legacy => "current_balance".to_string(),
+                _ => super::canonical::balance_expr(
+                    lane.canonical_book(),
+                    "chart_of_accounts",
+                ),
+            };
+            // `entries_from` must be a full relation reference — callers
+            // append their own WHERE, so the canonical side is a derived
+            // table (never a second WHERE keyword).
+            let entries_from = match lane {
+                super::canonical::LaneScope::Legacy => {
+                    "projected_ledger_entries".to_string()
+                }
+                _ => format!(
+                    "(SELECT * FROM book_journal_lines WHERE book_id = '{}') bjl",
+                    lane.canonical_book()
+                ),
+            };
+            // Position aggregates + income statement total from the lane's
+            // balance surface (full-history net, no entry scan).
             let row = crate::db::observe::query_one(tx,
                 Statement::from_string(
                     DbBackend::Postgres,
-                    "SELECT \
-                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'ASSET'), 0)::text AS total_assets, \
-                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%'), 0)::text AS receivables, \
-                     COUNT(*) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%')::text AS receivable_count, \
-                     COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%'), 0)::text AS payables, \
-                     COUNT(*) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%')::text AS payable_count, \
-                     COALESCE(-SUM(current_balance) FILTER (WHERE account_type IN ('REVENUE','EXPENSE')), 0)::text AS net_income \
-                     FROM chart_of_accounts WHERE is_active"
-                        .to_string(),
+                    format!(
+                        "SELECT \
+                         COALESCE(SUM({balance_col}) FILTER (WHERE account_type = 'ASSET'), 0)::text AS total_assets, \
+                         COALESCE(SUM({balance_col}) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%'), 0)::text AS receivables, \
+                         COUNT(*) FILTER (WHERE account_type = 'ASSET' AND lower(account_name) LIKE '%receivable%')::text AS receivable_count, \
+                         COALESCE(SUM({balance_col}) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%'), 0)::text AS payables, \
+                         COUNT(*) FILTER (WHERE account_type = 'LIABILITY' AND lower(account_name) LIKE '%payable%')::text AS payable_count, \
+                         COALESCE(-SUM({balance_col}) FILTER (WHERE account_type IN ('REVENUE','EXPENSE')), 0)::text AS net_income \
+                         FROM chart_of_accounts WHERE is_active"
+                    ),
                 ))
                 .await
                 .map_err(AccountingError::storage)?
@@ -1127,11 +1392,12 @@ pub async fn overview(
             let flow = crate::db::observe::query_one(tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT COALESCE(SUM(debit_amount), 0)::text AS money_in, \
-                     COALESCE(SUM(credit_amount), 0)::text AS money_out \
-                     FROM projected_ledger_entries \
-                     WHERE posted_at >= NOW() - ($1 || ' days')::interval"
-                        .to_string(),
+                    format!(
+                        "SELECT COALESCE(SUM(debit_amount), 0)::text AS money_in, \
+                         COALESCE(SUM(credit_amount), 0)::text AS money_out \
+                         FROM {entries_from} \
+                         WHERE posted_at >= NOW() - ($1 || ' days')::interval"
+                    ),
                     [OVERVIEW_WINDOW_DAYS.to_string().into()],
                 ))
                 .await
@@ -1148,14 +1414,15 @@ pub async fn overview(
             let bucket_rows = crate::db::observe::query_all(tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT LEAST($2::int - 1, GREATEST(0, FLOOR( \
-                        EXTRACT(EPOCH FROM (posted_at - (NOW() - ($1 || ' days')::interval))) \
-                        / (3.0 * 86400.0))::int))::bigint AS bucket, \
-                     COALESCE(SUM(debit_amount + credit_amount), 0)::text AS total \
-                     FROM projected_ledger_entries \
-                     WHERE posted_at >= NOW() - ($1 || ' days')::interval \
-                     GROUP BY bucket"
-                        .to_string(),
+                    format!(
+                        "SELECT LEAST($2::int - 1, GREATEST(0, FLOOR( \
+                            EXTRACT(EPOCH FROM (posted_at - (NOW() - ($1 || ' days')::interval))) \
+                            / (3.0 * 86400.0))::int))::bigint AS bucket, \
+                         COALESCE(SUM(debit_amount + credit_amount), 0)::text AS total \
+                         FROM {entries_from} \
+                         WHERE posted_at >= NOW() - ($1 || ' days')::interval \
+                         GROUP BY bucket"
+                    ),
                     [
                         OVERVIEW_WINDOW_DAYS.to_string().into(),
                         (OVERVIEW_BUCKETS as i64).to_string().into(),
@@ -1171,18 +1438,32 @@ pub async fn overview(
                 }
             }
 
-            // Five most recent postings with account names.
-            let activity_rows = crate::db::observe::query_all(tx,
-                Statement::from_string(
-                    DbBackend::Postgres,
+            // Five most recent postings with account names — same row
+            // shape on either lane (canonical keeps the description on
+            // the journal head).
+            let activity_sql = match lane {
+                super::canonical::LaneScope::Legacy => {
                     "SELECT e.id::text AS id, e.journal_entry_id::text AS journal_entry_id, \
                      e.posted_at, e.description, e.debit_amount::text AS debit_amount, \
                      e.credit_amount::text AS credit_amount, a.account_name \
                      FROM projected_ledger_entries e \
                      JOIN chart_of_accounts a ON a.id = e.account_id \
                      ORDER BY e.posted_at DESC, e.id DESC LIMIT 5"
-                        .to_string(),
-                ))
+                        .to_string()
+                }
+                _ => format!(
+                    "SELECT e.id::text AS id, e.journal_id::text AS journal_entry_id, \
+                     e.posted_at, j.description, e.debit_amount::text AS debit_amount, \
+                     e.credit_amount::text AS credit_amount, a.account_name \
+                     FROM book_journal_lines e \
+                     JOIN book_journals j ON j.id = e.journal_id AND e.book_id = '{}' \
+                     JOIN chart_of_accounts a ON a.id = e.account_id \
+                     ORDER BY e.posted_at DESC, e.id DESC LIMIT 5",
+                    lane.canonical_book()
+                ),
+            };
+            let activity_rows = crate::db::observe::query_all(tx,
+                Statement::from_string(DbBackend::Postgres, activity_sql))
                 .await
                 .map_err(AccountingError::storage)?;
             let mut activity = Vec::with_capacity(activity_rows.len());

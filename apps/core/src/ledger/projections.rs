@@ -21,6 +21,18 @@ pub const BOOK_JOURNAL_ENTRY: &str = "BOOK_JOURNAL_ENTRY";
 /// Command type managing chart-of-accounts rows (account upserts).
 pub const ACCOUNT_UPSERT: &str = "ACCOUNT_UPSERT";
 
+/// Canonical secondary-book journal — appended by `books::legs` inside the
+/// canonical runtime; its projection is the explicit book rows the handler
+/// writes in the same transaction, never a legacy projector (ADR-03).
+pub const SECONDARY_BOOK_JOURNAL_ENTRY: &str = "SECONDARY_BOOK_JOURNAL_ENTRY";
+
+/// AI-reconciliation override record — a marker command: appended to the
+/// event store verbatim and intentionally unprojected (Req 8.7).
+pub const RECONCILIATION_OVERRIDE: &str = "RECONCILIATION_OVERRIDE";
+
+/// Test/bootstrap seed marker — appended history carrying no projection.
+pub const LEDGER_SEED: &str = "LEDGER_SEED";
+
 /// Apply the double-entry projection for one booked journal entry.
 ///
 /// For each line: upsert the account row (creating with the line's net effect
