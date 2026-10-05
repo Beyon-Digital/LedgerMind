@@ -7,7 +7,7 @@ LedgerMind ships four binaries from `apps/core` plus static/client artifacts. Th
 | package | artifact | build |
 |---|---|---|
 | API server | `core` binary | `cargo build --release --bin core` (CI: `.github/workflows/rust-release.yml`, x86_64-unknown-linux-gnu; image: `apps/core/Dockerfile` → `debian:trixie-slim`, `EXPOSE 8000`) |
-| Finance worker | `core-worker` binary | `cargo build --release --bin core-worker` — **note:** not in the Dockerfile or compose today; deploy as its own supervised unit |
+| Finance worker | `core-worker` binary | `cargo build --release --bin core-worker` — ships in `apps/core/Dockerfile` and `docker-compose.yml` (`core-worker` service) since HC10-D; deploy as its own supervised unit |
 | Web SPA | `apps/web/dist` | `npm --prefix apps/web run build` |
 | Mobile app | EAS builds | `apps/mobile/eas.json` channels `development`/`preview`/`production` |
 | Desktop app | Tauri bundle | `scripts/prepare-desktop.sh` then `npm --prefix apps/desktop run tauri -- build` |
@@ -58,4 +58,4 @@ POST /api/v2/finance/commands/migration.resume     # resume interrupted op
 
 `migration.backfill.batch` executes on the worker (`MigrationBackfill` lane, self-claiming) — run a `core-worker` during any cutover. Mutations require the `migration:operate` scope.
 
-The fenced §7 operator steps (`migration.{preflight,quiesce,backup,rehearse_restore,external_scan,approve,postcheck,status}`) are implemented in `finance/migration` but **have no HTTP route** — see `docs/finance-os/hard-cutover/evidence/hc10-domain-coverage.md` §4.1 before promising a fenced rehearsal.
+The fenced §7 operator steps are mounted as commands since HC10-D: `POST /api/v2/finance/commands/migration.{preflight,quiesce,backup,rehearse_restore,external_scan,approve,postcheck,status}` — the full fenced cutover chain is drivable over the public API (proven in `tests-container/tests/v2_operator_surface.rs`).

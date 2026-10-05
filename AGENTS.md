@@ -105,8 +105,11 @@ toolchain:
   CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
   ```
 
-- The container suite uses testcontainers-rs and skips cleanly without Docker
-  (a bare green run may have silently skipped DB-backed proofs).
+- The container suite uses testcontainers-rs. Since HC01 the docker probe is
+  **fail-closed**: `SKIP_DOCKER_TESTS=1/true/yes/on` opts out, anything else
+  (incl. `=0`) runs the real-DB tests and hard-fails without Docker. A bare
+  green run no longer silently skips DB-backed proofs — use
+  `scripts/run-suite-counted.py` for the counted gate.
 - `tests-container/tests/copilot_evals.rs` is the deterministic copilot eval
   matrix (scripted `dsir::TestCompletionModel`, one shared fixture, spawned
   cases print a PASS/FAIL report) — extend `cases()` when adding tools or

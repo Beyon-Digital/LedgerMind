@@ -764,8 +764,241 @@
     "HC-T26",
     "HC-T27"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "c2caa65d528941d7758ded961e2f5d0183f25889",
+    "pull_requests": [
+     128
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc12-acceptance.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-final-container-suite.log",
+     "docs/finance-os/hard-cutover/evidence/hc10-final-container-suite.log"
+    ],
+    "results": {
+     "HC-T01": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T02": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T03": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T04": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T05": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T06": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T07": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); spot-check: public_journeys 3/3 green on mounted router"
+     },
+     "HC-T08": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T09": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T10": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T11": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T12": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T13": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T14": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T15": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T16": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T17": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T18": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T19": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T20": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T21": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T22": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T23": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); static audit clean: zero live remnants of every retirement-manifest subject, one writer per book table, DB-level migration_write_fence, 0 #[ignore]"
+     },
+     "HC-T24": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T25": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T26": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T27": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); carries the 8 P2 doc-drift findings (F-1..F-8) \u2014 F-1..F-4 fixed post-review at c2caa65+; F-5/F-8 recorded acceptable deviations; F-6/F-7 release-time operator items"
+     }
+    },
+    "independent_review": {
+     "result": "PASS",
+     "reviewer": "devin-24b77cf128ac40c7ad0659a085c11847 (independent HC12 acceptance session; verdict ACCEPT-WITH-FINDINGS \u2014 27/27 IDs PASS, 8 P2 non-blocking findings; docs/finance-os/hard-cutover/evidence/hc12-acceptance.md)",
+     "integrated_sha": "c2caa65d528941d7758ded961e2f5d0183f25889"
+    }
+   },
    "required_checks": [
     "HC-T01",
     "HC-T02",

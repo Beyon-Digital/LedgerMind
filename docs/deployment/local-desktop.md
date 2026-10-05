@@ -30,4 +30,4 @@ No external Postgres, Redis, or Azure services are required. Media never honors 
 
 ## Migration in the local package
 
-The same six mounted ops apply (`POST /api/v2/finance/commands/migration.{open,expand,verify,activate,rollback,resume}`) and the in-process worker runs `migration.backfill.batch` automatically — local upgrades need no separate worker process. The §7 operator ops are library-only here too (same gap as hosted).
+The same six mounted ops apply (`POST /api/v2/finance/commands/migration.{open,expand,verify,activate,rollback,resume}`) and the in-process worker runs `migration.backfill.batch` automatically — local upgrades need no separate worker process. The §7 operator ops are mounted over the API here too (`migration.{preflight,quiesce,backup,rehearse_restore,external_scan,approve,postcheck,status}` since HC10-D).
