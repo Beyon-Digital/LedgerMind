@@ -1052,7 +1052,9 @@ fn decode_import_content_v(v: &Value) -> Result<Vec<u8>, ApiErr> {
         .iter()
         .map(|item| {
             i64_v(item)
-                .and_then(|n| u8::try_from(n).map_err(|_| ApiErr::invalid_field(FIELD, "int_range")))
+                .and_then(|n| {
+                    u8::try_from(n).map_err(|_| ApiErr::invalid_field(FIELD, "int_range"))
+                })
                 .map_err(|e| e.field(FIELD))
         })
         .collect()

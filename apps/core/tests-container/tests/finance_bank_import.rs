@@ -607,9 +607,15 @@ async fn banking_commands_require_bank_import_capability() {
     assert_eq!(err_code(&exec), "FORBIDDEN", "{exec:?}");
 
     let spec = stage_spec(Uuid::new_v4(), csv_statement(), "cap.csv");
-    let exec =
-        service::stage_import(&fx.harness.registry, &fx.auditor_ctx, "cap-stage", spec, None, None)
-            .await;
+    let exec = service::stage_import(
+        &fx.harness.registry,
+        &fx.auditor_ctx,
+        "cap-stage",
+        spec,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(err_code(&exec), "FORBIDDEN", "{exec:?}");
 
     let runs = service::run_imports_once(

@@ -426,7 +426,12 @@ async fn draft_doc(
 /// get_header → (row_version, header json).
 async fn get_header(c: &V2Client, header_id: &str) -> Value {
     let (status, body) = c
-        .read("commercial", "get_header", &[("header_id", header_id)], None)
+        .read(
+            "commercial",
+            "get_header",
+            &[("header_id", header_id)],
+            None,
+        )
         .await;
     assert_eq!(status, OK, "{body}");
     body["data"].clone()
@@ -618,8 +623,7 @@ async fn proposed_matches(
         if !cursor.is_empty() {
             query.push(("cursor", cursor.clone()));
         }
-        let qrefs: Vec<(&str, &str)> =
-            query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let qrefs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let (status, body) = c
             .read("reconciliation", "session_matches", &qrefs, None)
             .await;
@@ -703,7 +707,12 @@ async fn confirm_and_commit(c: &V2Client, match_id: &str, stem: &str) -> Value {
         .await;
     assert_eq!(body["receipt"]["state"], "SUCCEEDED", "{body}");
     let (status, body) = c
-        .read("reconciliation", "fetch_match", &[("match_id", match_id)], None)
+        .read(
+            "reconciliation",
+            "fetch_match",
+            &[("match_id", match_id)],
+            None,
+        )
         .await;
     assert_eq!(status, OK, "{body}");
     if body["data"].is_object() {
@@ -793,7 +802,12 @@ async fn hc_t07_money_in_public_journey() {
         .expect("evidence_id on issued header")
         .to_string();
     let (status, body) = c
-        .read("evidence", "get_object", &[("evidence_id", &evidence_id)], None)
+        .read(
+            "evidence",
+            "get_object",
+            &[("evidence_id", &evidence_id)],
+            None,
+        )
         .await;
     assert_eq!(status, OK, "{body}");
     assert_eq!(
@@ -839,7 +853,11 @@ async fn hc_t07_money_in_public_journey() {
     let payment_a = result_id(&rcpt_a, "payment_id", "PAYMENT");
     let settlement_a = result_id(&rcpt_a, "settlement_id", "AR_SETTLEMENT");
     let settle = get_settlement(c, "receivables", &settlement_a).await;
-    assert_eq!(settle["residual"].as_str().unwrap_or(""), "120.0000", "{settle}");
+    assert_eq!(
+        settle["residual"].as_str().unwrap_or(""),
+        "120.0000",
+        "{settle}"
+    );
 
     // Unapplied cash parks on the customer-advance account at record;
     // `payments.unapplied.apply` allocates it AND posts the advance →
@@ -911,7 +929,11 @@ async fn hc_t07_money_in_public_journey() {
     // Excess unapplied cash sits on receipt B's settlement — refund it out
     // through the public refund command (a separate money event).
     let settle = get_settlement(c, "receivables", &settlement_b).await;
-    assert_eq!(settle["residual"].as_str().unwrap_or(""), "20.0000", "{settle}");
+    assert_eq!(
+        settle["residual"].as_str().unwrap_or(""),
+        "20.0000",
+        "{settle}"
+    );
     let refund = c
         .must(
             "payments.refund.record",
@@ -932,7 +954,11 @@ async fn hc_t07_money_in_public_journey() {
         .map(str::to_string)
         .or_else(|| bid(&refund, "PAYMENT"));
     let settle = get_settlement(c, "receivables", &settlement_b).await;
-    assert_eq!(settle["residual"].as_str().unwrap_or(""), "0.0000", "{settle}");
+    assert_eq!(
+        settle["residual"].as_str().unwrap_or(""),
+        "0.0000",
+        "{settle}"
+    );
 
     // -- 5. import a bank statement -----------------------------------------
     let import_id = import_statement(c, &bank_account_id, &t07_csv(), "t07-import").await;
@@ -1003,8 +1029,7 @@ async fn hc_t07_money_in_public_journey() {
             continue;
         }
         if direction == "DEBIT"
-            && (line["amount"].as_str() == Some("10.0000")
-                || line["amount"].as_f64() == Some(10.0))
+            && (line["amount"].as_str() == Some("10.0000") || line["amount"].as_f64() == Some(10.0))
         {
             // The bank fee never matches a payment — it posts an explicit
             // fee adjustment against the expense account.
@@ -1104,9 +1129,7 @@ async fn hc_t07_money_in_public_journey() {
         .as_array()
         .map(|ss| {
             ss.iter()
-                .map(|s| {
-                    s["lines"].as_array().map(|l| l.len()).unwrap_or_default()
-                })
+                .map(|s| s["lines"].as_array().map(|l| l.len()).unwrap_or_default())
                 .sum()
         })
         .unwrap_or_default();
@@ -1223,8 +1246,14 @@ async fn hc_t07_money_in_public_journey() {
     // Recovery surface agrees — same receipt by (op, key) and by id.
     let (status, body) = c.outcome("payments.receipt.record", "t07-rcpt-b").await;
     assert_eq!(status, OK, "{body}");
-    assert_eq!(body["receipt"]["command_id"], rcpt_b["receipt"]["command_id"]);
-    let cid = rcpt_b["receipt"]["command_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        body["receipt"]["command_id"],
+        rcpt_b["receipt"]["command_id"]
+    );
+    let cid = rcpt_b["receipt"]["command_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (status, body) = c.outcome_by_id(&cid).await;
     assert_eq!(status, OK, "{body}");
     assert_eq!(body["receipt"]["idempotency_key"], "t07-rcpt-b");
@@ -1253,7 +1282,10 @@ async fn hc_t07_money_in_public_journey() {
 
     // The corrected-away payment A keeps its stable receipt — recovery by
     // outcome id still resolves the original record.
-    let cid = rcpt_a["receipt"]["command_id"].as_str().unwrap().to_string();
+    let cid = rcpt_a["receipt"]["command_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (status, body) = c.outcome_by_id(&cid).await;
     assert_eq!(status, OK, "{body}");
     assert_eq!(body["receipt"]["state"], "SUCCEEDED");
@@ -1365,7 +1397,12 @@ async fn hc_t08_money_out_public_journey() {
         .await;
     let approval_a = result_id(&body, "approval_id", "APPROVAL");
     let (status, appr) = c
-        .read("workflow", "get_approval", &[("approval_id", &approval_a)], None)
+        .read(
+            "workflow",
+            "get_approval",
+            &[("approval_id", &approval_a)],
+            None,
+        )
         .await;
     assert_eq!(status, OK, "{appr}");
     assert_eq!(
@@ -1477,8 +1514,7 @@ async fn hc_t08_money_out_public_journey() {
         "live release parks, never sends: {body}"
     );
     assert!(
-        result["payment_id"].is_null()
-            || result["payment_id"].as_str() == Some(""),
+        result["payment_id"].is_null() || result["payment_id"].as_str() == Some(""),
         "disabled provider mints no payment: {body}"
     );
 
@@ -1663,7 +1699,11 @@ async fn hc_t08_money_out_public_journey() {
     // The recorded-but-unallocated payment parks its full amount as
     // settlement residual — vendor advance cash awaiting allocation.
     let settle = get_settlement(c, "payables", &settlement_p1).await;
-    assert_eq!(settle["residual"].as_str().unwrap_or(""), "40.0000", "{settle}");
+    assert_eq!(
+        settle["residual"].as_str().unwrap_or(""),
+        "40.0000",
+        "{settle}"
+    );
 
     let (status, dup) = c
         .cmd(
@@ -1734,7 +1774,11 @@ async fn hc_t08_money_out_public_journey() {
         "accounting_date": "2026-06-24",
         "targets": [{"open_item_id": ap_item_b, "amount": "40.0000"}]
     });
-    let f1 = c.cmd_owned("payments.unapplied.apply", "t08-race-1", race_payload.clone());
+    let f1 = c.cmd_owned(
+        "payments.unapplied.apply",
+        "t08-race-1",
+        race_payload.clone(),
+    );
     let f2 = c.cmd_owned("payments.unapplied.apply", "t08-race-2", race_payload);
     let (r1, r2) = tokio::join!(f1, f2);
     let outcomes = [r1, r2];
@@ -2026,7 +2070,12 @@ async fn prepare_intent(
     // The bound revision is read back through the intent read — approval
     // integrity is observable through the public surface.
     let (status, intent) = c
-        .read("settlements", "get_intent", &[("intent_id", &intent_id)], None)
+        .read(
+            "settlements",
+            "get_intent",
+            &[("intent_id", &intent_id)],
+            None,
+        )
         .await;
     assert_eq!(status, OK, "{intent}");
     let bound_revision = intent["data"]["intent"]["beneficiary_revision"]
@@ -2292,7 +2341,10 @@ async fn hc10g_import_evidence_ref_and_session_matches_read() {
         .iter()
         .find(|(_, _, right)| right.iter().any(|p| p == &payment_id))
         .unwrap_or_else(|| panic!("a proposal links the recorded payment: {proposals:?}"));
-    assert!(!left.is_empty(), "proposal binds a bank line: {proposals:?}");
+    assert!(
+        !left.is_empty(),
+        "proposal binds a bank line: {proposals:?}"
+    );
     let m = confirm_and_commit(c, match_id, "g-m1").await;
     assert_eq!(
         m["linked_payment_id"]

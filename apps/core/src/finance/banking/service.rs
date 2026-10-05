@@ -248,44 +248,40 @@ async fn resolve_stage_source(
         .await
         .map_err(BankingError::from)?;
     let owned = ctx.clone();
-    let (object_key, checksum) =
-        routing::with_tenant_connection(registry, target, move |tx| {
-            Box::pin(async move {
-                let evidence = crate::finance::evidence::objects::fetch_in_scope(
-                    tx,
-                    &owned,
-                    evidence_id,
-                )
-                .await
-                .map_err(BankingError::from)?;
-                if evidence.document_type != "BANK_STATEMENT" {
-                    return Err(BankingError::forbidden("statement_evidence_kind"));
-                }
-                let media_id = evidence
-                    .source_media_object_id
-                    .ok_or_else(|| BankingError::forbidden("statement_evidence_unanchored"))?;
-                let row = tx
-                    .query_one(super::rowutil::stmt(
-                        "SELECT checksum_sha256, object_key FROM media_objects \
-                         WHERE id = $1::uuid",
-                        vec![media_id.to_string().into()],
-                    ))
+    let (object_key, checksum) = routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            let evidence =
+                crate::finance::evidence::objects::fetch_in_scope(tx, &owned, evidence_id)
                     .await
-                    .map_err(BankingError::storage)?
-                    .ok_or_else(|| BankingError::not_found("media_object", media_id))?;
-                let checksum: String = row
-                    .try_get("", "checksum_sha256")
-                    .map_err(BankingError::storage)?;
-                if checksum != evidence.checksum_sha256 {
-                    return Err(BankingError::forbidden("statement_evidence_drift"));
-                }
-                let object_key: String = row
-                    .try_get("", "object_key")
-                    .map_err(BankingError::storage)?;
-                Ok::<_, BankingError>((object_key, checksum))
-            })
+                    .map_err(BankingError::from)?;
+            if evidence.document_type != "BANK_STATEMENT" {
+                return Err(BankingError::forbidden("statement_evidence_kind"));
+            }
+            let media_id = evidence
+                .source_media_object_id
+                .ok_or_else(|| BankingError::forbidden("statement_evidence_unanchored"))?;
+            let row = tx
+                .query_one(super::rowutil::stmt(
+                    "SELECT checksum_sha256, object_key FROM media_objects \
+                         WHERE id = $1::uuid",
+                    vec![media_id.to_string().into()],
+                ))
+                .await
+                .map_err(BankingError::storage)?
+                .ok_or_else(|| BankingError::not_found("media_object", media_id))?;
+            let checksum: String = row
+                .try_get("", "checksum_sha256")
+                .map_err(BankingError::storage)?;
+            if checksum != evidence.checksum_sha256 {
+                return Err(BankingError::forbidden("statement_evidence_drift"));
+            }
+            let object_key: String = row
+                .try_get("", "object_key")
+                .map_err(BankingError::storage)?;
+            Ok::<_, BankingError>((object_key, checksum))
         })
-        .await?;
+    })
+    .await?;
     // The cap is the banking domain's, not the upload ceiling — a
     // statement object past MAX_CONTENT_BYTES is rejected, never trimmed.
     let bytes = match backend
