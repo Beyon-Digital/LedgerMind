@@ -144,10 +144,18 @@ SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py \
   cargo test --locked --manifest-path tests-container/Cargo.toml
 ```
 
-<!-- RESULTS: filled after the counted suite runs -->
-
 | command | result |
 |---|---|
-| clippy lib | PENDING |
-| clippy tests-container | PENDING |
-| counted suite | PENDING |
+| `cargo clippy --all-targets -- -D warnings` | PASS — 0 errors/warnings (dsir future-incompat note only) |
+| `cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | PASS — 0 errors/warnings |
+| `SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml` | PASS — `suites=71 executed=651 (passed=651 failed=0) ignored=0 rc=0 elapsed=869s` FINANCE-GATE-PASS |
+
+New-file proof: `v2_operator_surface.rs` — 3 tests, all pass:
+`member_gate_denies_mutating_ops_but_status_and_list_read`,
+`operator_cutover_chain_through_public_routes`,
+`core_accounts_upsert_insert_update_deny_and_replay`.
+
+One out-of-lane-path fixup was required for CI: `apps/core/src/api/mod.rs`
+carried a `cargo fmt --check` violation introduced by base commit
+`a433534` (HC06 post-merge); the push CI gate runs crate-wide fmt so the
+lane applied the one-block rustfmt reformat (4 lines, formatting only).
