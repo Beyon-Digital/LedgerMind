@@ -142,6 +142,17 @@ function q(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : "";
 }
 
+/** `/reads/*` responses are enveloped `{ok:true,data:…}` by `wrap_read`
+ * (wire.rs) — commands/outcomes/meta are NOT. Unwrap the data field;
+ * tolerant of bare payloads so a future unwrapped read cannot break the
+ * client. */
+export function unwrapV2Read<T>(v: unknown): T {
+  if (v !== null && typeof v === "object" && (v as { ok?: unknown }).ok === true) {
+    return (v as { data: T }).data;
+  }
+  return v as T;
+}
+
 /** Meta + identity + canonical core reads. Command/read domain dispatch lives
  * on `financeV2.commands` / `financeV2.reads` (generated). */
 /** journal.post — the only claim-minting op: the server mints the claim for
@@ -226,61 +237,78 @@ export const financeV2Api = {
     requestJson<IdentityEntity>("/api/v2/finance/identity/entity", {}, options),
 
   // ---- canonical core read models (committed state + watermark) ----
+  // Every /reads/* handler responds via `wrap_read` → `{ok:true,data:…}`.
   reads: {
-    books: (options: CallOptions = {}) =>
-      requestJson<{ items: BookRead[] }>("/api/v2/finance/reads/core/books", {}, options),
-    book: (bookId: string, options: CallOptions = {}) =>
-      requestJson<BookRead>(
-        `/api/v2/finance/reads/core/book${q({ book_id: bookId })}`,
-        {},
-        options,
+    books: async (options: CallOptions = {}) =>
+      unwrapV2Read<{ items: BookRead[] }>(
+        await requestJson<JsonValue>("/api/v2/finance/reads/core/books", {}, options),
       ),
-    fiscalYears: (bookId: string | undefined, options: CallOptions = {}) =>
-      requestJson<{ items: FiscalYearRead[] }>(
-        `/api/v2/finance/reads/core/fiscal_years${q({ book_id: bookId })}`,
-        {},
-        options,
+    book: async (bookId: string, options: CallOptions = {}) =>
+      unwrapV2Read<BookRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/book${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
       ),
-    fiscalPeriods: (bookId: string | undefined, options: CallOptions = {}) =>
-      requestJson<{ items: FiscalPeriodRead[] }>(
-        `/api/v2/finance/reads/core/fiscal_periods${q({ book_id: bookId })}`,
-        {},
-        options,
+    fiscalYears: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<{ items: FiscalYearRead[] }>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/fiscal_years${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
       ),
-    accounts: (
+    fiscalPeriods: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<{ items: FiscalPeriodRead[] }>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/fiscal_periods${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
+      ),
+    accounts: async (
       params: { book_id?: string; limit?: number; cursor?: string } = {},
       options: CallOptions = {},
     ) =>
-      requestJson<Watermarked<AccountRead>>(
-        `/api/v2/finance/reads/core/accounts${q(params)}`,
-        {},
-        options,
+      unwrapV2Read<Watermarked<AccountRead>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/accounts${q(params)}`,
+          {},
+          options,
+        ),
       ),
-    account: (
+    account: async (
       accountId: string,
       params: { book_id?: string } = {},
       options: CallOptions = {},
     ) =>
       // Server contract is `?id=` (r_account → q_uuid_req("id")).
-      requestJson<AccountRead>(
-        `/api/v2/finance/reads/core/account${q({ ...params, id: accountId })}`,
-        {},
-        options,
+      unwrapV2Read<AccountRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/account${q({ ...params, id: accountId })}`,
+          {},
+          options,
+        ),
       ),
-    journals: (
+    journals: async (
       params: { book_id?: string; limit?: number; cursor?: string } = {},
       options: CallOptions = {},
     ) =>
-      requestJson<Watermarked<JournalRead>>(
-        `/api/v2/finance/reads/core/journals${q(params)}`,
-        {},
-        options,
+      unwrapV2Read<Watermarked<JournalRead>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/journals${q(params)}`,
+          {},
+          options,
+        ),
       ),
-    bookHead: (bookId: string | undefined, options: CallOptions = {}) =>
-      requestJson<WatermarkRead>(
-        `/api/v2/finance/reads/core/book_head${q({ book_id: bookId })}`,
-        {},
-        options,
+    bookHead: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<WatermarkRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/book_head${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
       ),
   },
 

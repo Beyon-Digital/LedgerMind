@@ -5,6 +5,10 @@ export interface CallOptions {
   /** Query-manager cancellation signal — forwarded to fetch. The internal
    * workspace-abort controller always applies in addition. */
   signal?: AbortSignal;
+  /** Extra request headers merged after init headers — e.g. the v2
+   * command-scope headers `x-entity-id` / `x-book-id` the server resolves
+   * into RequestSelection. Auth/tenant headers still win if repeated. */
+  headers?: Record<string, string>;
 }
 
 interface WiredRequest {
@@ -76,6 +80,7 @@ async function wireRequest(
   const env = clientEnvironment();
   const token = await env.getAccessToken();
   const headers = new Headers(init.headers);
+  for (const [k, v] of Object.entries(options.headers ?? {})) headers.set(k, v);
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   // Every tenant-scoped call carries the EXPLICITLY active workspace id —

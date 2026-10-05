@@ -84,6 +84,11 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         // POST /auth/workspaces requires the Idempotency-Key header
         // (workspaces::http::create_workspace).
         axum::http::HeaderName::from_static("idempotency-key"),
+        // v2 command scope: journal.post clients bind the book via the
+        // x-book-id header (RequestSelection) — without it Chrome kills the
+        // write at preflight. x-entity-id is the other scope header; no
+        // client sends it today so it is deliberately not allowed yet.
+        axum::http::HeaderName::from_static("x-book-id"),
     ];
     let list = origins
         .split(',')

@@ -232,7 +232,7 @@ async fn mounted_server_surface() {
             ("access-control-request-method", "GET"),
             (
                 "access-control-request-headers",
-                "authorization,content-type,x-tenant-id,last-event-id,idempotency-key",
+                "authorization,content-type,x-tenant-id,last-event-id,idempotency-key,x-book-id",
             ),
         ],
         None,
@@ -256,6 +256,8 @@ async fn mounted_server_surface() {
         // HC07: SSE resume + workspace provisioning + preferences writes.
         "last-event-id",
         "idempotency-key",
+        // HC07: v2 command scope header (RequestSelection.book_id).
+        "x-book-id",
     ] {
         assert!(
             allow_headers.contains(required),
@@ -275,9 +277,9 @@ async fn mounted_server_surface() {
         "CORS must stay deny-by-default for unlisted headers: got {allow_headers:?}"
     );
 
-    // v2 surface preflight: the same allowlist must serve /api/v2/finance/*
-    // (SSE reconnects against /api/v1/copilot/*/events also send
-    // last-event-id, so exercise a preflight requesting it directly).
+    // v2 surface preflight: the same allowlist must serve /api/v2/finance/*.
+    // journal.post is the live browser write — its command-scope header is
+    // x-book-id, so the preflight exercises exactly what the client sends.
     let v2_preflight = request(
         &router,
         "OPTIONS",
@@ -287,7 +289,7 @@ async fn mounted_server_surface() {
             ("access-control-request-method", "POST"),
             (
                 "access-control-request-headers",
-                "authorization,content-type,x-tenant-id",
+                "authorization,content-type,x-tenant-id,x-book-id",
             ),
         ],
         None,

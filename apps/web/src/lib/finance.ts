@@ -10,6 +10,7 @@ import {
   commandIdempotencyKey,
   financeV2,
   financeV2Api,
+  unwrapV2Read,
   type CallOptions,
   type ExecutionResult,
   type JsonRecord,
@@ -25,8 +26,14 @@ import { stale, workspaceKeys } from "./query";
  * read). `null` while the entity is unprovisioned — pages must render the
  * honest empty state, never fabricate an id. */
 export async function activePrimaryBookId(options: CallOptions = {}): Promise<string | null> {
-  const book = (await financeV2.reads.readContextActivePrimaryBook({}, options)) as JsonRecord | null;
-  const id = book?.["id"];
+  // Generated-client calls return the wire envelope — unwrap `{ok,data}`.
+  // The handler serializes `Option<Uuid>` → `data` is a bare uuid string
+  // (or null), NOT a book row object.
+  const data = unwrapV2Read<unknown>(
+    await financeV2.reads.readContextActivePrimaryBook({}, options),
+  );
+  if (typeof data === "string") return data;
+  const id = (data as JsonRecord | null)?.["id"];
   return typeof id === "string" ? id : null;
 }
 
@@ -156,24 +163,26 @@ export async function listAccountLines(
   limit = 25,
   options: CallOptions = {},
 ): Promise<AccountLinesPage> {
-  const res = (await financeV2.reads.readTemporalJournalLines(
-    {
-      spec: {
-        book_id: bookId,
-        account_id: accountId,
-        from: null,
-        to: null,
-        manifest_id: null,
-        currency: null,
-        cursor,
-        limit,
-      },
-    },
-    options,
-  )) as unknown as {
+  const res = unwrapV2Read<{
     rows?: AccountLine[];
     page?: { next_cursor?: unknown; has_more?: unknown };
-  };
+  }>(
+    await financeV2.reads.readTemporalJournalLines(
+      {
+        spec: {
+          book_id: bookId,
+          account_id: accountId,
+          from: null,
+          to: null,
+          manifest_id: null,
+          currency: null,
+          cursor,
+          limit,
+        },
+      },
+      options,
+    ),
+  );
   return {
     rows: res.rows ?? [],
     page: {
@@ -214,7 +223,12 @@ export async function postJournalEntry(
     })),
   };
   const key = commandIdempotencyKey(`journal.post:${tenantId}`, payload);
-  return financeV2Api.commandWithRecovery("journal.post", payload, key, options);
+  // The command claim binds the book through the `x-book-id` header
+  // (RequestSelection) — the payload field alone is not the scope.
+  return financeV2Api.commandWithRecovery("journal.post", payload, key, {
+    ...options,
+    headers: { "x-book-id": bookId, ...options.headers },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -233,8 +247,8 @@ export interface AutomationRead {
 }
 
 export async function listAutomations(options: CallOptions = {}): Promise<AutomationRead[]> {
-  const res = (await financeV2.reads.readCopilotListAutomations({}, options)) as unknown as {
-    items?: AutomationRead[];
-  };
+  const res = unwrapV2Read<{ items?: AutomationRead[] }>(
+    await financeV2.reads.readCopilotListAutomations({}, options),
+  );
   return res.items ?? [];
 }

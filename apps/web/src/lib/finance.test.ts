@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "./accounting-api"; // side-effect: wires configureClientEnvironment for requestJson
-import { ApiError, commandIdempotencyKey, sumMoney, scaledMoney, formatScaled } from "@finops/api-client";
+import { ApiError, commandIdempotencyKey, sumMoney, scaledMoney, formatScaled, unwrapV2Read } from "@finops/api-client";
 
 import { resolveActiveWorkspace, clearWorkspace, selectWorkspace } from "./active-workspace";
 import {
@@ -11,6 +11,7 @@ import {
   workspaceKeys,
 } from "./query";
 import {
+  activePrimaryBookId,
   findAccountByNumber,
   getBookAccount,
   listAccountLines,
@@ -58,6 +59,20 @@ function jsonResponse(status: number, body: unknown): Response {
     headers: { "content-type": "application/json" },
   });
 }
+
+/** The real wire shape: every `/reads/*` handler wraps via
+ * `wrap_read` → `{ok:true,data:…}` (wire.rs). Commands/outcomes return
+ * their payload at the top level instead. */
+const readResponse = (data: unknown) => jsonResponse(200, { ok: true, data });
+const executionResponse = () =>
+  jsonResponse(200, {
+    ok: true,
+    operation: "journal.post",
+    replayed: false,
+    state: "committed",
+    receipt: RECEIPT,
+    effects: [],
+  });
 
 function stubFetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
   const fetchMock = vi
@@ -124,13 +139,36 @@ describe("exact money (ported from lib/money/decimal)", () => {
   });
 });
 
+describe("v2 read envelope (live-verified wire shape)", () => {
+  it("unwraps {ok:true,data} — the wrap_read contract every /reads/* handler uses", () => {
+    expect(unwrapV2Read({ ok: true, data: { items: [1, 2] } })).toEqual({ items: [1, 2] });
+    expect(unwrapV2Read<{ id: string }>({ ok: true, data: { id: "b-1" } }).id).toBe("b-1");
+    // Tolerant of bare payloads — an unwrapped future read cannot break us.
+    expect(unwrapV2Read({ items: [] })).toEqual({ items: [] });
+    expect(unwrapV2Read(null)).toBeNull();
+  });
+
+  it("active_primary_book returns data as a BARE uuid string — not a row object", async () => {
+    // Live-verified: the handler serializes Option<Uuid> → data:"<uuid>".
+    stubFetch(() => readResponse("b-uuid-1"));
+    await expect(activePrimaryBookId()).resolves.toBe("b-uuid-1");
+  });
+
+  it("active_primary_book null → null (unprovisioned entity), {id} tolerated", async () => {
+    stubFetch(() => readResponse(null));
+    await expect(activePrimaryBookId()).resolves.toBeNull();
+    stubFetch(() => readResponse({ id: "b-2" }));
+    await expect(activePrimaryBookId()).resolves.toBe("b-2");
+  });
+});
+
 describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries)", () => {
   it("listBookAccounts folds keyset pages: cursor forwarded verbatim, stops at next_cursor null", async () => {
     const fetchMock = stubFetch((url) => {
       if (url.includes("cursor=c2")) {
-        return jsonResponse(200, { items: [ACCOUNT("3000")], next_cursor: null });
+        return readResponse({ items: [ACCOUNT("3000")], next_cursor: null });
       }
-      return jsonResponse(200, { items: [ACCOUNT("1000")], next_cursor: "c2" });
+      return readResponse({ items: [ACCOUNT("1000")], next_cursor: "c2" });
     });
     const accounts = await listBookAccounts("book-1");
     expect(accounts.map((a) => a.account_number)).toEqual(["1000", "3000"]);
@@ -148,7 +186,7 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
 
   it("bounded: a server that never ends the cursor does not loop forever", async () => {
     const fetchMock = stubFetch(() =>
-      jsonResponse(200, { items: [ACCOUNT("1000")], next_cursor: "again" }),
+      readResponse({ items: [ACCOUNT("1000")], next_cursor: "again" }),
     );
     await listBookAccounts("book-1");
     expect(fetchMock.mock.calls.length).toBe(40); // MAX_ACCOUNT_PAGES
@@ -156,7 +194,7 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
 
   it("findAccountByNumber early-exits once the ordered list passes the target", async () => {
     const fetchMock = stubFetch(() =>
-      jsonResponse(200, { items: [ACCOUNT("5000")], next_cursor: "more" }),
+      readResponse({ items: [ACCOUNT("5000")], next_cursor: "more" }),
     );
     const hit = await findAccountByNumber("book-1", "4000");
     expect(hit).toBeNull();
@@ -166,8 +204,8 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
   it("findAccountByNumber follows the cursor while rows still precede the target", async () => {
     const fetchMock = stubFetch((url) =>
       url.includes("cursor=c2")
-        ? jsonResponse(200, { items: [ACCOUNT("4000")], next_cursor: null })
-        : jsonResponse(200, { items: [ACCOUNT("1000")], next_cursor: "c2" }),
+        ? readResponse({ items: [ACCOUNT("4000")], next_cursor: null })
+        : readResponse({ items: [ACCOUNT("1000")], next_cursor: "c2" }),
     );
     const hit = await findAccountByNumber("book-1", "4000");
     expect(hit?.account_number).toBe("4000");
@@ -175,7 +213,7 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
   });
 
   it("getBookAccount uses the server's `?id=` contract, scoped by book_id", async () => {
-    const fetchMock = stubFetch(() => jsonResponse(200, ACCOUNT("1000", "acct-uuid")));
+    const fetchMock = stubFetch(() => readResponse(ACCOUNT("1000", "acct-uuid")));
     const row = await getBookAccount("book-1", "acct-uuid");
     expect(row?.id).toBe("acct-uuid");
     const url = String(fetchMock.mock.calls[0]?.[0]);
@@ -187,7 +225,7 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
 
   it("listAccountLines passes the spec as ?spec=JSON and maps the page block", async () => {
     const fetchMock = stubFetch(() =>
-      jsonResponse(200, {
+      readResponse({
         rows: [
           {
             line_id: "l1",
@@ -226,7 +264,7 @@ describe("book-scoped reads (ported from lib/ledger/paging + lib/graphql queries
 
   it("listAutomations reads copilot/list_automation items", async () => {
     stubFetch(() =>
-      jsonResponse(200, {
+      readResponse({
         items: [
           {
             automation_id: "auto-1",
@@ -258,9 +296,7 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
   };
 
   it("posts {idempotency_key, payload} to /commands/journal.post", async () => {
-    const fetchMock = stubFetch(() =>
-      jsonResponse(200, { receipt: RECEIPT, effects: [] }),
-    );
+    const fetchMock = stubFetch(() => executionResponse());
     const result = await postJournalEntry("tenant-a", "book-1", input);
     expect(result.receipt.command_id).toBe("cmd-1");
     const url = String(fetchMock.mock.calls[0]?.[0]);
@@ -278,10 +314,16 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
     });
   });
 
+  it("sends x-book-id — the command claim binds the book via the header", async () => {
+    const fetchMock = stubFetch(() => executionResponse());
+    await postJournalEntry("tenant-a", "book-1", input);
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("x-book-id")).toBe("book-1");
+    expect(headers.get("x-tenant-id")).toBe("tenant-a");
+  });
+
   it("the same logical op derives the same key — retries never mint a fresh one", async () => {
-    const fetchMock = stubFetch(() =>
-      jsonResponse(200, { receipt: RECEIPT, effects: [] }),
-    );
+    const fetchMock = stubFetch(() => executionResponse());
     await postJournalEntry("tenant-a", "book-1", input);
     await postJournalEntry("tenant-a", "book-1", input);
     const key = (c: number) =>
