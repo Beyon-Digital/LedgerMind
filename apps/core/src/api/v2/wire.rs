@@ -204,6 +204,9 @@ pub struct Cmd<'a> {
     pub payload: &'a Value,
     pub idempotency_key: String,
     pub operation: &'static str,
+    /// The media byte backend — `None` when the deployment has no bucket
+    /// configured; ops that fetch evidence-anchored bytes fail closed then.
+    pub media: Option<Arc<crate::media::MediaBackend>>,
 }
 
 impl<'a> Cmd<'a> {
@@ -670,6 +673,7 @@ where
         payload: &payload,
         idempotency_key: key,
         operation,
+        media: state.media_backend.clone(),
     };
     call(&cmd).await
 }

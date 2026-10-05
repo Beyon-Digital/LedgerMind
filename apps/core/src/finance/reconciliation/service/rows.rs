@@ -959,6 +959,43 @@ pub async fn session_matches(
     rows.iter().map(decode_match).collect()
 }
 
+/// Matches of a session in the given states, keyset-paged ascending on
+/// `match_id` (`after` is the exclusive lower bound). The public-read
+/// variant of `session_matches` — bounded, so a candidate-heavy session
+/// page stays truthful instead of truncating silently.
+pub async fn session_matches_page(
+    tx: &DatabaseTransaction,
+    session_id: Uuid,
+    states: &[&str],
+    after: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<MatchRow>, ReconError> {
+    let filter = if states.is_empty() {
+        String::new()
+    } else {
+        let list = states
+            .iter()
+            .map(|s| format!("'{}'", s.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(" AND state IN ({list})")
+    };
+    let keyset = match after {
+        Some(a) => format!(" AND match_id > '{a}'::uuid"),
+        None => String::new(),
+    };
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "{MATCH_SELECT} WHERE session_id = $1::uuid{filter}{keyset} \
+                 ORDER BY match_id LIMIT $2::bigint"
+            ),
+            vec![session_id.to_string().into(), limit.to_string().into()],
+        ))
+        .await?;
+    rows.iter().map(decode_match).collect()
+}
+
 /// Persist a proposal (match + left-line membership + PROPOSED event).
 /// `ON CONFLICT DO NOTHING` on (session_id, candidate_id) — regenerating
 /// an identical candidate is a no-op.

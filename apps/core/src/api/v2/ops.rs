@@ -3622,6 +3622,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "/api/v2/finance/reads/reconciliation/match_left_lines",
     ),
     (
+        "reconciliation",
+        "session_matches",
+        "/api/v2/finance/reads/reconciliation/session_matches",
+    ),
+    (
         "reporting",
         "ap_aging",
         "/api/v2/finance/reads/reporting/ap_aging",

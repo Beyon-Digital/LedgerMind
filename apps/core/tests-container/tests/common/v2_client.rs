@@ -106,6 +106,34 @@ impl V2Client {
         self.request("GET", uri, None).await
     }
 
+    /// `POST /api/v1/media` — raw-bytes upload (NOT JSON): body is the
+    /// file content, `x-filename` + `content-type` carry the descriptors,
+    /// matching the media upload contract (`api::upload_media`).
+    pub async fn post_media(
+        &self,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> (axum::http::StatusCode, Value) {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/media")
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("x-entity-id", self.entity_id.to_string())
+            .header("x-book-id", self.book_id.to_string())
+            .header("x-filename", filename)
+            .header("content-type", content_type)
+            .body(axum::body::Body::from(bytes.to_vec()))
+            .unwrap();
+        let response = self.router.clone().oneshot(req).await.expect("responds");
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or(json!({"raw": "non-json"})),
+        )
+    }
+
     /// GET a typed read — `/api/v2/finance/reads/{domain}/{name}?{query}`.
     /// `spec` objects are url-encoded JSON, matching the TS clients.
     pub async fn read(

@@ -396,6 +396,64 @@ async fn r_reconciliation_match_events(
     .await
 }
 
+/// `GET .../reconciliation/session_matches` — the session's matches in
+/// the open lifecycle states (PROPOSED + CONFIRMED: proposals awaiting a
+/// decision and decisions not yet committed). `state=` narrows to an
+/// explicit comma list of state codes; `state=all` lists every state.
+/// Keyset-paged on `match_id` (the deterministic session+candidate
+/// digest), so `match.commit`/`match.confirm`/`match.reject` accept the
+/// listed ids verbatim — no client-side digest needed.
+async fn r_reconciliation_session_matches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let session_id_v = r.q_uuid_req("session_id")?;
+            let states: Vec<&'static str> = match r.q_string("state")? {
+                Some(raw) if raw == "all" => Vec::new(),
+                Some(raw) => raw
+                    .split(',')
+                    .map(|s| {
+                        let s = s.trim();
+                        crate::finance::reconciliation::service::types::MatchState::parse(s)
+                            .map(|st| st.as_str())
+                            .ok_or_else(|| ApiErr::invalid_field("state", "unknown_state"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                None => vec!["PROPOSED", "CONFIRMED"],
+            };
+            let limit = r.limit(wire::DEFAULT_PAGE_LIMIT)?;
+            let after = r
+                .cursor()?
+                .map(|c| {
+                    uuid::Uuid::parse_str(&c)
+                        .map_err(|_| ApiErr::invalid_field("cursor", "malformed_cursor"))
+                })
+                .transpose()?;
+            let v = crate::finance::reconciliation::service::rows::session_matches_page(
+                tx,
+                session_id_v,
+                &states,
+                after,
+                limit,
+            )
+            .await?;
+            let next_cursor = if v.len() as i64 >= limit {
+                v.last().map(|m| m.match_id.to_string())
+            } else {
+                None
+            };
+            Ok(wire::paged(
+                v.into_iter().map(RowJson::into_json).collect(),
+                next_cursor,
+            ))
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -473,5 +531,9 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/reconciliation/match_events",
             get(r_reconciliation_match_events),
+        )
+        .route(
+            "/api/v2/finance/reads/reconciliation/session_matches",
+            get(r_reconciliation_session_matches),
         )
 }
