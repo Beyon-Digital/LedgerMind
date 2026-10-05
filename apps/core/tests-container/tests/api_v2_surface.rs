@@ -1149,7 +1149,15 @@ async fn v2_allocation_reclass_tie_out() {
 
     // ============================ AR leg ==============================
     // Invoice 300 → item; receipt 300 parked fully in customer advance.
-    let inv1 = draft_issue(&fx, "rc-inv1", "INVOICE", &customer_id, "300.0000", "2026-06-20").await;
+    let inv1 = draft_issue(
+        &fx,
+        "rc-inv1",
+        "INVOICE",
+        &customer_id,
+        "300.0000",
+        "2026-06-20",
+    )
+    .await;
     let (status, body) = cmd(
         &fx,
         "receivables.open_item.materialize",
@@ -1480,7 +1488,15 @@ async fn v2_allocation_reclass_tie_out() {
     // Invoice 50 + credit note 50 — a document-to-document allocation.
     // The credit's GL leg posted at issue (settlement_held); applying it
     // must add NO journal — nothing was ever parked in advance.
-    let inv2 = draft_issue(&fx, "rc-inv2", "INVOICE", &customer_id, "50.0000", "2026-06-20").await;
+    let inv2 = draft_issue(
+        &fx,
+        "rc-inv2",
+        "INVOICE",
+        &customer_id,
+        "50.0000",
+        "2026-06-20",
+    )
+    .await;
     let (status, body) = cmd(
         &fx,
         "receivables.open_item.materialize",

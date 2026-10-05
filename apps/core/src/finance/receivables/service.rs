@@ -254,19 +254,19 @@ pub async fn apply_allocation(
                 .iter()
                 .fold(Decimal::ZERO, |acc, a| acc + a.amount);
             let leg = match &spec.source {
-                SettlementSourceSpec::Receipt { accounting_date, .. } => {
-                    settlement_payments::reclass_apply_for_settlement(
-                        tx,
-                        &inv,
-                        SettlementSide::Ar,
-                        &outcome.settlement_id,
-                        applied,
-                        &outcome.residual,
-                        accounting_date,
-                    )
-                    .await
-                    .map_err(crate::finance::settlements::error::SettlementError::into_command)?
-                }
+                SettlementSourceSpec::Receipt {
+                    accounting_date, ..
+                } => settlement_payments::reclass_apply_for_settlement(
+                    tx,
+                    &inv,
+                    SettlementSide::Ar,
+                    &outcome.settlement_id,
+                    applied,
+                    &outcome.residual,
+                    accounting_date,
+                )
+                .await
+                .map_err(crate::finance::settlements::error::SettlementError::into_command)?,
                 SettlementSourceSpec::CreditNote { .. } => None,
             };
             let mut effects = vec![effect(
