@@ -46,7 +46,7 @@ use super::error::JobsError;
 use super::rowutil::{opt_str, req_str, stmt};
 use super::types::{ClaimSpec, RunReport};
 use super::worker::{
-    drive_effects_scoped_once, drain_outbox_once, process_inbox_dispatch_once,
+    drain_outbox_once, drive_effects_scoped_once, process_inbox_dispatch_once,
     run_jobs_dispatch_once, DispatchScope, EffectDispatcher, InboxBook, JobBook, OutboxAdapter,
 };
 use crate::db::routing;
@@ -98,8 +98,7 @@ impl HostConfig {
     /// Bounds validation — same limits the queues enforce (`check_claim`
     /// is module-private, so the checks are restated at config time).
     pub fn validate(&self) -> Result<(), JobsError> {
-        if self.worker_id.is_empty()
-            || self.worker_id.chars().count() > super::types::MAX_OWNER_LEN
+        if self.worker_id.is_empty() || self.worker_id.chars().count() > super::types::MAX_OWNER_LEN
         {
             return Err(JobsError::forbidden("worker_id_bound"));
         }
@@ -172,10 +171,7 @@ pub async fn discover_scopes(
 
 /// Group entity scopes into tenants, honoring the optional allowlist —
 /// sorted for deterministic scheduling.
-pub fn tenant_scopes(
-    scopes: &[EntityScope],
-    allowlist: &Option<Vec<Uuid>>,
-) -> Vec<TenantScope> {
+pub fn tenant_scopes(scopes: &[EntityScope], allowlist: &Option<Vec<Uuid>>) -> Vec<TenantScope> {
     let mut by_tenant: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
     for s in scopes {
         if let Some(allow) = allowlist {
@@ -187,7 +183,10 @@ pub fn tenant_scopes(
     }
     by_tenant
         .into_iter()
-        .map(|(tenant_id, entities)| TenantScope { tenant_id, entities })
+        .map(|(tenant_id, entities)| TenantScope {
+            tenant_id,
+            entities,
+        })
         .collect()
 }
 
@@ -264,10 +263,7 @@ pub struct BeatRow {
 /// advancing on every write. Runs in its own short tenant tx; a fleet
 /// member that can no longer reach the plane simply stops writing — the
 /// stale beat IS the failure signal.
-pub async fn record_beat(
-    tx: &DatabaseTransaction,
-    beat: &WorkerBeat,
-) -> Result<(), JobsError> {
+pub async fn record_beat(tx: &DatabaseTransaction, beat: &WorkerBeat) -> Result<(), JobsError> {
     let diag = beat.diag.to_string();
     tx.execute(stmt(
         "INSERT INTO worker_heartbeats \
@@ -663,13 +659,11 @@ impl WorkerHost {
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
-            let report =
-                drain_outbox_once(registry, &rep, &**adapter, channel, &spec).await?;
+            let report = drain_outbox_once(registry, &rep, &**adapter, channel, &spec).await?;
             tp.outbox.push((channel.clone(), report));
         }
         if !self.effects.is_empty() {
-            tp.effects =
-                drive_effects_scoped_once(&scope, &rep, &self.effects, &spec).await?;
+            tp.effects = drive_effects_scoped_once(&scope, &rep, &self.effects, &spec).await?;
         }
 
         // Per-entity lanes under each entity's own fresh authority.
@@ -704,9 +698,12 @@ impl WorkerHost {
                 }
                 match lane.drive(registry, &ectx, &spec, self.stop.as_ref()).await {
                     Ok(r) => tp.lanes.push((lane.name().to_string(), r)),
-                    Err(e) => tp
-                        .lane_errors
-                        .push(format!("{entity}:{}:{}:{}", lane.name(), e.code(), e.reason())),
+                    Err(e) => tp.lane_errors.push(format!(
+                        "{entity}:{}:{}:{}",
+                        lane.name(),
+                        e.code(),
+                        e.reason()
+                    )),
                 }
             }
         }
@@ -760,16 +757,17 @@ impl WorkerHost {
         let dead = tp.jobs.dead_lettered
             + tp.inbox.dead_lettered
             + tp.effects.dead_lettered
-            + tp.outbox.iter().map(|(_, r)| r.dead_lettered).sum::<usize>();
+            + tp.outbox
+                .iter()
+                .map(|(_, r)| r.dead_lettered)
+                .sum::<usize>();
         let lost = tp.jobs.lease_lost
             + tp.inbox.lease_lost
             + tp.effects.lease_lost
             + tp.outbox.iter().map(|(_, r)| r.lease_lost).sum::<usize>();
         let state = match &tp.skipped {
             Some(s) => format!("skipped:{s}"),
-            None if tp.entities_failed > 0 || !tp.lane_errors.is_empty() => {
-                "error:lane".into()
-            }
+            None if tp.entities_failed > 0 || !tp.lane_errors.is_empty() => "error:lane".into(),
             None => "running".into(),
         };
         let entry = TenantTotals {
@@ -815,14 +813,8 @@ impl WorkerHost {
                         // Keep one served entity per tenant for the
                         // final STOPPED beats (resolve_worker requires
                         // an entity).
-                        if !served.iter().any(|(tid, _)| *tid == t.tenant_id)
-                            && t.entities > 0
-                        {
-                            let ent = t
-                                .entities_seen
-                                .first()
-                                .copied()
-                                .unwrap_or_default();
+                        if !served.iter().any(|(tid, _)| *tid == t.tenant_id) && t.entities > 0 {
+                            let ent = t.entities_seen.first().copied().unwrap_or_default();
                             served.push((t.tenant_id, ent));
                         }
                     }
@@ -884,14 +876,10 @@ impl WorkerHost {
                         state: BEAT_STOPPED,
                         diag: serde_json::json!({"stopped": true}),
                     };
-                    let _ = routing::with_tenant_connection(
-                        &self.registry,
-                        target,
-                        move |tx| {
-                            let beat = beat.clone();
-                            Box::pin(async move { record_beat(tx, &beat).await })
-                        },
-                    )
+                    let _ = routing::with_tenant_connection(&self.registry, target, move |tx| {
+                        let beat = beat.clone();
+                        Box::pin(async move { record_beat(tx, &beat).await })
+                    })
                     .await;
                 }
             }

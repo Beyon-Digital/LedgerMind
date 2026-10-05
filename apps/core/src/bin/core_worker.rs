@@ -116,15 +116,11 @@ async fn check_readiness(registry: &DbRegistry, ws: &WorkerSettings) -> i32 {
             }
         };
         let max_age_ms = ws.ready_max_age_ms;
-        let verdict = core_lib::db::routing::with_tenant_connection(
-            registry,
-            target,
-            move |tx| {
-                Box::pin(async move {
-                    host::readiness(tx, host::WORKER_SCHEMA_EPOCH, max_age_ms).await
-                })
-            },
-        )
+        let verdict = core_lib::db::routing::with_tenant_connection(registry, target, move |tx| {
+            Box::pin(
+                async move { host::readiness(tx, host::WORKER_SCHEMA_EPOCH, max_age_ms).await },
+            )
+        })
         .await;
         match verdict {
             Ok(r) => {
@@ -148,10 +144,7 @@ async fn check_readiness(registry: &DbRegistry, ws: &WorkerSettings) -> i32 {
             }
         }
     }
-    println!(
-        "{{\"ready\":{all_ready},\"tenants\":[{}]}}",
-        out.join(",")
-    );
+    println!("{{\"ready\":{all_ready},\"tenants\":[{}]}}", out.join(","));
     if all_ready {
         0
     } else {
@@ -210,7 +203,9 @@ async fn main() {
                     );
                 }
                 if pass.tenants.is_empty() {
-                    println!("core-worker: no served tenants (principal has no ACTIVE memberships)");
+                    println!(
+                        "core-worker: no served tenants (principal has no ACTIVE memberships)"
+                    );
                 }
             }
             Err(e) => {

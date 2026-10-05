@@ -67,9 +67,9 @@ pub use types::{
     JobRow, JobState, Lease, RecordOutcome, RunReport,
 };
 pub use worker::{
-    drain_outbox_once, drive_effects_once, drive_effects_scoped_once, process_inbox_dispatch_once,
-    process_inbox_once, run_jobs_dispatch_once, run_jobs_once, auth_failure, CtxInbox, CtxJob,
-    DisabledEffectAdapter, DispatchScope, EffectAdapter, EffectDispatcher, EffectOutcome,
-    InboxBook, InboxHandler, InboxHandlerFactory, JobBook, JobHandler, JobHandlerFactory,
-    OutboxAdapter, Registry, StaticInbox, StaticJob, VersionedOutboxAdapter,
+    auth_failure, drain_outbox_once, drive_effects_once, drive_effects_scoped_once,
+    process_inbox_dispatch_once, process_inbox_once, run_jobs_dispatch_once, run_jobs_once,
+    CtxInbox, CtxJob, DisabledEffectAdapter, DispatchScope, EffectAdapter, EffectDispatcher,
+    EffectOutcome, InboxBook, InboxHandler, InboxHandlerFactory, JobBook, JobHandler,
+    JobHandlerFactory, OutboxAdapter, Registry, StaticInbox, StaticJob, VersionedOutboxAdapter,
 };

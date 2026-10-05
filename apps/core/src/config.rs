@@ -216,7 +216,11 @@ impl WorkerSettings {
                 match std::env::var(name) {
                     Ok(v) if !v.trim().is_empty() => v
                         .split(',')
-                        .map(|s| s.trim().parse().map_err(|_| PersistenceConfigError::new(name)))
+                        .map(|s| {
+                            s.trim()
+                                .parse()
+                                .map_err(|_| PersistenceConfigError::new(name))
+                        })
                         .collect::<Result<Vec<uuid::Uuid>, _>>()
                         .map(Some),
                     _ => Ok(None),

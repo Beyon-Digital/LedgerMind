@@ -284,8 +284,14 @@ pub fn standard_jobs(registry: Arc<DbRegistry>) -> JobBook {
     enterprise::register_handlers(&mut reg, registry, Arc::new(UnboundModelAdapter));
     let mut book = JobBook::default();
     for (name, version) in [
-        (enterprise::handler::AUTOMATION_RUN, enterprise::handler::VERSION_V1),
-        (enterprise::handler::EVAL_RUN, enterprise::handler::VERSION_V1),
+        (
+            enterprise::handler::AUTOMATION_RUN,
+            enterprise::handler::VERSION_V1,
+        ),
+        (
+            enterprise::handler::EVAL_RUN,
+            enterprise::handler::VERSION_V1,
+        ),
     ] {
         let handler = reg
             .resolve(name, version)
@@ -298,8 +304,7 @@ pub fn standard_jobs(registry: Arc<DbRegistry>) -> JobBook {
         revenue::BILLING_EXECUTE_HANDLER,
         revenue::HANDLER_V1,
         Arc::new(CtxJob(|ctx: &ResolvedExecutionContext| {
-            Arc::new(revenue::jobs::BillingExecuteHandler::new(ctx.clone()))
-                as Arc<dyn JobHandler>
+            Arc::new(revenue::jobs::BillingExecuteHandler::new(ctx.clone())) as Arc<dyn JobHandler>
         })),
     );
     book.register(

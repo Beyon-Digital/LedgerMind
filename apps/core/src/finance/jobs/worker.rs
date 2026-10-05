@@ -547,8 +547,7 @@ impl JobBook {
 
     /// Sorted, deduped handler names — the claim allowlist.
     pub fn handlers(&self) -> Vec<String> {
-        let mut names: Vec<String> =
-            self.factories.keys().map(|(h, _)| h.clone()).collect();
+        let mut names: Vec<String> = self.factories.keys().map(|(h, _)| h.clone()).collect();
         names.sort();
         names.dedup();
         names
@@ -592,11 +591,7 @@ pub struct InboxBook {
 }
 
 impl InboxBook {
-    pub fn register(
-        &mut self,
-        handler: &str,
-        factory: Arc<dyn InboxHandlerFactory>,
-    ) -> &mut Self {
+    pub fn register(&mut self, handler: &str, factory: Arc<dyn InboxHandlerFactory>) -> &mut Self {
         self.factories.insert(handler.to_string(), factory);
         self
     }
@@ -713,8 +708,7 @@ impl OutboxAdapter for VersionedOutboxAdapter {
     fn deliver<'a>(
         &'a self,
         delivery: &'a DeliveryRow,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, Failure>> + Send + 'a>>
-    {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, Failure>> + Send + 'a>> {
         if delivery.event.contract_version > self.max_contract_version {
             let v = delivery.event.contract_version;
             let max = self.max_contract_version;
@@ -835,8 +829,10 @@ pub async fn run_jobs_dispatch_once(
                 let l2 = lease.clone();
                 routing::with_tenant_connection(registry, t2, move |tx| {
                     Box::pin(async move {
-                        let result =
-                            handler.handle(tx, &job).await.map_err(DriveError::Handler)?;
+                        let result = handler
+                            .handle(tx, &job)
+                            .await
+                            .map_err(DriveError::Handler)?;
                         queue::complete(tx, job_id, &l2, result)
                             .await
                             .map_err(DriveError::Jobs)
@@ -933,8 +929,10 @@ pub async fn process_inbox_dispatch_once(
                 let l2 = lease.clone();
                 routing::with_tenant_connection(registry, t2, move |tx| {
                     Box::pin(async move {
-                        let receipt =
-                            handler.handle(tx, &message).await.map_err(DriveError::Handler)?;
+                        let receipt = handler
+                            .handle(tx, &message)
+                            .await
+                            .map_err(DriveError::Handler)?;
                         inbox::complete(tx, message_id, &l2, receipt)
                             .await
                             .map_err(DriveError::Jobs)
@@ -1009,34 +1007,40 @@ pub async fn drive_effects_scoped_once(
             EffectOutcome::Confirmed {
                 provider_ref,
                 evidence,
-            } => finalize(registry, &target, move |tx| {
-                Box::pin(async move {
-                    effects::confirm(tx, effect_id, &lease, provider_ref.as_deref(), evidence)
-                        .await
-                        .map(|_| FinalizeKind::Succeeded)
+            } => {
+                finalize(registry, &target, move |tx| {
+                    Box::pin(async move {
+                        effects::confirm(tx, effect_id, &lease, provider_ref.as_deref(), evidence)
+                            .await
+                            .map(|_| FinalizeKind::Succeeded)
+                    })
                 })
-            })
-            .await,
-            EffectOutcome::Submitted { provider_ref } => finalize(registry, &target, move |tx| {
-                Box::pin(async move {
-                    effects::mark_submitted(tx, effect_id, &lease, &provider_ref)
-                        .await
-                        .map(|_| FinalizeKind::Succeeded)
+                .await
+            }
+            EffectOutcome::Submitted { provider_ref } => {
+                finalize(registry, &target, move |tx| {
+                    Box::pin(async move {
+                        effects::mark_submitted(tx, effect_id, &lease, &provider_ref)
+                            .await
+                            .map(|_| FinalizeKind::Succeeded)
+                    })
                 })
-            })
-            .await,
-            EffectOutcome::Failed(f) => finalize(registry, &target, move |tx| {
-                Box::pin(
-                    async move { effects::fail(tx, effect_id, &lease, &f).await },
-                )
-            })
-            .await,
-            EffectOutcome::Ambiguous { evidence } => finalize(registry, &target, move |tx| {
-                Box::pin(
-                    async move { effects::report_ambiguous(tx, effect_id, &lease, evidence).await },
-                )
-            })
-            .await,
+                .await
+            }
+            EffectOutcome::Failed(f) => {
+                finalize(registry, &target, move |tx| {
+                    Box::pin(async move { effects::fail(tx, effect_id, &lease, &f).await })
+                })
+                .await
+            }
+            EffectOutcome::Ambiguous { evidence } => {
+                finalize(registry, &target, move |tx| {
+                    Box::pin(async move {
+                        effects::report_ambiguous(tx, effect_id, &lease, evidence).await
+                    })
+                })
+                .await
+            }
         };
         match res {
             Ok(kind) => tally(&mut report, kind),
