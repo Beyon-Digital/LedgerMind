@@ -332,7 +332,7 @@ async fn cloud_disconnect(State(state): State<AppState>, headers: HeaderMap) -> 
 /// `GET /runtime-config.json` — the SPA reads this before bootstrapping.
 /// Same-origin: relative URLs keep the web bundle ignorant of the port.
 async fn runtime_config(State(state): State<AppState>) -> Response {
-    let Some(local) = local_ctx(&state) else {
+    let Some(_local) = local_ctx(&state) else {
         // A hosted deployment answers the static file the bundler emitted;
         // reaching here means no web dir — mirror the SPA's own defaults.
         return Json(json!({})).into_response();

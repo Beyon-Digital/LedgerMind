@@ -1,7 +1,7 @@
 //! `CommitCommand` fixture builders for harness proofs.
 
 use core_lib::ledger::command::CommitCommand;
-use core_lib::ledger::projections::{ACCOUNT_UPSERT, BOOK_JOURNAL_ENTRY};
+use core_lib::ledger::projections::BOOK_JOURNAL_ENTRY;
 use uuid::Uuid;
 
 /// A balanced two-line journal payload (string amounts verbatim, FIN-003).
@@ -28,16 +28,6 @@ pub fn journal_entry_payload(debit_account: &str, credit_account: &str, amount: 
     .to_string()
 }
 
-/// An `ACCOUNT_UPSERT` payload.
-pub fn account_upsert_payload(number: &str, name: &str, account_type: &str) -> String {
-    serde_json::json!({
-        "account_number": number,
-        "account_name": name,
-        "account_type": account_type,
-    })
-    .to_string()
-}
-
 /// A `BOOK_JOURNAL_ENTRY` commit.
 pub fn journal_commit(
     user_id: &str,
@@ -55,28 +45,5 @@ pub fn journal_commit(
         expected_version,
         raw_json_payload: journal_entry_payload(debit_account, credit_account, amount),
         execution_id,
-        // Pre-activation fixture — exercises the legacy direct path; the
-        // LM-PAR-01 fence opens only on activated canonical tenants.
-        canonical_runtime: false,
-    }
-}
-
-/// An `ACCOUNT_UPSERT` commit.
-pub fn account_commit(
-    user_id: &str,
-    aggregate_id: Uuid,
-    expected_version: i32,
-    number: &str,
-    name: &str,
-    account_type: &str,
-) -> CommitCommand {
-    CommitCommand {
-        user_id: user_id.to_string(),
-        command_type: ACCOUNT_UPSERT.to_string(),
-        aggregate_id,
-        expected_version,
-        raw_json_payload: account_upsert_payload(number, name, account_type),
-        execution_id: None,
-        canonical_runtime: false,
     }
 }

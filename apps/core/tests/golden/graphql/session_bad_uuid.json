@@ -1,0 +1,1 @@
+{"data": null, "errors": [{"message": "Failed to parse \"UUID\": invalid character: found `n` at 0", "locations": [{"line": 2, "column": 54}], "path": ["copilotChatSession"]}]}

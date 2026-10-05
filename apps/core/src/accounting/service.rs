@@ -1,12 +1,16 @@
-//! Tenant-scoped accounting service — the only place accounting reads/writes
-//! the ledger read-model.
+//! Tenant-scoped accounting service — the only place accounting reads the
+//! ledger read-model.
 //!
 //! * Reads run exclusively through `db::routing` (the acting tenant's schema
 //!   is the only namespace visible).
-//! * Writes NEVER touch ledger tables directly: account management commits an
-//!   `ACCOUNT_UPSERT` command and journal posting commits
-//!   `BOOK_JOURNAL_ENTRY` — both through the single `ledger::commit` path so
-//!   event append and projection stay one transaction (Req 1.1/1.5).
+//! * Post-cutover (HC11) this module owns no writers: account-master rows
+//!   are written by the canonical `core.accounts.upsert` command
+//!   (`finance::accounts`) or by `insert_chart_account` for pre-activation
+//!   provisioning (no command principal exists yet); journals post only
+//!   through `journal.post` (`finance::posting`). The retired
+//!   `ACCOUNT_UPSERT`/`BOOK_JOURNAL_ENTRY` commit writers are gone (RM-01/
+//!   RM-02) — this module keeps the lane-split readers and the copilot
+//!   payload helpers.
 //! * Money decodes text→`Decimal` and re-renders via `render::format_money`.
 
 use rust_decimal::Decimal;
@@ -16,27 +20,19 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
-use crate::ledger;
 use crate::render;
 
 use super::canonical;
 use super::reports;
 use super::types::*;
-use super::validation::{validate_journal_entry, JournalValidationError};
+use super::validation::JournalValidationError;
 
-/// Command type managing chart-of-accounts rows (projection-handled).
-/// Alias of the dispatch registry's canonical constant — single definition
-/// lives in `ledger::projections` (HC03).
-pub const ACCOUNT_UPSERT_COMMAND: &str = crate::ledger::projections::ACCOUNT_UPSERT;
-
-/// Deterministic account stream id — SHA-256 of `{tenant_id}:{number}` folded
-/// into an RFC-4122-versioned UUID, so one stream exists per
-/// (tenant, account_number) and concurrent creates can't fork the event
-/// history: the loser fails its `expected_version` check instead of
-/// committing a shadow stream the chart row never adopts. Same hash on
-/// either lane so a seeded account and a user-upserted one share one
-/// event stream.
-fn account_stream_id_for_tenant(tenant_id: &str, account_number: &str) -> Uuid {
+/// Deterministic account row id — SHA-256 of `{tenant_id}:{number}` folded
+/// into an RFC-4122-versioned UUID, so the stored `chart_of_accounts.id`
+/// equals what the retired `ACCOUNT_UPSERT` stream produced for the same
+/// (tenant, account_number) and what `finance::accounts::account_identity`
+/// derives on the canonical lane.
+fn account_identity(tenant_id: &str, account_number: &str) -> Uuid {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(tenant_id.as_bytes());
@@ -137,55 +133,96 @@ fn account_select(lane: &canonical::LaneScope, tail: &str) -> String {
     )
 }
 
-/// Resolve the account stream (aggregate id, expected head version) for a
-/// chart row: the row's own id plus its event-stream head when present,
-/// else the deterministic fresh stream at version 0.
-async fn account_stream(
+/// Insert one `chart_of_accounts` row inside the caller's tenant-scoped
+/// transaction — the account-master write path for pre-activation
+/// provisioning (workspace seed, tax-pack enable), where no canonical
+/// command principal can resolve yet. Post-cutover this replaces the
+/// retired `upsert_account`/`ACCOUNT_UPSERT` commit (RM-02): same three
+/// denials in the same order, same deterministic row id; the ACCOUNT_UPSERT
+/// event append is intentionally gone — the canonical upsert emits no such
+/// event either. `ON CONFLICT DO NOTHING` keeps re-provision idempotent and
+/// never overwrites a tenant-authored row.
+///
+/// Returns the stored row's id (existing rows included).
+pub async fn insert_chart_account(
     tx: &sea_orm::DatabaseTransaction,
     tenant_id: &str,
-    account_number: &str,
-) -> Result<(String, i32), sea_orm::DbErr> {
-    let existing = crate::db::observe::query_one(
+    spec: &AccountSpec,
+) -> Result<Uuid, sea_orm::DbErr> {
+    let account_type = AccountType::parse(&spec.account_type).ok_or_else(|| {
+        sea_orm::DbErr::Custom(format!("account_type:unknown:{}", spec.account_type))
+    })?;
+    let number = spec.account_number.trim().to_string();
+    if number.is_empty() {
+        return Err(sea_orm::DbErr::Custom("account_number:empty".to_string()));
+    }
+    if spec.account_name.trim().is_empty() {
+        return Err(sea_orm::DbErr::Custom("account_name:empty".to_string()));
+    }
+    let row = crate::db::observe::query_one(
         tx,
         Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT id::text AS id FROM chart_of_accounts \
-             WHERE account_number = $1::varchar",
-            [account_number.to_string().into()],
+            "INSERT INTO chart_of_accounts \
+             (id, account_number, account_name, account_type, is_active) \
+             VALUES ($1::uuid, $2::varchar, $3::varchar, $4::varchar, COALESCE($5::boolean, TRUE)) \
+             ON CONFLICT (account_number) DO NOTHING \
+             RETURNING id",
+            [
+                account_identity(tenant_id, &number).to_string().into(),
+                number.clone().into(),
+                spec.account_name.trim().to_string().into(),
+                account_type.as_str().to_string().into(),
+                spec.is_active.into(),
+            ],
         ),
     )
     .await?;
-    match existing {
-        Some(row) => {
-            let id: String = row.try_get("", "id")?;
-            let head_row = crate::db::observe::query_one(
+    match row {
+        Some(row) => Ok(row.try_get("", "id")?),
+        // Conflict — the number already exists; return its stored id.
+        None => {
+            let existing = crate::db::observe::query_one(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "SELECT COALESCE(MAX(version), 0)::text AS head \
-                     FROM events WHERE aggregate_id = $1::uuid",
-                    [id.clone().into()],
+                    "SELECT id FROM chart_of_accounts \
+                     WHERE account_number = $1::varchar",
+                    [number.clone().into()],
                 ),
             )
             .await?;
-            let head: i64 = head_row
-                .and_then(|r| r.try_get::<String>("", "head").ok())
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            Ok((id, head as i32))
+            Ok(existing
+                .ok_or_else(|| sea_orm::DbErr::RecordNotFound(number.clone()))?
+                .try_get("", "id")?)
         }
-        None => Ok((
-            account_stream_id_for_tenant(tenant_id, account_number).to_string(),
-            0,
-        )),
     }
 }
 
-/// Seed the starter chart through `ACCOUNT_UPSERT` commits — the single
-/// write path for account-master rows on either runtime lane (HC03).
-/// Runs on the caller's tenant-scoped transaction so provisioning stays
-/// atomic, lands the seeds in the event history, and keeps the old
-/// ON CONFLICT DO NOTHING re-provision semantics via upsert.
+/// [`insert_chart_account`] on a fresh tenant-scoped transaction — the
+/// call shape tax-pack enable kept after the `ACCOUNT_UPSERT` retirement.
+pub async fn insert_chart_account_scoped(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    spec: &AccountSpec,
+) -> Result<Uuid, AccountingError> {
+    let tenant_id = ctx.tenant_id.clone();
+    let spec = spec.clone();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            insert_chart_account(tx, &tenant_id, &spec)
+                .await
+                .map_err(AccountingError::storage)
+        })
+    })
+    .await
+}
+
+/// Seed the starter chart directly into `chart_of_accounts` inside the
+/// caller's provisioning transaction (HC11 — the retired ACCOUNT_UPSERT
+/// commit path is gone; chart rows are the canonical account master on
+/// both lanes, so the observable outcome is identical and re-provision
+/// stays idempotent via ON CONFLICT DO NOTHING).
 pub async fn seed_starter_chart(
     tx: &sea_orm::DatabaseTransaction,
     tenant_id: &str,
@@ -209,38 +246,18 @@ pub async fn seed_starter_chart(
             ("6100", "Inventory adjustment", "EXPENSE"),
         ]);
     }
-    let canonical_runtime = matches!(
-        canonical::scope(tx).await?,
-        canonical::LaneScope::Canonical { .. }
-    );
     for (number, name, kind) in accounts {
-        let (aggregate_id, expected_version) = account_stream(tx, tenant_id, number).await?;
-        let payload = serde_json::json!({
-            "account_number": number,
-            "account_name": name,
-            "account_type": kind,
-            "is_active": true,
-        });
-        let outcome = ledger::commit(
+        insert_chart_account(
             tx,
-            ledger::CommitCommand {
-                user_id: String::new(),
-                command_type: ledger::projections::ACCOUNT_UPSERT.to_string(),
-                aggregate_id: Uuid::parse_str(&aggregate_id)
-                    .map_err(|e| sea_orm::DbErr::Custom(format!("aggregate_id: {e}")))?,
-                expected_version,
-                raw_json_payload: payload.to_string(),
-                execution_id: None,
-                canonical_runtime,
+            tenant_id,
+            &AccountSpec {
+                account_number: number.to_string(),
+                account_name: name.to_string(),
+                account_type: kind.to_string(),
+                is_active: Some(true),
             },
         )
         .await?;
-        if !outcome.success {
-            return Err(sea_orm::DbErr::Custom(format!(
-                "seed_starter_chart:{number}:{}",
-                outcome.tracking_error
-            )));
-        }
     }
     Ok(())
 }
@@ -377,81 +394,11 @@ pub async fn list_accounts_by_numbers(
     .await
 }
 
-/// Commit an `ACCOUNT_UPSERT` through the native write path.
-///
-/// The aggregate is the account's own stream: existing accounts reuse their
-/// `chart_of_accounts.id` with `expected_version` equal to the stream head;
-/// new accounts start a fresh stream at version 0.
-pub async fn upsert_account(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-    spec: &AccountSpec,
-) -> Result<ledger::CommitOutcome, AccountingError> {
-    // One normalization policy for the account number — validation, stream
-    // hashing, payload, and the stored row all see the trimmed value.
-    let spec = &AccountSpec {
-        account_number: spec.account_number.trim().to_string(),
-        ..spec.clone()
-    };
-    let account_type = AccountType::parse(&spec.account_type).ok_or_else(|| {
-        AccountingError::Validation(JournalValidationError {
-            field: "account_type".to_string(),
-            message: format!(
-                "unknown account_type {:?}; expected one of ASSET, LIABILITY, \
-                 EQUITY, REVENUE, EXPENSE",
-                spec.account_type
-            ),
-        })
-    })?;
-    if spec.account_number.trim().is_empty() {
-        return Err(AccountingError::Validation(JournalValidationError {
-            field: "account_number".to_string(),
-            message: "account_number must not be empty".to_string(),
-        }));
-    }
-    if spec.account_name.trim().is_empty() {
-        return Err(AccountingError::Validation(JournalValidationError {
-            field: "account_name".to_string(),
-            message: "account_name must not be empty".to_string(),
-        }));
-    }
-
-    // Resolve the account stream head (None ⇒ new stream). The stream id is
-    // deterministic so concurrent creates converge on one stream — the second
-    // commit fails its expected_version check instead of forking history.
-    let tenant_id = ctx.tenant_id.clone();
-    let number = spec.account_number.clone();
-    let stream = scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            account_stream(tx, &tenant_id, &number)
-                .await
-                .map_err(AccountingError::storage)
-        })
-    })
-    .await?;
-
-    let (aggregate_id, expected_version) = stream;
-    let payload = serde_json::json!({
-        "account_number": spec.account_number,
-        "account_name": spec.account_name,
-        "account_type": account_type.as_str(),
-        "is_active": spec.is_active,
-    });
-    commit(
-        registry,
-        ctx,
-        ACCOUNT_UPSERT_COMMAND,
-        &aggregate_id,
-        expected_version,
-        payload,
-    )
-    .await
-}
-
-/// The canonical event payload for a validated journal spec — the exact
-/// shape `projections::apply_journal_entry` consumes (shared with the copilot
-/// `submit_journal_entry`/`post_taxed_entry` tools so REST and copilot submit
-/// identical payloads).
+/// The event payload for a validated journal spec — the wire shape the
+/// copilot `submit_journal_entry`/`post_taxed_entry` tools forward through
+/// the command gate into the canonical posting boundary
+/// (`journal_intent_for` accepts these `debit_amount`/`credit_amount`
+/// spellings).
 pub fn journal_payload(spec: &JournalEntrySpec) -> serde_json::Value {
     serde_json::json!({
         "description": spec.description,
@@ -474,83 +421,6 @@ pub fn journal_payload(spec: &JournalEntrySpec) -> serde_json::Value {
             line
         }).collect::<Vec<_>>(),
     })
-}
-
-/// Validate and post a balanced journal entry through `ledger::commit`.
-///
-/// A new aggregate stream (`expected_version = 0`) per entry — the entry id
-/// is its aggregate id, matching the perimeter's posting semantics.
-pub async fn post_journal_entry(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-    spec: &JournalEntrySpec,
-) -> Result<ledger::CommitOutcome, AccountingError> {
-    let validated = validate_journal_entry(spec).map_err(AccountingError::Validation)?;
-    let payload = journal_payload(&validated);
-    let aggregate = Uuid::new_v4().to_string();
-    // HC03: activated tenants post through the canonical runtime — the
-    // same validated wire payload becomes a claim-bound typed journal on
-    // the primary book; replay/dedupe semantics are preserved via the
-    // idempotency key (the journal aggregate id).
-    if canonical::activated(registry, ctx).await? {
-        return canonical::post_wire_journal(
-            registry,
-            ctx,
-            crate::finance::authorization::RequestChannel::Rest,
-            &payload,
-            &format!("legacy:{aggregate}"),
-        )
-        .await
-        .map_err(AccountingError::Persistence);
-    }
-    commit(
-        registry,
-        ctx,
-        ledger::projections::BOOK_JOURNAL_ENTRY,
-        &aggregate,
-        0,
-        payload,
-    )
-    .await
-}
-
-/// Shared commit plumbing: resolve target, open tenant tx, commit the
-/// command (event append + projections in one transaction).
-async fn commit(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-    command_type: &str,
-    aggregate_id: &str,
-    expected_version: i32,
-    payload: serde_json::Value,
-) -> Result<ledger::CommitOutcome, AccountingError> {
-    // HC03: the lane follows the tenant — ACCOUNT_UPSERT is the
-    // canonical account-master write on both lanes, so flipping this
-    // flag keeps it working after activation. BOOK_JOURNAL_ENTRY callers
-    // route to `canonical::post_wire_journal` before reaching here on an
-    // activated tenant; one that still arrives is rejected by the
-    // dispatch gate (unsupported on the canonical lane is impossible
-    // here — the flag only turns true when activated).
-    let canonical_runtime = canonical::activated(registry, ctx).await?;
-    let cmd = ledger::CommitCommand {
-        user_id: ctx.user_id.clone(),
-        command_type: command_type.to_string(),
-        aggregate_id: Uuid::parse_str(aggregate_id).unwrap_or_else(|_| Uuid::new_v4()),
-        expected_version,
-        raw_json_payload: payload.to_string(),
-        execution_id: None,
-        canonical_runtime,
-    };
-    let target = db::routing::resolve_target(registry, ctx).await?;
-    let outcome = db::with_tenant_connection(registry, target, |tx| {
-        Box::pin(async move {
-            ledger::commit(tx, cmd)
-                .await
-                .map_err(AccountingError::storage)
-        })
-    })
-    .await?;
-    Ok(outcome)
 }
 
 fn bound_clauses(

@@ -121,7 +121,10 @@ async fn fixture(label: &str) -> Option<Fx> {
         owner,
         mapped.entity_id,
         &format!("hc05-worker-{label}"),
-        &WORKER_CAPS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &WORKER_CAPS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
         "vault://hc05/worker",
         None,
     )
@@ -492,13 +495,10 @@ async fn plant<T, F>(fx: &Fx, f: F) -> T
 where
     T: 'static,
     F: for<'c> FnOnce(
-            &'c DatabaseTransaction,
-        ) -> Pin<Box<dyn Future<Output = Result<T, JobsError>> + Send + 'c>>,
+        &'c DatabaseTransaction,
+    ) -> Pin<Box<dyn Future<Output = Result<T, JobsError>> + Send + 'c>>,
 {
-    fx.harness
-        .scoped(&fx.tenant, f)
-        .await
-        .expect("plant tx")
+    fx.harness.scoped(&fx.tenant, f).await.expect("plant tx")
 }
 
 async fn plant_job(fx: &Fx, job: queue::NewJob) -> Uuid {
@@ -579,7 +579,13 @@ async fn worker_process_execution() {
                 max_contract_version: 1,
             }),
         )
-        .effect_connector("payments.stub", Arc::new(OkEffect { ran: effect_ran.clone() }), 1)
+        .effect_connector(
+            "payments.stub",
+            Arc::new(OkEffect {
+                ran: effect_ran.clone(),
+            }),
+            1,
+        )
         .build();
 
     let pass = host.run_pass().await.expect("worker pass");
@@ -643,12 +649,8 @@ async fn worker_fencing_recovery() {
     // Worker A claims (committed lease) then "dies" — never finalizes.
     let stale_lease = plant(&fx, move |tx| {
         Box::pin(async move {
-            let rows = queue::claim_for_handlers(
-                tx,
-                &claim("w-dead"),
-                &["test.job".to_string()],
-            )
-            .await?;
+            let rows =
+                queue::claim_for_handlers(tx, &claim("w-dead"), &["test.job".to_string()]).await?;
             assert_eq!(rows.len(), 1);
             Ok(rows[0].lease(60_000))
         })
@@ -675,12 +677,9 @@ async fn worker_fencing_recovery() {
         1,
         Arc::new(jobs::StaticJob(Arc::new(OkJob { ran: ran.clone() }))),
     );
-    let host = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-successor"),
-    )
-    .jobs(jobs_book)
-    .build();
+    let host = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-successor"))
+        .jobs(jobs_book)
+        .build();
     let pass = host.run_pass().await.expect("successor pass");
     assert_eq!(pass.tenants[0].jobs.completed, 1);
     assert_eq!(ran.load(Ordering::SeqCst), 1, "exactly-once");
@@ -691,8 +690,7 @@ async fn worker_fencing_recovery() {
         .harness
         .scoped(&fx.tenant, move |tx| {
             Box::pin(async move {
-                queue::complete(tx, job_id, &stale_lease, serde_json::json!({"stale": true}))
-                    .await
+                queue::complete(tx, job_id, &stale_lease, serde_json::json!({"stale": true})).await
             })
         })
         .await;
@@ -724,12 +722,9 @@ async fn local_worker_lifecycle() {
         1,
         Arc::new(jobs::StaticJob(Arc::new(OkJob { ran: ran.clone() }))),
     );
-    let host = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-local"),
-    )
-    .jobs(jobs_book)
-    .build();
+    let host = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-local"))
+        .jobs(jobs_book)
+        .build();
 
     let handle = host.spawn();
     // Poll the heartbeat row — it is the process's liveness attestation.
@@ -742,9 +737,11 @@ async fn local_worker_lifecycle() {
         tokio::task::yield_now().await;
     }
     assert_eq!(beats, 1, "a RUNNING beat attests the process is alive");
-    assert!(readiness_for(&fx, host::WORKER_SCHEMA_EPOCH, 60_000)
-        .await
-        .ready);
+    assert!(
+        readiness_for(&fx, host::WORKER_SCHEMA_EPOCH, 60_000)
+            .await
+            .ready
+    );
 
     handle.shutdown();
     let summary = handle.join().await.expect("clean join");
@@ -787,12 +784,9 @@ async fn graceful_shutdown_drains_inflight() {
             ran: gate_ran.clone(),
         }))),
     );
-    let host = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-drain"),
-    )
-    .jobs(jobs_book)
-    .build();
+    let host = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-drain"))
+        .jobs(jobs_book)
+        .build();
     let token = host.stop_token();
 
     // Drive the pass on a task so the test can signal mid-row.
@@ -805,7 +799,11 @@ async fn graceful_shutdown_drains_inflight() {
     let pass = pass_task.await.unwrap().expect("pass completes");
 
     // Exactly the entered row committed; the other keeps its lease.
-    assert_eq!(gate_ran.load(Ordering::SeqCst), 1, "only the entered row ran");
+    assert_eq!(
+        gate_ran.load(Ordering::SeqCst),
+        1,
+        "only the entered row ran"
+    );
     let states = [
         row_state(&fx, "jobs", "job_id", job_a).await,
         row_state(&fx, "jobs", "job_id", job_b).await,
@@ -830,17 +828,20 @@ async fn graceful_shutdown_drains_inflight() {
     book2.register(
         "gate.job",
         1,
-        Arc::new(jobs::StaticJob(Arc::new(OkJob { ran: ok_ran.clone() }))),
+        Arc::new(jobs::StaticJob(Arc::new(OkJob {
+            ran: ok_ran.clone(),
+        }))),
     );
-    let host2 = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-drain-b"),
-    )
-    .jobs(book2)
-    .build();
+    let host2 = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-drain-b"))
+        .jobs(book2)
+        .build();
     let pass2 = host2.run_pass().await.expect("successor pass");
     assert_eq!(pass2.tenants[0].jobs.completed, 1);
-    assert_eq!(gate_ran.load(Ordering::SeqCst), 1, "entered row never re-ran");
+    assert_eq!(
+        gate_ran.load(Ordering::SeqCst),
+        1,
+        "entered row never re-ran"
+    );
     assert_eq!(ok_ran.load(Ordering::SeqCst), 1, "parked row ran once");
     for id in [job_a, job_b] {
         assert_eq!(row_state(&fx, "jobs", "job_id", id).await, "SUCCEEDED");
@@ -886,12 +887,9 @@ async fn tenant_fair_scheduling() {
         1,
         Arc::new(jobs::StaticJob(Arc::new(OkJob { ran: ran.clone() }))),
     );
-    let host = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-fair"),
-    )
-    .jobs(jobs_book)
-    .build();
+    let host = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-fair"))
+        .jobs(jobs_book)
+        .build();
 
     let pass = host.run_pass().await.expect("fair pass");
     assert_eq!(pass.tenants.len(), 2, "both tenants served in one pass");
@@ -960,16 +958,16 @@ async fn truthful_parking() {
             ran: Arc::new(AtomicUsize::new(0)),
         }))),
     );
-    let host = host::WorkerHost::builder(
-        fx.harness.registry.clone(),
-        host_cfg(&fx, "w-park"),
-    )
-    .jobs(jobs_book)
-    .outbox_channel("test-chan", Arc::new(OkOutbox {
-        delivered: Arc::new(Mutex::new(vec![])),
-    }))
-    .disabled_connector("payments.off")
-    .build();
+    let host = host::WorkerHost::builder(fx.harness.registry.clone(), host_cfg(&fx, "w-park"))
+        .jobs(jobs_book)
+        .outbox_channel(
+            "test-chan",
+            Arc::new(OkOutbox {
+                delivered: Arc::new(Mutex::new(vec![])),
+            }),
+        )
+        .disabled_connector("payments.off")
+        .build();
     host.run_pass().await.expect("park pass");
 
     // (1) DEAD + diagnostic dead-letter.
@@ -993,11 +991,15 @@ async fn truthful_parking() {
 
     let reasons = dead_reasons(&fx).await;
     assert!(
-        reasons.iter().any(|r| r == "handler_unregistered:test.job@2"),
+        reasons
+            .iter()
+            .any(|r| r == "handler_unregistered:test.job@2"),
         "{reasons:?}"
     );
     assert!(
-        reasons.iter().any(|r| r == "provider_disabled:payments.off"),
+        reasons
+            .iter()
+            .any(|r| r == "provider_disabled:payments.off"),
         "{reasons:?}"
     );
     assert_eq!(reasons.len(), 2, "nothing else parked: {reasons:?}");

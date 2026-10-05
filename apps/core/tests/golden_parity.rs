@@ -176,7 +176,8 @@ async fn graphql_get_query_contract() {
     let router = app_router();
 
     let token = mint_placeholder_token("{{TOKEN_FULL_ACCESS}}").unwrap();
-    let uri = "/graphql?query=query%20GetAccountBalances(%24tenantId%3A%20ID!)%20%7B%20getAccountBalances(tenantId%3A%20%24tenantId)%20%7B%20accountId%20%7D%20%7D&variables=%7B%22tenantId%22%3A%22tenant-a%22%7D";
+    // HC11: probe survives on getPrivateDocumentUrl (ledger:read-gated).
+    let uri = "/graphql?query=query%20DocumentUrl(%24tenantId%3A%20ID!%2C%20%24documentId%3A%20ID!)%20%7B%20getPrivateDocumentUrl(tenantId%3A%20%24tenantId%2C%20documentId%3A%20%24documentId)%20%7B%20documentId%20%7D%20%7D&variables=%7B%22tenantId%22%3A%22tenant-a%22%2C%22documentId%22%3A%22doc-1%22%7D";
     let request = Request::builder()
         .method(axum::http::Method::GET)
         .uri(uri)

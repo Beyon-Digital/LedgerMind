@@ -34,9 +34,10 @@ pub struct PostingLine {
     pub credit: String,
     pub currency: Option<String>,
     pub dimension_set_id: Option<Uuid>,
-    /// Verbatim `tax` object forwarded into the legacy payload — the
-    /// projection's `tax_postings` rows are byte-identical with a direct
-    /// commit. When present it must be an object with a non-empty `code`.
+    /// Verbatim `tax` object forwarded into the event payload AND landed
+    /// on the line's `book_journal_lines.tax_snapshot` — the canonical
+    /// tax attribution the tax report reads. When present it must be an
+    /// object with a non-empty `code`.
     pub tax: Option<serde_json::Value>,
 }
 

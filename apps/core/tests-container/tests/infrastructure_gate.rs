@@ -180,13 +180,14 @@ async fn mounted_server_surface() {
         "/health mounts"
     );
 
-    // Financial REST is mounted AND gated: no token -> real 401 (REST edge
-    // rejects before scope gates, per the v1 perimeter contract).
-    let accounts = request(&router, "GET", "/api/v1/accounts", &[], None).await;
+    // Retained REST is mounted AND gated: no token -> real 401 (REST edge
+    // rejects before scope gates, per the perimeter contract). HC11 retired
+    // the v1 financial reads — media stats is the surviving gated delegate.
+    let accounts = request(&router, "GET", "/api/v1/media/stats", &[], None).await;
     assert_eq!(
         accounts.status(),
         axum::http::StatusCode::UNAUTHORIZED,
-        "mounted /api/v1/accounts must reject anonymous callers"
+        "mounted /api/v1/media/stats must reject anonymous callers"
     );
 
     // GraphQL auth failure stays an in-envelope error, not an HTTP 401
@@ -198,7 +199,7 @@ async fn mounted_server_surface() {
         &[("content-type", "application/json")],
         Some(
             serde_json::json!({
-                "query": "{ getAccountBalances(tenantId: \"00000000-0000-0000-0000-000000000000\") { accountNumber } }"
+                "query": "{ copilotSuggestions(tenantId: \"00000000-0000-0000-0000-000000000000\") { id suggestionType } }"
             })
             .to_string(),
         ),
@@ -226,7 +227,7 @@ async fn mounted_server_surface() {
     let preflight = request(
         &router,
         "OPTIONS",
-        "/api/v1/accounts",
+        "/api/v1/media/stats",
         &[
             ("origin", "http://localhost:3000"),
             ("access-control-request-method", "GET"),
@@ -311,7 +312,7 @@ async fn mounted_server_surface() {
     let scoped = request(
         &router,
         "GET",
-        "/api/v1/accounts",
+        "/api/v1/media/stats",
         &[("x-tenant-id", &tenant.to_string())],
         None,
     )

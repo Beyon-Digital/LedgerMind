@@ -14,20 +14,17 @@
 //!    passed through **verbatim** (snake_case keys, string amounts — never
 //!    float-parsed, Requirement 8.1); `unique_aggregate_version` is the
 //!    concurrency backstop under racing writers.
-//! 4. Apply projections for known commands in the SAME transaction
-//!    (Requirement 8.5); any projection error rolls everything back. The
-//!    [`dispatch`] registry decides per lane: legacy commits run the legacy
-//!    projectors, canonical commits append lineage only — their UoW handler
-//!    writes canonical book rows in the same transaction — and unmapped
-//!    command types reject BEFORE the insert instead of reporting success
-//!    for recorded-but-unprojected work (HC03).
+//! 4. Registered command types are append-only here (HC11): the canonical
+//!    UoW handler writes book rows in the same transaction — the event is
+//!    lineage — and markers are recorded-by-design. The [`dispatch`]
+//!    registry still rejects unmapped command types BEFORE the insert
+//!    instead of reporting success for recorded-but-unhandled work.
 //!
 //! Failure never propagates as an error return from `commit` — every failure
 //! mode degrades to [`CommitOutcome`] with `success=false` and non-empty
 //! `tracking_error`, mirroring the reference client's resilience contract
 //! (Requirements 8.4, 12 of the reference spec).
 
-use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
 use super::dispatch;
@@ -55,14 +52,6 @@ pub struct CommitCommand {
     /// makes the commit idempotent: a retried dispatch reads back the prior
     /// committed event instead of writing a second effect.
     pub execution_id: Option<Uuid>,
-    /// LM-PAR-01 hard-cutover marker — `true` only for callers entering
-    /// through the canonical finance runtime (the posting bridge and the
-    /// books leg runner). Once any profile in the tenant has activated
-    /// canonical books (`legal_entity_profile.migration_state = 'ACTIVE'`),
-    /// commits without this marker — the legacy direct-write paths — fail
-    /// closed instead of appending effects the canonical boundary never
-    /// authorized.
-    pub canonical_runtime: bool,
 }
 
 /// Toolchain-neutral outcome mapped by resolvers onto TransactionStatus /
@@ -134,63 +123,19 @@ pub async fn commit(
     tx: &DatabaseTransaction,
     cmd: CommitCommand,
 ) -> Result<CommitOutcome, sea_orm::DbErr> {
-    // Step 0 — hard-cutover fence (LM-PAR-01). A tenant with activated
-    // canonical books must not receive legacy direct writes: the single
-    // canonical path (bridge/legs, `canonical_runtime = true`) is the
-    // only way an event commits. Fails closed BEFORE validation, dedupe,
-    // or any projection — no legacy effect survives activation.
-    if !cmd.canonical_runtime {
-        let activated = tx
-            .query_one(Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT EXISTS(SELECT 1 FROM legal_entity_profile \
-                 WHERE migration_state = 'ACTIVE') AS activated",
-                [],
-            ))
-            .await?
-            .map(|row| row.try_get::<bool>("", "activated"))
-            .transpose()?
-            .unwrap_or(false);
-        if activated {
-            return Ok(CommitOutcome::failure(
-                EXECUTION_CODE_VALIDATION_ERROR,
-                "legacy_write_fenced:tenant activated canonical books — this \
-                 writer is retired; route through the canonical finance runtime",
-            ));
-        }
-    }
-
     // Step 1 — pure validation gate; failure mutates nothing.
     if let Err(outcome) = validate_expected_version(cmd.expected_version) {
         return Ok(outcome);
     }
 
     // Step 1.5 — dispatch gate (HC03). Only registered command types may
-    // append, and only on a lane they're registered for. Rejection happens
-    // before dedupe/head reads and the event insert: unknown work can no
-    // longer be recorded-but-unprojected while reporting success.
-    let lane = match dispatch::disposition(&cmd.command_type) {
-        Some(d) if cmd.canonical_runtime => d.canonical,
-        Some(d) => d.legacy,
-        None => {
-            return Ok(CommitOutcome::failure(
-                EXECUTION_CODE_VALIDATION_ERROR,
-                format!("unmapped_command_type:{}", cmd.command_type),
-            ));
-        }
-    };
-    if matches!(lane, dispatch::Lane::Unsupported) {
+    // append. Rejection happens before dedupe/head reads and the event
+    // insert: unknown work can no longer be recorded while reporting
+    // success.
+    if !dispatch::registered(&cmd.command_type) {
         return Ok(CommitOutcome::failure(
             EXECUTION_CODE_VALIDATION_ERROR,
-            format!(
-                "unsupported_command_lane:{}:{}",
-                cmd.command_type,
-                if cmd.canonical_runtime {
-                    "canonical"
-                } else {
-                    "legacy"
-                }
-            ),
+            format!("unmapped_command_type:{}", cmd.command_type),
         ));
     }
 
@@ -249,18 +194,16 @@ pub async fn commit(
     let mut metadata = serde_json::json!({
         "user_id": cmd.user_id,
         "command_type": cmd.command_type,
-        // Which runtime appended this event — replay/migration decoders
-        // distinguish canonical-written history from legacy-written.
-        "runtime": if cmd.canonical_runtime {
-            "canonical"
-        } else {
-            "legacy"
-        },
+        // Every runtime append is canonical post-cutover — the migration
+        // fence (`migration_fences`) requires this marker on post-RETIRED
+        // inserts, and replay decoders read it to distinguish
+        // canonical-written history from migrated legacy rows.
+        "runtime": "canonical",
     });
     if let Some(execution_id) = cmd.execution_id {
         metadata["execution_id"] = serde_json::json!(execution_id.to_string());
     }
-    let inserted = match tx
+    match tx
         .query_one(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "INSERT INTO events \
@@ -271,16 +214,14 @@ pub async fn commit(
                 cmd.aggregate_id.to_string().into(),
                 new_version.into(),
                 cmd.command_type.clone().into(),
-                serde_json::from_str::<JsonValue>(&cmd.raw_json_payload)
-                    .unwrap_or(JsonValue::Null)
-                    .into(),
+                cmd.raw_json_payload.clone().into(),
                 metadata.into(),
             ],
         ))
         .await
     {
         Ok(row) => {
-            row.ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?
+            row.ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?;
         }
         // A concurrent commit on this stream won the same version between
         // the head read and this insert — translate the uniqueness failure
@@ -305,34 +246,6 @@ pub async fn commit(
         }
         Err(e) => return Err(e),
     };
-    // `events.event_id` (UUID) is the domain identity referenced by
-    // projections; the BIGSERIAL `id` is storage-internal.
-    let event_id: String = inserted.try_get("", "event_id")?;
-
-    // Step 4 — projections in the SAME transaction (Req 8.5), resolved by
-    // the dispatch registry. `External`/`Marker` lanes append only: the
-    // canonical UoW handler already wrote its book rows in this
-    // transaction, and markers are recorded-by-design. Unmapped types and
-    // wrong-lane submissions were rejected at Step 1.5 — nothing reaches
-    // here unhandled.
-    match lane {
-        dispatch::Lane::Projector(dispatch::ProjectorKind::JournalEntry) => {
-            super::projections::apply_journal_entry(
-                tx,
-                &event_id,
-                &cmd.aggregate_id.to_string(),
-                &cmd.raw_json_payload,
-            )
-            .await?;
-        }
-        dispatch::Lane::Projector(dispatch::ProjectorKind::AccountUpsert) => {
-            super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload)
-                .await?;
-        }
-        dispatch::Lane::External | dispatch::Lane::Marker => {}
-        dispatch::Lane::Unsupported => unreachable!("gated at step 1.5"),
-    }
-
     Ok(OutcomeBuilder::committed_i64(new_version))
 }
 

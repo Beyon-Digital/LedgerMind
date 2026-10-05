@@ -49,10 +49,10 @@ pub async fn seed_tenant_context(
     ))
     .await?;
     tx.execute(sql("INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING", vec![preferences.base_currency.clone().into(), preferences.country.clone().into(), preferences.fiscal_year_start_month.into(), preferences.business_type.clone().into()])).await?;
-    // HC03: seed the starter chart through ACCOUNT_UPSERT commits — the
-    // single write path for account-master rows on either runtime lane,
-    // so seeded accounts land in the event history with the same shape as
-    // user-created ones.
+    // Seed the starter chart as direct `chart_of_accounts` inserts — the
+    // deterministic account identity is unchanged, and a re-provision is
+    // idempotent on `account_number` (canonical `core.accounts.upsert`
+    // owns every subsequent account write).
     crate::accounting::seed_starter_chart(tx, &tenant_id.to_string(), &preferences.business_type)
         .await?;
     Ok(())
