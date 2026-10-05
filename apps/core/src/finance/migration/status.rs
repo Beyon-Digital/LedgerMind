@@ -130,8 +130,7 @@ pub async fn list_ops(
         Some(e) => tx
             .query_all(stmt(
                 "SELECT operation_id::text AS operation_id, entity_id::text AS entity_id, \
-                   book_id::text AS book_id, state, plan_payload::text AS plan_payload, \
-                   created_at \
+                   book_id::text AS book_id, state, created_at \
                  FROM migration_operations WHERE entity_id = $1::uuid \
                  ORDER BY created_at DESC LIMIT 50",
                 vec![e.to_string().into()],
@@ -141,8 +140,7 @@ pub async fn list_ops(
         None => tx
             .query_all(stmt(
                 "SELECT operation_id::text AS operation_id, entity_id::text AS entity_id, \
-                   book_id::text AS book_id, state, plan_payload::text AS plan_payload, \
-                   created_at \
+                   book_id::text AS book_id, state, created_at \
                  FROM migration_operations ORDER BY created_at DESC LIMIT 50",
                 vec![],
             ))
@@ -156,8 +154,9 @@ pub async fn list_ops(
                 "entity_id": opt_str(r, "entity_id")?,
                 "book_id": opt_str(r, "book_id")?,
                 "state": req_str(r, "state")?,
-                "plan_payload": super::rowutil::opt_json(opt_str(r, "plan_payload")?)
-                    .unwrap_or(serde_json::Value::Null),
+                // No plan_payload column exists on migration_operations —
+                // the key stays so the surface shape is stable.
+                "plan_payload": serde_json::Value::Null,
             }))
         })
         .collect()
