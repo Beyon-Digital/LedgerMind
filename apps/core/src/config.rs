@@ -132,6 +132,125 @@ impl Settings {
     }
 }
 
+// ---------------------------------------------------------------------------
+// HC05 — finance worker host envs (additive; nothing above reads these).
+// ---------------------------------------------------------------------------
+//
+// `core-worker` is env-only like `core`: the same GLOBAL_CATALOG_* /
+// TENANT_POOL_* connection envs apply; the worker-specific knobs live
+// here so operator docs can point at one section.
+
+/// Required — the `service_principals` row this worker acts as.
+pub const WORKER_PRINCIPAL_ID_ENV: &str = "FINANCE_WORKER_PRINCIPAL_ID";
+/// Lease owner / heartbeat identity (default `core-worker-<pid>`).
+pub const WORKER_ID_ENV: &str = "FINANCE_WORKER_ID";
+/// Idle poll between passes (default 2000).
+pub const WORKER_POLL_MS_ENV: &str = "FINANCE_WORKER_POLL_MS";
+/// Max rows claimed per queue per tenant per pass (default 8, ≤64).
+pub const WORKER_CLAIM_LIMIT_ENV: &str = "FINANCE_WORKER_CLAIM_LIMIT";
+/// Lease duration in ms (default 30000, ≤900000).
+pub const WORKER_LEASE_MS_ENV: &str = "FINANCE_WORKER_LEASE_MS";
+/// Max live leases per queue per tenant (default 16).
+pub const WORKER_MAX_INFLIGHT_ENV: &str = "FINANCE_WORKER_MAX_INFLIGHT";
+/// Heartbeat cadence per tenant (default 5000).
+pub const WORKER_HEARTBEAT_MS_ENV: &str = "FINANCE_WORKER_HEARTBEAT_MS";
+/// Tenant re-enumeration cadence (default 30000).
+pub const WORKER_TENANT_REFRESH_MS_ENV: &str = "FINANCE_WORKER_TENANT_REFRESH_MS";
+/// Optional CSV of tenant UUIDs this worker serves (default: all
+/// tenants the principal has membership on).
+pub const WORKER_TENANTS_ENV: &str = "FINANCE_WORKER_TENANTS";
+/// Optional CSV of connector names to park truthfully
+/// (`provider_disabled`) rather than dispatch — operator kill-switch.
+pub const WORKER_DISABLED_CONNECTORS_ENV: &str = "FINANCE_WORKER_DISABLED_CONNECTORS";
+/// Readiness freshness window for `--check-readiness` (default 15000).
+pub const WORKER_READY_MAX_AGE_MS_ENV: &str = "FINANCE_WORKER_READY_MAX_AGE_MS";
+
+/// Validated worker settings — `from_env` fails fast naming the bad var.
+#[derive(Clone, Debug)]
+pub struct WorkerSettings {
+    pub principal_id: uuid::Uuid,
+    pub worker_id: String,
+    pub poll_ms: u64,
+    pub claim_limit: i64,
+    pub lease_ms: i64,
+    pub max_inflight: i64,
+    pub heartbeat_ms: u64,
+    pub tenant_refresh_ms: u64,
+    pub tenant_allowlist: Option<Vec<uuid::Uuid>>,
+    pub disabled_connectors: Vec<String>,
+    pub ready_max_age_ms: u64,
+}
+
+impl WorkerSettings {
+    /// Read the `FINANCE_WORKER_*` env block; only the principal id is
+    /// required — every knob has an operational default.
+    pub fn from_env() -> Result<WorkerSettings, PersistenceConfigError> {
+        let raw = require_env(WORKER_PRINCIPAL_ID_ENV)?;
+        let principal_id: uuid::Uuid = raw
+            .parse()
+            .map_err(|_| PersistenceConfigError::new(WORKER_PRINCIPAL_ID_ENV))?;
+        let worker_id = std::env::var(WORKER_ID_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("core-worker-{}", std::process::id()));
+        let parse_u64 = |name: &str, default: u64| -> Result<u64, PersistenceConfigError> {
+            match std::env::var(name) {
+                Ok(v) if !v.trim().is_empty() => v
+                    .trim()
+                    .parse()
+                    .map_err(|_| PersistenceConfigError::new(name)),
+                _ => Ok(default),
+            }
+        };
+        let parse_i64 = |name: &str, default: i64| -> Result<i64, PersistenceConfigError> {
+            match std::env::var(name) {
+                Ok(v) if !v.trim().is_empty() => v
+                    .trim()
+                    .parse()
+                    .map_err(|_| PersistenceConfigError::new(name)),
+                _ => Ok(default),
+            }
+        };
+        let parse_uuid_csv =
+            |name: &str| -> Result<Option<Vec<uuid::Uuid>>, PersistenceConfigError> {
+                match std::env::var(name) {
+                    Ok(v) if !v.trim().is_empty() => v
+                        .split(',')
+                        .map(|s| {
+                            s.trim()
+                                .parse()
+                                .map_err(|_| PersistenceConfigError::new(name))
+                        })
+                        .collect::<Result<Vec<uuid::Uuid>, _>>()
+                        .map(Some),
+                    _ => Ok(None),
+                }
+            };
+        let disabled_connectors = std::env::var(WORKER_DISABLED_CONNECTORS_ENV)
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(WorkerSettings {
+            principal_id,
+            worker_id,
+            poll_ms: parse_u64(WORKER_POLL_MS_ENV, 2_000)?,
+            claim_limit: parse_i64(WORKER_CLAIM_LIMIT_ENV, 8)?,
+            lease_ms: parse_i64(WORKER_LEASE_MS_ENV, 30_000)?,
+            max_inflight: parse_i64(WORKER_MAX_INFLIGHT_ENV, 16)?,
+            heartbeat_ms: parse_u64(WORKER_HEARTBEAT_MS_ENV, 5_000)?,
+            tenant_refresh_ms: parse_u64(WORKER_TENANT_REFRESH_MS_ENV, 30_000)?,
+            tenant_allowlist: parse_uuid_csv(WORKER_TENANTS_ENV)?,
+            disabled_connectors,
+            ready_max_age_ms: parse_u64(WORKER_READY_MAX_AGE_MS_ENV, 15_000)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
