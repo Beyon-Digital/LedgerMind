@@ -339,8 +339,6 @@ async fn runtime_config(State(state): State<AppState>) -> Response {
     };
     Json(json!({
         "apiBaseUrl": "",
-        "graphqlUrl": "/graphql",
-        "websocketUrl": format!("ws://127.0.0.1:{}/ws/chat", local.port),
         "authIssuerUrl": std::env::var(LOCAL_AUTH_ISSUER_ENV).unwrap_or_default(),
         "authClientId": std::env::var(LOCAL_AUTH_CLIENT_ID_ENV).unwrap_or_default(),
         "authAudience": std::env::var(LOCAL_AUTH_AUDIENCE_ENV).unwrap_or_default(),
