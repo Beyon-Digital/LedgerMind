@@ -8,6 +8,8 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
+pub mod v2_client;
+
 /// Developer opt-out for container-backed tests (handoff §HC01).
 ///
 /// Value-aware: only an explicit truthy value disables the suite. A bare
