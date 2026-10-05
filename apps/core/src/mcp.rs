@@ -130,7 +130,15 @@ pub async fn dispatch(
             if is_notification {
                 return Outcome::Ignored;
             }
-            let tools: Vec<Value> = tools::tool_specs()
+            // Context-filtered set (HC06): MCP has no run mode, so the
+            // session advertises the union over every mode — the same
+            // registry ∩ scope ∩ canonical-capability intersection the
+            // run engine and manual invoke share. A listed tool is never
+            // a guaranteed denial at call time; an unlisted tool is never
+            // invocable either.
+            let tools: Vec<Value> =
+                crate::copilot::capabilities::invocable_for(registry, ctx)
+                .await
                 .into_iter()
                 .map(|spec| {
                     json!({

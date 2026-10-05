@@ -1053,6 +1053,10 @@ async fn dispatch(
 /// 17-vocabulary so `ToolInvocation::outcome` still reads a verdict:
 /// `authorization_denied` for refused authority, `status.success=false`
 /// for a domain rejection.
+///
+/// HC06: the copilot tool surface resolves through `resolve_mcp` — the
+/// agent/copilot channel — so claims minted inside these calls carry the
+/// MCP claim class (not a REST-class lie).
 async fn sme_dispatch(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -1064,16 +1068,18 @@ async fn sme_dispatch(
         sme::EffectClass::Preview => sme::MODE_ACT,
         sme::EffectClass::Read => sme::MODE_ANALYZE,
     };
-    let selection = crate::finance::authorization::RequestSelection::default();
-    let fctx = match crate::finance::authorization::resolve_rest(registry, ctx, &selection).await {
-        Ok(fctx) => fctx,
-        Err(e) => {
+    // HC06: resolve through the SAME canonical-lane gate advertisement
+    // uses — a tool absent from the advertised set is uninvocable here
+    // too (legacy tenant, unresolvable principal, entity mismatch).
+    let fctx = match crate::copilot::capabilities::canonical_ctx(registry, ctx).await {
+        Some(fctx) => fctx,
+        None => {
             return Ok(serde_json::json!({
                 "authorization_denied": true,
                 "error": {
                     "code": crate::finance::context::error::FORBIDDEN,
-                    "reason": format!("authorization resolve: {e}"),
-                    "next_action": "resolve tenant identity",
+                    "reason": "canonical lane unresolved (tenant not activated or principal unresolvable)",
+                    "next_action": "activate the tenant or resolve tenant identity",
                 }
             }));
         }

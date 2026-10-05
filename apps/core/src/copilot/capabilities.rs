@@ -1,15 +1,26 @@
 //! Capability registry — the single source of truth for what the Copilot
-//! can truthfully do (Task 7A / handoff §5).
+//! can truthfully do (Task 7A / handoff §5, HC06 LM-PAR-05).
 //!
 //! Both the run engine (tool filtering) and future UI consume this. A
 //! capability that is not registered does not exist: the model never sees
 //! the tool, prompts never claim it, and the agent cannot fabricate it.
+//!
+//! `sme.*` tools carry a second gate beyond perimeter scopes: their
+//! contract declares a canonical capability set (§16.1), and the tool is
+//! advertised only when the acting context RESOLVES on the canonical lane
+//! (activated tenant, catalog principal) and holds at least one declared
+//! capability. Unauthorized or unactivated contexts simply never see the
+//! tools — the advertised set is exactly the invocable set.
 
 use serde::Serialize;
 
+use crate::accounting::canonical::{self, LaneScope};
 use crate::auth::TenantContext;
 use crate::copilot::conversations::types::{RunMode, ToolEffect};
 use crate::copilot::tools::{tool_specs, ToolSpec};
+use crate::db::{self, DbRegistry};
+use crate::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
+use crate::finance::copilot::sme;
 
 /// One implemented domain the Copilot may draw tools from.
 #[derive(Debug, Clone, Serialize)]
@@ -68,18 +79,87 @@ pub fn capabilities() -> Vec<Capability> {
                 "extract_document_text",
             ],
         },
+        // §16.1 SME lane — registered under its own contract version; the
+        // per-context filter (modes ∩ canonical capabilities) applies in
+        // `tools_for`, mirroring `sme::invoke`'s gates so discovery can
+        // never advertise a tool the fence would refuse.
+        Capability {
+            domain: "sme",
+            version: sme::TOOL_VERSION,
+            tools: sme::tools().iter().map(|contract| contract.id).collect(),
+        },
     ]
+}
+
+/// Resolve the acting context's canonical execution context through the
+/// copilot channel — `None` when the tenant is not activated, the
+/// principal cannot resolve, or any infrastructure read fails. Absence
+/// here means every `sme.*` tool stays unadvertised AND uninvocable
+/// (fail closed). `pub(crate)`: `tools::sme_dispatch` resolves through
+/// the exact same path so invocation can never disagree with
+/// advertisement.
+pub(crate) async fn canonical_ctx(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Option<ResolvedExecutionContext> {
+    let target = db::routing::resolve_target(registry, ctx).await.ok()?;
+    let lane = db::with_tenant_connection(registry, target, |tx| {
+        Box::pin(async move { canonical::scope(tx).await.map_err(crate::errors::PersistenceError::from) })
+    })
+    .await
+    .ok()?;
+    let (entity_id, book_id) = match lane {
+        LaneScope::Canonical { entity_id, book_id } => (entity_id, book_id),
+        LaneScope::Legacy => return None,
+    };
+    let selection = RequestSelection {
+        entity_id: Some(entity_id),
+        book_id,
+        ..RequestSelection::default()
+    };
+    let fctx = authorization::resolve_mcp(registry, ctx, &selection)
+        .await
+        .ok()?;
+    (fctx.entity_id() == entity_id).then_some(fctx)
+}
+
+/// The `sme.*` tools permitted for `fctx` under `mode` — the contract's
+/// declared mode list plus an ANY-of check on its declared capabilities,
+/// the same gates `sme::invoke` enforces.
+fn sme_permitted(
+    fctx: &ResolvedExecutionContext,
+    mode: RunMode,
+) -> std::collections::HashSet<&'static str> {
+    sme::tools()
+        .iter()
+        .filter(|contract| contract.modes.contains(&mode.as_str()))
+        .filter(|contract| {
+            contract
+                .capabilities
+                .iter()
+                .any(|cap| fctx.has_capability(cap))
+        })
+        .map(|contract| contract.id)
+        .collect()
 }
 
 /// Tool specs the acting context may use in `mode`:
 /// every tool must be registered under a capability domain AND scope-granted;
 /// `Ask`/`Analyze` additionally drop non-read tools so the model physically
-/// cannot propose a mutation it could never get approved.
-pub fn tools_for(mode: RunMode, ctx: &TenantContext) -> Vec<ToolSpec> {
+/// cannot propose a mutation it could never get approved. `sme.*` tools must
+/// additionally pass their canonical capability gate.
+fn visible_for(
+    mode: RunMode,
+    ctx: &TenantContext,
+    fctx: Option<&ResolvedExecutionContext>,
+) -> Vec<ToolSpec> {
     let registered: std::collections::HashSet<&'static str> = capabilities()
         .iter()
         .flat_map(|c| c.tools.iter().copied())
         .collect();
+    let sme_allowed = fctx
+        .map(|f| sme_permitted(f, mode))
+        .unwrap_or_default();
     tool_specs()
         .into_iter()
         .filter(|spec| registered.contains(spec.name))
@@ -88,7 +168,40 @@ pub fn tools_for(mode: RunMode, ctx: &TenantContext) -> Vec<ToolSpec> {
             RunMode::Act => true,
             _ => spec.effect == ToolEffect::ReadOnly,
         })
+        .filter(|spec| {
+            !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name)
+        })
         .collect()
+}
+
+/// Tool specs the acting context may use in `mode` — the async variant that
+/// applies the canonical capability gate to `sme.*` tools.
+pub async fn tools_for(
+    registry: &DbRegistry,
+    mode: RunMode,
+    ctx: &TenantContext,
+) -> Vec<ToolSpec> {
+    let fctx = canonical_ctx(registry, ctx).await;
+    visible_for(mode, ctx, fctx.as_ref())
+}
+
+/// The full invocable set for this context — the union over every mode,
+/// deduplicated by tool name. MCP `tools/list` + `tools/call`, manual
+/// `tools/invoke`, and scheduled profiles have no run mode, so they share
+/// this union: a tool invocable through any surface is invocable through
+/// all of them (one registry, five agreeing surfaces).
+pub async fn invocable_for(registry: &DbRegistry, ctx: &TenantContext) -> Vec<ToolSpec> {
+    let fctx = canonical_ctx(registry, ctx).await;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for mode in [RunMode::Ask, RunMode::Analyze, RunMode::Act] {
+        for spec in visible_for(mode, ctx, fctx.as_ref()) {
+            if seen.insert(spec.name) {
+                out.push(spec);
+            }
+        }
+    }
+    out
 }
 
 /// Wire shape for `GET /api/v1/copilot/capabilities`.
@@ -101,30 +214,32 @@ pub struct CapabilityReport {
 pub struct CapabilityDomain {
     pub domain: &'static str,
     pub version: &'static str,
-    /// Tools visible to THIS context in each mode after scope filtering.
+    /// Tools visible to THIS context in ANY mode after scope + capability
+    /// filtering — discovery reports what the principal can actually reach.
     pub tools: Vec<String>,
 }
 
-pub fn report(ctx: &TenantContext) -> CapabilityReport {
-    let registered: std::collections::HashMap<&'static str, Vec<&'static str>> = capabilities()
-        .iter()
-        .map(|c| (c.domain, c.tools.clone()))
-        .collect();
-    let act = tools_for(RunMode::Act, ctx);
+pub async fn report(registry: &DbRegistry, ctx: &TenantContext) -> CapabilityReport {
+    let fctx = canonical_ctx(registry, ctx).await;
+    let mut visible: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
+    for mode in [RunMode::Ask, RunMode::Analyze, RunMode::Act] {
+        visible.extend(
+            visible_for(mode, ctx, fctx.as_ref())
+                .into_iter()
+                .map(|t| t.name),
+        );
+    }
     CapabilityReport {
         domains: capabilities()
             .into_iter()
             .map(|cap| CapabilityDomain {
                 domain: cap.domain,
                 version: cap.version,
-                tools: act
+                tools: cap
+                    .tools
                     .iter()
-                    .filter(|t| {
-                        registered
-                            .get(cap.domain)
-                            .is_some_and(|names| names.contains(&t.name))
-                    })
-                    .map(|t| t.name.to_string())
+                    .filter(|name| visible.contains(*name))
+                    .map(|name| name.to_string())
                     .collect(),
             })
             .collect(),

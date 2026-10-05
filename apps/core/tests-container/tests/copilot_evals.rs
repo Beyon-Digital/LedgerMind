@@ -1083,6 +1083,30 @@ fn cases() -> Vec<Case> {
                 format!("verbatim tail should be 20 msgs, is {newer}"),
             )
         }),
+        // ── LM-PAR-05 lane filter (HC06): an UNACTIVATED tenant (the
+        // shared eval fixture is legacy-lane) sees zero sme.* tools in
+        // every mode — the canonical-capability gate fails closed before
+        // the model could ever call one. The activated-lane positive
+        // coverage lives in `finance_copilot_model_tools.rs`.
+        case!("sme_tools_absent_on_legacy_lane", |fx| {
+            for mode in [
+                core_lib::copilot::conversations::types::RunMode::Ask,
+                core_lib::copilot::conversations::types::RunMode::Analyze,
+                core_lib::copilot::conversations::types::RunMode::Act,
+            ] {
+                let specs = core_lib::copilot::capabilities::tools_for(
+                    &fx.registry,
+                    mode,
+                    &fx.ctx(RW),
+                )
+                .await;
+                ensure(
+                    !specs.iter().any(|s| s.name.starts_with("sme.")),
+                    format!("{mode:?} advertised sme tools on a legacy tenant"),
+                )?;
+            }
+            Ok(())
+        }),
     ]
 }
 

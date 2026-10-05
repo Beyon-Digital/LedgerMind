@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HC06 lane <devin>
+Subject: hc06: capabilities report endpoint — async canonical gate
+
+`copilot::capabilities::report` is now async and takes the DbRegistry so
+the sme.* domain can be filtered through the canonical capability set
+(LM-PAR-05). `api/mod.rs` is a shared path — this patch is for the
+controller to apply; the lane does not touch it.
+---
+ apps/core/src/api/mod.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/apps/core/src/api/mod.rs b/apps/core/src/api/mod.rs
+index 2eecd0e..591a0f4 100644
+--- a/apps/core/src/api/mod.rs
++++ b/apps/core/src/api/mod.rs
+@@ -2598,7 +2598,11 @@ async fn copilot_capabilities(State(state): State<AppState>, headers: HeaderMap)
+         Ok(pair) => pair,
+         Err(r) => return r,
+     };
+-    Json(serde_json::json!(copilot::capabilities::report(&ctx))).into_response()
++    let registry = match registry(&state) {
++        Ok(reg) => reg,
++        Err(r) => return r,
++    };
++    Json(serde_json::json!(copilot::capabilities::report(registry, &ctx).await)).into_response()
+ }
+ 
+ #[cfg(test)]

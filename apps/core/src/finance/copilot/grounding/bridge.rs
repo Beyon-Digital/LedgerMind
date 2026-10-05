@@ -47,6 +47,7 @@ use super::error::GroundingError;
 use super::types::{
     AuthzDecision, BridgedIntent, BridgedOutcome, ProposalHandle, ProposalRequest,
     ToolAuthorization, BRIDGE_CONTRACT_VERSION, JOURNAL_OPERATION, JOURNAL_TOOL,
+    TAXED_JOURNAL_TOOL,
 };
 
 // ---------------------------------------------------------------------------
@@ -58,7 +59,7 @@ pub struct ToolSurface {
     pub required_scope: &'static str,
     pub effect: ToolEffect,
     /// `Some` for tools this lane maps onto a generic command operation
-    /// (currently just `submit_journal_entry` → `journal.post`).
+    /// (`submit_journal_entry`/`post_taxed_entry` → `journal.post`).
     pub bridged_operation: Option<&'static str>,
 }
 
@@ -68,7 +69,7 @@ fn tool_surface(tool: &str) -> Option<ToolSurface> {
         required_scope: tools::required_scope(tool)?,
         effect: tools::effect(tool)?,
         bridged_operation: match tool {
-            JOURNAL_TOOL => Some(JOURNAL_OPERATION),
+            JOURNAL_TOOL | TAXED_JOURNAL_TOOL => Some(JOURNAL_OPERATION),
             _ => None,
         },
     })
@@ -152,6 +153,20 @@ pub async fn journal_intent(
     ctx: &ResolvedExecutionContext,
     args: &serde_json::Value,
 ) -> Result<BridgedIntent, GroundingError> {
+    journal_intent_for(registry, ctx, JOURNAL_TOOL, args).await
+}
+
+/// [`journal_intent`] parameterized by the dispatching tool — every journal
+/// tool bridges onto the same `journal.post` operation, but the bound tool
+/// name is what `authorize`/`require_mutation_authority` gate on, so a tool
+/// with a different required scope (e.g. `post_taxed_entry` → `tax:write`)
+/// keeps its own authority check.
+pub async fn journal_intent_for(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    tool: &str,
+    args: &serde_json::Value,
+) -> Result<BridgedIntent, GroundingError> {
     let book_id = ctx
         .book_id()
         .ok_or_else(|| GroundingError::forbidden("book_unresolved"))?;
@@ -197,6 +212,12 @@ pub async fn journal_intent(
         if let Some(currency) = line.get("currency").and_then(|c| c.as_str()) {
             entry["currency"] = json!(currency);
         }
+        // Tax payloads pass through verbatim — the posting plan validates
+        // `{code: non-empty, ...}` per line, so the taxed-entry expansion
+        // survives the bridge instead of being silently dropped.
+        if let Some(tax) = line.get("tax").filter(|t| !t.is_null()) {
+            entry["tax"] = tax.clone();
+        }
         payload_lines.push(entry);
     }
     let payload = json!({
@@ -229,7 +250,7 @@ pub async fn journal_intent(
         .await?;
 
     Ok(BridgedIntent {
-        tool: JOURNAL_TOOL.to_string(),
+        tool: tool.to_string(),
         operation: JOURNAL_OPERATION.to_string(),
         contract_version: BRIDGE_CONTRACT_VERSION,
         book_id,
