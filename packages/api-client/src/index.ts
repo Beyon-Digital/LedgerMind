@@ -13,3 +13,27 @@ export type { RunEventHandlers } from "./sse";
 export { scaledMoney, formatScaled, sumMoney } from "./money";
 export * from "./types";
 export * from "./copilot-types";
+export { financeV2Api, financeV2 } from "./finance-v2";
+export type {
+  CommandReceipt,
+  CommandEffect,
+  CommandEnvelope,
+  ExecutionResult,
+  Paged,
+  JsonValue,
+  JsonRecord,
+  MoneyString,
+  UuidString,
+  OutcomeLookup,
+  CapabilityEntry,
+  CapabilitiesReport,
+  ProvisioningOperation,
+  ProvisionCompanyInput,
+  IdentityEntity,
+  BookRead,
+  FiscalYearRead,
+  FiscalPeriodRead,
+  AccountRead,
+  JournalRead,
+  WatermarkRead,
+} from "./finance-v2";

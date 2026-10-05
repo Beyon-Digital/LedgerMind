@@ -38,13 +38,18 @@ use crate::tax::{self, TaxCodeSpec, TaxError, TaxMode, TaxedEntrySpec};
 use crate::AppState;
 use uuid::Uuid;
 
+pub mod v2;
+
 // ---------------------------------------------------------------------------
 // Auth + scope plumbing
 // ---------------------------------------------------------------------------
 
 /// Resolve the acting tenant context, mirroring `graphql_handler`'s
 /// canonical-then-legacy chain — but yielding real HTTP auth statuses.
-async fn tenant_context(state: &AppState, headers: &HeaderMap) -> Result<TenantContext, AuthError> {
+pub(crate) async fn tenant_context(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<TenantContext, AuthError> {
     match (state.auth_verifier.as_ref(), state.registry.as_ref()) {
         (Some(verifier), Some(registry)) => {
             let requested_tenant = headers

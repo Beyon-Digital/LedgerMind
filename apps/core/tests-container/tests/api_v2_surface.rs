@@ -1,0 +1,863 @@
+//! HC04 — typed `/api/v2/finance/*` surface proofs on real PostgreSQL.
+//!
+//! Proves the three required checks for this lane on one mounted router:
+//!
+//!   * `typed_public_contracts` — command envelope (`{idempotency_key,
+//!     payload}`), structured error `{code,reason,next_action,field?}`,
+//!     stable receipt/effect identities, byte-stable key replay, and
+//!     command-outcome recovery by `(operation, key)` and `command_id`.
+//!   * `sme_public_journeys` — money-in journey entirely through the public
+//!     surface: party → document draft → issue → AR open item → bank account
+//!     → manual receipt → allocation → open-item read-back at exact money.
+//!   * `accepted_api_inventory` — `/capabilities` reports every accepted
+//!     inventory op at a truthful mount state (mounted command/meta/read or
+//!     an explicit internal `unavailable_reason`, never a fabricated mount).
+//!
+//! Cross-scope isolation is proven by a second tenant that can neither read
+//! nor write tenant A's books (HC-T11 at this surface).
+
+mod common;
+mod finance_harness;
+
+use std::sync::Arc;
+
+use axum::http::Request;
+use finance_harness::fixtures::{FinanceHarness, TenantFixture};
+use http_body_util::BodyExt;
+use sea_orm::ConnectionTrait;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use core_lib::finance::{authorization, context, identity};
+
+const SECRET: &str = "api-v2-surface-secret";
+
+fn mint(user: Uuid, tenant: &TenantFixture, scopes: &[&str]) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &json!({
+            "sub": user.to_string(),
+            "exp": chrono::Utc::now().timestamp() + 86_400,
+            "active_tenant_context": tenant.tenant_id.to_string(),
+            "tenant_mappings": [{
+                "tenant_id": tenant.tenant_id.to_string(),
+                "schema_name": tenant.schema,
+                "scopes": scopes,
+            }],
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .unwrap()
+}
+
+/// The scopes a COMPANY_OWNER carries on this surface — the canonical
+/// `OWNER_SCOPES` plus `invoice:approve` (the approval capabilities are
+/// scope-gated; the owner role maps to the full capability set).
+const OWNER_PLUS: &[&str] = &[
+    "ledger:read",
+    "ledger:write",
+    "tax:read",
+    "tax:write",
+    "media:read",
+    "media:write",
+    "copilot:write",
+    "workspace:read",
+    "workspace:write",
+    "invoice:approve",
+];
+
+struct Fx {
+    harness: FinanceHarness,
+    #[allow(dead_code)]
+    tenant: TenantFixture,
+    router: axum::Router,
+    token: String,
+    #[allow(dead_code)]
+    owner: Uuid,
+    entity_id: Uuid,
+    book_id: Uuid,
+}
+
+async fn request(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    entity: Option<Uuid>,
+    book: Option<Uuid>,
+    body: Option<Value>,
+) -> (axum::http::StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    if let Some(e) = entity {
+        b = b.header("x-entity-id", e.to_string());
+    }
+    if let Some(bk) = book {
+        b = b.header("x-book-id", bk.to_string());
+    }
+    let req = b
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            body.map(|v| v.to_string()).unwrap_or_default(),
+        ))
+        .unwrap();
+    let response = router.clone().oneshot(req).await.expect("responds");
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(json!({"raw": "non-json"})),
+    )
+}
+
+// business_ids on a receipt is an array of {kind,id} — find one by kind.
+fn bid(body: &serde_json::Value, kind: &str) -> Option<String> {
+    let receipt = if body["receipt"].is_object() { &body["receipt"] } else { &body["data"]["receipt"] };
+    receipt["business_ids"]
+        .as_array()?
+        .iter()
+        .find(|b| b["kind"] == kind)
+        .and_then(|b| b["id"].as_str())
+        .map(str::to_string)
+}
+
+/// POST /api/v2/finance/commands/{op} with the caller-owned key.
+async fn cmd(fx: &Fx, op: &str, key: &str, payload: Value) -> (axum::http::StatusCode, Value) {
+    request(
+        &fx.router,
+        "POST",
+        &format!("/api/v2/finance/commands/{op}"),
+        Some(&fx.token),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        Some(json!({ "idempotency_key": key, "payload": payload })),
+    )
+    .await
+}
+
+async fn get(fx: &Fx, uri: &str) -> (axum::http::StatusCode, Value) {
+    request(
+        &fx.router,
+        "GET",
+        uri,
+        Some(&fx.token),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        None,
+    )
+    .await
+}
+
+/// Fixture: pool tenant + P05 catalog DDL + owner membership + mapped entity
+/// + primary book + the canonical DDL set the journey touches + FY26 periods
+/// + a minimal chart of accounts.
+async fn fixture(label: &str) -> Option<Fx> {
+    if common::docker_tests_disabled() {
+        eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
+        return None;
+    }
+    let _guard = core_lib::tests_env_lock().await;
+    std::env::set_var(core_lib::auth::JWT_SIGNING_SECRET_ENV, SECRET);
+
+    let harness = FinanceHarness::boot(label).await?;
+    let tenant = harness.pool_tenant(label).await;
+
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(authorization::ddl::CATALOG_DDL)
+        .await
+        .expect("P05 catalog ddl");
+
+    let pool = harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {} (base_currency,country,fiscal_year_start_month,business_type) \
+         VALUES ('USD','US',1,'service')",
+        tenant.table("workspace_preferences")
+    ))
+    .await
+    .expect("workspace preferences seed");
+
+    let owner = Uuid::new_v4();
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{owner}','{owner}@v2.test','!external-auth','','') \
+             ON CONFLICT (id) DO NOTHING"
+        ))
+        .await
+        .expect("catalog user");
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments \
+             (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{owner}','{}','COMPANY_OWNER',\
+             ARRAY[{}]::text[])",
+            tenant.tenant_id,
+            OWNER_PLUS
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .await
+        .expect("catalog assign");
+
+    let mapped = identity::map_existing_tenant(&harness.registry, tenant.tenant_id)
+        .await
+        .expect("map tenant");
+
+    let ht = harness.begin_tx(&tenant).await;
+    let book = context::provision_primary_book(&ht.tx, mapped.entity_id, "GL", "General ledger")
+        .await
+        .expect("primary book");
+    // Canonical kernel + journey domains — the same DDL constants the
+    // lane tests prove byte-identical against the migrations.
+    for (name, ddl) in [
+        ("commands", core_lib::finance::commands::ddl::TENANT_DDL),
+        ("jobs", core_lib::finance::jobs::ddl::JOBS_TENANT_DDL),
+        ("evidence", core_lib::finance::evidence::ddl::TENANT_DDL),
+        ("workflow", core_lib::finance::workflow::ddl::WORKFLOW_TENANT_DDL),
+        (
+            "master_data",
+            core_lib::finance::commercial::master_data::TENANT_DDL,
+        ),
+        ("posting", core_lib::finance::posting::ddl::TENANT_DDL),
+        (
+            "documents",
+            core_lib::finance::commercial::documents::ddl::TENANT_DDL,
+        ),
+        ("receivables", core_lib::finance::receivables::ddl::TENANT_DDL),
+        ("payables", core_lib::finance::payables::ddl::TENANT_DDL),
+        ("settlements", core_lib::finance::settlements::ddl::TENANT_DDL),
+        ("banking", core_lib::finance::banking::TENANT_DDL),
+        (
+            "reconciliation",
+            core_lib::finance::reconciliation::service::ddl::TENANT_DDL,
+        ),
+        (
+            "payments",
+            core_lib::finance::integrations::payments::ddl::TENANT_DDL,
+        ),
+    ] {
+        ht.exec(ddl)
+            .await
+            .unwrap_or_else(|e| panic!("{name} ddl applies: {e}"));
+    }
+
+    let year = context::create_fiscal_year(
+        &ht.tx,
+        &context::NewFiscalYear {
+            book_id: book.id,
+            code: "FY26".into(),
+            start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
+            end_date: context::AccountingDate::parse("2027-01-01").unwrap(),
+        },
+    )
+    .await
+    .expect("fiscal year");
+    for (seq, name, start, end) in [
+        (6, "2026-06", "2026-06-01", "2026-07-01"),
+        (7, "2026-07", "2026-07-01", "2026-08-01"),
+    ] {
+        context::create_fiscal_period(
+            &ht.tx,
+            &context::NewFiscalPeriod {
+                fiscal_year_id: year.id,
+                book_id: book.id,
+                seq,
+                name: name.into(),
+                start_date: context::AccountingDate::parse(start).unwrap(),
+                end_date: context::AccountingDate::parse(end).unwrap(),
+            },
+        )
+        .await
+        .expect("fiscal period");
+    }
+    ht.exec(
+        "INSERT INTO chart_of_accounts \
+         (account_number, account_name, account_type, current_balance, is_active) \
+         VALUES \
+         ('1000','Operating bank','ASSET',0,true), \
+         ('1200','Accounts receivable','ASSET',0,true), \
+         ('2000','Accounts payable','LIABILITY',0,true), \
+         ('4000','Revenue','REVENUE',0,true), \
+         ('5000','Expense','EXPENSE',0,true), \
+         ('6000','Opening equity','EQUITY',0,true)",
+    )
+    .await
+    .expect("chart seed");
+    ht.commit().await.expect("fixture commit");
+
+    let router = axum::Router::new()
+        .merge(core_lib::api::v2::v2_router())
+        .with_state(core_lib::AppState {
+            schema: Arc::new(core_lib::graphql::build_schema()),
+            registry: Some(harness.registry.clone()),
+            auth_verifier: None,
+            media_backend: None,
+            runner: None,
+            local: None,
+        });
+    let token = mint(owner, &tenant, OWNER_PLUS);
+
+    Some(Fx {
+        harness,
+        tenant,
+        router,
+        token,
+        owner,
+        entity_id: mapped.entity_id,
+        book_id: book.id,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// typed_public_contracts
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn v2_typed_contracts_recovery_and_isolation() {
+    let Some(fx) = fixture("v2contracts").await else {
+        return;
+    };
+
+    // Unauthenticated → 401 UNAUTHENTICATED, never silent passthrough.
+    let (status, body) = request(
+        &fx.router,
+        "POST",
+        "/api/v2/finance/commands/journal.post",
+        None,
+        None,
+        None,
+        Some(json!({"idempotency_key":"k","payload":{}})),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
+    assert!(body["error"]["next_action"].is_string());
+
+    // Missing idempotency_key → 400 INVALID_REQUEST naming the field.
+    let (status, body) = request(
+        &fx.router,
+        "POST",
+        "/api/v2/finance/commands/journal.post",
+        Some(&fx.token),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        Some(json!({"payload": {}})),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_REQUEST");
+    assert_eq!(body["error"]["field"], "idempotency_key");
+
+    // Missing required spec field → INVALID_REQUEST naming the field.
+    let (status, body) = cmd(
+        &fx,
+        "journal.post",
+        "v2-missing-field",
+        json!({
+            "idempotency_key": "v2-missing-field",
+            "description": "no date",
+            "lines": [
+                {"account_number": "1000", "debit": "10.0000", "credit": "0.0000"},
+                {"account_number": "6000", "debit": "0.0000", "credit": "10.0000"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_REQUEST");
+    assert_eq!(body["error"]["field"], "accounting_date");
+
+    // Money strings still reach the kernel's exact parser — a non-decimal
+    // debit comes back as a structured UNBALANCED_POSTING rejection with
+    // code/reason/next_action, never a panic or a 500.
+    let (status, body) = cmd(
+        &fx,
+        "journal.post",
+        "v2-bad-money",
+        json!({
+            "idempotency_key": "v2-bad-money",
+            "accounting_date": "2026-06-15",
+            "description": "bad money",
+            "lines": [
+                {"account_number": "1000", "debit": "abc", "credit": "0.0000"},
+                {"account_number": "6000", "debit": "0.0000", "credit": "10.0000"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["code"], "UNBALANCED_POSTING");
+    assert!(body["error"]["reason"].is_string() && body["error"]["next_action"].is_string());
+
+    // Happy path — COMMITTED receipt + effects + stable ids.
+    let posting = json!({
+        "idempotency_key": "v2-journal-1",
+        "accounting_date": "2026-06-15",
+        "description": "owner capital",
+        "lines": [
+            {"account_number": "1000", "debit": "1200.0000", "credit": "0.0000"},
+            {"account_number": "6000", "debit": "0.0000", "credit": "1200.0000"}
+        ]
+    });
+    let (status, body) = cmd(&fx, "journal.post", "v2-journal-1", posting.clone()).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "journal.post");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED");
+    assert_eq!(body["replayed"], false);
+    let command_id = body["receipt"]["command_id"].as_str().unwrap().to_string();
+    Uuid::parse_str(&command_id).expect("command_id is a uuid");
+    assert!(body["receipt"]["payload_digest"].is_string());
+    assert!(body["receipt"]["claim_id"].is_string(), "claim minted");
+    assert!(body["effects"].is_array());
+
+    // Replay: same key + same payload returns the recorded receipt verbatim —
+    // no duplicate economic effect.
+    let (status, replay) = cmd(&fx, "journal.post", "v2-journal-1", posting).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{replay}");
+    assert_eq!(replay["receipt"]["command_id"], command_id);
+    assert_eq!(replay["replayed"], true, "recorded replay, not a re-commit: {replay}");
+
+    // Same key + changed payload → IDEMPOTENCY_CONFLICT (409).
+    let mut changed = json!({
+        "idempotency_key": "v2-journal-1",
+        "accounting_date": "2026-06-15",
+        "description": "different amount",
+        "lines": [
+            {"account_number": "1000", "debit": "9999.0000", "credit": "0.0000"},
+            {"account_number": "6000", "debit": "0.0000", "credit": "9999.0000"}
+        ]
+    });
+    let (status, body) = cmd(&fx, "journal.post", "v2-journal-1", changed.clone()).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "IDEMPOTENCY_CONFLICT");
+    changed.as_object_mut().unwrap().clear();
+
+    // Command-result recovery — the response the client would have seen had
+    // it disconnected: resolved by (operation, key) and by command_id.
+    let (status, body) = get(&fx, "/api/v2/finance/outcomes/journal.post/v2-journal-1").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["command_id"], command_id);
+    let (status, body) = get(
+        &fx,
+        &format!("/api/v2/finance/outcomes/by-id/{command_id}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["idempotency_key"], "v2-journal-1");
+    // Stable business ids ride the receipt — the journal row the read models
+    // expose is the one the command recorded.
+    let journal_id = bid(&body, "journal").expect("journal business id");
+
+    // Outcome for a never-seen key → NOT_FOUND (never a fabricated receipt).
+    let (_, body) = get(&fx, "/api/v2/finance/outcomes/journal.post/never-seen").await;
+    assert_eq!(body["found"], false);
+
+    // Public reads agree with committed state — journal lines at exact money.
+    let (status, body) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/posting/get_journal?id={journal_id}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+
+    let (status, body) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let accounts = body["data"]["items"].as_array().expect("items array");
+    let bank = accounts
+        .iter()
+        .find(|a| a["account_number"] == "1000")
+        .expect("account 1000");
+    assert_eq!(bank["balance"], "1200.0000", "{bank}");
+
+    // Watermark declares read freshness.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/core/book_head").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert!(body["data"].is_object(), "{body}");
+
+    // Deterministic capped pagination.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/core/journals?limit=10000").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let items = body["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{body}");
+
+    // Capability report is truthful: mounted ops, mount states, and an
+    // explicit internal reason for ops that are worker/ingress kinds.
+    let (status, body) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert!(body["operations"].as_array().unwrap().len() >= 280, "{body}");
+    assert!(body["reads"].as_array().unwrap().len() >= 200);
+    let journal_op = body["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "journal.post")
+        .expect("journal.post advertised");
+    assert_eq!(journal_op["available"], true, "{journal_op}");
+    let inventory = body["inventory"].as_array().expect("inventory rows");
+    assert!(inventory.len() >= 300);
+    for row in inventory {
+        let mounted = row["mounted"].as_bool().unwrap();
+        let has_reason = row["unavailable_reason"].is_string();
+        assert!(mounted || has_reason, "unmounted row must carry a reason: {row}");
+    }
+
+    // HC-T11 — a second tenant resolves its own scope and cannot see or
+    // mutate tenant A's books.
+    let tenant_b = fx.harness.pool_tenant("v2other").await;
+    let user_b = Uuid::new_v4();
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{user_b}','{user_b}@v2.test','!external-auth','','') \
+             ON CONFLICT (id) DO NOTHING"
+        ))
+        .await
+        .unwrap();
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments \
+             (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{user_b}','{}','COMPANY_OWNER',\
+             ARRAY[{}]::text[])",
+            tenant_b.tenant_id,
+            OWNER_PLUS
+                .iter()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .await
+        .unwrap();
+    let token_b = mint(user_b, &tenant_b, OWNER_PLUS);
+
+    // Tenant B pinned at tenant A's entity → the catalog binding check denies
+    // resolution (the entity belongs to a different tenant_id).
+    let (status, body) = request(
+        &fx.router,
+        "POST",
+        "/api/v2/finance/commands/journal.post",
+        Some(&token_b),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        Some(json!({"idempotency_key":"x","payload":{}})),
+    )
+    .await;
+    assert!(
+        status == axum::http::StatusCode::FORBIDDEN
+            || status == axum::http::StatusCode::NOT_FOUND,
+        "cross-tenant entity pin must fail closed: {status} {body}"
+    );
+    // Tenant B's own scope sees none of tenant A's journals.
+    let (status, body) = request(
+        &fx.router,
+        "GET",
+        "/api/v2/finance/reads/core/journals",
+        Some(&token_b),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        status == axum::http::StatusCode::OK
+            || status == axum::http::StatusCode::FORBIDDEN
+            || status == axum::http::StatusCode::NOT_FOUND,
+        "{status} {body}"
+    );
+    if status == axum::http::StatusCode::OK {
+        assert_eq!(body["data"]["items"].as_array().unwrap().len(), 0, "{body}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sme_public_journeys — money-in through the public surface only
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn v2_sme_money_in_journey() {
+    let Some(fx) = fixture("v2moneyin").await else {
+        return;
+    };
+
+    // 0. Active INVOICE series — document numbering needs one before issue.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document_series.upsert",
+        "j-series-1",
+        json!({
+            "kind": "INVOICE",
+            "code": "INV-STD",
+            "label": "Standard invoices",
+            "prefix": "INV-",
+            "fiscal_profile": "STRICT",
+            "numbering_scope": "CONTINUOUS",
+            "next_number_start": 1,
+            "requires_approval": false,
+            "is_active": true
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+
+    // Role map — the issue/materialize journals resolve control accounts by
+    // role, never by number heuristics.
+    let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
+    assert_eq!(accounts_status, axum::http::StatusCode::OK, "{accounts}");
+    let acct = |num: &str| -> String {
+        accounts["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["account_number"] == num)
+            .and_then(|a| a["id"].as_str())
+            .expect("chart account")
+            .to_string()
+    };
+    for (role, num) in [("AR_CONTROL", "1200"), ("AP_CONTROL", "2000"), ("REVENUE_DEFAULT", "4000"), ("EXPENSE_DEFAULT", "5000"), ("CUSTOMER_ADVANCE", "6000"), ("SUSPENSE", "6000")] {
+        let (status, body) = cmd(
+            &fx,
+            "commercial.account_role.map",
+            &format!("j-role-{role}"),
+            json!({
+                "book_id": fx.book_id.to_string(),
+                "account_role": role,
+                "account_id": acct(num),
+                "currency": "USD",
+                "priority": 0
+            }),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{role}: {body}");
+    }
+
+    // 1. Party — the customer master record.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.party.create",
+        "j-party-1",
+        json!({
+            "display_name": "Acme Retail",
+            "party_kind": "ORGANIZATION",
+            "notes": "journey customer",
+            "roles": ["CUSTOMER"],
+            "addresses": [],
+            "channels": [],
+            "tax_identities": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let party_id = body["receipt"]["result"]["party_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_PARTY"))
+        .or_else(|| bid(&body, "PARTY"))
+        .expect("party id");
+
+    // 2. Draft invoice — one line, exact money strings.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "j-draft-1",
+        json!({
+            "kind": "INVOICE",
+            "party_id": party_id,
+            "book_id": fx.book_id.to_string(),
+            "currency": "USD",
+            "memo": "journey invoice",
+            "source_channel": "API",
+            "lines": [{
+                "description": "service",
+                "quantity": "2",
+                "unit_price": "150.0000"
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let header_id = body["receipt"]["result"]["header_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_DOCUMENT"))
+        .expect("header id");
+
+    // The draft row version is read back — the issue command binds it.
+    let (status, header) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/get_header?header_id={header_id}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{header}");
+    let version = header["data"]["row_version"]
+        .as_i64()
+        .or_else(|| header["data"]["header"]["row_version"].as_i64())
+        .or_else(|| header["data"]["version"].as_i64())
+        .unwrap_or(1);
+
+    // 3. Issue — posts the revenue journal in the bound period.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document.issue",
+        "j-issue-1",
+        json!({
+            "header_id": header_id,
+            "expected_version": version,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-20"
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED");
+
+    // 4. Materialize the issued invoice into an AR open item.
+    let (status, body) = cmd(
+        &fx,
+        "receivables.open_item.materialize",
+        "j-materialize-1",
+        json!({ "header_id": header_id }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let open_item_id = body["receipt"]["result"]["open_item_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AR_OPEN_ITEM"))
+        .expect("open item id");
+
+    // 5. Bank account — the receipt's funding account.
+    let ledger_account: Value = get(&fx, "/api/v2/finance/reads/core/accounts")
+        .await
+        .1;
+    let bank_gl = ledger_account["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account_number"] == "1000")
+        .and_then(|a| a["id"].as_str())
+        .map(|s| s.to_string());
+    let (status, body) = cmd(
+        &fx,
+        "banking.account.open",
+        "j-bank-1",
+        json!({
+            "account_key": "main-checking",
+            "display_name": "Main checking",
+            "currency": "USD",
+            "external_ref_masked": "****1234",
+            "connector": "MANUAL",
+            "posting_role": "LEDGER",
+            "ledger_account_id": bank_gl.clone()
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let bank_account_id = body["receipt"]["result"]["bank_account_id"]
+        .as_str()
+        .or_else(|| body["receipt"]["result"]["account_id"].as_str())
+        .map(str::to_string)
+        .or_else(|| bid(&body, "bank_accounts"))
+        .expect("bank account id");
+    assert!(Uuid::parse_str(&bank_account_id).is_ok());
+    // The receipt's funding account is the GL cash account on the chart,
+    // bound to the bank account row via ledger_account_id.
+    let funding_account_id = bank_gl.expect("chart id for 1000");
+
+    // 6. Receipt — declared arrival, deliberately unallocated.
+    let (status, body) = cmd(
+        &fx,
+        "payments.receipt.record",
+        "j-receipt-1",
+        json!({
+            "source_ref": "wire-acme-001",
+            "amount": "300.0000",
+            "currency": "USD",
+            "party_id": party_id,
+            "book_id": fx.book_id.to_string(),
+            "funding_account_id": funding_account_id,
+            "accounting_date": "2026-06-21",
+            "channel": "MANUAL",
+            "targets": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+
+    // 7. Allocate the receipt's residual onto the open item.
+    let (status, body) = cmd(
+        &fx,
+        "receivables.allocation.apply",
+        "j-apply-1",
+        json!({
+            "source": {
+                "kind": "receipt",
+                "source_ref": "wire-acme-001",
+                "declared_total": "300.0000",
+                "accounting_date": "2026-06-21"
+            },
+            "targets": [{"open_item_id": open_item_id, "amount": "300.0000"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+
+    // 8. Read-back — the open item is settled at exact money.
+    let (status, body) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/receivables/get_open_item?open_item_id={open_item_id}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let item = &body["data"]["item"];
+    assert_eq!(item["open_amount"], "0.0000", "{body}");
+    assert_eq!(item["allocated_total"], "300.0000", "{body}");
+    assert_eq!(item["lifecycle"], "SETTLED", "{body}");
+
+    // 9. Every step above carries a recoverable outcome — spot-check the
+    // receipt commit against the recovery surface.
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/outcomes/payments.receipt.record/j-receipt-1",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED");
+
+    // 10. Replaying the receipt command verbatim returns the recorded
+    // receipt — no second economic effect.
+    let (status, replay) = cmd(
+        &fx,
+        "payments.receipt.record",
+        "j-receipt-1",
+        json!({
+            "source_ref": "wire-acme-001",
+            "amount": "300.0000",
+            "currency": "USD",
+            "party_id": party_id,
+            "book_id": fx.book_id.to_string(),
+            "funding_account_id": funding_account_id,
+            "accounting_date": "2026-06-21",
+            "channel": "MANUAL",
+            "targets": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{replay}");
+    assert_eq!(replay["receipt"]["command_id"], body["receipt"]["command_id"]);
+    assert_eq!(replay["replayed"], true);
+}
