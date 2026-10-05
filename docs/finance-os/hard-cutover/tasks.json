@@ -172,8 +172,54 @@
     "HC-T09",
     "HC-T10"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "3d79aeaf2555eaa2c9c67205479902362628f794",
+    "artifacts": [
+     "apps/core/src/accounting/canonical.rs",
+     "apps/core/src/ledger/dispatch.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/ledger/projections.rs",
+     "apps/core/src/accounting/service.rs",
+     "apps/core/src/accounting/mod.rs",
+     "apps/core/src/workspaces/mod.rs",
+     "apps/core/src/finance/identity/seed.rs",
+     "apps/core/src/finance/identity/provisioning.rs",
+     "apps/core/src/finance/books/types.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/tax/service.rs",
+     "apps/core/tests-container/tests/finance_posting.rs",
+     "apps/core/tests-container/tests/finance_documents.rs",
+     "apps/core/tests-container/tests/finance_multibook.rs",
+     "apps/core/tests-container/Cargo.toml",
+     "docs/finance-os/hard-cutover/evidence/hc03-canonical-boundary.md",
+     "docs/finance-os/hard-cutover/evidence/hc03-container-suite.log"
+    ],
+    "results": {
+     "canonical_write_read_path": {
+      "result": "PASS",
+      "executed": 607,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml -> suites=63 executed=607 ignored=0 FINANCE-GATE-PASS; activated_tenant_posts_and_reads_canonical (migration_state=ACTIVE: post->book_journal_lines, zero ple/current_balance, runtime=canonical, overview aggregates+activity feed on canonical lane), legacy_bridge_projection_parity (canonical bjl rows == legacy ple rows semantically, zero legacy writes, tax_snapshot decode == tax_postings), unmapped_command_type_rejects_at_commit + wrong_lane_command_type_rejects_at_commit"
+     },
+     "deterministic_history_replay": {
+      "result": "PASS",
+      "executed": 604,
+      "failed": 0,
+      "skipped": 0,
+      "command": "--no-fail-fast enumeration pass pre-commit: suites=63 executed=604; finance_harness_replay (execution_id dedupe, byte-stable receipts), replay_is_byte_stable_and_writes_nothing, books/replay_binds_the_same_rows, migration replay decoders read legacy runtime=legacy events verbatim"
+     },
+     "retry_identity_preserved": {
+      "result": "PASS",
+      "executed": 607,
+      "failed": 0,
+      "skipped": 0,
+      "command": "same counted suite + activated_tenant kernel-replay arm (Execution::Replay, identical command_id + stored receipt result, no new book lines); expected_version/OUTCOME_UNKNOWN/aggregate-version unique constraint unchanged; post_wire_journal maps Replay -> deduplicated CommitOutcome preserving perimeter contract"
+     }
+    }
+   },
    "required_checks": [
     "canonical_write_read_path",
     "deterministic_history_replay",
