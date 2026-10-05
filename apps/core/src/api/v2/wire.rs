@@ -33,11 +33,11 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
 use crate::errors::{AuthError, PersistenceError};
+use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::authorization::{self, RequestSelection};
 use crate::finance::commands::types::{CommandEffect, CommandReceipt, ReceiptState};
 use crate::finance::commands::uow::Execution;
 use crate::finance::context::values::AccountingDate;
-use crate::finance::authorization::ResolvedExecutionContext;
 use crate::render;
 use crate::AppState;
 
@@ -72,7 +72,11 @@ pub struct ApiErr {
 }
 
 impl ApiErr {
-    pub fn new(code: impl Into<String>, reason: impl Into<String>, next: impl Into<String>) -> Self {
+    pub fn new(
+        code: impl Into<String>,
+        reason: impl Into<String>,
+        next: impl Into<String>,
+    ) -> Self {
         let code = code.into();
         ApiErr {
             status: status_for_code(&code),
@@ -112,10 +116,17 @@ pub fn status_for_code(code: &str) -> StatusCode {
         "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "RESOURCE_NOT_FOUND" => StatusCode::NOT_FOUND,
-        "VERSION_CONFLICT" | "IDEMPOTENCY_CONFLICT" | "WRITE_IN_PROGRESS"
+        "VERSION_CONFLICT"
+        | "IDEMPOTENCY_CONFLICT"
+        | "WRITE_IN_PROGRESS"
         | "RETRYABLE_CONFLICT" => StatusCode::CONFLICT,
-        "PERIOD_CLOSED" | "UNBALANCED_POSTING" | "INVALID_CURRENCY" | "RATE_REQUIRED"
-        | "INSUFFICIENT_RESIDUAL" | "APPROVAL_REQUIRED" | "APPROVAL_STALE"
+        "PERIOD_CLOSED"
+        | "UNBALANCED_POSTING"
+        | "INVALID_CURRENCY"
+        | "RATE_REQUIRED"
+        | "INSUFFICIENT_RESIDUAL"
+        | "APPROVAL_REQUIRED"
+        | "APPROVAL_STALE"
         | "OUTCOME_UNKNOWN" => StatusCode::UNPROCESSABLE_ENTITY,
         "FEATURE_UNAVAILABLE" => StatusCode::NOT_IMPLEMENTED,
         "DEPENDENCY_UNAVAILABLE" => StatusCode::SERVICE_UNAVAILABLE,
@@ -146,7 +157,9 @@ impl From<PersistenceError> for ApiErr {
 impl From<AuthError> for ApiErr {
     fn from(e: AuthError) -> Self {
         match e {
-            AuthError::Unauthorized(m) => ApiErr::new("UNAUTHENTICATED", m, "supply a valid bearer token"),
+            AuthError::Unauthorized(m) => {
+                ApiErr::new("UNAUTHENTICATED", m, "supply a valid bearer token")
+            }
             AuthError::Forbidden(m) => ApiErr::new("FORBIDDEN", m, "request access to the tenant"),
             AuthError::ServerMisconfiguration(m) => ApiErr::dependency(m),
         }
@@ -255,14 +268,13 @@ impl<'a> Cmd<'a> {
         opt_i64_field(self.payload, field)
     }
     pub fn i32(&self, field: &str) -> Result<i32, ApiErr> {
-        i64_field(self.payload, field).and_then(|v| {
-            i32::try_from(v).map_err(|_| ApiErr::invalid_field(field, "i32_range"))
-        })
+        i64_field(self.payload, field)
+            .and_then(|v| i32::try_from(v).map_err(|_| ApiErr::invalid_field(field, "i32_range")))
     }
     pub fn opt_i32(&self, field: &str) -> Result<Option<i32>, ApiErr> {
-        opt_i64_field(self.payload, field)?.map(|v| {
-            i32::try_from(v).map_err(|_| ApiErr::invalid_field(field, "i32_range"))
-        }).transpose()
+        opt_i64_field(self.payload, field)?
+            .map(|v| i32::try_from(v).map_err(|_| ApiErr::invalid_field(field, "i32_range")))
+            .transpose()
     }
     pub fn bool(&self, field: &str) -> Result<bool, ApiErr> {
         bool_field(self.payload, field)
@@ -284,7 +296,11 @@ impl<'a> Cmd<'a> {
         Ok(self.get(field).filter(|v| !v.is_null()).cloned())
     }
     /// Typed list — the element decoder runs per item with `field[i]` paths.
-    pub fn list<T>(&self, field: &str, d: impl Fn(&Value) -> Result<T, ApiErr>) -> Result<Vec<T>, ApiErr> {
+    pub fn list<T>(
+        &self,
+        field: &str,
+        d: impl Fn(&Value) -> Result<T, ApiErr>,
+    ) -> Result<Vec<T>, ApiErr> {
         match self.get(field) {
             None | Some(Value::Null) => Ok(Vec::new()),
             Some(Value::Array(items)) => {
@@ -294,7 +310,10 @@ impl<'a> Cmd<'a> {
                         format!("batch_too_large:max:{MAX_BATCH_ITEMS}"),
                     ));
                 }
-                items.iter().map(|v| d(v).map_err(|e| e.field(field))).collect()
+                items
+                    .iter()
+                    .map(|v| d(v).map_err(|e| e.field(field)))
+                    .collect()
             }
             _ => Err(ApiErr::invalid_field(field, "expected_array")),
         }
@@ -349,7 +368,6 @@ pub trait ParseEnum: Sized {
     fn parse_wire(s: &str) -> Option<Self>;
 }
 
-
 // --- field decoders ---------------------------------------------------------
 
 fn field<'a>(v: &'a Value, f: &str) -> Result<&'a Value, ApiErr> {
@@ -394,8 +412,7 @@ pub fn opt_string_field(v: &Value, f: &str) -> Result<Option<String>, ApiErr> {
 }
 
 fn parse_decimal(s: &str, f: &str, max_scale: u32) -> Result<Decimal, ApiErr> {
-    let d = Decimal::from_str(s.trim())
-        .map_err(|_| ApiErr::invalid_field(f, "invalid_decimal"))?;
+    let d = Decimal::from_str(s.trim()).map_err(|_| ApiErr::invalid_field(f, "invalid_decimal"))?;
     if d.scale() > max_scale && d.round_dp(max_scale) != d {
         return Err(ApiErr::invalid_field(f, "decimal_scale_exceeded"));
     }
@@ -576,10 +593,11 @@ pub async fn resolve(
 /// Decode the command envelope body `{idempotency_key, payload}`.
 pub fn envelope_body(body: &Bytes) -> Result<(String, Value), ApiErr> {
     if body.len() > MAX_BODY_BYTES {
-        return Err(ApiErr::invalid(format!("body_too_large:max:{MAX_BODY_BYTES}")));
+        return Err(ApiErr::invalid(format!(
+            "body_too_large:max:{MAX_BODY_BYTES}"
+        )));
     }
-    let v: Value =
-        serde_json::from_slice(body).map_err(|_| ApiErr::invalid("malformed_json"))?;
+    let v: Value = serde_json::from_slice(body).map_err(|_| ApiErr::invalid("malformed_json"))?;
     if !v.is_object() {
         return Err(ApiErr::invalid("expected_object_body"));
     }
@@ -604,7 +622,10 @@ pub fn envelope_body(body: &Bytes) -> Result<(String, Value), ApiErr> {
         .unwrap_or(usize::MAX)
         > crate::finance::commands::envelope::MAX_PAYLOAD_BYTES
     {
-        return Err(ApiErr::invalid_field("payload", "payload_too_large:max:65536"));
+        return Err(ApiErr::invalid_field(
+            "payload",
+            "payload_too_large:max:65536",
+        ));
     }
     Ok((key, payload))
 }
@@ -696,7 +717,10 @@ impl<'a> ReadCtx<'a> {
     }
     pub fn q_i64(&self, f: &str) -> Result<Option<i64>, ApiErr> {
         self.qstr(f)
-            .map(|s| s.parse::<i64>().map_err(|_| ApiErr::invalid_field(f, "invalid_integer")))
+            .map(|s| {
+                s.parse::<i64>()
+                    .map_err(|_| ApiErr::invalid_field(f, "invalid_integer"))
+            })
             .transpose()
     }
     pub fn q_bool(&self, f: &str) -> Result<Option<bool>, ApiErr> {
@@ -717,9 +741,7 @@ impl<'a> ReadCtx<'a> {
     }
     pub fn q_enum<T: ParseEnum>(&self, f: &str) -> Result<Option<T>, ApiErr> {
         self.qstr(f)
-            .map(|s| {
-                T::parse_wire(&s).ok_or_else(|| ApiErr::invalid_field(f, "unknown_variant"))
-            })
+            .map(|s| T::parse_wire(&s).ok_or_else(|| ApiErr::invalid_field(f, "unknown_variant")))
             .transpose()
     }
     pub fn q_uuid_list(&self, f: &str) -> Result<Vec<Uuid>, ApiErr> {
@@ -728,8 +750,7 @@ impl<'a> ReadCtx<'a> {
             Some(s) => s
                 .split(',')
                 .map(|p| {
-                    Uuid::parse_str(p.trim())
-                        .map_err(|_| ApiErr::invalid_field(f, "invalid_uuid"))
+                    Uuid::parse_str(p.trim()).map_err(|_| ApiErr::invalid_field(f, "invalid_uuid"))
                 })
                 .collect(),
         }
@@ -836,11 +857,9 @@ where
     let reg2 = registry.clone();
     routing::with_tenant_connection(&registry, target, move |tx| {
         Box::pin(async move {
-            tx.execute_unprepared(
-                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-            )
-            .await
-            .map_err(|e| ApiErr::from(PersistenceError::Storage(e.to_string())))?;
+            tx.execute_unprepared("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .await
+                .map_err(|e| ApiErr::from(PersistenceError::Storage(e.to_string())))?;
             authorization::verify_execution_binding(tx, &owned)
                 .await
                 .map_err(ApiErr::from)?;
@@ -1013,9 +1032,7 @@ fn elem_err(f: &str, reason: &str) -> ApiErr {
 /// enclosing list/map wrapper stamps `.field(..)` on them.
 pub fn uuid_v(v: &Value) -> Result<Uuid, ApiErr> {
     match v {
-        Value::String(s) => {
-            Uuid::parse_str(s.trim()).map_err(|_| elem_err("", "invalid_uuid"))
-        }
+        Value::String(s) => Uuid::parse_str(s.trim()).map_err(|_| elem_err("", "invalid_uuid")),
         _ => Err(elem_err("", "expected_string")),
     }
 }
@@ -1054,8 +1071,9 @@ pub fn dec_v(v: &Value) -> Result<Decimal, ApiErr> {
 
 pub fn date_v(v: &Value) -> Result<AccountingDate, ApiErr> {
     match v {
-        Value::String(s) => AccountingDate::parse(s.trim())
-            .map_err(|_| elem_err("", "invalid_date:YYYY-MM-DD")),
+        Value::String(s) => {
+            AccountingDate::parse(s.trim()).map_err(|_| elem_err("", "invalid_date:YYYY-MM-DD"))
+        }
         _ => Err(elem_err("", "expected_date_string")),
     }
 }
@@ -1075,17 +1093,13 @@ pub fn dt_v(v: &Value) -> Result<DateTime<Utc>, ApiErr> {
 
 pub fn i64_v(v: &Value) -> Result<i64, ApiErr> {
     match v {
-        Value::Number(n) => n
-            .as_i64()
-            .ok_or_else(|| elem_err("", "expected_integer")),
+        Value::Number(n) => n.as_i64().ok_or_else(|| elem_err("", "expected_integer")),
         _ => Err(elem_err("", "expected_integer")),
     }
 }
 
 pub fn i32_v(v: &Value) -> Result<i32, ApiErr> {
-    i64_v(v).and_then(|n| {
-        i32::try_from(n).map_err(|_| elem_err("", "i32_range"))
-    })
+    i64_v(v).and_then(|n| i32::try_from(n).map_err(|_| elem_err("", "i32_range")))
 }
 
 pub fn bool_v(v: &Value) -> Result<bool, ApiErr> {
@@ -1105,9 +1119,8 @@ pub fn enum_v<T: ParseEnum>(v: &Value) -> Result<T, ApiErr> {
 }
 
 pub fn i32_field(v: &Value, f: &str) -> Result<i32, ApiErr> {
-    i64_field(v, f).and_then(|n| {
-        i32::try_from(n).map_err(|_| ApiErr::invalid_field(f, "i32_range"))
-    })
+    i64_field(v, f)
+        .and_then(|n| i32::try_from(n).map_err(|_| ApiErr::invalid_field(f, "i32_range")))
 }
 
 pub fn opt_i32_field(v: &Value, f: &str) -> Result<Option<i32>, ApiErr> {
@@ -1198,8 +1211,8 @@ pub fn uuid_map_field<T>(
         Value::Object(m) => {
             let mut out = BTreeMap::new();
             for (k, x) in m {
-                let key = Uuid::parse_str(k)
-                    .map_err(|_| ApiErr::invalid_field(f, "uuid_map_key"))?;
+                let key =
+                    Uuid::parse_str(k).map_err(|_| ApiErr::invalid_field(f, "uuid_map_key"))?;
                 out.insert(key, d(x).map_err(|e| e.field(f))?);
             }
             Ok(out)

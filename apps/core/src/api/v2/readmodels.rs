@@ -28,7 +28,11 @@ fn book_for(r: &wire::ReadCtx<'_>) -> Result<Uuid, ApiErr> {
     }
 }
 
-async fn r_books(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_books(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let items = v2reads::list_books(tx, r.ctx.entity_id()).await?;
@@ -38,7 +42,11 @@ async fn r_books(State(state): State<AppState>, headers: HeaderMap, Query(query)
     .await
 }
 
-async fn r_book(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let book_id = book_for(&r)?;
@@ -48,7 +56,11 @@ async fn r_book(State(state): State<AppState>, headers: HeaderMap, Query(query):
     .await
 }
 
-async fn r_fiscal_years(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_fiscal_years(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let items = v2reads::list_fiscal_years(tx, book_for(&r)?).await?;
@@ -58,7 +70,11 @@ async fn r_fiscal_years(State(state): State<AppState>, headers: HeaderMap, Query
     .await
 }
 
-async fn r_fiscal_periods(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_fiscal_periods(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let items = v2reads::list_fiscal_periods(tx, book_for(&r)?).await?;
@@ -83,7 +99,11 @@ fn acct_cursor(r: &wire::ReadCtx<'_>) -> Result<Option<(String, Uuid)>, ApiErr> 
     }
 }
 
-async fn r_accounts(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let book_id = book_for(&r)?;
@@ -106,7 +126,11 @@ async fn r_accounts(State(state): State<AppState>, headers: HeaderMap, Query(que
     .await
 }
 
-async fn r_account(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let book_id = book_for(&r)?;
@@ -117,7 +141,11 @@ async fn r_account(State(state): State<AppState>, headers: HeaderMap, Query(quer
     .await
 }
 
-async fn r_journals(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_journals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let book_id = book_for(&r)?;
@@ -145,11 +173,13 @@ async fn r_journals(State(state): State<AppState>, headers: HeaderMap, Query(que
     .await
 }
 
-async fn r_book_head(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_book_head(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
-        Box::pin(async move {
-            Ok(v2reads::book_head_watermark(tx, book_for(&r)?).await?)
-        })
+        Box::pin(async move { Ok(v2reads::book_head_watermark(tx, book_for(&r)?).await?) })
     })
     .await
 }
@@ -158,8 +188,14 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/finance/reads/core/books", get(r_books))
         .route("/api/v2/finance/reads/core/book", get(r_book))
-        .route("/api/v2/finance/reads/core/fiscal_years", get(r_fiscal_years))
-        .route("/api/v2/finance/reads/core/fiscal_periods", get(r_fiscal_periods))
+        .route(
+            "/api/v2/finance/reads/core/fiscal_years",
+            get(r_fiscal_years),
+        )
+        .route(
+            "/api/v2/finance/reads/core/fiscal_periods",
+            get(r_fiscal_periods),
+        )
         .route("/api/v2/finance/reads/core/accounts", get(r_accounts))
         .route("/api/v2/finance/reads/core/account", get(r_account))
         .route("/api/v2/finance/reads/core/journals", get(r_journals))

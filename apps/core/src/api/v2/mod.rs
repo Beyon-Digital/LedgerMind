@@ -2,17 +2,17 @@
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
-pub mod wire;
-pub mod specs;
-pub mod rows;
-mod errs;
-mod ops;
-pub mod meta;
-pub mod readmodels;
 pub mod domains;
+mod errs;
+pub mod meta;
+mod ops;
+pub mod readmodels;
+pub mod rows;
+pub mod specs;
+pub mod wire;
 
-use axum::Router;
 use crate::AppState;
+use axum::Router;
 
 /// The typed `/api/v2/finance/*` surface — merge into `app_router_with`:
 /// `router.merge(crate::api::v2::v2_router())` (one line; controller-owned).

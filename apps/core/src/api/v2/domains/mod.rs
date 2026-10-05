@@ -35,8 +35,8 @@ pub mod temporal;
 pub mod treasury;
 pub mod workflow;
 
-use axum::Router;
 use crate::AppState;
+use axum::Router;
 
 pub fn router() -> Router<AppState> {
     let r = Router::new()
@@ -71,7 +71,6 @@ pub fn router() -> Router<AppState> {
         .merge(simulation::router())
         .merge(temporal::router())
         .merge(treasury::router())
-        .merge(workflow::router())
-        ;
+        .merge(workflow::router());
     r
 }

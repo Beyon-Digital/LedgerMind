@@ -46,13 +46,25 @@ domain_err!(
 // (see patches/hc04-shared-books-error-accessor.patch): until that lands
 // the envelope reports the code-derived retry class.
 impl DomainErr for crate::finance::books::error::BooksError {
-    fn code(&self) -> String { self.code().to_string() }
-    fn reason(&self) -> String { self.reason().to_string() }
-    fn next_action(&self) -> String { "retry_or_escalate".to_string() }
+    fn code(&self) -> String {
+        self.code().to_string()
+    }
+    fn reason(&self) -> String {
+        self.reason().to_string()
+    }
+    fn next_action(&self) -> String {
+        "retry_or_escalate".to_string()
+    }
 }
 
 impl DomainErr for crate::finance::identity::types::IdentityError {
-    fn code(&self) -> String { self.code.as_str().to_string() }
-    fn reason(&self) -> String { self.detail.clone() }
-    fn next_action(&self) -> String { "verify the identity payload and retry".into() }
+    fn code(&self) -> String {
+        self.code.as_str().to_string()
+    }
+    fn reason(&self) -> String {
+        self.detail.clone()
+    }
+    fn next_action(&self) -> String {
+        "verify the identity payload and retry".into()
+    }
 }

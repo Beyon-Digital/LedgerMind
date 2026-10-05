@@ -211,7 +211,11 @@ pub async fn list_accounts(
     let (cond, mut params) = match after {
         Some((num, id)) => (
             "AND (c.account_number, c.id) > ($2, $3::uuid)",
-            vec![book_id.to_string().into(), num.into(), id.to_string().into()],
+            vec![
+                book_id.to_string().into(),
+                num.into(),
+                id.to_string().into(),
+            ],
         ),
         None => ("", vec![book_id.to_string().into()]),
     };
@@ -260,10 +264,10 @@ pub async fn list_journals(
     after_head_seq: Option<i64>,
 ) -> Result<Vec<Value>, ContextError> {
     let (cond, mut params) = match after_head_seq {
-        Some(a) => ("AND j.head_seq > $2", vec![
-            book_id.to_string().into(),
-            a.into(),
-        ]),
+        Some(a) => (
+            "AND j.head_seq > $2",
+            vec![book_id.to_string().into(), a.into()],
+        ),
         None => ("", vec![book_id.to_string().into()]),
     };
     params.push(limit.into());

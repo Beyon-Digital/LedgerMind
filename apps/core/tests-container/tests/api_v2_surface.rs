@@ -115,7 +115,11 @@ async fn request(
 
 // business_ids on a receipt is an array of {kind,id} — find one by kind.
 fn bid(body: &serde_json::Value, kind: &str) -> Option<String> {
-    let receipt = if body["receipt"].is_object() { &body["receipt"] } else { &body["data"]["receipt"] };
+    let receipt = if body["receipt"].is_object() {
+        &body["receipt"]
+    } else {
+        &body["data"]["receipt"]
+    };
     receipt["business_ids"]
         .as_array()?
         .iter()
@@ -224,7 +228,10 @@ async fn fixture(label: &str) -> Option<Fx> {
         ("commands", core_lib::finance::commands::ddl::TENANT_DDL),
         ("jobs", core_lib::finance::jobs::ddl::JOBS_TENANT_DDL),
         ("evidence", core_lib::finance::evidence::ddl::TENANT_DDL),
-        ("workflow", core_lib::finance::workflow::ddl::WORKFLOW_TENANT_DDL),
+        (
+            "workflow",
+            core_lib::finance::workflow::ddl::WORKFLOW_TENANT_DDL,
+        ),
         (
             "master_data",
             core_lib::finance::commercial::master_data::TENANT_DDL,
@@ -234,9 +241,15 @@ async fn fixture(label: &str) -> Option<Fx> {
             "documents",
             core_lib::finance::commercial::documents::ddl::TENANT_DDL,
         ),
-        ("receivables", core_lib::finance::receivables::ddl::TENANT_DDL),
+        (
+            "receivables",
+            core_lib::finance::receivables::ddl::TENANT_DDL,
+        ),
         ("payables", core_lib::finance::payables::ddl::TENANT_DDL),
-        ("settlements", core_lib::finance::settlements::ddl::TENANT_DDL),
+        (
+            "settlements",
+            core_lib::finance::settlements::ddl::TENANT_DDL,
+        ),
         ("banking", core_lib::finance::banking::TENANT_DDL),
         (
             "reconciliation",
@@ -396,7 +409,11 @@ async fn v2_typed_contracts_recovery_and_isolation() {
         }),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        status,
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "{body}"
+    );
     assert_eq!(body["error"]["code"], "UNBALANCED_POSTING");
     assert!(body["error"]["reason"].is_string() && body["error"]["next_action"].is_string());
 
@@ -426,7 +443,10 @@ async fn v2_typed_contracts_recovery_and_isolation() {
     let (status, replay) = cmd(&fx, "journal.post", "v2-journal-1", posting).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{replay}");
     assert_eq!(replay["receipt"]["command_id"], command_id);
-    assert_eq!(replay["replayed"], true, "recorded replay, not a re-commit: {replay}");
+    assert_eq!(
+        replay["replayed"], true,
+        "recorded replay, not a re-commit: {replay}"
+    );
 
     // Same key + changed payload → IDEMPOTENCY_CONFLICT (409).
     let mut changed = json!({
@@ -448,11 +468,7 @@ async fn v2_typed_contracts_recovery_and_isolation() {
     let (status, body) = get(&fx, "/api/v2/finance/outcomes/journal.post/v2-journal-1").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["receipt"]["command_id"], command_id);
-    let (status, body) = get(
-        &fx,
-        &format!("/api/v2/finance/outcomes/by-id/{command_id}"),
-    )
-    .await;
+    let (status, body) = get(&fx, &format!("/api/v2/finance/outcomes/by-id/{command_id}")).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["receipt"]["idempotency_key"], "v2-journal-1");
     // Stable business ids ride the receipt — the journal row the read models
@@ -495,7 +511,10 @@ async fn v2_typed_contracts_recovery_and_isolation() {
     // explicit internal reason for ops that are worker/ingress kinds.
     let (status, body) = get(&fx, "/api/v2/finance/capabilities").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-    assert!(body["operations"].as_array().unwrap().len() >= 280, "{body}");
+    assert!(
+        body["operations"].as_array().unwrap().len() >= 280,
+        "{body}"
+    );
     assert!(body["reads"].as_array().unwrap().len() >= 200);
     let journal_op = body["operations"]
         .as_array()
@@ -509,7 +528,10 @@ async fn v2_typed_contracts_recovery_and_isolation() {
     for row in inventory {
         let mounted = row["mounted"].as_bool().unwrap();
         let has_reason = row["unavailable_reason"].is_string();
-        assert!(mounted || has_reason, "unmounted row must carry a reason: {row}");
+        assert!(
+            mounted || has_reason,
+            "unmounted row must carry a reason: {row}"
+        );
     }
 
     // HC-T11 — a second tenant resolves its own scope and cannot see or
@@ -558,8 +580,7 @@ async fn v2_typed_contracts_recovery_and_isolation() {
     )
     .await;
     assert!(
-        status == axum::http::StatusCode::FORBIDDEN
-            || status == axum::http::StatusCode::NOT_FOUND,
+        status == axum::http::StatusCode::FORBIDDEN || status == axum::http::StatusCode::NOT_FOUND,
         "cross-tenant entity pin must fail closed: {status} {body}"
     );
     // Tenant B's own scope sees none of tenant A's journals.
@@ -628,7 +649,14 @@ async fn v2_sme_money_in_journey() {
             .expect("chart account")
             .to_string()
     };
-    for (role, num) in [("AR_CONTROL", "1200"), ("AP_CONTROL", "2000"), ("REVENUE_DEFAULT", "4000"), ("EXPENSE_DEFAULT", "5000"), ("CUSTOMER_ADVANCE", "6000"), ("SUSPENSE", "6000")] {
+    for (role, num) in [
+        ("AR_CONTROL", "1200"),
+        ("AP_CONTROL", "2000"),
+        ("REVENUE_DEFAULT", "4000"),
+        ("EXPENSE_DEFAULT", "5000"),
+        ("CUSTOMER_ADVANCE", "6000"),
+        ("SUSPENSE", "6000"),
+    ] {
         let (status, body) = cmd(
             &fx,
             "commercial.account_role.map",
@@ -741,9 +769,7 @@ async fn v2_sme_money_in_journey() {
         .expect("open item id");
 
     // 5. Bank account — the receipt's funding account.
-    let ledger_account: Value = get(&fx, "/api/v2/finance/reads/core/accounts")
-        .await
-        .1;
+    let ledger_account: Value = get(&fx, "/api/v2/finance/reads/core/accounts").await.1;
     let bank_gl = ledger_account["data"]["items"]
         .as_array()
         .unwrap()
@@ -858,6 +884,9 @@ async fn v2_sme_money_in_journey() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{replay}");
-    assert_eq!(replay["receipt"]["command_id"], body["receipt"]["command_id"]);
+    assert_eq!(
+        replay["receipt"]["command_id"],
+        body["receipt"]["command_id"]
+    );
     assert_eq!(replay["replayed"], true);
 }

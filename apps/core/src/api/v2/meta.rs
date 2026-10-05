@@ -15,15 +15,19 @@ use axum::Router;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::api::v2::{ops, specs, wire};
 use crate::api::v2::wire::ApiErr;
+use crate::api::v2::{ops, specs, wire};
 use crate::auth::TenantContext;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
 use crate::finance::identity;
 use crate::AppState;
 
-fn capability_row(op: &'static str, ctx: &authorization::types::ResolvedExecutionContext, internal: bool) -> Value {
+fn capability_row(
+    op: &'static str,
+    ctx: &authorization::types::ResolvedExecutionContext,
+    internal: bool,
+) -> Value {
     let pol = authority::policy_for(op);
     let caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
     let missing: Vec<&str> = caps
@@ -150,10 +154,7 @@ async fn outcome_by_id(
         Err(e) => return e.into_response(),
     };
     match uow::resolve_by_command_id(&registry, &ctx, command_id).await {
-        Ok(Some(out)) => wire::ok_json(outcome_body(
-            out.receipt.operation.as_str(),
-            &out,
-        )),
+        Ok(Some(out)) => wire::ok_json(outcome_body(out.receipt.operation.as_str(), &out)),
         Ok(None) => wire::ok_json(json!({
             "found": false,
             "command_id": wire::uuid_json(&command_id),
@@ -167,7 +168,10 @@ async fn outcome_by_id(
 
 /// Principal + tenant from the JWT alone — provisioning endpoints must work
 /// before any entity exists, so they cannot go through `resolve_rest`.
-async fn requester(state: &AppState, headers: &HeaderMap) -> Result<(std::sync::Arc<crate::db::DbRegistry>, TenantContext, Uuid), ApiErr> {
+async fn requester(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(std::sync::Arc<crate::db::DbRegistry>, TenantContext, Uuid), ApiErr> {
     let registry = state
         .registry
         .clone()
@@ -175,8 +179,13 @@ async fn requester(state: &AppState, headers: &HeaderMap) -> Result<(std::sync::
     let tenant = crate::api::tenant_context(state, headers)
         .await
         .map_err(ApiErr::from)?;
-    let user_id = Uuid::parse_str(&tenant.user_id)
-        .map_err(|_| ApiErr::new("FORBIDDEN", "principal_not_catalog_uuid", "sign in with a catalog-bound identity"))?;
+    let user_id = Uuid::parse_str(&tenant.user_id).map_err(|_| {
+        ApiErr::new(
+            "FORBIDDEN",
+            "principal_not_catalog_uuid",
+            "sign in with a catalog-bound identity",
+        )
+    })?;
     Ok((registry, tenant, user_id))
 }
 
@@ -198,7 +207,11 @@ fn provisioning_op_json(op: &identity::ProvisioningOperation) -> Value {
 
 /// POST /api/v2/finance/identity/organizations
 /// `{idempotency_key, payload:{name}}` → ProvisioningOperation.
-async fn create_organization(State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+async fn create_organization(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
     let (registry, _tenant, user_id) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
@@ -219,7 +232,11 @@ async fn create_organization(State(state): State<AppState>, headers: HeaderMap, 
 
 /// POST /api/v2/finance/identity/provision-company
 /// `{idempotency_key, payload:{organization, entity_display_name, preferences, accounting_timezone, country_pack_version?}}`.
-async fn provision_company(State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+async fn provision_company(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
     let (registry, _tenant, user_id) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
@@ -231,11 +248,15 @@ async fn provision_company(State(state): State<AppState>, headers: HeaderMap, bo
     let req = (|| -> Result<identity::ProvisionCompanyRequest, ApiErr> {
         Ok(identity::ProvisionCompanyRequest {
             organization: specs::decode_organizationtarget_v(
-                payload.get("organization").ok_or_else(|| ApiErr::invalid_field("organization", "required"))?,
+                payload
+                    .get("organization")
+                    .ok_or_else(|| ApiErr::invalid_field("organization", "required"))?,
             )?,
             entity_display_name: wire::string_field(&payload, "entity_display_name")?,
             preferences: specs::decode_preferences_v(
-                payload.get("preferences").ok_or_else(|| ApiErr::invalid_field("preferences", "required"))?,
+                payload
+                    .get("preferences")
+                    .ok_or_else(|| ApiErr::invalid_field("preferences", "required"))?,
             )?,
             accounting_timezone: wire::string_field(&payload, "accounting_timezone")?,
             country_pack_version: wire::opt_string_field(&payload, "country_pack_version")?,
@@ -303,7 +324,9 @@ async fn entities(State(state): State<AppState>, headers: HeaderMap) -> Response
         Err(e) => return e.into_response(),
     };
     match identity::entities_for_user(&registry, user_id).await {
-        Ok(list) => wire::ok_json(json!({ "items": list.iter().map(entity_json).collect::<Vec<_>>() })),
+        Ok(list) => {
+            wire::ok_json(json!({ "items": list.iter().map(entity_json).collect::<Vec<_>>() }))
+        }
         Err(e) => ApiErr::from(e).into_response(),
     }
 }
@@ -324,12 +347,30 @@ async fn entity_self(State(state): State<AppState>, headers: HeaderMap) -> Respo
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v2/finance/capabilities", get(capabilities))
-        .route("/api/v2/finance/outcomes/by-id/{command_id}", get(outcome_by_id))
-        .route("/api/v2/finance/outcomes/{operation}/{idempotency_key}", get(outcome_by_key))
-        .route("/api/v2/finance/identity/organizations", post(create_organization))
-        .route("/api/v2/finance/identity/provision-company", post(provision_company))
-        .route("/api/v2/finance/identity/provisioning/{operation_id}", get(provisioning_status))
-        .route("/api/v2/finance/identity/provisioning/{operation_id}/resume", post(provisioning_resume))
+        .route(
+            "/api/v2/finance/outcomes/by-id/{command_id}",
+            get(outcome_by_id),
+        )
+        .route(
+            "/api/v2/finance/outcomes/{operation}/{idempotency_key}",
+            get(outcome_by_key),
+        )
+        .route(
+            "/api/v2/finance/identity/organizations",
+            post(create_organization),
+        )
+        .route(
+            "/api/v2/finance/identity/provision-company",
+            post(provision_company),
+        )
+        .route(
+            "/api/v2/finance/identity/provisioning/{operation_id}",
+            get(provisioning_status),
+        )
+        .route(
+            "/api/v2/finance/identity/provisioning/{operation_id}/resume",
+            post(provisioning_resume),
+        )
         .route("/api/v2/finance/identity/entities", get(entities))
         .route("/api/v2/finance/identity/entity", get(entity_self))
 }

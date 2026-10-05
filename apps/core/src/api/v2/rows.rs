@@ -3,66 +3,167 @@
 #![allow(unused_imports)]
 #![allow(dead_code)]
 
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
-use rust_decimal::Decimal;
-use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::api::v2::wire;
-
 
 /// Canonical row/result -> JSON. Field-level money renders through
 
 /// `render::format_money`; timestamps through `format_utc_isoformat`.
 
-pub trait RowJson { fn into_json(self) -> Value; }
+pub trait RowJson {
+    fn into_json(self) -> Value;
+}
 
+impl RowJson for Value {
+    fn into_json(self) -> Value {
+        self
+    }
+}
 
-impl RowJson for Value { fn into_json(self) -> Value { self } }
+impl RowJson for String {
+    fn into_json(self) -> Value {
+        Value::String(self)
+    }
+}
 
-impl RowJson for String { fn into_json(self) -> Value { Value::String(self) } }
+impl RowJson for &str {
+    fn into_json(self) -> Value {
+        Value::String(self.to_string())
+    }
+}
 
-impl RowJson for &str { fn into_json(self) -> Value { Value::String(self.to_string()) } }
+impl RowJson for bool {
+    fn into_json(self) -> Value {
+        Value::Bool(self)
+    }
+}
 
-impl RowJson for bool { fn into_json(self) -> Value { Value::Bool(self) } }
+impl RowJson for i64 {
+    fn into_json(self) -> Value {
+        Value::from(self)
+    }
+}
 
-impl RowJson for i64 { fn into_json(self) -> Value { Value::from(self) } }
+impl RowJson for i32 {
+    fn into_json(self) -> Value {
+        Value::from(self as i64)
+    }
+}
 
-impl RowJson for i32 { fn into_json(self) -> Value { Value::from(self as i64) } }
+impl RowJson for u32 {
+    fn into_json(self) -> Value {
+        Value::from(self as i64)
+    }
+}
 
-impl RowJson for u32 { fn into_json(self) -> Value { Value::from(self as i64) } }
+impl RowJson for u64 {
+    fn into_json(self) -> Value {
+        Value::from(self as i64)
+    }
+}
 
-impl RowJson for u64 { fn into_json(self) -> Value { Value::from(self as i64) } }
+impl RowJson for usize {
+    fn into_json(self) -> Value {
+        Value::from(self as i64)
+    }
+}
 
-impl RowJson for usize { fn into_json(self) -> Value { Value::from(self as i64) } }
+impl RowJson for Uuid {
+    fn into_json(self) -> Value {
+        wire::uuid_json(&self)
+    }
+}
 
-impl RowJson for Uuid { fn into_json(self) -> Value { wire::uuid_json(&self) } }
+impl RowJson for Decimal {
+    fn into_json(self) -> Value {
+        wire::money_json(&self)
+    }
+}
 
-impl RowJson for Decimal { fn into_json(self) -> Value { wire::money_json(&self) } }
+impl RowJson for crate::finance::context::values::AccountingDate {
+    fn into_json(self) -> Value {
+        wire::date_json(&self)
+    }
+}
 
-impl RowJson for crate::finance::context::values::AccountingDate { fn into_json(self) -> Value { wire::date_json(&self) } }
+impl RowJson for NaiveDate {
+    fn into_json(self) -> Value {
+        wire::naive_date_json(&self)
+    }
+}
 
-impl RowJson for NaiveDate { fn into_json(self) -> Value { wire::naive_date_json(&self) } }
+impl RowJson for DateTime<Utc> {
+    fn into_json(self) -> Value {
+        wire::dt_json(&self)
+    }
+}
 
-impl RowJson for DateTime<Utc> { fn into_json(self) -> Value { wire::dt_json(&self) } }
+impl<T: RowJson> RowJson for Option<T> {
+    fn into_json(self) -> Value {
+        self.map(RowJson::into_json).unwrap_or(Value::Null)
+    }
+}
 
-impl<T: RowJson> RowJson for Option<T> { fn into_json(self) -> Value { self.map(RowJson::into_json).unwrap_or(Value::Null) } }
+impl<T: RowJson> RowJson for Vec<T> {
+    fn into_json(self) -> Value {
+        Value::Array(self.into_iter().map(RowJson::into_json).collect())
+    }
+}
 
-impl<T: RowJson> RowJson for Vec<T> { fn into_json(self) -> Value { Value::Array(self.into_iter().map(RowJson::into_json).collect()) } }
+impl<T: RowJson> RowJson for Box<T> {
+    fn into_json(self) -> Value {
+        (*self).into_json()
+    }
+}
 
-impl<T: RowJson> RowJson for Box<T> { fn into_json(self) -> Value { (*self).into_json() } }
+impl RowJson for () {
+    fn into_json(self) -> Value {
+        Value::Null
+    }
+}
 
-impl RowJson for () { fn into_json(self) -> Value { Value::Null } }
+impl<T: RowJson> RowJson for BTreeMap<String, T>
+where
+    T: RowJson,
+{
+    fn into_json(self) -> Value {
+        Value::Object(self.into_iter().map(|(k, v)| (k, v.into_json())).collect())
+    }
+}
 
-impl<T: RowJson> RowJson for BTreeMap<String, T> where T: RowJson { fn into_json(self) -> Value { Value::Object(self.into_iter().map(|(k, v)| (k, v.into_json())).collect()) } }
+impl<T: RowJson> RowJson for BTreeMap<Uuid, T>
+where
+    T: RowJson,
+{
+    fn into_json(self) -> Value {
+        Value::Object(
+            self.into_iter()
+                .map(|(k, v)| (k.to_string(), v.into_json()))
+                .collect(),
+        )
+    }
+}
 
-impl<T: RowJson> RowJson for BTreeMap<Uuid, T> where T: RowJson { fn into_json(self) -> Value { Value::Object(self.into_iter().map(|(k, v)| (k.to_string(), v.into_json())).collect()) } }
+impl<A: RowJson, B: RowJson> RowJson for (A, B) {
+    fn into_json(self) -> Value {
+        Value::Array(vec![self.0.into_json(), self.1.into_json()])
+    }
+}
 
-impl<A: RowJson, B: RowJson> RowJson for (A, B) { fn into_json(self) -> Value { Value::Array(vec![self.0.into_json(), self.1.into_json()]) } }
-
-impl<A: RowJson, B: RowJson, C: RowJson> RowJson for (A, B, C) { fn into_json(self) -> Value { Value::Array(vec![self.0.into_json(), self.1.into_json(), self.2.into_json()]) } }
-
+impl<A: RowJson, B: RowJson, C: RowJson> RowJson for (A, B, C) {
+    fn into_json(self) -> Value {
+        Value::Array(vec![
+            self.0.into_json(),
+            self.1.into_json(),
+            self.2.into_json(),
+        ])
+    }
+}
 
 impl RowJson for crate::finance::controls::types::DefinitionView {
     fn into_json(self) -> Value {
@@ -239,36 +340,141 @@ impl RowJson for crate::finance::intercompany::types::OperationView {
 impl RowJson for crate::finance::intercompany::types::IcOperation {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("operation_id".to_string(), wire::uuid_json(&self.operation_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("correlation_id".to_string(), Value::String(self.correlation_id));
-            o.insert("recorded_side".to_string(), Value::String(self.recorded_side.as_str().to_string()));
-            o.insert("counterpart_entity_id".to_string(), wire::uuid_json(&self.counterpart_entity_id));
-            o.insert("counterpart_tenant_id".to_string(), wire::uuid_json(&self.counterpart_tenant_id));
-            o.insert("operation_kind".to_string(), Value::String(self.operation_kind.as_str().to_string()));
-            o.insert("transaction_currency".to_string(), Value::String(self.transaction_currency));
-            o.insert("transaction_amount".to_string(), wire::money_json(&self.transaction_amount));
-            o.insert("accounting_date".to_string(), wire::date_json(&self.accounting_date));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("debit_role".to_string(), Value::String(self.debit_role));
-            o.insert("credit_role".to_string(), Value::String(self.credit_role));
-            o.insert("rate_version_id".to_string(), match self.rate_version_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("state".to_string(), Value::String(self.state.as_str().to_string()));
-            o.insert("intent_digest".to_string(), Value::String(self.intent_digest));
-            o.insert("prepared_by".to_string(), wire::uuid_json(&self.prepared_by));
-            o.insert("prepared_command_id".to_string(), wire::uuid_json(&self.prepared_command_id));
-            o.insert("approval_id".to_string(), match self.approval_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("committed_journal_id".to_string(), match self.committed_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("committed_command_id".to_string(), match self.committed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("committed_at".to_string(), match self.committed_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("compensation_journal_id".to_string(), match self.compensation_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("compensation_command_id".to_string(), match self.compensation_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("failure_code".to_string(), match self.failure_code { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("failure_reason".to_string(), match self.failure_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
-            o.insert("detail".to_string(), self.detail);
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
+        o.insert(
+            "operation_id".to_string(),
+            wire::uuid_json(&self.operation_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "correlation_id".to_string(),
+            Value::String(self.correlation_id),
+        );
+        o.insert(
+            "recorded_side".to_string(),
+            Value::String(self.recorded_side.as_str().to_string()),
+        );
+        o.insert(
+            "counterpart_entity_id".to_string(),
+            wire::uuid_json(&self.counterpart_entity_id),
+        );
+        o.insert(
+            "counterpart_tenant_id".to_string(),
+            wire::uuid_json(&self.counterpart_tenant_id),
+        );
+        o.insert(
+            "operation_kind".to_string(),
+            Value::String(self.operation_kind.as_str().to_string()),
+        );
+        o.insert(
+            "transaction_currency".to_string(),
+            Value::String(self.transaction_currency),
+        );
+        o.insert(
+            "transaction_amount".to_string(),
+            wire::money_json(&self.transaction_amount),
+        );
+        o.insert(
+            "accounting_date".to_string(),
+            wire::date_json(&self.accounting_date),
+        );
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert("debit_role".to_string(), Value::String(self.debit_role));
+        o.insert("credit_role".to_string(), Value::String(self.credit_role));
+        o.insert(
+            "rate_version_id".to_string(),
+            match self.rate_version_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "state".to_string(),
+            Value::String(self.state.as_str().to_string()),
+        );
+        o.insert(
+            "intent_digest".to_string(),
+            Value::String(self.intent_digest),
+        );
+        o.insert(
+            "prepared_by".to_string(),
+            wire::uuid_json(&self.prepared_by),
+        );
+        o.insert(
+            "prepared_command_id".to_string(),
+            wire::uuid_json(&self.prepared_command_id),
+        );
+        o.insert(
+            "approval_id".to_string(),
+            match self.approval_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "committed_journal_id".to_string(),
+            match self.committed_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "committed_command_id".to_string(),
+            match self.committed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "committed_at".to_string(),
+            match self.committed_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "compensation_journal_id".to_string(),
+            match self.compensation_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "compensation_command_id".to_string(),
+            match self.compensation_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "failure_code".to_string(),
+            match self.failure_code {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "failure_reason".to_string(),
+            match self.failure_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("detail".to_string(), self.detail);
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
         Value::Object(o)
     }
 }
@@ -412,37 +618,148 @@ impl RowJson for crate::finance::payables::service::BillDetail {
 impl RowJson for crate::finance::payables::types::Bill {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("bill_id".to_string(), wire::uuid_json(&self.bill_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("book_id".to_string(), match self.book_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("vendor_reference".to_string(), Value::String(self.vendor_reference));
-            o.insert("vendor_ref_norm".to_string(), Value::String(self.vendor_ref_norm));
-            o.insert("ref_serial".to_string(), Value::from(self.ref_serial as i64));
-            o.insert("vendor_invoice_date".to_string(), wire::date_json(&self.vendor_invoice_date));
-            o.insert("received_channel".to_string(), Value::String(self.received_channel));
-            o.insert("evidence_id".to_string(), match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("declared_total".to_string(), wire::money_json(&self.declared_total));
-            o.insert("beneficiary_id".to_string(), match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_revision".to_string(), match self.beneficiary_revision { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("duplicate_state".to_string(), Value::String(self.duplicate_state.as_str().to_string()));
-            o.insert("duplicate_work_item_id".to_string(), match self.duplicate_work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("duplicate_of_bill_id".to_string(), match self.duplicate_of_bill_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("approval_id".to_string(), match self.approval_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("planned_accounting_date".to_string(), match self.planned_accounting_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
-            o.insert("document_number".to_string(), match self.document_number { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("issue_journal_id".to_string(), match self.issue_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("snapshot_digest".to_string(), match self.snapshot_digest { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("open_item_id".to_string(), match self.open_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("bill_id".to_string(), wire::uuid_json(&self.bill_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert(
+            "book_id".to_string(),
+            match self.book_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "vendor_reference".to_string(),
+            Value::String(self.vendor_reference),
+        );
+        o.insert(
+            "vendor_ref_norm".to_string(),
+            Value::String(self.vendor_ref_norm),
+        );
+        o.insert(
+            "ref_serial".to_string(),
+            Value::from(self.ref_serial as i64),
+        );
+        o.insert(
+            "vendor_invoice_date".to_string(),
+            wire::date_json(&self.vendor_invoice_date),
+        );
+        o.insert(
+            "received_channel".to_string(),
+            Value::String(self.received_channel),
+        );
+        o.insert(
+            "evidence_id".to_string(),
+            match self.evidence_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "declared_total".to_string(),
+            wire::money_json(&self.declared_total),
+        );
+        o.insert(
+            "beneficiary_id".to_string(),
+            match self.beneficiary_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            match self.beneficiary_revision {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert(
+            "duplicate_state".to_string(),
+            Value::String(self.duplicate_state.as_str().to_string()),
+        );
+        o.insert(
+            "duplicate_work_item_id".to_string(),
+            match self.duplicate_work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "duplicate_of_bill_id".to_string(),
+            match self.duplicate_of_bill_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "approval_id".to_string(),
+            match self.approval_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "planned_accounting_date".to_string(),
+            match self.planned_accounting_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
+        o.insert(
+            "document_number".to_string(),
+            match self.document_number {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issue_journal_id".to_string(),
+            match self.issue_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "snapshot_digest".to_string(),
+            match self.snapshot_digest {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "open_item_id".to_string(),
+            match self.open_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -475,40 +792,160 @@ impl RowJson for crate::finance::payables::service::OpenItemDetail {
 impl RowJson for crate::finance::payables::types::OpenItem {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("open_item_id".to_string(), wire::uuid_json(&self.open_item_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("origin_header_id".to_string(), wire::uuid_json(&self.origin_header_id));
-            o.insert("bill_id".to_string(), match self.bill_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("document_number".to_string(), Value::String(self.document_number));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("original_amount".to_string(), wire::money_json(&self.original_amount));
-            o.insert("posted_date".to_string(), wire::date_json(&self.posted_date));
-            o.insert("due_date".to_string(), wire::date_json(&self.due_date));
-            o.insert("early_discount_percent".to_string(), match self.early_discount_percent { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("early_discount_before".to_string(), match self.early_discount_before { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("control_account_id".to_string(), wire::uuid_json(&self.control_account_id));
-            o.insert("control_account_number".to_string(), Value::String(self.control_account_number));
-            o.insert("issue_journal_id".to_string(), wire::uuid_json(&self.issue_journal_id));
-            o.insert("snapshot_digest".to_string(), Value::String(self.snapshot_digest));
-            o.insert("beneficiary_id".to_string(), match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_revision".to_string(), match self.beneficiary_revision { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("hold_state".to_string(), Value::String(self.hold_state.as_str().to_string()));
-            o.insert("hold_reason".to_string(), match self.hold_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("hold_work_item_id".to_string(), match self.hold_work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("allocated_total".to_string(), wire::money_json(&self.allocated_total));
-            o.insert("open_amount".to_string(), wire::money_json(&self.open_amount));
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("settled_at".to_string(), match self.settled_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("closed_at".to_string(), match self.closed_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("closed_command_id".to_string(), match self.closed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("close_kind".to_string(), match self.close_kind { Some(x) => Value::String(x.as_str().to_string()), None => Value::Null });
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "open_item_id".to_string(),
+            wire::uuid_json(&self.open_item_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "origin_header_id".to_string(),
+            wire::uuid_json(&self.origin_header_id),
+        );
+        o.insert(
+            "bill_id".to_string(),
+            match self.bill_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert(
+            "document_number".to_string(),
+            Value::String(self.document_number),
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "original_amount".to_string(),
+            wire::money_json(&self.original_amount),
+        );
+        o.insert(
+            "posted_date".to_string(),
+            wire::date_json(&self.posted_date),
+        );
+        o.insert("due_date".to_string(), wire::date_json(&self.due_date));
+        o.insert(
+            "early_discount_percent".to_string(),
+            match self.early_discount_percent {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "early_discount_before".to_string(),
+            match self.early_discount_before {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "control_account_id".to_string(),
+            wire::uuid_json(&self.control_account_id),
+        );
+        o.insert(
+            "control_account_number".to_string(),
+            Value::String(self.control_account_number),
+        );
+        o.insert(
+            "issue_journal_id".to_string(),
+            wire::uuid_json(&self.issue_journal_id),
+        );
+        o.insert(
+            "snapshot_digest".to_string(),
+            Value::String(self.snapshot_digest),
+        );
+        o.insert(
+            "beneficiary_id".to_string(),
+            match self.beneficiary_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            match self.beneficiary_revision {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert(
+            "hold_state".to_string(),
+            Value::String(self.hold_state.as_str().to_string()),
+        );
+        o.insert(
+            "hold_reason".to_string(),
+            match self.hold_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "hold_work_item_id".to_string(),
+            match self.hold_work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "allocated_total".to_string(),
+            wire::money_json(&self.allocated_total),
+        );
+        o.insert(
+            "open_amount".to_string(),
+            wire::money_json(&self.open_amount),
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "settled_at".to_string(),
+            match self.settled_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "closed_at".to_string(),
+            match self.closed_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "closed_command_id".to_string(),
+            match self.closed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "close_kind".to_string(),
+            match self.close_kind {
+                Some(x) => Value::String(x.as_str().to_string()),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -800,31 +1237,100 @@ impl RowJson for crate::finance::procurement::types::PurchaseOrder {
 impl RowJson for crate::finance::procurement::types::PoLine {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("po_line_id".to_string(), wire::uuid_json(&self.po_line_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("po_id".to_string(), wire::uuid_json(&self.po_id));
-            o.insert("requisition_line_id".to_string(), match self.requisition_line_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("seq".to_string(), Value::from(self.seq as i64));
-            o.insert("line_kind".to_string(), Value::String(self.line_kind.as_str().to_string()));
-            o.insert("description".to_string(), Value::String(self.description));
-            o.insert("catalog_item_id".to_string(), match self.catalog_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("uom_code".to_string(), match self.uom_code { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("ordered_qty".to_string(), Value::String(self.ordered_qty.normalize().to_string()));
-            o.insert("unit_price".to_string(), wire::money_json(&self.unit_price));
-            o.insert("extended_amount".to_string(), wire::money_json(&self.extended_amount));
-            o.insert("received_qty".to_string(), Value::String(self.received_qty.normalize().to_string()));
-            o.insert("returned_qty".to_string(), Value::String(self.returned_qty.normalize().to_string()));
-            o.insert("billed_qty".to_string(), Value::String(self.billed_qty.normalize().to_string()));
-            o.insert("billed_value".to_string(), wire::money_json(&self.billed_value));
-            o.insert("paid_value".to_string(), wire::money_json(&self.paid_value));
-            o.insert("cancelled_qty".to_string(), Value::String(self.cancelled_qty.normalize().to_string()));
-            o.insert("over_tolerance_pct".to_string(), wire::money_json(&self.over_tolerance_pct));
-            o.insert("receivable_ceiling".to_string(), wire::money_json(&self.receivable_ceiling));
-            o.insert("breach_state".to_string(), Value::String(self.breach_state.as_str().to_string()));
-            o.insert("breach_work_item_id".to_string(), match self.breach_work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("account_id".to_string(), match self.account_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("dimension_set_id".to_string(), match self.dimension_set_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("po_line_id".to_string(), wire::uuid_json(&self.po_line_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert("po_id".to_string(), wire::uuid_json(&self.po_id));
+        o.insert(
+            "requisition_line_id".to_string(),
+            match self.requisition_line_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("seq".to_string(), Value::from(self.seq as i64));
+        o.insert(
+            "line_kind".to_string(),
+            Value::String(self.line_kind.as_str().to_string()),
+        );
+        o.insert("description".to_string(), Value::String(self.description));
+        o.insert(
+            "catalog_item_id".to_string(),
+            match self.catalog_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "uom_code".to_string(),
+            match self.uom_code {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "ordered_qty".to_string(),
+            Value::String(self.ordered_qty.normalize().to_string()),
+        );
+        o.insert("unit_price".to_string(), wire::money_json(&self.unit_price));
+        o.insert(
+            "extended_amount".to_string(),
+            wire::money_json(&self.extended_amount),
+        );
+        o.insert(
+            "received_qty".to_string(),
+            Value::String(self.received_qty.normalize().to_string()),
+        );
+        o.insert(
+            "returned_qty".to_string(),
+            Value::String(self.returned_qty.normalize().to_string()),
+        );
+        o.insert(
+            "billed_qty".to_string(),
+            Value::String(self.billed_qty.normalize().to_string()),
+        );
+        o.insert(
+            "billed_value".to_string(),
+            wire::money_json(&self.billed_value),
+        );
+        o.insert("paid_value".to_string(), wire::money_json(&self.paid_value));
+        o.insert(
+            "cancelled_qty".to_string(),
+            Value::String(self.cancelled_qty.normalize().to_string()),
+        );
+        o.insert(
+            "over_tolerance_pct".to_string(),
+            wire::money_json(&self.over_tolerance_pct),
+        );
+        o.insert(
+            "receivable_ceiling".to_string(),
+            wire::money_json(&self.receivable_ceiling),
+        );
+        o.insert(
+            "breach_state".to_string(),
+            Value::String(self.breach_state.as_str().to_string()),
+        );
+        o.insert(
+            "breach_work_item_id".to_string(),
+            match self.breach_work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "account_id".to_string(),
+            match self.account_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "dimension_set_id".to_string(),
+            match self.dimension_set_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -984,39 +1490,153 @@ impl RowJson for crate::finance::receivables::service::OpenItemDetail {
 impl RowJson for crate::finance::receivables::types::OpenItem {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("open_item_id".to_string(), wire::uuid_json(&self.open_item_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("origin_header_id".to_string(), wire::uuid_json(&self.origin_header_id));
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("document_number".to_string(), Value::String(self.document_number));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("original_amount".to_string(), wire::money_json(&self.original_amount));
-            o.insert("posted_date".to_string(), wire::date_json(&self.posted_date));
-            o.insert("due_date".to_string(), wire::date_json(&self.due_date));
-            o.insert("early_discount_percent".to_string(), match self.early_discount_percent { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("early_discount_before".to_string(), match self.early_discount_before { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("control_account_id".to_string(), wire::uuid_json(&self.control_account_id));
-            o.insert("control_account_number".to_string(), Value::String(self.control_account_number));
-            o.insert("issue_journal_id".to_string(), wire::uuid_json(&self.issue_journal_id));
-            o.insert("snapshot_digest".to_string(), Value::String(self.snapshot_digest));
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("dispute_state".to_string(), Value::String(self.dispute_state.as_str().to_string()));
-            o.insert("dispute_reason".to_string(), match self.dispute_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("dispute_work_item_id".to_string(), match self.dispute_work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("promised_date".to_string(), match self.promised_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("promise_note".to_string(), match self.promise_note { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("allocated_total".to_string(), wire::money_json(&self.allocated_total));
-            o.insert("open_amount".to_string(), wire::money_json(&self.open_amount));
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("settled_at".to_string(), match self.settled_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("closed_at".to_string(), match self.closed_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("closed_command_id".to_string(), match self.closed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("close_kind".to_string(), match self.close_kind { Some(x) => Value::String(x.as_str().to_string()), None => Value::Null });
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "open_item_id".to_string(),
+            wire::uuid_json(&self.open_item_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "origin_header_id".to_string(),
+            wire::uuid_json(&self.origin_header_id),
+        );
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert(
+            "document_number".to_string(),
+            Value::String(self.document_number),
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "original_amount".to_string(),
+            wire::money_json(&self.original_amount),
+        );
+        o.insert(
+            "posted_date".to_string(),
+            wire::date_json(&self.posted_date),
+        );
+        o.insert("due_date".to_string(), wire::date_json(&self.due_date));
+        o.insert(
+            "early_discount_percent".to_string(),
+            match self.early_discount_percent {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "early_discount_before".to_string(),
+            match self.early_discount_before {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "control_account_id".to_string(),
+            wire::uuid_json(&self.control_account_id),
+        );
+        o.insert(
+            "control_account_number".to_string(),
+            Value::String(self.control_account_number),
+        );
+        o.insert(
+            "issue_journal_id".to_string(),
+            wire::uuid_json(&self.issue_journal_id),
+        );
+        o.insert(
+            "snapshot_digest".to_string(),
+            Value::String(self.snapshot_digest),
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert(
+            "dispute_state".to_string(),
+            Value::String(self.dispute_state.as_str().to_string()),
+        );
+        o.insert(
+            "dispute_reason".to_string(),
+            match self.dispute_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "dispute_work_item_id".to_string(),
+            match self.dispute_work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "promised_date".to_string(),
+            match self.promised_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "promise_note".to_string(),
+            match self.promise_note {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "allocated_total".to_string(),
+            wire::money_json(&self.allocated_total),
+        );
+        o.insert(
+            "open_amount".to_string(),
+            wire::money_json(&self.open_amount),
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "settled_at".to_string(),
+            match self.settled_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "closed_at".to_string(),
+            match self.closed_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "closed_command_id".to_string(),
+            match self.closed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "close_kind".to_string(),
+            match self.close_kind {
+                Some(x) => Value::String(x.as_str().to_string()),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1093,35 +1713,113 @@ impl RowJson for crate::finance::receivables::types::SettlementSource {
 impl RowJson for crate::finance::settlements::types::PaymentRecord {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("payment_id".to_string(), wire::uuid_json(&self.payment_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("kind".to_string(), Value::String(self.kind.as_str().to_string()));
-            o.insert("direction".to_string(), Value::String(self.direction.as_str().to_string()));
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("amount".to_string(), wire::money_json(&self.amount));
-            o.insert("accounting_date".to_string(), wire::date_json(&self.accounting_date));
-            o.insert("funding_account_id".to_string(), wire::uuid_json(&self.funding_account_id));
-            o.insert("source_ref".to_string(), Value::String(self.source_ref));
-            o.insert("channel".to_string(), Value::String(self.channel.as_str().to_string()));
-            o.insert("provider".to_string(), match self.provider { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("provider_event_id".to_string(), match self.provider_event_id { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("evidence_id".to_string(), match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("settlement_side".to_string(), Value::String(self.settlement_side.as_str().to_string()));
-            o.insert("settlement_id".to_string(), wire::uuid_json(&self.settlement_id));
-            o.insert("beneficiary_id".to_string(), match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_revision".to_string(), match self.beneficiary_revision { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("linked_payment_id".to_string(), match self.linked_payment_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("intent_id".to_string(), match self.intent_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("journal_id".to_string(), match self.journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("unapplied_amount".to_string(), wire::money_json(&self.unapplied_amount));
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
-            o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("payment_id".to_string(), wire::uuid_json(&self.payment_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "kind".to_string(),
+            Value::String(self.kind.as_str().to_string()),
+        );
+        o.insert(
+            "direction".to_string(),
+            Value::String(self.direction.as_str().to_string()),
+        );
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert("amount".to_string(), wire::money_json(&self.amount));
+        o.insert(
+            "accounting_date".to_string(),
+            wire::date_json(&self.accounting_date),
+        );
+        o.insert(
+            "funding_account_id".to_string(),
+            wire::uuid_json(&self.funding_account_id),
+        );
+        o.insert("source_ref".to_string(), Value::String(self.source_ref));
+        o.insert(
+            "channel".to_string(),
+            Value::String(self.channel.as_str().to_string()),
+        );
+        o.insert(
+            "provider".to_string(),
+            match self.provider {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "provider_event_id".to_string(),
+            match self.provider_event_id {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "evidence_id".to_string(),
+            match self.evidence_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "settlement_side".to_string(),
+            Value::String(self.settlement_side.as_str().to_string()),
+        );
+        o.insert(
+            "settlement_id".to_string(),
+            wire::uuid_json(&self.settlement_id),
+        );
+        o.insert(
+            "beneficiary_id".to_string(),
+            match self.beneficiary_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            match self.beneficiary_revision {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "linked_payment_id".to_string(),
+            match self.linked_payment_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "intent_id".to_string(),
+            match self.intent_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "journal_id".to_string(),
+            match self.journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "unapplied_amount".to_string(),
+            wire::money_json(&self.unapplied_amount),
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
+        o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1158,38 +1856,167 @@ impl RowJson for crate::finance::settlements::types::PaymentIntent {
 impl RowJson for crate::finance::workflow::types::ApprovalRow {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("approval_id".to_string(), wire::uuid_json(&self.approval_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("book_id".to_string(), match self.book_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
-            o.insert("operation".to_string(), Value::String(self.operation));
-            o.insert("contract_version".to_string(), Value::from(self.contract_version as i64));
-            o.insert("bound_digest".to_string(), Value::String(self.bound_digest));
-            o.insert("source_kind".to_string(), match self.source_kind { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("source_id".to_string(), match self.source_id { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("source_version".to_string(), match self.source_version { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("amount".to_string(), match self.amount { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("currency".to_string(), match self.currency { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("beneficiary_id".to_string(), match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_revision".to_string(), match self.beneficiary_revision { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("policy_versions".to_string(), self.policy_versions);
-            o.insert("approver_spec".to_string(), self.approver_spec);
-            o.insert("expires_at".to_string(), match self.expires_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("impact_preview".to_string(), self.impact_preview);
-            o.insert("requester".to_string(), self.requester);
-            o.insert("requester_membership_id".to_string(), match self.requester_membership_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("requester_auth_version".to_string(), match self.requester_auth_version { Some(x) => Value::from(x as i64), None => Value::Null });
-            o.insert("request_channel".to_string(), match self.request_channel { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("proposal_ref".to_string(), match self.proposal_ref { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("state".to_string(), Value::String(self.state.as_str().to_string()));
-            o.insert("decided_at".to_string(), match self.decided_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("decision_reason".to_string(), match self.decision_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("consumed_command_id".to_string(), match self.consumed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("work_item_id".to_string(), match self.work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("evidence_id".to_string(), match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "approval_id".to_string(),
+            wire::uuid_json(&self.approval_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "book_id".to_string(),
+            match self.book_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
+        o.insert("operation".to_string(), Value::String(self.operation));
+        o.insert(
+            "contract_version".to_string(),
+            Value::from(self.contract_version as i64),
+        );
+        o.insert("bound_digest".to_string(), Value::String(self.bound_digest));
+        o.insert(
+            "source_kind".to_string(),
+            match self.source_kind {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "source_id".to_string(),
+            match self.source_id {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "source_version".to_string(),
+            match self.source_version {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "amount".to_string(),
+            match self.amount {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "currency".to_string(),
+            match self.currency {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_id".to_string(),
+            match self.beneficiary_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            match self.beneficiary_revision {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert("policy_versions".to_string(), self.policy_versions);
+        o.insert("approver_spec".to_string(), self.approver_spec);
+        o.insert(
+            "expires_at".to_string(),
+            match self.expires_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("impact_preview".to_string(), self.impact_preview);
+        o.insert("requester".to_string(), self.requester);
+        o.insert(
+            "requester_membership_id".to_string(),
+            match self.requester_membership_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "requester_auth_version".to_string(),
+            match self.requester_auth_version {
+                Some(x) => Value::from(x as i64),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "request_channel".to_string(),
+            match self.request_channel {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "proposal_ref".to_string(),
+            match self.proposal_ref {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "state".to_string(),
+            Value::String(self.state.as_str().to_string()),
+        );
+        o.insert(
+            "decided_at".to_string(),
+            match self.decided_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "decision_reason".to_string(),
+            match self.decision_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "consumed_command_id".to_string(),
+            match self.consumed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "work_item_id".to_string(),
+            match self.work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "evidence_id".to_string(),
+            match self.evidence_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1213,37 +2040,133 @@ impl RowJson for crate::finance::workflow::types::ApprovalStepRow {
 impl RowJson for crate::finance::workflow::types::WorkItemRow {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("work_item_id".to_string(), wire::uuid_json(&self.work_item_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("book_id".to_string(), match self.book_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("item_type".to_string(), Value::String(self.item_type));
-            o.insert("source_kind".to_string(), match self.source_kind { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("source_id".to_string(), match self.source_id { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("source_version".to_string(), match self.source_version { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("title_key".to_string(), Value::String(self.title_key));
-            o.insert("safe_parameters".to_string(), self.safe_parameters);
-            o.insert("reason_code".to_string(), match self.reason_code { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("priority".to_string(), Value::from(self.priority as i64));
-            o.insert("due_at".to_string(), match self.due_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("queue".to_string(), Value::String(self.queue));
-            o.insert("status".to_string(), Value::String(self.status.as_str().to_string()));
-            o.insert("available_actions".to_string(), self.available_actions);
-            o.insert("blocked_reasons".to_string(), self.blocked_reasons);
-            o.insert("evidence_refs".to_string(), self.evidence_refs);
-            o.insert("required".to_string(), Value::Bool(self.required));
-            o.insert("dedupe_key".to_string(), Value::String(self.dedupe_key));
-            o.insert("claimed_by".to_string(), self.claimed_by);
-            o.insert("lease_owner".to_string(), match self.lease_owner { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("lease_expiry".to_string(), match self.lease_expiry { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("fencing".to_string(), Value::from(self.fencing));
-            o.insert("snoozed_until".to_string(), match self.snoozed_until { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("resolved_by".to_string(), match self.resolved_by { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("resolved_at".to_string(), match self.resolved_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("resolution".to_string(), match self.resolution { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("resolution_command_id".to_string(), match self.resolution_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "work_item_id".to_string(),
+            wire::uuid_json(&self.work_item_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "book_id".to_string(),
+            match self.book_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("item_type".to_string(), Value::String(self.item_type));
+        o.insert(
+            "source_kind".to_string(),
+            match self.source_kind {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "source_id".to_string(),
+            match self.source_id {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "source_version".to_string(),
+            match self.source_version {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert("title_key".to_string(), Value::String(self.title_key));
+        o.insert("safe_parameters".to_string(), self.safe_parameters);
+        o.insert(
+            "reason_code".to_string(),
+            match self.reason_code {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert("priority".to_string(), Value::from(self.priority as i64));
+        o.insert(
+            "due_at".to_string(),
+            match self.due_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("queue".to_string(), Value::String(self.queue));
+        o.insert(
+            "status".to_string(),
+            Value::String(self.status.as_str().to_string()),
+        );
+        o.insert("available_actions".to_string(), self.available_actions);
+        o.insert("blocked_reasons".to_string(), self.blocked_reasons);
+        o.insert("evidence_refs".to_string(), self.evidence_refs);
+        o.insert("required".to_string(), Value::Bool(self.required));
+        o.insert("dedupe_key".to_string(), Value::String(self.dedupe_key));
+        o.insert("claimed_by".to_string(), self.claimed_by);
+        o.insert(
+            "lease_owner".to_string(),
+            match self.lease_owner {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lease_expiry".to_string(),
+            match self.lease_expiry {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("fencing".to_string(), Value::from(self.fencing));
+        o.insert(
+            "snoozed_until".to_string(),
+            match self.snoozed_until {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "resolved_by".to_string(),
+            match self.resolved_by {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "resolved_at".to_string(),
+            match self.resolved_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "resolution".to_string(),
+            match self.resolution {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "resolution_command_id".to_string(),
+            match self.resolution_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1251,33 +2174,117 @@ impl RowJson for crate::finance::workflow::types::WorkItemRow {
 impl RowJson for crate::finance::workflow::types::ActionPreviewRow {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("preview_id".to_string(), wire::uuid_json(&self.preview_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("book_id".to_string(), match self.book_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("attempt_no".to_string(), Value::from(self.attempt_no as i64));
-            o.insert("principal".to_string(), self.principal);
-            o.insert("principal_id".to_string(), wire::uuid_json(&self.principal_id));
-            o.insert("membership_id".to_string(), wire::uuid_json(&self.membership_id));
-            o.insert("authorization_version".to_string(), Value::from(self.authorization_version as i64));
-            o.insert("command_type".to_string(), Value::String(self.command_type));
-            o.insert("contract_version".to_string(), Value::from(self.contract_version as i64));
-            o.insert("bound_digest".to_string(), Value::String(self.bound_digest));
-            o.insert("target".to_string(), self.target);
-            o.insert("policy_set_id".to_string(), match self.policy_set_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("policy_revision".to_string(), match self.policy_revision { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("policy_decision_id".to_string(), match self.policy_decision_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("policy_outcome".to_string(), match self.policy_outcome { Some(x) => Value::String(x.as_str().to_string()), None => Value::Null });
-            o.insert("plan".to_string(), self.plan);
-            o.insert("intended_effects".to_string(), self.intended_effects);
-            o.insert("evidence_refs".to_string(), self.evidence_refs);
-            o.insert("status".to_string(), Value::String(self.status.as_str().to_string()));
-            o.insert("expires_at".to_string(), match self.expires_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("executed_command_id".to_string(), match self.executed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("staleness_reason".to_string(), match self.staleness_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("evidence_id".to_string(), match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("preview_id".to_string(), wire::uuid_json(&self.preview_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "book_id".to_string(),
+            match self.book_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "attempt_no".to_string(),
+            Value::from(self.attempt_no as i64),
+        );
+        o.insert("principal".to_string(), self.principal);
+        o.insert(
+            "principal_id".to_string(),
+            wire::uuid_json(&self.principal_id),
+        );
+        o.insert(
+            "membership_id".to_string(),
+            wire::uuid_json(&self.membership_id),
+        );
+        o.insert(
+            "authorization_version".to_string(),
+            Value::from(self.authorization_version as i64),
+        );
+        o.insert("command_type".to_string(), Value::String(self.command_type));
+        o.insert(
+            "contract_version".to_string(),
+            Value::from(self.contract_version as i64),
+        );
+        o.insert("bound_digest".to_string(), Value::String(self.bound_digest));
+        o.insert("target".to_string(), self.target);
+        o.insert(
+            "policy_set_id".to_string(),
+            match self.policy_set_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_revision".to_string(),
+            match self.policy_revision {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_decision_id".to_string(),
+            match self.policy_decision_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_outcome".to_string(),
+            match self.policy_outcome {
+                Some(x) => Value::String(x.as_str().to_string()),
+                None => Value::Null,
+            },
+        );
+        o.insert("plan".to_string(), self.plan);
+        o.insert("intended_effects".to_string(), self.intended_effects);
+        o.insert("evidence_refs".to_string(), self.evidence_refs);
+        o.insert(
+            "status".to_string(),
+            Value::String(self.status.as_str().to_string()),
+        );
+        o.insert(
+            "expires_at".to_string(),
+            match self.expires_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "executed_command_id".to_string(),
+            match self.executed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "staleness_reason".to_string(),
+            match self.staleness_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "evidence_id".to_string(),
+            match self.evidence_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1579,56 +2586,263 @@ impl RowJson for crate::finance::commercial::documents::types::DocumentSeries {
 impl RowJson for crate::finance::commercial::documents::types::DocumentHeader {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("kind".to_string(), Value::String(self.kind.as_str().to_string()));
-            o.insert("status".to_string(), Value::String(self.status.as_str().to_string()));
-            o.insert("party_id".to_string(), match self.party_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("book_id".to_string(), match self.book_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("series_id".to_string(), match self.series_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("document_number".to_string(), match self.document_number { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("temporary_ref".to_string(), Value::String(self.temporary_ref));
-            o.insert("fiscal_year_key".to_string(), match self.fiscal_year_key { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("sequence_number".to_string(), match self.sequence_number { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("accounting_date".to_string(), match self.accounting_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("issue_date".to_string(), match self.issue_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("due_date".to_string(), match self.due_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("payment_terms_id".to_string(), match self.payment_terms_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("doc_discount_percent".to_string(), match self.doc_discount_percent { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("doc_discount_amount".to_string(), match self.doc_discount_amount { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("original_header_id".to_string(), match self.original_header_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("independent_credit_reason".to_string(), match self.independent_credit_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("corrected_by_header_id".to_string(), match self.corrected_by_header_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("calc_version".to_string(), match self.calc_version { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("policy_version".to_string(), match self.policy_version { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("snapshot_digest".to_string(), match self.snapshot_digest { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("snapshot_object_key".to_string(), match self.snapshot_object_key { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("evidence_id".to_string(), match self.evidence_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("issued_command_id".to_string(), match self.issued_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("issued_at".to_string(), match self.issued_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("issued_by_kind".to_string(), match self.issued_by_kind { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("issued_by_id".to_string(), match self.issued_by_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("journal_id".to_string(), match self.journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("void_command_id".to_string(), match self.void_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("voided_at".to_string(), match self.voided_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("void_journal_id".to_string(), match self.void_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("void_reason".to_string(), match self.void_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("extended_total".to_string(), wire::money_json(&self.extended_total));
-            o.insert("discount_total".to_string(), wire::money_json(&self.discount_total));
-            o.insert("net_total".to_string(), wire::money_json(&self.net_total));
-            o.insert("tax_total".to_string(), wire::money_json(&self.tax_total));
-            o.insert("gross_total".to_string(), wire::money_json(&self.gross_total));
-            o.insert("rounding_residual".to_string(), wire::money_json(&self.rounding_residual));
-            o.insert("memo".to_string(), Value::String(self.memo));
-            o.insert("source_channel".to_string(), Value::String(self.source_channel));
-            o.insert("detail".to_string(), self.detail);
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_by_kind".to_string(), Value::String(self.created_by_kind));
-            o.insert("created_by_id".to_string(), wire::uuid_json(&self.created_by_id));
-            o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
-            o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "kind".to_string(),
+            Value::String(self.kind.as_str().to_string()),
+        );
+        o.insert(
+            "status".to_string(),
+            Value::String(self.status.as_str().to_string()),
+        );
+        o.insert(
+            "party_id".to_string(),
+            match self.party_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "book_id".to_string(),
+            match self.book_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "series_id".to_string(),
+            match self.series_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "document_number".to_string(),
+            match self.document_number {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "temporary_ref".to_string(),
+            Value::String(self.temporary_ref),
+        );
+        o.insert(
+            "fiscal_year_key".to_string(),
+            match self.fiscal_year_key {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "sequence_number".to_string(),
+            match self.sequence_number {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "accounting_date".to_string(),
+            match self.accounting_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issue_date".to_string(),
+            match self.issue_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "due_date".to_string(),
+            match self.due_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "payment_terms_id".to_string(),
+            match self.payment_terms_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "doc_discount_percent".to_string(),
+            match self.doc_discount_percent {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "doc_discount_amount".to_string(),
+            match self.doc_discount_amount {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "original_header_id".to_string(),
+            match self.original_header_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "independent_credit_reason".to_string(),
+            match self.independent_credit_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "corrected_by_header_id".to_string(),
+            match self.corrected_by_header_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "calc_version".to_string(),
+            match self.calc_version {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_version".to_string(),
+            match self.policy_version {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "snapshot_digest".to_string(),
+            match self.snapshot_digest {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "snapshot_object_key".to_string(),
+            match self.snapshot_object_key {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "evidence_id".to_string(),
+            match self.evidence_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issued_command_id".to_string(),
+            match self.issued_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issued_at".to_string(),
+            match self.issued_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issued_by_kind".to_string(),
+            match self.issued_by_kind {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "issued_by_id".to_string(),
+            match self.issued_by_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "journal_id".to_string(),
+            match self.journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "void_command_id".to_string(),
+            match self.void_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "voided_at".to_string(),
+            match self.voided_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "void_journal_id".to_string(),
+            match self.void_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "void_reason".to_string(),
+            match self.void_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "extended_total".to_string(),
+            wire::money_json(&self.extended_total),
+        );
+        o.insert(
+            "discount_total".to_string(),
+            wire::money_json(&self.discount_total),
+        );
+        o.insert("net_total".to_string(), wire::money_json(&self.net_total));
+        o.insert("tax_total".to_string(), wire::money_json(&self.tax_total));
+        o.insert(
+            "gross_total".to_string(),
+            wire::money_json(&self.gross_total),
+        );
+        o.insert(
+            "rounding_residual".to_string(),
+            wire::money_json(&self.rounding_residual),
+        );
+        o.insert("memo".to_string(), Value::String(self.memo));
+        o.insert(
+            "source_channel".to_string(),
+            Value::String(self.source_channel),
+        );
+        o.insert("detail".to_string(), self.detail);
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_by_kind".to_string(),
+            Value::String(self.created_by_kind),
+        );
+        o.insert(
+            "created_by_id".to_string(),
+            wire::uuid_json(&self.created_by_id),
+        );
+        o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
+        o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -1981,50 +3195,224 @@ impl RowJson for crate::finance::context::entity::LegalEntityProfile {
 impl RowJson for crate::finance::expenses::types::ExpenseClaim {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("claim_id".to_string(), wire::uuid_json(&self.claim_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("employee_party_id".to_string(), wire::uuid_json(&self.employee_party_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("claim_reference".to_string(), Value::String(self.claim_reference));
-            o.insert("claim_ref_norm".to_string(), Value::String(self.claim_ref_norm));
-            o.insert("ref_serial".to_string(), Value::from(self.ref_serial as i64));
-            o.insert("report_date".to_string(), wire::date_json(&self.report_date));
-            o.insert("received_channel".to_string(), Value::String(self.received_channel));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("card_party_id".to_string(), match self.card_party_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_id".to_string(), match self.beneficiary_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("beneficiary_revision".to_string(), match self.beneficiary_revision { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("memo".to_string(), match self.memo { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("line_count".to_string(), Value::from(self.line_count as i64));
-            o.insert("personal_total".to_string(), wire::money_json(&self.personal_total));
-            o.insert("card_total".to_string(), wire::money_json(&self.card_total));
-            o.insert("mileage_total".to_string(), wire::money_json(&self.mileage_total));
-            o.insert("policy_set_name".to_string(), match self.policy_set_name { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("policy_decision_id".to_string(), match self.policy_decision_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("policy_outcome".to_string(), match self.policy_outcome { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("policy_revision".to_string(), match self.policy_revision { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("duplicate_state".to_string(), Value::String(self.duplicate_state.as_str().to_string()));
-            o.insert("duplicate_work_item_id".to_string(), match self.duplicate_work_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("duplicate_of_claim_id".to_string(), match self.duplicate_of_claim_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("approval_id".to_string(), match self.approval_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("planned_accounting_date".to_string(), match self.planned_accounting_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
-            o.insert("employee_header_id".to_string(), match self.employee_header_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("card_header_id".to_string(), match self.card_header_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("employee_document_number".to_string(), match self.employee_document_number { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("card_document_number".to_string(), match self.card_document_number { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("employee_journal_id".to_string(), match self.employee_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("card_journal_id".to_string(), match self.card_journal_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("employee_open_item_id".to_string(), match self.employee_open_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("card_open_item_id".to_string(), match self.card_open_item_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("reimbursed_total".to_string(), wire::money_json(&self.reimbursed_total));
-            o.insert("reimbursement_state".to_string(), Value::String(self.reimbursement_state.as_str().to_string()));
-            o.insert("reimbursed_at".to_string(), match self.reimbursed_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("claim_id".to_string(), wire::uuid_json(&self.claim_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "employee_party_id".to_string(),
+            wire::uuid_json(&self.employee_party_id),
+        );
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert(
+            "claim_reference".to_string(),
+            Value::String(self.claim_reference),
+        );
+        o.insert(
+            "claim_ref_norm".to_string(),
+            Value::String(self.claim_ref_norm),
+        );
+        o.insert(
+            "ref_serial".to_string(),
+            Value::from(self.ref_serial as i64),
+        );
+        o.insert(
+            "report_date".to_string(),
+            wire::date_json(&self.report_date),
+        );
+        o.insert(
+            "received_channel".to_string(),
+            Value::String(self.received_channel),
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "card_party_id".to_string(),
+            match self.card_party_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_id".to_string(),
+            match self.beneficiary_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            match self.beneficiary_revision {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "memo".to_string(),
+            match self.memo {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "line_count".to_string(),
+            Value::from(self.line_count as i64),
+        );
+        o.insert(
+            "personal_total".to_string(),
+            wire::money_json(&self.personal_total),
+        );
+        o.insert("card_total".to_string(), wire::money_json(&self.card_total));
+        o.insert(
+            "mileage_total".to_string(),
+            wire::money_json(&self.mileage_total),
+        );
+        o.insert(
+            "policy_set_name".to_string(),
+            match self.policy_set_name {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_decision_id".to_string(),
+            match self.policy_decision_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_outcome".to_string(),
+            match self.policy_outcome {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "policy_revision".to_string(),
+            match self.policy_revision {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert(
+            "duplicate_state".to_string(),
+            Value::String(self.duplicate_state.as_str().to_string()),
+        );
+        o.insert(
+            "duplicate_work_item_id".to_string(),
+            match self.duplicate_work_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "duplicate_of_claim_id".to_string(),
+            match self.duplicate_of_claim_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "approval_id".to_string(),
+            match self.approval_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "planned_accounting_date".to_string(),
+            match self.planned_accounting_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("request_nonce".to_string(), Value::from(self.request_nonce));
+        o.insert(
+            "employee_header_id".to_string(),
+            match self.employee_header_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "card_header_id".to_string(),
+            match self.card_header_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "employee_document_number".to_string(),
+            match self.employee_document_number {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "card_document_number".to_string(),
+            match self.card_document_number {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "employee_journal_id".to_string(),
+            match self.employee_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "card_journal_id".to_string(),
+            match self.card_journal_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "employee_open_item_id".to_string(),
+            match self.employee_open_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "card_open_item_id".to_string(),
+            match self.card_open_item_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "reimbursed_total".to_string(),
+            wire::money_json(&self.reimbursed_total),
+        );
+        o.insert(
+            "reimbursement_state".to_string(),
+            Value::String(self.reimbursement_state.as_str().to_string()),
+        );
+        o.insert(
+            "reimbursed_at".to_string(),
+            match self.reimbursed_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -2259,33 +3647,123 @@ impl RowJson for crate::finance::integrations::document_delivery::types::RenderA
 impl RowJson for crate::finance::integrations::document_delivery::types::DeliveryIntent {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("intent_id".to_string(), wire::uuid_json(&self.intent_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
-            o.insert("document_kind".to_string(), Value::String(self.document_kind));
-            o.insert("document_number".to_string(), Value::String(self.document_number));
-            o.insert("snapshot_digest".to_string(), Value::String(self.snapshot_digest));
-            o.insert("channel".to_string(), Value::String(self.channel.as_str().to_string()));
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("recipient_channel_id".to_string(), match self.recipient_channel_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("recipient_address".to_string(), match self.recipient_address { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("artifact_id".to_string(), match self.artifact_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("status".to_string(), Value::String(self.status.as_str().to_string()));
-            o.insert("dedupe_key".to_string(), Value::String(self.dedupe_key));
-            o.insert("provider_message_key".to_string(), Value::String(self.provider_message_key));
-            o.insert("enqueue_seq".to_string(), Value::from(self.enqueue_seq as i64));
-            o.insert("attempt_count".to_string(), Value::from(self.attempt_count));
-            o.insert("last_error_code".to_string(), match self.last_error_code { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("last_error_reason".to_string(), match self.last_error_reason { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("delivered_at".to_string(), match self.delivered_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("delivery_receipt".to_string(), match self.delivery_receipt { Some(x) => x, None => Value::Null });
-            o.insert("dead_letter_id".to_string(), match self.dead_letter_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_by_kind".to_string(), Value::String(self.created_by_kind));
-            o.insert("created_by_id".to_string(), Value::String(self.created_by_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert("intent_id".to_string(), wire::uuid_json(&self.intent_id));
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert("header_id".to_string(), wire::uuid_json(&self.header_id));
+        o.insert(
+            "document_kind".to_string(),
+            Value::String(self.document_kind),
+        );
+        o.insert(
+            "document_number".to_string(),
+            Value::String(self.document_number),
+        );
+        o.insert(
+            "snapshot_digest".to_string(),
+            Value::String(self.snapshot_digest),
+        );
+        o.insert(
+            "channel".to_string(),
+            Value::String(self.channel.as_str().to_string()),
+        );
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert(
+            "recipient_channel_id".to_string(),
+            match self.recipient_channel_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "recipient_address".to_string(),
+            match self.recipient_address {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "artifact_id".to_string(),
+            match self.artifact_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "status".to_string(),
+            Value::String(self.status.as_str().to_string()),
+        );
+        o.insert("dedupe_key".to_string(), Value::String(self.dedupe_key));
+        o.insert(
+            "provider_message_key".to_string(),
+            Value::String(self.provider_message_key),
+        );
+        o.insert(
+            "enqueue_seq".to_string(),
+            Value::from(self.enqueue_seq as i64),
+        );
+        o.insert("attempt_count".to_string(), Value::from(self.attempt_count));
+        o.insert(
+            "last_error_code".to_string(),
+            match self.last_error_code {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "last_error_reason".to_string(),
+            match self.last_error_reason {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "delivered_at".to_string(),
+            match self.delivered_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "delivery_receipt".to_string(),
+            match self.delivery_receipt {
+                Some(x) => x,
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "dead_letter_id".to_string(),
+            match self.dead_letter_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_by_kind".to_string(),
+            Value::String(self.created_by_kind),
+        );
+        o.insert(
+            "created_by_id".to_string(),
+            Value::String(self.created_by_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -2338,34 +3816,97 @@ impl RowJson for crate::finance::integrations::payments::types::ConnectionRow {
 impl RowJson for crate::finance::integrations::payments::types::DispatchRow {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("dispatch_id".to_string(), wire::uuid_json(&self.dispatch_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("connection_id".to_string(), wire::uuid_json(&self.connection_id));
-            o.insert("intent_id".to_string(), wire::uuid_json(&self.intent_id));
-            o.insert("effect_id".to_string(), wire::uuid_json(&self.effect_id));
-            o.insert("provider".to_string(), Value::String(self.provider));
-            o.insert("provider_idempotency_key".to_string(), Value::String(self.provider_idempotency_key));
-            o.insert("provider_ref".to_string(), match self.provider_ref { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("amount".to_string(), wire::money_json(&self.amount));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("beneficiary_id".to_string(), wire::uuid_json(&self.beneficiary_id));
-            o.insert("beneficiary_revision".to_string(), Value::from(self.beneficiary_revision));
-            o.insert("funding_account_id".to_string(), wire::uuid_json(&self.funding_account_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("value_date".to_string(), wire::date_json(&self.value_date));
-            o.insert("targets".to_string(), self.targets);
-            o.insert("state".to_string(), Value::String(self.state.as_str().to_string()));
-            o.insert("reconciliation".to_string(), match self.reconciliation { Some(x) => Value::String(x.as_str().to_string()), None => Value::Null });
-            o.insert("payment_id".to_string(), match self.payment_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("lease_owner".to_string(), match self.lease_owner { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("fencing".to_string(), match self.fencing { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("lease_ms".to_string(), match self.lease_ms { Some(x) => Value::from(x), None => Value::Null });
-            o.insert("submission_attempts".to_string(), Value::from(self.submission_attempts));
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
-            o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "dispatch_id".to_string(),
+            wire::uuid_json(&self.dispatch_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert(
+            "connection_id".to_string(),
+            wire::uuid_json(&self.connection_id),
+        );
+        o.insert("intent_id".to_string(), wire::uuid_json(&self.intent_id));
+        o.insert("effect_id".to_string(), wire::uuid_json(&self.effect_id));
+        o.insert("provider".to_string(), Value::String(self.provider));
+        o.insert(
+            "provider_idempotency_key".to_string(),
+            Value::String(self.provider_idempotency_key),
+        );
+        o.insert(
+            "provider_ref".to_string(),
+            match self.provider_ref {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert("amount".to_string(), wire::money_json(&self.amount));
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert(
+            "beneficiary_id".to_string(),
+            wire::uuid_json(&self.beneficiary_id),
+        );
+        o.insert(
+            "beneficiary_revision".to_string(),
+            Value::from(self.beneficiary_revision),
+        );
+        o.insert(
+            "funding_account_id".to_string(),
+            wire::uuid_json(&self.funding_account_id),
+        );
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert("value_date".to_string(), wire::date_json(&self.value_date));
+        o.insert("targets".to_string(), self.targets);
+        o.insert(
+            "state".to_string(),
+            Value::String(self.state.as_str().to_string()),
+        );
+        o.insert(
+            "reconciliation".to_string(),
+            match self.reconciliation {
+                Some(x) => Value::String(x.as_str().to_string()),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "payment_id".to_string(),
+            match self.payment_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lease_owner".to_string(),
+            match self.lease_owner {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "fencing".to_string(),
+            match self.fencing {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "lease_ms".to_string(),
+            match self.lease_ms {
+                Some(x) => Value::from(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "submission_attempts".to_string(),
+            Value::from(self.submission_attempts),
+        );
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert("created_at".to_string(), wire::dt_json(&self.created_at));
+        o.insert("updated_at".to_string(), wire::dt_json(&self.updated_at));
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -2667,31 +4208,124 @@ impl RowJson for crate::finance::projects::types::Commitment {
 impl RowJson for crate::finance::projects::types::TimeEntry {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("time_entry_id".to_string(), wire::uuid_json(&self.time_entry_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("project_id".to_string(), wire::uuid_json(&self.project_id));
-            o.insert("cost_center_id".to_string(), match self.cost_center_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("worker_principal_id".to_string(), wire::uuid_json(&self.worker_principal_id));
-            o.insert("worker_kind".to_string(), Value::String(self.worker_kind));
-            o.insert("rate_key".to_string(), Value::String(self.rate_key));
-            o.insert("work_date".to_string(), wire::date_json(&self.work_date));
-            o.insert("hours".to_string(), Value::String(self.hours.normalize().to_string()));
-            o.insert("classification".to_string(), Value::String(self.classification.as_str().to_string()));
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("rate_profile_id".to_string(), match self.rate_profile_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("rate_version_no".to_string(), match self.rate_version_no { Some(x) => Value::from(x as i64), None => Value::Null });
-            o.insert("unit_price".to_string(), match self.unit_price { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("priced_amount".to_string(), match self.priced_amount { Some(x) => wire::money_json(&x), None => Value::Null });
-            o.insert("priced_at".to_string(), match self.priced_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("priced_command_id".to_string(), match self.priced_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("billed_state".to_string(), Value::String(self.billed_state.as_str().to_string()));
-            o.insert("billed_ref".to_string(), match self.billed_ref { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("billed_command_id".to_string(), match self.billed_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("memo".to_string(), match self.memo { Some(x) => Value::String(x), None => Value::Null });
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "time_entry_id".to_string(),
+            wire::uuid_json(&self.time_entry_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert("project_id".to_string(), wire::uuid_json(&self.project_id));
+        o.insert(
+            "cost_center_id".to_string(),
+            match self.cost_center_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "worker_principal_id".to_string(),
+            wire::uuid_json(&self.worker_principal_id),
+        );
+        o.insert("worker_kind".to_string(), Value::String(self.worker_kind));
+        o.insert("rate_key".to_string(), Value::String(self.rate_key));
+        o.insert("work_date".to_string(), wire::date_json(&self.work_date));
+        o.insert(
+            "hours".to_string(),
+            Value::String(self.hours.normalize().to_string()),
+        );
+        o.insert(
+            "classification".to_string(),
+            Value::String(self.classification.as_str().to_string()),
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert(
+            "rate_profile_id".to_string(),
+            match self.rate_profile_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "rate_version_no".to_string(),
+            match self.rate_version_no {
+                Some(x) => Value::from(x as i64),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "unit_price".to_string(),
+            match self.unit_price {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "priced_amount".to_string(),
+            match self.priced_amount {
+                Some(x) => wire::money_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "priced_at".to_string(),
+            match self.priced_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "priced_command_id".to_string(),
+            match self.priced_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "billed_state".to_string(),
+            Value::String(self.billed_state.as_str().to_string()),
+        );
+        o.insert(
+            "billed_ref".to_string(),
+            match self.billed_ref {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "billed_command_id".to_string(),
+            match self.billed_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "memo".to_string(),
+            match self.memo {
+                Some(x) => Value::String(x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -2780,34 +4414,124 @@ impl RowJson for crate::finance::projects::types::Milestone {
 impl RowJson for crate::finance::projects::types::RecurTemplate {
     fn into_json(self) -> Value {
         let mut o = Map::new();
-            o.insert("template_id".to_string(), wire::uuid_json(&self.template_id));
-            o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
-            o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
-            o.insert("project_id".to_string(), match self.project_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
-            o.insert("code".to_string(), Value::String(self.code));
-            o.insert("document_kind".to_string(), Value::String(self.document_kind.as_str().to_string()));
-            o.insert("generation_mode".to_string(), Value::String(self.generation_mode.as_str().to_string()));
-            o.insert("currency".to_string(), Value::String(self.currency));
-            o.insert("frequency".to_string(), Value::String(self.frequency.as_str().to_string()));
-            o.insert("start_date".to_string(), wire::date_json(&self.start_date));
-            o.insert("end_date".to_string(), match self.end_date { Some(x) => wire::date_json(&x), None => Value::Null });
-            o.insert("cycles_total".to_string(), match self.cycles_total { Some(x) => Value::from(x as i64), None => Value::Null });
-            o.insert("renewal".to_string(), Value::String(self.renewal.as_str().to_string()));
-            o.insert("renewal_cycles".to_string(), match self.renewal_cycles { Some(x) => Value::from(x as i64), None => Value::Null });
-            o.insert("max_renewals".to_string(), match self.max_renewals { Some(x) => Value::from(x as i64), None => Value::Null });
-            o.insert("renewals_used".to_string(), Value::from(self.renewals_used as i64));
-            o.insert("cancel_effective".to_string(), match self.cancel_effective { Some(x) => Value::String(x.as_str().to_string()), None => Value::Null });
-            o.insert("cancelled_command_id".to_string(), match self.cancelled_command_id { Some(x) => wire::uuid_json(&x), None => Value::Null });
-            o.insert("cancelled_at".to_string(), match self.cancelled_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("next_period_start".to_string(), wire::date_json(&self.next_period_start));
-            o.insert("generated_count".to_string(), Value::from(self.generated_count as i64));
-            o.insert("lifecycle".to_string(), Value::String(self.lifecycle.as_str().to_string()));
-            o.insert("event_seq".to_string(), Value::from(self.event_seq));
-            o.insert("created_command_id".to_string(), wire::uuid_json(&self.created_command_id));
-            o.insert("created_at".to_string(), match self.created_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("updated_at".to_string(), match self.updated_at { Some(x) => wire::dt_json(&x), None => Value::Null });
-            o.insert("row_version".to_string(), Value::from(self.row_version));
+        o.insert(
+            "template_id".to_string(),
+            wire::uuid_json(&self.template_id),
+        );
+        o.insert("entity_id".to_string(), wire::uuid_json(&self.entity_id));
+        o.insert("book_id".to_string(), wire::uuid_json(&self.book_id));
+        o.insert(
+            "project_id".to_string(),
+            match self.project_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("party_id".to_string(), wire::uuid_json(&self.party_id));
+        o.insert("code".to_string(), Value::String(self.code));
+        o.insert(
+            "document_kind".to_string(),
+            Value::String(self.document_kind.as_str().to_string()),
+        );
+        o.insert(
+            "generation_mode".to_string(),
+            Value::String(self.generation_mode.as_str().to_string()),
+        );
+        o.insert("currency".to_string(), Value::String(self.currency));
+        o.insert(
+            "frequency".to_string(),
+            Value::String(self.frequency.as_str().to_string()),
+        );
+        o.insert("start_date".to_string(), wire::date_json(&self.start_date));
+        o.insert(
+            "end_date".to_string(),
+            match self.end_date {
+                Some(x) => wire::date_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "cycles_total".to_string(),
+            match self.cycles_total {
+                Some(x) => Value::from(x as i64),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "renewal".to_string(),
+            Value::String(self.renewal.as_str().to_string()),
+        );
+        o.insert(
+            "renewal_cycles".to_string(),
+            match self.renewal_cycles {
+                Some(x) => Value::from(x as i64),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "max_renewals".to_string(),
+            match self.max_renewals {
+                Some(x) => Value::from(x as i64),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "renewals_used".to_string(),
+            Value::from(self.renewals_used as i64),
+        );
+        o.insert(
+            "cancel_effective".to_string(),
+            match self.cancel_effective {
+                Some(x) => Value::String(x.as_str().to_string()),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "cancelled_command_id".to_string(),
+            match self.cancelled_command_id {
+                Some(x) => wire::uuid_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "cancelled_at".to_string(),
+            match self.cancelled_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "next_period_start".to_string(),
+            wire::date_json(&self.next_period_start),
+        );
+        o.insert(
+            "generated_count".to_string(),
+            Value::from(self.generated_count as i64),
+        );
+        o.insert(
+            "lifecycle".to_string(),
+            Value::String(self.lifecycle.as_str().to_string()),
+        );
+        o.insert("event_seq".to_string(), Value::from(self.event_seq));
+        o.insert(
+            "created_command_id".to_string(),
+            wire::uuid_json(&self.created_command_id),
+        );
+        o.insert(
+            "created_at".to_string(),
+            match self.created_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert(
+            "updated_at".to_string(),
+            match self.updated_at {
+                Some(x) => wire::dt_json(&x),
+                None => Value::Null,
+            },
+        );
+        o.insert("row_version".to_string(), Value::from(self.row_version));
         Value::Object(o)
     }
 }
@@ -3135,7 +4859,6 @@ impl RowJson for crate::finance::treasury::types::AssumptionRow {
     }
 }
 
-
 impl RowJson for crate::finance::copilot::sme::types::ToolOutcome {
     fn into_json(self) -> Value {
         use crate::finance::copilot::sme::types::ToolOutcome as T;
@@ -3148,7 +4871,9 @@ impl RowJson for crate::finance::copilot::sme::types::ToolOutcome {
     }
 }
 impl RowJson for crate::tax::types::TaxCode {
-    fn into_json(self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
+    fn into_json(self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
 }
 impl RowJson for crate::finance::copilot::sme::types::PreviewArtifact {
     fn into_json(self) -> Value {
@@ -3171,12 +4896,15 @@ impl RowJson for crate::finance::copilot::sme::types::PreviewArtifact {
 impl RowJson for crate::finance::jobs::types::FinalizeKind {
     fn into_json(self) -> Value {
         use crate::finance::jobs::types::FinalizeKind as T;
-        Value::String(match self {
-            T::Succeeded => "SUCCEEDED",
-            T::RetryScheduled => "RETRY_SCHEDULED",
-            T::DeadLettered => "DEAD_LETTERED",
-            T::Cancelled => "CANCELLED",
-            T::Parked => "PARKED",
-        }.to_string())
+        Value::String(
+            match self {
+                T::Succeeded => "SUCCEEDED",
+                T::RetryScheduled => "RETRY_SCHEDULED",
+                T::DeadLettered => "DEAD_LETTERED",
+                T::Cancelled => "CANCELLED",
+                T::Parked => "PARKED",
+            }
+            .to_string(),
+        )
     }
 }

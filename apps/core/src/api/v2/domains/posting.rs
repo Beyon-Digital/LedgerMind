@@ -11,13 +11,16 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{Map, Value};
 
-use crate::api::v2::{specs, wire};
 use crate::api::v2::rows::RowJson;
 use crate::api::v2::wire::ApiErr;
+use crate::api::v2::{specs, wire};
 use crate::AppState;
 
-
-async fn r_posting_get_journal(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_posting_get_journal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let id_v = r.q_uuid_req("id")?;
@@ -28,21 +31,31 @@ async fn r_posting_get_journal(State(state): State<AppState>, headers: HeaderMap
     .await
 }
 
-async fn r_posting_journal_lines(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<Map<String, Value>>) -> Response {
+async fn r_posting_journal_lines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
     wire::read_tx(state, headers, query, |r, tx| {
         Box::pin(async move {
             let journal_id_v = r.q_uuid_req("journal_id")?;
             let v = crate::finance::posting::rows::journal_lines(tx, journal_id_v).await?;
-            Ok(wire::paged(v.into_iter().map(RowJson::into_json).collect(), r.cursor()?))
+            Ok(wire::paged(
+                v.into_iter().map(RowJson::into_json).collect(),
+                r.cursor()?,
+            ))
         })
     })
     .await
 }
 
-
 /// journal.post — the only claim-minting op (LM-PAR-02): decode the posting,
 /// resolve the book, mint the claim for the payload digest, then execute.
-async fn c_journal_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn c_journal_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     wire::command(state, headers, body, "journal.post", |c| {
         Box::pin(async move {
             let mut payload = c.payload.clone();
@@ -55,8 +68,8 @@ async fn c_journal_post(State(state): State<AppState>, headers: HeaderMap, body:
                 .or_else(|| c.ctx.book_id())
                 .ok_or_else(|| ApiErr::invalid_field("book_id", "book_unresolved"))?;
             let binding = posting.claim_binding(c.ctx, book_id);
-            let claim = crate::finance::authorization::mint_claim(c.registry, c.ctx, &binding)
-                .await?;
+            let claim =
+                crate::finance::authorization::mint_claim(c.registry, c.ctx, &binding).await?;
             posting.claim_id = Some(claim.id);
             Ok(crate::finance::posting::service::post_journal(c.registry, c.ctx, posting).await?)
         })
@@ -66,7 +79,16 @@ async fn c_journal_post(State(state): State<AppState>, headers: HeaderMap, body:
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v2/finance/commands/journal.post", post(c_journal_post))
-        .route("/api/v2/finance/reads/posting/get_journal", get(r_posting_get_journal))
-        .route("/api/v2/finance/reads/posting/journal_lines", get(r_posting_journal_lines))
+        .route(
+            "/api/v2/finance/commands/journal.post",
+            post(c_journal_post),
+        )
+        .route(
+            "/api/v2/finance/reads/posting/get_journal",
+            get(r_posting_get_journal),
+        )
+        .route(
+            "/api/v2/finance/reads/posting/journal_lines",
+            get(r_posting_journal_lines),
+        )
 }
