@@ -530,9 +530,9 @@ async fn draft_issue_posts_atomically() {
     )
     .await;
     assert_eq!(cr_count, 4); // 1 grouped revenue net + 3 tax components
-    // HC03: on the canonical lane the tax attribution lives in
-    // `book_journal_lines.tax_snapshot` — the legacy `tax_postings` table
-    // stays empty.
+                             // HC03: on the canonical lane the tax attribution lives in
+                             // `book_journal_lines.tax_snapshot` — the legacy `tax_postings` table
+                             // stays empty.
     let tax_postings = count_where(
         &fx,
         "book_journal_lines",
