@@ -16,6 +16,7 @@ use super::digest;
 use super::error::MigrationError;
 use super::rowutil::{self, opt_json, opt_str, opt_uuid, req_i64, req_json, req_str, req_uuid, ts};
 use super::types::{MigrationOperation, ParityReport, SourceEventRow};
+use crate::finance::authorization::types::ResolvedExecutionContext;
 use crate::finance::commands::uow::Invocation;
 use crate::finance::evidence::links;
 use crate::finance::evidence::objects;
@@ -128,6 +129,61 @@ pub async fn verify(
         detail: serde_json::json!({"book_head": head, "book_journals": journal_count}),
     });
 
+    // 8. No second economic event: each MAPPED source event produced
+    //    exactly ONE book journal — the no-duplicate-backfill invariant.
+    let dup_journals = count_duplicate_projections(tx, op.operation_id).await?;
+    checks.push(CheckResult {
+        name: "no_second_economic_event",
+        passed: dup_journals == 0,
+        detail: serde_json::json!({"duplicate_journals": dup_journals}),
+    });
+
+    // 9. Multi-book separation: every journal this op projected sits on
+    //    the operation's book — no cross-book bleed.
+    let cross_book = count_cross_book_journals(tx, op).await?;
+    checks.push(CheckResult {
+        name: "multi_book_separation",
+        passed: cross_book == 0,
+        detail: serde_json::json!({"cross_book_journals": cross_book}),
+    });
+
+    // 10. Audit lineage: every migration.* command this entity ran
+    //     settled into a terminal receipt state — the receipt/audit
+    //     trail survives route retirement. The verifying command's own
+    //     receipt is legitimately mid-flight — exclude it.
+    let open_receipts = count_unsettled_receipts(tx, op, inv.command_id).await?;
+    let migration_receipts = count_migration_receipts(tx, op).await?;
+    checks.push(CheckResult {
+        name: "audit_lineage_intact",
+        passed: open_receipts == 0 && migration_receipts > 0,
+        detail: serde_json::json!({
+            "migration_receipts": migration_receipts,
+            "unsettled_receipts": open_receipts,
+        }),
+    });
+
+    // 11. External effects held: while the fence is engaged no parked
+    //     provider effect may have progressed (no automated resend).
+    let (fenced_after, parked_now) = external_effects_held(tx, op).await?;
+    checks.push(CheckResult {
+        name: "external_effects_held",
+        passed: fenced_after == 0,
+        detail: serde_json::json!({
+            "progressed_during_window": fenced_after,
+            "parked_effects": parked_now,
+        }),
+    });
+
+    // 12. Source domains untouched: when the fence is engaged and a
+    //     recovery-set manifest exists, the fingerprinted source tables
+    //     must still match the manifest byte-for-byte.
+    let (untouched, untouch_detail) = source_domains_untouched(tx, op).await?;
+    checks.push(CheckResult {
+        name: "source_domains_untouched",
+        passed: untouched,
+        detail: untouch_detail,
+    });
+
     let passed = checks.iter().all(|c| c.passed);
     let seq = next_report_seq(tx, op.operation_id).await?;
     let report_id = digest::parity_report_identity(&op.operation_id, seq);
@@ -151,49 +207,23 @@ pub async fn verify(
             })
             .collect(),
     );
-    let checksum = crate::finance::commands::digest::sha256_hex(
-        &crate::finance::commands::digest::canonical_json(&checks_json),
-    );
-    let evidence = objects::record(
+    let evidence_id = record_report_evidence(
         tx,
         ctx,
-        &RecordDocumentInput {
-            document_type: "MIGRATION_PARITY".to_string(),
-            origin_channel: OriginChannel::Async,
-            received_at: None,
-            retention_class: RetentionClass::Accounting,
-            book_id: op.book_id,
-            source_media_object_id: None,
-            source_bucket: "migration".to_string(),
-            source_object_key: format!("parity/{}/{}", op.operation_id, seq),
-            checksum_sha256: checksum,
-            encryption_status: EncryptionStatus::Unencrypted,
-            detail: serde_json::json!({
-                "operation_id": op.operation_id.to_string(),
-                "seq": seq,
-                "state": if passed { "PASS" } else { "FAIL" },
-                "source_high_water": watermark,
-            }),
-            size_bytes: None,
-            version_media_object_id: None,
-        },
+        inv.command_id,
+        op,
+        "MIGRATION_PARITY",
+        &format!("parity/{}/{}", op.operation_id, seq),
+        &checks_json,
+        serde_json::json!({
+            "operation_id": op.operation_id.to_string(),
+            "seq": seq,
+            "state": if passed { "PASS" } else { "FAIL" },
+            "source_high_water": watermark,
+        }),
     )
-    .await
-    .map_err(MigrationError::from)?;
-    links::append(
-        tx,
-        ctx,
-        &LinkInput {
-            evidence_id: evidence.object.evidence_id,
-            link_kind: LinkKind::DerivedFrom,
-            target_kind: TargetKind::CommandReceipt,
-            target_id: inv.command_id,
-            effect_index: None,
-            detail: serde_json::json!({"report_seq": seq}),
-        },
-    )
-    .await
-    .map_err(MigrationError::from)?;
+    .await?;
+    let evidence = evidence_id;
 
     let report = ParityReport {
         report_id,
@@ -204,7 +234,7 @@ pub async fn verify(
         checks: checks_json,
         source_digest,
         projection_digest,
-        evidence_id: Some(evidence.object.evidence_id),
+        evidence_id: Some(evidence),
         command_id: inv.command_id,
         created_at: None,
     };
@@ -229,6 +259,207 @@ pub async fn verify(
     .await
     .map_err(MigrationError::storage)?;
     Ok(VerifyOutcome { report, passed })
+}
+
+/// Record a migration report's evidence object + DERIVED_FROM link back
+/// to the issuing command's receipt — the P09 provenance pattern shared
+/// by parity, preflight, recovery-set, external-scan and postcheck
+/// reports. The checksum binds the report's evaluated content.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_report_evidence(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    command_id: Uuid,
+    op: &MigrationOperation,
+    document_type: &str,
+    object_key: &str,
+    content: &serde_json::Value,
+    detail: serde_json::Value,
+) -> Result<Uuid, MigrationError> {
+    let checksum = crate::finance::commands::digest::sha256_hex(
+        &crate::finance::commands::digest::canonical_json(content),
+    );
+    let evidence = objects::record(
+        tx,
+        ctx,
+        &RecordDocumentInput {
+            document_type: document_type.to_string(),
+            origin_channel: OriginChannel::Async,
+            received_at: None,
+            retention_class: RetentionClass::Accounting,
+            book_id: op.book_id,
+            source_media_object_id: None,
+            source_bucket: "migration".to_string(),
+            source_object_key: object_key.to_string(),
+            checksum_sha256: checksum,
+            encryption_status: EncryptionStatus::Unencrypted,
+            detail,
+            size_bytes: None,
+            version_media_object_id: None,
+        },
+    )
+    .await
+    .map_err(MigrationError::from)?;
+    links::append(
+        tx,
+        ctx,
+        &LinkInput {
+            evidence_id: evidence.object.evidence_id,
+            link_kind: LinkKind::DerivedFrom,
+            target_kind: TargetKind::CommandReceipt,
+            target_id: command_id,
+            effect_index: None,
+            detail: serde_json::json!({"document_type": document_type}),
+        },
+    )
+    .await
+    .map_err(MigrationError::from)?;
+    Ok(evidence.object.evidence_id)
+}
+
+/// MAPPED events that produced MORE than one book journal — must be 0
+/// (the deterministic identity + map claim make duplicates impossible;
+/// a positive count means history was double-posted).
+async fn count_duplicate_projections(
+    tx: &DatabaseTransaction,
+    op: Uuid,
+) -> Result<i64, MigrationError> {
+    let row = tx
+        .query_one(rowutil::stmt(
+            "SELECT COUNT(*)::text AS n FROM (\
+               SELECT m.source_event_id FROM migration_event_map m \
+               JOIN book_journals bj ON bj.source_event_id = m.source_event_id \
+               WHERE m.operation_id = $1::uuid AND m.disposition = 'MAPPED' \
+               GROUP BY m.source_event_id HAVING COUNT(*) > 1) d",
+            vec![op.to_string().into()],
+        ))
+        .await
+        .map_err(MigrationError::storage)?
+        .ok_or_else(|| MigrationError::dependency("dup_journals"))?;
+    req_i64(&row, "n")
+}
+
+/// Journals this op projected onto a book OTHER than the operation's
+/// target — cross-book bleed is a fail, not a shrug.
+async fn count_cross_book_journals(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<i64, MigrationError> {
+    let Some(book_id) = op.book_id else {
+        return Ok(0);
+    };
+    let row = tx
+        .query_one(rowutil::stmt(
+            "SELECT COUNT(*)::text AS n FROM book_journals bj \
+             JOIN migration_event_map m ON bj.source_event_id = m.source_event_id \
+             WHERE m.operation_id = $1::uuid AND m.disposition = 'MAPPED' \
+               AND bj.book_id IS DISTINCT FROM $2::uuid",
+            vec![op.operation_id.to_string().into(), book_id.to_string().into()],
+        ))
+        .await
+        .map_err(MigrationError::storage)?
+        .ok_or_else(|| MigrationError::dependency("cross_book"))?;
+    req_i64(&row, "n")
+}
+
+/// migration.* receipts for this entity still in a non-terminal state.
+async fn count_unsettled_receipts(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+    self_command_id: Uuid,
+) -> Result<i64, MigrationError> {
+    let row = tx
+        .query_one(rowutil::stmt(
+            "SELECT COUNT(*)::text AS n FROM command_receipts \
+             WHERE entity_id = $1::uuid AND operation LIKE 'migration.%' \
+               AND command_id <> $2::uuid \
+               AND state NOT IN ('SUCCEEDED','FAILED','DENIED','AMBIGUOUS')",
+            vec![
+                op.entity_id.to_string().into(),
+                self_command_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(MigrationError::storage)?
+        .ok_or_else(|| MigrationError::dependency("unsettled_receipts"))?;
+    req_i64(&row, "n")
+}
+
+/// Count of migration.* command receipts for this entity — the audit
+/// lineage the operation produced.
+async fn count_migration_receipts(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<i64, MigrationError> {
+    let row = tx
+        .query_one(rowutil::stmt(
+            "SELECT COUNT(*)::text AS n FROM command_receipts \
+             WHERE entity_id = $1::uuid AND operation LIKE 'migration.%'",
+            vec![op.entity_id.to_string().into()],
+        ))
+        .await
+        .map_err(MigrationError::storage)?
+        .ok_or_else(|| MigrationError::dependency("migration_receipts"))?;
+    req_i64(&row, "n")
+}
+
+/// (progressed_during_window, parked_now) — an effect that reached
+/// SUBMITTED after the fence engaged means something retried provider
+/// work inside the window; parked rows simply waiting is expected.
+async fn external_effects_held(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<(i64, i64), MigrationError> {
+    let fence = super::fence::current(tx, op.entity_id).await?;
+    let Some(fence) = fence else {
+        return Ok((0, 0));
+    };
+    if fence.mode != "QUIESCED" && fence.mode != "RETIRED" {
+        return Ok((0, 0));
+    }
+    if !super::ddl::table_exists(tx, "external_effects").await? {
+        return Ok((0, 0));
+    }
+    let row = tx
+        .query_one(rowutil::stmt(
+            "SELECT \
+               COUNT(*) FILTER (WHERE e.state = 'SUBMITTED' AND e.updated_at > f.updated_at)::text AS progressed, \
+               COUNT(*) FILTER (WHERE e.state IN ('SUBMITTED','OUTCOME_UNKNOWN','CLAIMED'))::text AS parked \
+             FROM external_effects e, (SELECT updated_at FROM migration_fences WHERE entity_id = $1::uuid) f",
+            vec![op.entity_id.to_string().into()],
+        ))
+        .await
+        .map_err(MigrationError::storage)?
+        .ok_or_else(|| MigrationError::dependency("effects_held"))?;
+    Ok((req_i64(&row, "progressed")?, req_i64(&row, "parked")?))
+}
+
+/// Re-fingerprint the manifest's source-domain tables — any drift since
+/// the backup was recorded means a write escaped the fence.
+/// Returns (passed, detail). Only evaluated while a fence is engaged and
+/// a manifest exists; otherwise reports `checked: []` truthfully.
+async fn source_domains_untouched(
+    tx: &DatabaseTransaction,
+    op: &MigrationOperation,
+) -> Result<(bool, serde_json::Value), MigrationError> {
+    let fence = super::fence::current(tx, op.entity_id).await?;
+    let Some(fence) = fence else {
+        return Ok((
+            true,
+            serde_json::json!({"note": "no_fence", "checked": []}),
+        ));
+    };
+    if fence.mode != "QUIESCED" && fence.mode != "RETIRED" {
+        return Ok((
+            true,
+            serde_json::json!({"note": "fence_lifted", "checked": []}),
+        ));
+    }
+    let drift = super::recovery::drift_since_manifest(tx, op).await?;
+    Ok((
+        drift.is_empty(),
+        serde_json::json!({"checked_against": "latest_recovery_set", "drifted_tables": drift}),
+    ))
 }
 
 /// MAX(events.id) — the verify-time watermark (the sweep may have drained
@@ -282,7 +513,7 @@ pub(crate) async fn source_stream(
         .collect()
 }
 
-async fn count_map_rows(
+pub(crate) async fn count_map_rows(
     tx: &DatabaseTransaction,
     operation_id: Uuid,
     disposition: Option<&str>,
@@ -323,7 +554,7 @@ async fn count_projected_journals(
 /// Per-account exact-total compare between `book_journal_lines` and
 /// `projected_ledger_entries` restricted to this op's MAPPED events —
 /// returns (mismatched account ids, accounts compared).
-async fn account_totals_exact(
+pub(crate) async fn account_totals_exact(
     tx: &DatabaseTransaction,
     operation_id: Uuid,
 ) -> Result<(Vec<String>, i64), MigrationError> {
@@ -412,7 +643,7 @@ async fn count_orphaned_projections(
     req_i64(&row, "n")
 }
 
-async fn book_head(
+pub(crate) async fn book_head(
     tx: &DatabaseTransaction,
     op: &MigrationOperation,
 ) -> Result<i64, MigrationError> {
@@ -432,7 +663,7 @@ async fn book_head(
         .map_err(|_| MigrationError::dependency("book_head_decode"))
 }
 
-async fn count_book_journals(
+pub(crate) async fn count_book_journals(
     tx: &DatabaseTransaction,
     op: &MigrationOperation,
 ) -> Result<i64, MigrationError> {
