@@ -14,8 +14,10 @@ use sea_orm::ConnectionTrait;
 use sea_orm::DatabaseTransaction;
 use uuid::Uuid;
 
+use super::approve;
 use super::digest;
 use super::error::MigrationError;
+use super::fence;
 use super::operation;
 use super::rowutil;
 use super::types::{MigrationOperation, OperationState};
@@ -25,18 +27,36 @@ use crate::finance::jobs::NewJob;
 use crate::finance::workflow::approval;
 use crate::finance::workflow::types::ObservedFacts;
 
-/// Gate activation — the operation must be VERIFIED with a PASS parity
-/// report and the calling command must carry an approval bound to this
-/// operation's activation intent. `verify_binding` + `consume_binding`
-/// run inside the same UoW so an approval cannot be consumed twice or
-/// raced past its expiry (§8.2).
+/// Gate activation — two admitted shapes:
+/// * `APPROVED_FOR_CUTOVER` (§7 path): the recorded `migration.approve`
+///   binding is re-derived from live state — changed input (watermark,
+///   stream digest, parity report, schema head, build id) invalidates
+///   the approval and fails the op durably rather than proceeding.
+/// * `VERIFIED` (§18 legacy path): the calling command must carry a
+///   workflow approval bound to the activation intent digest, verified
+///   and consumed inside this same UoW (§8.2).
+///
+/// Both paths flip the profile and, on the §7 path, retire the write
+/// fence — serialized with activation so a process that ignores flags
+/// still cannot write legacy rows after the flip (the fence now denies
+/// everything non-canonical rather than opening up).
+///
+/// The verdict distinguishes success from the stale-approval denial:
+/// the denial marks the op FAILED inside this same transaction, so it
+/// must COMMIT (the same convention as `verify`'s FAIL verdict) — an
+/// `Err` would roll the durable BLOCKED record back.
+pub enum ActivateVerdict {
+    Activated,
+    ApprovalStale,
+}
+
 pub async fn activate(
     tx: &DatabaseTransaction,
     inv: &Invocation,
     op: &MigrationOperation,
-) -> Result<(), MigrationError> {
+) -> Result<ActivateVerdict, MigrationError> {
     let ctx = &inv.context;
-    if op.state != OperationState::Verified {
+    if op.state != OperationState::Verified && op.state != OperationState::ApprovedForCutover {
         return Err(MigrationError::forbidden(format!(
             "operation_state:{}",
             op.state.as_str()
@@ -45,28 +65,51 @@ pub async fn activate(
     if op.latest_parity_state.as_deref() != Some("PASS") {
         return Err(MigrationError::forbidden("parity_not_passing"));
     }
-    let approval_id = inv
-        .envelope
-        .approval_id
-        .ok_or_else(|| MigrationError::approval_required("activation_unapproved"))?;
-    let bound = digest::activation_intent_digest(
-        &op.entity_id,
-        &op.operation_id,
-        inv.envelope.book_id.as_ref(),
-    );
-    let approval_row = approval::verify_binding(
-        tx,
-        ctx,
-        inv,
-        &approval_id,
-        &bound,
-        &ObservedFacts {
-            source_version: Some(op.version),
-            beneficiary_revision: None,
-        },
-    )
-    .await
-    .map_err(MigrationError::from)?;
+    if op.state == OperationState::ApprovedForCutover {
+        // §7.6: re-derive the bound coordinates — drift marks the op
+        // FAILED (changed input invalidates approval, fail-closed).
+        let binding = approve::latest_approval(tx, op.operation_id)
+            .await?
+            .ok_or_else(|| MigrationError::approval_required("approval_row_absent"))?;
+        if !approve::binding_still_valid(tx, op, &binding).await? {
+            operation::mark_failed(
+                tx,
+                op.operation_id,
+                "APPROVAL_STALE",
+                "cutover inputs changed since approval",
+            )
+            .await?;
+            return Ok(ActivateVerdict::ApprovalStale);
+        }
+    } else {
+        let approval_id = inv
+            .envelope
+            .approval_id
+            .ok_or_else(|| MigrationError::approval_required("activation_unapproved"))?;
+        let bound = digest::activation_intent_digest(
+            &op.entity_id,
+            &op.operation_id,
+            inv.envelope.book_id.as_ref(),
+        );
+        let approval_row = approval::verify_binding(
+            tx,
+            ctx,
+            inv,
+            &approval_id,
+            &bound,
+            &ObservedFacts {
+                source_version: Some(op.version),
+                beneficiary_revision: None,
+            },
+        )
+        .await
+        .map_err(MigrationError::from)?;
+        // Consumed inside the same UoW the flip commits in — an approval
+        // cannot be consumed twice or raced past its expiry.
+        approval::consume_binding(tx, ctx, inv, &approval_row)
+            .await
+            .map_err(MigrationError::from)?;
+    }
 
     // Profile flip — the per-tenant capability switch (§18.1.6).
     tx.execute(rowutil::stmt(
@@ -77,26 +120,34 @@ pub async fn activate(
     ))
     .await
     .map_err(MigrationError::storage)?;
+    // Retire the fence in the SAME transaction as the flip — activation
+    // and fence retirement are serialized; there is no gap where the
+    // old writer could still land (§7.6 "serialized with the write
+    // fence"). RETIRED keeps blocking legacy writes forever.
+    if let Some(f) = fence::current(tx, op.entity_id).await? {
+        if f.mode == "QUIESCED" {
+            fence::retire(tx, op.entity_id).await?;
+        }
+    }
     operation::transition(
         tx,
         op.operation_id,
-        &[OperationState::Verified],
+        &[OperationState::Verified, OperationState::ApprovedForCutover],
         OperationState::Activated,
         "activated_at = NOW(), activated_command_id = $4::uuid,",
         vec![inv.command_id.to_string().into()],
     )
     .await?;
     operation::record_step(tx, op.operation_id, "activated").await?;
-    approval::consume_binding(tx, ctx, inv, &approval_row)
-        .await
-        .map_err(MigrationError::from)?;
-    Ok(())
+    Ok(ActivateVerdict::Activated)
 }
 
 /// Pre-activation rollback — disable the capability surface without
 /// touching data (§18.4). Allowed from any pre-terminal state; the
 /// operation row and all classified/projections stay for audit +
-/// forward-repair.
+/// forward-repair. The §7 restore path: LIFTS the quiesce fence (the
+/// pre-activation coordinated restore — the tenant re-opens on the
+/// legacy writer it never left).
 pub async fn rollback(
     tx: &DatabaseTransaction,
     inv: &Invocation,
@@ -107,6 +158,14 @@ pub async fn rollback(
     }
     if op.state == OperationState::RolledBack {
         return Ok(0); // idempotent
+    }
+    // Lift an engaged QUIESCED fence — post-restore, the legacy writer
+    // owns the entity again. A RETIRED fence (post-activation) is
+    // unreachable here: ACTIVATED states were refused above.
+    if let Some(f) = fence::current(tx, op.entity_id).await? {
+        if f.mode == "QUIESCED" {
+            fence::lift(tx, op.entity_id).await?;
+        }
     }
     // Cancel live batch jobs for this op — flag them so no later claim
     // picks them up; leased rows expire on their own (fenced).
@@ -124,10 +183,13 @@ pub async fn rollback(
         op.operation_id,
         &[
             OperationState::Planned,
+            OperationState::Preflighted,
+            OperationState::Quiesced,
             OperationState::Expanded,
             OperationState::Backfilling,
             OperationState::Backfilled,
             OperationState::Verified,
+            OperationState::ApprovedForCutover,
             OperationState::Failed,
         ],
         OperationState::RolledBack,
@@ -175,6 +237,16 @@ pub async fn resume(
     ))
     .await
     .map_err(MigrationError::storage)?;
+    // Only the backfill phase owns the batch chain — resuming into an
+    // earlier stage (PLANNED/PREFLIGHTED/QUIESCED) or a terminal-check
+    // stage (BACKFILLED/VERIFIED) must NOT re-seed jobs: the operator
+    // re-issues the stage command.
+    if !matches!(
+        restored,
+        OperationState::Expanded | OperationState::Backfilling
+    ) {
+        return Ok(Uuid::nil());
+    }
     let outcome = jobs::queue::enqueue(
         tx,
         &ctx.tenant_id(),

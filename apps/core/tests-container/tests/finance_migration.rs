@@ -53,6 +53,9 @@ mod finance {
 #[path = "../../src/finance/migration/activate.rs"]
 mod activate;
 #[allow(dead_code)]
+#[path = "../../src/finance/migration/approve.rs"]
+mod approve;
+#[allow(dead_code)]
 #[path = "../../src/finance/migration/backfill.rs"]
 mod backfill;
 #[allow(dead_code)]
@@ -68,8 +71,23 @@ mod error;
 #[path = "../../src/finance/migration/expand.rs"]
 mod expand;
 #[allow(dead_code)]
+#[path = "../../src/finance/migration/external.rs"]
+mod external;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/fence.rs"]
+mod fence;
+#[allow(dead_code)]
 #[path = "../../src/finance/migration/operation.rs"]
 mod operation;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/postcheck.rs"]
+mod postcheck;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/preflight.rs"]
+mod preflight;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/recovery.rs"]
+mod recovery;
 #[allow(dead_code)]
 #[path = "../../src/finance/migration/replay.rs"]
 mod replay;
@@ -80,6 +98,12 @@ mod rowutil;
 #[path = "../../src/finance/migration/service.rs"]
 mod service;
 #[allow(dead_code)]
+#[path = "../../src/finance/migration/status.rs"]
+mod status;
+#[allow(dead_code)]
+#[path = "../../src/finance/migration/transition.rs"]
+mod transition;
+#[allow(dead_code)]
 #[path = "../../src/finance/migration/types.rs"]
 mod types;
 #[allow(dead_code)]
@@ -88,7 +112,7 @@ mod verify;
 
 // `super::ACTIVATE_OPERATION` / `super::BACKFILL_OPERATION` inside the
 // included files resolve against the test-crate root.
-use service::{ACTIVATE_OPERATION, BACKFILL_OPERATION};
+use service::{ACTIVATE_OPERATION, APPROVE_OPERATION, BACKFILL_OPERATION};
 
 use sea_orm::{ConnectionTrait, Statement};
 use uuid::Uuid;
@@ -127,6 +151,14 @@ const APPROVER_SCOPES: &[&str] = &[
     "invoice:approve",
 ];
 
+/// The migration operator's granted scopes — OWNER scopes plus the
+/// operator-plane `migration:operate` (never part of OWNER_SCOPES).
+fn operator_scopes() -> Vec<&'static str> {
+    let mut s: Vec<&'static str> = OWNER_SCOPES.to_vec();
+    s.push(service::MIGRATION_OPERATOR_SCOPE);
+    s
+}
+
 async fn fixture(label: &str) -> Option<Fx> {
     let harness = FinanceHarness::boot(label).await?;
     let tenant = harness.pool_tenant(label).await;
@@ -151,12 +183,13 @@ async fn fixture(label: &str) -> Option<Fx> {
     let approver = Uuid::new_v4();
     catalog_insert_user(&harness, owner).await;
     catalog_insert_user(&harness, approver).await;
+    let operator_scope_list = operator_scopes();
     catalog_assign(
         &harness,
         owner,
         tenant.tenant_id,
         "COMPANY_OWNER",
-        &scopes_sql(OWNER_SCOPES),
+        &scopes_sql(&operator_scope_list),
     )
     .await;
     catalog_assign(
@@ -492,7 +525,10 @@ async fn count_rows(fx: &Fx, table: &str, extra_where: &str) -> i64 {
     row.try_get::<String>("", "n").unwrap().parse().unwrap()
 }
 
-async fn open_and_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
+/// The §7 operator chain up to EXPANDED: open → backup → preflight
+/// (review findings accepted — the seeded fixture always carries a
+/// header-only journal + one unsupported type) → quiesce → expand.
+async fn open_quiesce_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
     let opened = service::open_operation(
         &fx.harness.registry,
         &fx.operator_ctx,
@@ -505,6 +541,30 @@ async fn open_and_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
     let result = committed(&opened);
     let operation_id: Uuid = result["operation_id"].as_str().unwrap().parse().unwrap();
     assert_eq!(result["created"], true);
+    let backed = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+    )
+    .await;
+    committed(&backed);
+    let pref = service::preflight_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+        true,
+    )
+    .await;
+    committed(&pref);
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&quiesced);
+    assert_eq!(
+        read_op(fx, operation_id).await.state,
+        OperationState::Quiesced
+    );
     let expanded = service::expand_operation(
         &fx.harness.registry,
         &fx.harness.registry.catalog,
@@ -565,7 +625,7 @@ async fn fresh_tenant_expand_backfill_verify_activate() {
     let fx = fixture("p11-fresh").await.expect("fixture");
     let seed = seed_legacy(&fx).await;
 
-    let operation_id = open_and_expand(&fx, "fresh-upgrade", 4).await;
+    let operation_id = open_quiesce_expand(&fx, "fresh-upgrade", 4).await;
     drain(&fx, operation_id, 8).await;
 
     let op = read_op(&fx, operation_id).await;
@@ -621,17 +681,17 @@ async fn fresh_tenant_expand_backfill_verify_activate() {
         "unsupported event preserved + explicitly classified"
     );
 
-    // Approval-bound activation — the bound digest is computed over the
-    // canonical activation intent, matching `verify_binding` inside the
-    // command.
+    // §7.6 — governed consent: a workflow approval bound to the
+    // approve intent, decided by the approver, consumed at
+    // `migration.approve`; activation re-validates the recorded binding.
     let op = read_op(&fx, operation_id).await;
-    let bound = digest::activation_intent_digest(&fx.entity_id, &operation_id, None);
+    let bound = digest::approve_intent_digest(&fx.entity_id, &operation_id, None);
     let requested = workflow::service::request_approval(
         &fx.harness.registry,
         &fx.operator_ctx,
-        "p11-activate-request",
+        "p11-approve-request",
         NewApproval {
-            operation: ACTIVATE_OPERATION.to_string(),
+            operation: APPROVE_OPERATION.to_string(),
             contract_version: 1,
             bound_digest: bound.clone(),
             source_kind: Some("migration_operations".into()),
@@ -660,7 +720,7 @@ async fn fresh_tenant_expand_backfill_verify_activate() {
     let decided = workflow::service::decide_approval(
         &fx.harness.registry,
         &fx.approver_ctx,
-        "p11-activate-decide",
+        "p11-approve-decide",
         approval_id,
         ApprovalStepDecision::Approve,
         None,
@@ -668,11 +728,24 @@ async fn fresh_tenant_expand_backfill_verify_activate() {
     .await;
     committed_cmd(&decided);
 
-    let activated = service::activate_operation(
+    let approved = service::approve_operation(
         &fx.harness.registry,
         &fx.operator_ctx,
         &operation_id,
         &approval_id,
+    )
+    .await;
+    committed(&approved);
+    let op = read_op(&fx, operation_id).await;
+    assert_eq!(op.state, OperationState::ApprovedForCutover);
+
+    // Activation on the §7 path re-validates the recorded binding — no
+    // second workflow approval is consumed.
+    let activated = service::activate_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &operation_id,
+        &Uuid::nil(),
     )
     .await;
     committed(&activated);
@@ -713,7 +786,7 @@ async fn already_migrated_rerun_is_noop() {
     }
     let fx = fixture("p11-rerun").await.expect("fixture");
     seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "rerun", 10).await;
+    let operation_id = open_quiesce_expand(&fx, "rerun", 10).await;
     drain(&fx, operation_id, 6).await;
     let verified =
         service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
@@ -789,7 +862,7 @@ async fn interrupted_backfill_resumes_without_duplicated_postings() {
     let fx = fixture("p11-resume").await.expect("fixture");
     let seed = seed_legacy(&fx).await;
     // batch_size 2 → 7 events over 4 chained batches.
-    let operation_id = open_and_expand(&fx, "resume", 2).await;
+    let operation_id = open_quiesce_expand(&fx, "resume", 2).await;
 
     // Drive exactly one batch (seq 1): two claims + projections.
     let spec = jobs::ClaimSpec {
@@ -875,7 +948,7 @@ async fn deterministic_id_mapping_stability() {
     }
     let fx = fixture("p11-ids").await.expect("fixture");
     let seed = seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "idmap", 10).await;
+    let operation_id = open_quiesce_expand(&fx, "idmap", 10).await;
     drain(&fx, operation_id, 6).await;
 
     let pool = fx.harness.pool_conn().await;
@@ -937,13 +1010,12 @@ async fn parity_report_correctness_on_seeded_legacy() {
     }
     let fx = fixture("p11-parity").await.expect("fixture");
     seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "parity", 10).await;
+    let operation_id = open_quiesce_expand(&fx, "parity", 10).await;
     drain(&fx, operation_id, 6).await;
 
     let verified =
         service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     let result = committed(&verified);
-    assert_eq!(result["parity"], "PASS");
 
     let ht = fx.harness.begin_tx(&fx.tenant).await;
     let report = verify::latest_report(&ht.tx, operation_id)
@@ -951,6 +1023,7 @@ async fn parity_report_correctness_on_seeded_legacy() {
         .expect("report read")
         .expect("report exists");
     ht.rollback().await.expect("rollback");
+    assert_eq!(result["parity"], "PASS");
     assert_eq!(report.state, "PASS");
     assert_eq!(report.seq, 1);
     assert!(report.evidence_id.is_some(), "report is evidence-backed");
@@ -1024,7 +1097,7 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
     }
     let fx = fixture("p11-gate").await.expect("fixture");
     seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "gated", 10).await;
+    let operation_id = open_quiesce_expand(&fx, "gated", 10).await;
 
     // Activate while still EXPANDED — the state gate denies before
     // anything is read.
@@ -1058,8 +1131,10 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
     );
 
     // Corrupt the parity condition: add one extra legacy projection row
-    // whose account totals disagree with the book side. Verify records
-    // FAIL and moves the operation to FAILED.
+    // whose account totals disagree with the book side. The write runs
+    // under the migration lane's transaction-local replay bypass — the
+    // only lawful writer under an engaged fence. Verify records FAIL
+    // and moves the operation to FAILED.
     let pool = fx.harness.pool_conn().await;
     let some_event = pool
         .query_one(Statement::from_string(
@@ -1076,9 +1151,12 @@ async fn activation_gated_on_verified_state_and_pass_parity() {
     let ev = some_event.try_get::<String>("", "e").unwrap();
     let acct = some_event.try_get::<String>("", "a").unwrap();
     pool.execute_unprepared(&format!(
-        "INSERT INTO {} (source_event_id, journal_entry_id, account_id, \
+        "BEGIN; \
+         SELECT set_config('migration.replay_bypass','on',true); \
+         INSERT INTO {} (source_event_id, journal_entry_id, account_id, \
            debit_amount, credit_amount, description, posted_at) \
-         VALUES ('{ev}', '{}', '{acct}', 999.0000, 0.0000, 'tamper', NOW())",
+         VALUES ('{ev}', '{}', '{acct}', 999.0000, 0.0000, 'tamper', NOW()); \
+         COMMIT;",
         fx.tenant.table("projected_ledger_entries"),
         Uuid::new_v4(),
     ))
@@ -1119,7 +1197,7 @@ async fn replay_context_is_projection_only() {
     }
     let fx = fixture("p11-replay").await.expect("fixture");
     seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "replay", 4).await;
+    let operation_id = open_quiesce_expand(&fx, "replay", 4).await;
 
     // The replay context resolved per-operation carries no capabilities.
     let op = read_op(&fx, operation_id).await;
@@ -1237,7 +1315,7 @@ async fn rollback_disables_without_destroying() {
     }
     let fx = fixture("p11-rollback").await.expect("fixture");
     seed_legacy(&fx).await;
-    let operation_id = open_and_expand(&fx, "rollback", 2).await;
+    let operation_id = open_quiesce_expand(&fx, "rollback", 2).await;
 
     // Drive one batch so the chain has a pending job + real data.
     let spec = jobs::ClaimSpec {
@@ -1302,4 +1380,873 @@ async fn rollback_disables_without_destroying() {
         .await
         .expect("driver");
     assert!(drained.is_empty());
+}
+
+// ===========================================================================
+// HC08 — §7 cutover lanes: the operator gate, preflight verdicts, the
+// DB-level write fence, restore rehearsal, approval invalidation, and
+// retired-route negative tests.
+// ===========================================================================
+
+/// open → backup → preflight (review accepted) — stops just before quiesce.
+async fn open_backup_preflight(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
+    let opened = service::open_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &NewMigrationOperation {
+            migration_key: key.to_string(),
+            batch_size,
+        },
+    )
+    .await;
+    let result = committed(&opened);
+    let operation_id: Uuid = result["operation_id"].as_str().unwrap().parse().unwrap();
+    let backed = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+    )
+    .await;
+    committed(&backed);
+    let pref = service::preflight_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+        true,
+    )
+    .await;
+    committed(&pref);
+    assert_eq!(
+        read_op(fx, operation_id).await.state,
+        OperationState::Preflighted
+    );
+    operation_id
+}
+
+/// Run `sql` on a fresh dedicated pool connection with the tenant schema
+/// at the head of search_path (mirroring how the kernel's tx routes);
+/// return the error text when the statement fails.
+async fn raw_tenant_err(fx: &Fx, sql: &str) -> Option<String> {
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "SET search_path TO \"{}\", public; {}",
+        fx.tenant.schema, sql,
+    ))
+    .await
+    .err()
+    .map(|e| e.to_string())
+}
+
+fn legacy_event_sql(fx: &Fx, runtime: Option<&str>) -> String {
+    let metadata = match runtime {
+        Some(r) => format!("{{\"runtime\":\"{r}\"}}"),
+        None => "{}".to_string(),
+    };
+    format!(
+        "INSERT INTO {} (event_id, aggregate_type, aggregate_id, version, \
+           event_type, data, metadata, created_at) \
+         VALUES ('{}','journal_entry','{}',1,'LEGACY_INVOICE_IMPORTED',\
+           '{{}}'::jsonb,'{}'::jsonb,'2024-01-15T10:00:00Z')",
+        fx.tenant.table("events"),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        metadata,
+    )
+}
+
+fn insert_job_sql(fx: &Fx, dedupe: &str, handler: &str, state: &str) -> String {
+    format!(
+        "INSERT INTO {} (job_id, dedupe_key, handler, input, input_digest, \
+           entity_id, state, lease_owner, lease_expiry) \
+         VALUES ('{}','{dedupe}','{handler}','{{}}'::jsonb,\
+           '0000000000000000000000000000000000000000000000000000000000000000',\
+           '{}','{state}',\
+           CASE WHEN '{state}' = 'LEASED' THEN 'w-1' ELSE NULL END,\
+           CASE WHEN '{state}' = 'LEASED' THEN NOW() + interval '1 hour' ELSE NULL END)",
+        fx.tenant.table("jobs"),
+        Uuid::new_v4(),
+        fx.entity_id,
+    )
+}
+
+fn insert_effect_sql(fx: &Fx, execution_key: &str, state: &str) -> String {
+    format!(
+        "INSERT INTO {} (effect_id, execution_key, connector, operation, \
+           entity_id, destination_digest, payload_digest, \
+           provider_idempotency_key, state) \
+         VALUES ('{}','{execution_key}','bank','payout','{}',\
+           '0000000000000000000000000000000000000000000000000000000000000000',\
+           '0000000000000000000000000000000000000000000000000000000000000000',\
+           '{execution_key}','{state}')",
+        fx.tenant.table("external_effects"),
+        Uuid::new_v4(),
+        fx.entity_id,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// §7 operator gate — mutating commands refuse members lacking
+// `migration:operate`; status stays member-readable.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn operator_gate_denies_members_but_status_is_readable() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-gate").await.expect("fixture");
+    seed_legacy(&fx).await;
+
+    let denied = service::open_operation(
+        &fx.harness.registry,
+        &fx.approver_ctx,
+        &NewMigrationOperation {
+            migration_key: "denied".to_string(),
+            batch_size: 10,
+        },
+    )
+    .await;
+    assert_eq!(denied.expect_err("member open denied").code(), "FORBIDDEN");
+
+    let opened = service::open_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &NewMigrationOperation {
+            migration_key: "allowed".to_string(),
+            batch_size: 10,
+        },
+    )
+    .await;
+    let operation_id: Uuid = committed(&opened)["operation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Member reads status fine — inspectable, not invocable.
+    let status =
+        service::status_operation(&fx.harness.registry, &fx.approver_ctx, &operation_id).await;
+    committed(&status);
+
+    // Member cannot touch any mutating surface.
+    for denied_call in [
+        service::quiesce_operation(&fx.harness.registry, &fx.approver_ctx, &operation_id).await,
+        service::verify_operation(&fx.harness.registry, &fx.approver_ctx, &operation_id).await,
+    ] {
+        assert_eq!(denied_call.expect_err("member denied").code(), "FORBIDDEN");
+    }
+    let denied_backup = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.approver_ctx,
+        &operation_id,
+    )
+    .await;
+    assert_eq!(
+        denied_backup.expect_err("member denied").code(),
+        "FORBIDDEN"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.1 — preflight: empty event stream BLOCKS the operation (hard failure,
+// never skipped); the seeded review/unsupported items NEEDS_REVIEW then
+// admit on explicit accept.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn preflight_blocks_on_empty_stream_and_reviews() {
+    if skip() {
+        return;
+    }
+    // Nothing seeded — the event stream is empty → hard BLOCKED.
+    let fx = fixture("hc08-preflight-empty").await.expect("fixture");
+    let opened = service::open_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &NewMigrationOperation {
+            migration_key: "empty".to_string(),
+            batch_size: 10,
+        },
+    )
+    .await;
+    let operation_id: Uuid = committed(&opened)["operation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let backed = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+    )
+    .await;
+    committed(&backed);
+    let blocked = service::preflight_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+        false,
+    )
+    .await;
+    committed(&blocked);
+    let op = read_op(&fx, operation_id).await;
+    assert_eq!(op.state, OperationState::Failed);
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let report = preflight::latest_report(&ht.tx, operation_id)
+        .await
+        .expect("report")
+        .expect("report row");
+    ht.rollback().await.expect("rollback");
+    assert_eq!(report.state, "BLOCKED");
+
+    // Seeded fixture: the header-only journal + unsupported type classify
+    // as review findings — without accept the state is NEEDS_REVIEW.
+    let fx = fixture("hc08-preflight-review").await.expect("fixture");
+    seed_legacy(&fx).await;
+    let opened = service::open_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &NewMigrationOperation {
+            migration_key: "review".to_string(),
+            batch_size: 10,
+        },
+    )
+    .await;
+    let operation_id: Uuid = committed(&opened)["operation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let backed = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+    )
+    .await;
+    committed(&backed);
+    let reviewed = service::preflight_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+        false,
+    )
+    .await;
+    committed(&reviewed);
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let report = preflight::latest_report(&ht.tx, operation_id)
+        .await
+        .expect("report")
+        .expect("report row");
+    ht.rollback().await.expect("rollback");
+    assert_eq!(report.state, "NEEDS_REVIEW");
+    // The review findings enumerate exactly what was rejected — never
+    // invented history.
+    let flagged = report.dry_run["needs_review"].as_u64().unwrap_or(0)
+        + report.dry_run["unsupported"].as_u64().unwrap_or(0);
+    assert!(
+        flagged >= 2,
+        "dry_run flags review + unsupported: {flagged}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.2/§7.7 — the DB-level write fence: under QUIESCED every financial
+// write is refused at the authoritative tables regardless of the writer —
+// only the migration lane's transaction-local replay bypass is admitted.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn quiesce_fences_every_financial_write_at_db_level() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-fence").await.expect("fixture");
+    seed_legacy(&fx).await;
+    let operation_id = open_backup_preflight(&fx, "fence", 10).await;
+
+    // Live work parked: one QUEUED + one LEASED non-migration job must be
+    // durably checkpointed by the fence.
+    assert!(
+        raw_tenant_err(&fx, &insert_job_sql(&fx, "queued-1", "some.work", "QUEUED"))
+            .await
+            .is_none()
+    );
+    assert!(
+        raw_tenant_err(&fx, &insert_job_sql(&fx, "leased-1", "some.work", "LEASED"))
+            .await
+            .is_none()
+    );
+
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&quiesced);
+    assert_eq!(
+        read_op(&fx, operation_id).await.state,
+        OperationState::Quiesced
+    );
+
+    // Watermarks + checkpointed work recorded durably.
+    assert_eq!(
+        count_rows(&fx, "migration_fences", "WHERE mode='QUIESCED'").await,
+        1
+    );
+    assert_eq!(count_rows(&fx, "migration_quiesced_work", "").await, 2);
+
+    // Legacy event append — fenced.
+    let err = raw_tenant_err(&fx, &legacy_event_sql(&fx, None))
+        .await
+        .expect("event insert denied");
+    assert!(err.contains("migration_write_fenced"), "{err}");
+
+    // Legacy projection — fenced.
+    let err = raw_tenant_err(
+        &fx,
+        &format!(
+            "INSERT INTO {} (id, source_event_id, journal_entry_id, account_id, \
+               debit_amount, credit_amount, description, posted_at) \
+             VALUES ('{}','{}','{}','{}',1.0,0.0,'x',NOW())",
+            fx.tenant.table("projected_ledger_entries"),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ),
+    )
+    .await
+    .expect("projection insert denied");
+    assert!(err.contains("migration_write_fenced"), "{err}");
+
+    // Shared master mutation (chart upsert) — fenced.
+    let err = raw_tenant_err(
+        &fx,
+        &format!(
+            "UPDATE {} SET account_name = 'hijacked' WHERE account_number = '1000'",
+            fx.tenant.table("chart_of_accounts"),
+        ),
+    )
+    .await
+    .expect("chart update denied");
+    assert!(err.contains("migration_write_fenced"), "{err}");
+
+    // A canonical-stamped event is fenced too — the canonical carve-out is
+    // RETIRED-only.
+    let err = raw_tenant_err(&fx, &legacy_event_sql(&fx, Some("canonical")))
+        .await
+        .expect("canonical event denied under quiesce");
+    assert!(err.contains("migration_write_fenced"), "{err}");
+
+    // Worker boundary: no non-migration job may be enqueued...
+    let err = raw_tenant_err(&fx, &insert_job_sql(&fx, "queued-2", "some.work", "QUEUED"))
+        .await
+        .expect("foreign job insert denied");
+    assert!(err.contains("migration_write_fenced:jobs_insert"), "{err}");
+
+    // ...or claimed — the parked QUEUED job must stay parked.
+    let job_row = fx
+        .harness
+        .pool_conn()
+        .await
+        .query_one(Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT job_id::text AS id FROM {} WHERE dedupe_key='queued-1'",
+                fx.tenant.table("jobs"),
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let job_id = job_row.try_get::<String>("", "id").unwrap();
+    let err = raw_tenant_err(
+        &fx,
+        &format!(
+            "UPDATE {} SET state='LEASED', lease_owner='w-2' \
+             WHERE job_id = '{job_id}'::uuid",
+            fx.tenant.table("jobs"),
+        ),
+    )
+    .await
+    .expect("foreign job claim denied");
+    assert!(err.contains("migration_write_fenced:jobs_lease"), "{err}");
+
+    // The migration lane itself is admitted: the batch handler enqueue
+    // passes, and a replay-bypassed transaction may write financial rows.
+    assert!(
+        raw_tenant_err(
+            &fx,
+            &insert_job_sql(&fx, "batch-1", digest::BACKFILL_JOB_HANDLER, "QUEUED"),
+        )
+        .await
+        .is_none(),
+        "migration batch handler insert passes under quiesce"
+    );
+    let bypassed = raw_tenant_err(
+        &fx,
+        &format!(
+            "SELECT set_config('migration.replay_bypass','on',true); {}",
+            legacy_event_sql(&fx, None)
+        ),
+    )
+    .await;
+    assert!(bypassed.is_none(), "replay lane admitted: {bypassed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// §7 recovery — record a coherent recovery set, REHEARSE the restore, then
+// the pre-activation rollback lifts the fence and writes open again.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn restore_rehearsal_and_rollback_lifts_fence() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-restore").await.expect("fixture");
+    seed_legacy(&fx).await;
+
+    let opened = service::open_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &NewMigrationOperation {
+            migration_key: "restore".to_string(),
+            batch_size: 10,
+        },
+    )
+    .await;
+    let operation_id: Uuid = committed(&opened)["operation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Backup — a coherent, secrets-free manifest of every covered table.
+    let backed = service::backup_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+    )
+    .await;
+    committed(&backed);
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let set = recovery::latest_set(&ht.tx, operation_id)
+        .await
+        .expect("set read")
+        .expect("set exists");
+    let tables = set.manifest["tables"].as_array().expect("tables array");
+    assert!(!tables.is_empty(), "manifest covers tables");
+    let manifest_text = set.manifest.to_string();
+    assert!(
+        !manifest_text.contains("postgres://") && !manifest_text.contains("password"),
+        "manifest carries no secrets: {manifest_text}"
+    );
+    // Rehearse — read back every recorded table into the scratch schema.
+    let rehearsed =
+        service::rehearse_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id, None)
+            .await;
+    committed(&rehearsed);
+    let set = recovery::latest_set(&ht.tx, operation_id)
+        .await
+        .expect("set read")
+        .expect("set exists");
+    assert_eq!(set.state, "REHEARSED_PASS");
+    assert!(set.rehearsal_count >= 1);
+    ht.rollback().await.expect("rollback");
+
+    // Preflight → quiesce — fence engages.
+    let pref = service::preflight_operation(
+        &fx.harness.registry,
+        &fx.harness.registry.catalog,
+        &fx.operator_ctx,
+        &operation_id,
+        true,
+    )
+    .await;
+    committed(&pref);
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&quiesced);
+    let err = raw_tenant_err(&fx, &legacy_event_sql(&fx, None))
+        .await
+        .expect("event insert denied under quiesce");
+    assert!(err.contains("migration_write_fenced"), "{err}");
+
+    // Pre-activation rollback: terminal for the operation, the fence is
+    // lifted, and writes open again.
+    let rolled =
+        service::rollback_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&rolled);
+    assert_eq!(
+        read_op(&fx, operation_id).await.state,
+        OperationState::RolledBack
+    );
+    assert_eq!(
+        count_rows(&fx, "migration_fences", "WHERE mode='LIFTED'").await,
+        1
+    );
+    assert!(
+        raw_tenant_err(&fx, &legacy_event_sql(&fx, None))
+            .await
+            .is_none(),
+        "writes open after the fence lifts"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.6 — changed inputs invalidate the approval: a source-stream write
+// after `migration.approve` fails activation closed (APPROVAL_STALE).
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn changed_inputs_invalidate_approval_at_activation() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-stale").await.expect("fixture");
+    seed_legacy(&fx).await;
+    let operation_id = open_quiesce_expand(&fx, "stale", 10).await;
+    drain(&fx, operation_id, 6).await;
+    let verified =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&verified);
+
+    let op = read_op(&fx, operation_id).await;
+    let bound = digest::approve_intent_digest(&fx.entity_id, &operation_id, None);
+    let requested = workflow::service::request_approval(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        "hc08-approve-request",
+        NewApproval {
+            operation: APPROVE_OPERATION.to_string(),
+            contract_version: 1,
+            bound_digest: bound,
+            source_kind: Some("migration_operations".into()),
+            source_id: Some(operation_id.to_string()),
+            source_version: Some(op.version),
+            amount: None,
+            currency: None,
+            beneficiary_id: None,
+            beneficiary_revision: None,
+            policy_versions: serde_json::json!({}),
+            approver_spec: serde_json::json!({"kind": "any_member", "quorum": 1, "sod": "none"}),
+            ttl_secs: Some(3600),
+            impact_preview: serde_json::json!({}),
+            proposal_ref: None,
+            request_nonce: 1,
+            create_work_item: false,
+            book_id: None,
+        },
+    )
+    .await;
+    let approval_id: Uuid = committed_cmd(&requested)["approval_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let decided = workflow::service::decide_approval(
+        &fx.harness.registry,
+        &fx.approver_ctx,
+        "hc08-approve-decide",
+        approval_id,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await;
+    committed_cmd(&decided);
+    let approved = service::approve_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &operation_id,
+        &approval_id,
+    )
+    .await;
+    committed(&approved);
+
+    // The input moves after approval — the replay lane writes one more
+    // source event under the bypass (the only lawful writer).
+    assert!(raw_tenant_err(
+        &fx,
+        &format!(
+            "SELECT set_config('migration.replay_bypass','on',true); {}",
+            legacy_event_sql(&fx, None)
+        ),
+    )
+    .await
+    .is_none());
+
+    let denied = service::activate_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &operation_id,
+        &Uuid::nil(),
+    )
+    .await;
+    let result = committed(&denied);
+    assert_eq!(result["failure_code"].as_str(), Some("APPROVAL_STALE"));
+    let op = read_op(&fx, operation_id).await;
+    assert_eq!(op.state, OperationState::Failed);
+    assert_eq!(op.failure_code.as_deref(), Some("APPROVAL_STALE"));
+}
+
+// ---------------------------------------------------------------------------
+// §7.8 — the full cutover path end to end: postcheck proves the retired
+// surface stays fenced, the canonical rehearsal writes land inside the
+// sandboxed savepoint, and report agreement holds.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn full_cutover_path_postcheck_and_retired_fence() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-postcheck").await.expect("fixture");
+    seed_legacy(&fx).await;
+    let operation_id = open_quiesce_expand(&fx, "postcheck", 10).await;
+
+    // External-work scan before activation — report + no parked effects
+    // in this fixture → CLEAN.
+    let scanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
+    committed(&scanned);
+
+    drain(&fx, operation_id, 6).await;
+    let verified =
+        service::verify_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    committed(&verified);
+
+    let op = read_op(&fx, operation_id).await;
+    let bound = digest::approve_intent_digest(&fx.entity_id, &operation_id, None);
+    let requested = workflow::service::request_approval(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        "hc08-pc-approve-request",
+        NewApproval {
+            operation: APPROVE_OPERATION.to_string(),
+            contract_version: 1,
+            bound_digest: bound,
+            source_kind: Some("migration_operations".into()),
+            source_id: Some(operation_id.to_string()),
+            source_version: Some(op.version),
+            amount: None,
+            currency: None,
+            beneficiary_id: None,
+            beneficiary_revision: None,
+            policy_versions: serde_json::json!({}),
+            approver_spec: serde_json::json!({"kind": "any_member", "quorum": 1, "sod": "none"}),
+            ttl_secs: Some(3600),
+            impact_preview: serde_json::json!({}),
+            proposal_ref: None,
+            request_nonce: 1,
+            create_work_item: false,
+            book_id: None,
+        },
+    )
+    .await;
+    let approval_id: Uuid = committed_cmd(&requested)["approval_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let decided = workflow::service::decide_approval(
+        &fx.harness.registry,
+        &fx.approver_ctx,
+        "hc08-pc-approve-decide",
+        approval_id,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await;
+    committed_cmd(&decided);
+    let approved = service::approve_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &operation_id,
+        &approval_id,
+    )
+    .await;
+    committed(&approved);
+    let activated = service::activate_operation(
+        &fx.harness.registry,
+        &fx.operator_ctx,
+        &operation_id,
+        &Uuid::nil(),
+    )
+    .await;
+    committed(&activated);
+    assert_eq!(
+        read_op(&fx, operation_id).await.state,
+        OperationState::Activated
+    );
+
+    // The fence is retired: legacy surfaces stay fenced forever, canonical
+    // writes open only for the canonical-stamped stream, and the worker
+    // queue accepts ordinary work again.
+    assert_eq!(
+        count_rows(&fx, "migration_fences", "WHERE mode='RETIRED'").await,
+        1
+    );
+
+    let checked =
+        service::postcheck_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
+    let result = committed(&checked);
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let row = ht
+        .tx
+        .query_one(Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT checks::text AS checks FROM {}",
+                fx.tenant.table("migration_postcheck_reports"),
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let checks: serde_json::Value =
+        serde_json::from_str(&row.try_get::<String>("", "checks").unwrap()).unwrap();
+    ht.rollback().await.expect("rollback");
+    assert_eq!(result["postcheck_state"].as_str(), Some("PASS"));
+    for check in checks.as_array().expect("checks array") {
+        assert_eq!(
+            check["state"].as_str(),
+            Some("PASS"),
+            "postcheck {} passed",
+            check["check"]
+        );
+    }
+
+    // Negative retired-route tests at the DB boundary.
+    let err = raw_tenant_err(
+        &fx,
+        &format!(
+            "INSERT INTO {} (id, source_event_id, journal_entry_id, account_id, \
+               debit_amount, credit_amount, description, posted_at) \
+             VALUES ('{}','{}','{}','{}',1.0,0.0,'x',NOW())",
+            fx.tenant.table("projected_ledger_entries"),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ),
+    )
+    .await
+    .expect("retired projection denied");
+    assert!(err.contains("migration_write_retired"), "{err}");
+
+    let err = raw_tenant_err(&fx, &legacy_event_sql(&fx, None))
+        .await
+        .expect("retired legacy event denied");
+    assert!(err.contains("migration_write_retired:events"), "{err}");
+
+    // The canonical stream is admitted: runtime='canonical' metadata.
+    assert!(
+        raw_tenant_err(&fx, &legacy_event_sql(&fx, Some("canonical")))
+            .await
+            .is_none(),
+        "canonical event admitted under retired fence"
+    );
+
+    // Ordinary work resumes on the queue.
+    assert!(
+        raw_tenant_err(&fx, &insert_job_sql(&fx, "post-1", "some.work", "QUEUED"))
+            .await
+            .is_none(),
+        "non-migration jobs accepted after retirement"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.3 — external scan: a parked provider effect is durably reported and
+// raises exactly one summary work item; receipts are preserved.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn external_scan_reports_parked_effects_and_work_item() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("hc08-external").await.expect("fixture");
+    seed_legacy(&fx).await;
+    let operation_id = open_quiesce_expand(&fx, "external", 10).await;
+
+    // One in-flight provider submission + one unknown-outcome effect —
+    // the ambiguous set that must reconcile before any resend.
+    assert!(
+        raw_tenant_err(&fx, &insert_effect_sql(&fx, "ek-1", "SUBMITTED"))
+            .await
+            .is_none()
+    );
+    assert!(
+        raw_tenant_err(&fx, &insert_effect_sql(&fx, "ek-2", "OUTCOME_UNKNOWN"))
+            .await
+            .is_none()
+    );
+
+    let scanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
+    committed(&scanned);
+
+    assert_eq!(count_rows(&fx, "migration_external_reports", "").await, 1);
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let row = ht
+        .tx
+        .query_one(Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT state, findings::text AS findings FROM {}",
+                fx.tenant.table("migration_external_reports"),
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "state").unwrap(), "PARKED");
+    let findings: serde_json::Value =
+        serde_json::from_str(&row.try_get::<String>("", "findings").unwrap()).unwrap();
+    assert_eq!(findings["parked_effects_total"].as_u64().unwrap(), 2);
+    // Provider idempotency keys are preserved verbatim — resend, when the
+    // operator approves it, reuses the recorded identity.
+    let keys: Vec<&str> = findings["parked_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["provider_idempotency_key"].as_str())
+        .collect();
+    assert!(keys.contains(&"ek-1") && keys.contains(&"ek-2"));
+    ht.rollback().await.expect("rollback");
+
+    // The durable attention item exists — dedupe-keyed per fence epoch.
+    assert_eq!(
+        count_rows(
+            &fx,
+            "work_items",
+            "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'"
+        )
+        .await,
+        1
+    );
+    // A repeat scan does not mint a second work item (same dedupe key).
+    let rescanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
+    committed(&rescanned);
+    assert_eq!(
+        count_rows(
+            &fx,
+            "work_items",
+            "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count_rows(&fx, "migration_external_reports", "").await, 2);
 }

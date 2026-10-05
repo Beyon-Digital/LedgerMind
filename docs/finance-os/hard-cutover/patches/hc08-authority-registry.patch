@@ -1,0 +1,24 @@
+diff --git a/apps/core/src/finance/commands/authority.rs b/apps/core/src/finance/commands/authority.rs
+index 9da9f2c..0fa241e 100644
+--- a/apps/core/src/finance/commands/authority.rs
++++ b/apps/core/src/finance/commands/authority.rs
+@@ -475,11 +475,19 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
+     ),
+     ("journal.post", pa(&["journal:post"], true, &[])),
+     ("migration.activate", p(&[], false, &[])),
++    ("migration.approve", p(&[], false, &[])),
+     ("migration.backfill.batch", p(&[], false, &[])),
++    ("migration.backup", p(&[], false, &[])),
+     ("migration.expand", p(&[], false, &[])),
++    ("migration.external_scan", p(&[], false, &[])),
+     ("migration.open", p(&[], false, &[])),
++    ("migration.postcheck", p(&[], false, &[])),
++    ("migration.preflight", p(&[], false, &[])),
++    ("migration.quiesce", p(&[], false, &[])),
++    ("migration.rehearse_restore", p(&[], false, &[])),
+     ("migration.resume", p(&[], false, &[])),
+     ("migration.rollback", p(&[], false, &[])),
++    ("migration.status", p(&[], false, &[])),
+     ("migration.verify", p(&[], false, &[])),
+     ("party.duplicate_suspect", p(&[], false, &[])),
+     (

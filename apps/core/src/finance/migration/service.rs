@@ -2,13 +2,26 @@
 //! receipt; backfill batches run as leased P08 jobs.
 //!
 //! Commands (command_type strings):
-//!   `migration.open`      — plan + ledger row (deterministic id).
-//!   `migration.expand`    — additive expand + replay principal.
+//!   `migration.open`       — plan + ledger row (deterministic id).
+//!   `migration.backup`     — coherent recovery-set manifest (§7.1).
+//!   `migration.rehearse_restore` — scratch-schema restore rehearsal.
+//!   `migration.preflight`  — admission battery + dry-run diff.
+//!   `migration.quiesce`    — engage the write fence + checkpoint work.
+//!   `migration.expand`     — additive expand + replay principal.
 //!   `migration.backfill.batch` — one bounded batch (jobs-driven).
-//!   `migration.verify`    — parity computation + evidence + PASS/FAIL.
-//!   `migration.activate`  — approval-bound capability flip.
-//!   `migration.rollback`  — pre-activation capability disable (§18.4).
-//!   `migration.resume`    — epoch bump + re-seed the batch chain.
+//!   `migration.verify`     — parity computation + evidence + PASS/FAIL.
+//!   `migration.external_scan` — parked provider-effect report (§7.3).
+//!   `migration.approve`    — governed approval bound to live inputs.
+//!   `migration.activate`   — approval-bound capability flip.
+//!   `migration.postcheck`  — post-activation verification battery.
+//!   `migration.status`     — member-visible read-only inspection.
+//!   `migration.rollback`   — pre-activation capability disable (§18.4).
+//!   `migration.resume`     — epoch bump + re-seed the batch chain.
+//!
+//! Every mutating command requires the `migration:operate` capability —
+//! the operator plane. `migration.status` stays member-readable (§7:
+//! "ordinary owners may inspect authorized status"). Agents/tenants can
+//! never reach the mutating surface.
 //!
 //! The driver `run_backfill_once` claims `migration.backfill.batch` jobs
 //! under a lease, runs each as a UoW command (receipted), then finalizes
@@ -27,7 +40,7 @@ use super::operation;
 use super::replay;
 use super::rowutil;
 use super::types::{BatchRun, NewMigrationOperation, OperationState};
-use super::{activate, verify};
+use super::{activate, approve, external, fence, postcheck, preflight, recovery, status, verify};
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{open_routing_target, ResolvedExecutionContext};
@@ -38,14 +51,39 @@ use crate::finance::context::error as vocab;
 use crate::finance::jobs::{self, ClaimSpec, Failure, FailureClass, JobRow, Lease};
 
 pub const OPEN_OPERATION: &str = "migration.open";
+pub const BACKUP_OPERATION: &str = "migration.backup";
+pub const REHEARSE_OPERATION: &str = "migration.rehearse_restore";
+pub const PREFLIGHT_OPERATION: &str = "migration.preflight";
+pub const QUIESCE_OPERATION: &str = "migration.quiesce";
 pub const EXPAND_OPERATION: &str = "migration.expand";
 pub const BACKFILL_OPERATION: &str = "migration.backfill.batch";
 pub const VERIFY_OPERATION: &str = "migration.verify";
+pub const EXTERNAL_SCAN_OPERATION: &str = "migration.external_scan";
+pub const APPROVE_OPERATION: &str = "migration.approve";
 pub const ACTIVATE_OPERATION: &str = "migration.activate";
+pub const POSTCHECK_OPERATION: &str = "migration.postcheck";
+pub const STATUS_OPERATION: &str = "migration.status";
 pub const ROLLBACK_OPERATION: &str = "migration.rollback";
 pub const RESUME_OPERATION: &str = "migration.resume";
 
+/// The operator-plane scope — every mutating migration command requires
+/// it in the membership's `granted_scopes`. Tenant owner/agent scope
+/// sets do NOT include it (`workspaces::OWNER_SCOPES` excludes it by
+/// design); an owner grants it explicitly or the run executes as the
+/// migration service principal. Agents/tenants can never reach it.
+pub const MIGRATION_OPERATOR_SCOPE: &str = "migration:operate";
+
 const CONTRACT_VERSION: u32 = 1;
+
+/// The operator gate — mutating commands only. `migration:operate` in
+/// the resolved scope set, else FORBIDDEN. Status reads are open.
+fn require_operator(ctx: &ResolvedExecutionContext) -> Result<(), MigrationError> {
+    if ctx.has_scope(MIGRATION_OPERATOR_SCOPE) {
+        Ok(())
+    } else {
+        Err(MigrationError::forbidden("operator_capability_required"))
+    }
+}
 
 fn envelope(
     command_type: &str,
@@ -108,6 +146,7 @@ pub async fn open_operation(
     ctx: &ResolvedExecutionContext,
     input: &NewMigrationOperation,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let env = envelope(
         OPEN_OPERATION,
         ctx.entity_id(),
@@ -158,6 +197,7 @@ pub async fn expand_operation(
     ctx: &ResolvedExecutionContext,
     operation_id: &Uuid,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let operation_id = *operation_id;
     let env = envelope(
         EXPAND_OPERATION,
@@ -177,7 +217,17 @@ pub async fn expand_operation(
             // Idempotent re-entry: an op that already passed EXPANDED
             // (backfilling, verified, activated) has every expand step
             // recorded — a re-run is a no-op, not a state regression.
-            if op.state != OperationState::Planned && op.state != OperationState::Expanded {
+            // §7 ordering: expansion runs INSIDE the quiesced window —
+            // QUIESCED is the entry state; PLANNED means the fence was
+            // never engaged and expanding writable books is forbidden.
+            if op.state != OperationState::Quiesced && op.state != OperationState::Expanded {
+                if op.state == OperationState::Planned || op.state == OperationState::Preflighted {
+                    return Err(MigrationError::forbidden(format!(
+                        "operation_state:{}",
+                        op.state.as_str()
+                    ))
+                    .into());
+                }
                 let mut result = op_payload(&op);
                 result["already_expanded"] = serde_json::json!(true);
                 return Ok(ok("EXPANDED", result));
@@ -192,7 +242,7 @@ pub async fn expand_operation(
             operation::transition(
                 tx,
                 op.operation_id,
-                &[OperationState::Planned, OperationState::Expanded],
+                &[OperationState::Quiesced, OperationState::Expanded],
                 OperationState::Expanded,
                 "book_id = $4::uuid, replay_principal_id = $5::uuid,",
                 vec![ex.book_id.to_string().into(), pid.to_string().into()],
@@ -242,6 +292,7 @@ pub async fn verify_operation(
     ctx: &ResolvedExecutionContext,
     operation_id: &Uuid,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let operation_id = *operation_id;
     let env = envelope(
         VERIFY_OPERATION,
@@ -319,6 +370,7 @@ pub async fn activate_operation(
     operation_id: &Uuid,
     approval_id: &Uuid,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let operation_id = *operation_id;
     let approval_id = *approval_id;
     let env = envelope(
@@ -338,10 +390,23 @@ pub async fn activate_operation(
             let op = operation::get_for_update(tx, operation_id)
                 .await?
                 .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
-            activate::activate(tx, &inv, &op).await?;
+            let verdict = activate::activate(tx, &inv, &op).await?;
             let mut result = op_payload(&op);
-            result["state"] = serde_json::json!("ACTIVATED");
-            Ok(ok("ACTIVATED", result))
+            match verdict {
+                activate::ActivateVerdict::Activated => {
+                    result["state"] = serde_json::json!("ACTIVATED");
+                    Ok(ok("ACTIVATED", result))
+                }
+                // The stale-denial commits: the durable FAILED row is the
+                // point — rolling it back would leave a stale approval
+                // quietly retryable (§7 "changed input invalidates
+                // approval" must be fail-closed).
+                activate::ActivateVerdict::ApprovalStale => {
+                    result["state"] = serde_json::json!("FAILED");
+                    result["failure_code"] = serde_json::json!("APPROVAL_STALE");
+                    Ok(ok("APPROVAL_STALE", result))
+                }
+            }
         })
     })
     .await
@@ -356,6 +421,7 @@ pub async fn rollback_operation(
     ctx: &ResolvedExecutionContext,
     operation_id: &Uuid,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let operation_id = *operation_id;
     let env = envelope(
         ROLLBACK_OPERATION,
@@ -390,6 +456,7 @@ pub async fn resume_operation(
     ctx: &ResolvedExecutionContext,
     operation_id: &Uuid,
 ) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
     let operation_id = *operation_id;
     let env = envelope(
         RESUME_OPERATION,
@@ -683,4 +750,392 @@ async fn live_leases(tx: &DatabaseTransaction) -> Result<i64, jobs::JobsError> {
     let n: String = row.try_get("", "n").map_err(jobs::JobsError::storage)?;
     n.parse()
         .map_err(|_| jobs::JobsError::dependency("inflight_count_decode"))
+}
+
+// ---------------------------------------------------------------------------
+// §7 cutover commands — backup → rehearse → preflight → quiesce →
+// external scan → approve → postcheck → status.
+// ---------------------------------------------------------------------------
+
+/// `migration.backup` — record the coherent recovery-set manifest for the
+/// operation's entity (§7.1). Secrets-free: the catalog facts carry only
+/// presence flags, never the DSN. Idempotent per open op — re-runs mint a
+/// new set (`seq` advances; earlier sets stay for audit).
+pub async fn backup_operation(
+    registry: &DbRegistry,
+    catalog: &sea_orm::DatabaseConnection,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let env = envelope(
+        BACKUP_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!("migration:{operation_id}:backup:{}", uuid::Uuid::new_v4()),
+        serde_json::json!({"operation_id": operation_id.to_string()}),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    let catalog = catalog.clone();
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            if !op.state.is_pre_activation() && op.state != OperationState::Failed {
+                return Err(MigrationError::forbidden(format!(
+                    "operation_state:{}",
+                    op.state.as_str()
+                ))
+                .into());
+            }
+            let facts = recovery::catalog_facts(&catalog, inv.context.tenant_id()).await?;
+            let outcome = recovery::record_set(tx, &op, inv.command_id, &facts).await?;
+            let mut result = op_payload(&op);
+            result["set_id"] = serde_json::json!(outcome.set_id.to_string());
+            result["set_state"] = serde_json::json!(outcome.state);
+            Ok(ok("BACKED_UP", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.rehearse_restore` — copy the manifest's PK sample into a
+/// scratch schema, re-read, re-fingerprint, drop (§7: rehearse
+/// restoration, not just backup creation).
+pub async fn rehearse_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+    set_id: Option<&Uuid>,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let set_id = set_id.copied();
+    let env = envelope(
+        REHEARSE_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!("migration:{operation_id}:rehearse:{}", uuid::Uuid::new_v4()),
+        serde_json::json!({
+            "operation_id": operation_id.to_string(),
+            "set_id": set_id.map(|s| s.to_string()),
+        }),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, _inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            if !op.state.is_pre_activation() && op.state != OperationState::Failed {
+                return Err(MigrationError::forbidden(format!(
+                    "operation_state:{}",
+                    op.state.as_str()
+                ))
+                .into());
+            }
+            let set = match set_id {
+                Some(id) => recovery::get_set(tx, id)
+                    .await?
+                    .ok_or_else(|| MigrationError::not_found("migration_recovery_set", id))?,
+                None => recovery::latest_set(tx, operation_id)
+                    .await?
+                    .ok_or_else(|| {
+                        MigrationError::not_found("migration_recovery_set", operation_id)
+                    })?,
+            };
+            let (passed, detail) = recovery::rehearse(tx, &op, &set).await?;
+            recovery::record_rehearsal(tx, &set, passed, None).await?;
+            let mut result = op_payload(&op);
+            result["set_id"] = serde_json::json!(set.set_id.to_string());
+            result["rehearsal_passed"] = serde_json::json!(passed);
+            result["rehearsal"] = detail;
+            Ok(ok("REHEARSED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.preflight` — the §7.1 admission battery + dry-run diff.
+/// `accept_review=true` is the operator's explicit acknowledgement of
+/// NEEDS_REVIEW findings; BLOCKED always fails the op (durable checkpoint).
+pub async fn preflight_operation(
+    registry: &DbRegistry,
+    catalog: &sea_orm::DatabaseConnection,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+    accept_review: bool,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let env = envelope(
+        PREFLIGHT_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!(
+            "migration:{operation_id}:preflight:{}",
+            uuid::Uuid::new_v4()
+        ),
+        serde_json::json!({
+            "operation_id": operation_id.to_string(),
+            "accept_review": accept_review,
+        }),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    let catalog = catalog.clone();
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            if op.state != OperationState::Planned && op.state != OperationState::Preflighted {
+                return Err(MigrationError::forbidden(format!(
+                    "operation_state:{}",
+                    op.state.as_str()
+                ))
+                .into());
+            }
+            let facts = recovery::catalog_facts(&catalog, inv.context.tenant_id()).await?;
+            let outcome = preflight::run(tx, &inv, &op, &facts, accept_review).await?;
+            let mut result = op_payload(&op);
+            result["report_id"] = serde_json::json!(outcome.report.report_id.to_string());
+            result["preflight_state"] = serde_json::json!(outcome.state);
+            Ok(ok("PREFLIGHTED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.quiesce` — engage the DB write fence for the entity and
+/// durably checkpoint live queue work (§7.2). Idempotent per op — a
+/// replayed command returns the same receipt.
+pub async fn quiesce_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let env = envelope(
+        QUIESCE_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!("migration:{operation_id}:quiesce"),
+        serde_json::json!({"operation_id": operation_id.to_string()}),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            // The fence DDL lives on tenants provisioned before HC08 —
+            // installing it here makes the quiesce self-sufficient.
+            fence::install(tx).await?;
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            if op.state != OperationState::Preflighted {
+                return Err(MigrationError::forbidden(format!(
+                    "operation_state:{}",
+                    op.state.as_str()
+                ))
+                .into());
+            }
+            let outcome = fence::engage(tx, &op, inv.command_id).await?;
+            // Drain/checkpoint accepted work before the fence is reported —
+            // QUEUED rows are durably named, LEASED rows get cancel_requested
+            // (§7.2). All inside the same transaction as the fence flip.
+            let (queued, leased) = fence::checkpoint_live_work(tx, &op, &outcome).await?;
+            operation::transition(
+                tx,
+                op.operation_id,
+                &[OperationState::Preflighted],
+                OperationState::Quiesced,
+                "",
+                vec![],
+            )
+            .await?;
+            operation::record_step(tx, op.operation_id, "quiesced").await?;
+            let mut result = op_payload(&op);
+            result["state"] = serde_json::json!("QUIESCED");
+            result["fence_epoch"] = serde_json::json!(outcome.fence_epoch);
+            result["watermarks"] = outcome.watermarks;
+            result["checkpointed"] = serde_json::json!({"queued": queued, "leased": leased});
+            Ok(ok("QUIESCED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.external_scan` — durable report over parked provider
+/// effects + the quarantined inbox (§7.3). Never re-sends.
+pub async fn external_scan_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let env = envelope(
+        EXTERNAL_SCAN_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!(
+            "migration:{operation_id}:external_scan:{}",
+            uuid::Uuid::new_v4()
+        ),
+        serde_json::json!({"operation_id": operation_id.to_string()}),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            let outcome = external::run(tx, &inv, &op).await?;
+            let mut result = op_payload(&op);
+            result["report_id"] = serde_json::json!(outcome.report.report_id.to_string());
+            result["scan_state"] = serde_json::json!(outcome.report.state);
+            Ok(ok("SCANNED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.approve` — governed consent bound to the live cutover
+/// coordinates (§7.6). The workflow approval must exist in the payload's
+/// `approval_id`; `migration.activate` re-validates the binding.
+pub async fn approve_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+    approval_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let approval_id = *approval_id;
+    let env = envelope(
+        APPROVE_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!("migration:{operation_id}:approve"),
+        serde_json::json!({
+            "operation_id": operation_id.to_string(),
+            "approval_id": approval_id.to_string(),
+        }),
+        ctx.correlation_id().map(|s| s.to_string()),
+        Some(approval_id),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            let outcome = approve::approve(tx, &inv, &op, approval_id).await?;
+            let mut result = op_payload(&op);
+            result["state"] = serde_json::json!("APPROVED_FOR_CUTOVER");
+            result["approval_row_id"] =
+                serde_json::json!(outcome.approval_row.approval_row_id.to_string());
+            Ok(ok("APPROVED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.postcheck` — the §7.8 post-activation battery. Savepoint
+/// probes make the negative tests real without leaving a footprint.
+pub async fn postcheck_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    require_operator(ctx)?;
+    let operation_id = *operation_id;
+    let env = envelope(
+        POSTCHECK_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!(
+            "migration:{operation_id}:postcheck:{}",
+            uuid::Uuid::new_v4()
+        ),
+        serde_json::json!({"operation_id": operation_id.to_string()}),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let op = operation::get_for_update(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            if op.state != OperationState::Activated {
+                return Err(MigrationError::forbidden(format!(
+                    "operation_state:{}",
+                    op.state.as_str()
+                ))
+                .into());
+            }
+            let outcome = postcheck::run(tx, &inv, &op).await?;
+            let mut result = op_payload(&op);
+            result["report_id"] = serde_json::json!(outcome.report.report_id.to_string());
+            result["postcheck_state"] = serde_json::json!(outcome.report.state);
+            Ok(ok("POSTCHECKED", result))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// `migration.status` — member-visible inspection. No operator gate:
+/// owners may inspect authorized status; the payload is secrets-free.
+pub async fn status_operation(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation_id: &Uuid,
+) -> Result<Execution, MigrationError> {
+    let operation_id = *operation_id;
+    let env = envelope(
+        STATUS_OPERATION,
+        ctx.entity_id(),
+        None,
+        format!("migration:{operation_id}:status:{}", uuid::Uuid::new_v4()),
+        serde_json::json!({"operation_id": operation_id.to_string()}),
+        ctx.correlation_id().map(|s| s.to_string()),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, _inv| {
+        Box::pin(async move {
+            let op = operation::get(tx, operation_id)
+                .await?
+                .ok_or_else(|| MigrationError::not_found("migration_operation", operation_id))?;
+            let snapshot = status::snapshot(tx, &op).await?;
+            Ok(ok("REPORTED", snapshot))
+        })
+    })
+    .await
+    .map_err(MigrationError::from)
+}
+
+/// Read-side helper (no command envelope): list ops for the status page.
+pub async fn list_operations(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    entity_id: Option<Uuid>,
+) -> Result<Vec<serde_json::Value>, MigrationError> {
+    let target = open_routing_target(registry, ctx.route()).await?;
+    routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move { status::list_ops(tx, entity_id).await })
+    })
+    .await
 }
