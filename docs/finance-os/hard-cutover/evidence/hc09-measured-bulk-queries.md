@@ -33,11 +33,17 @@ journal insert)`.
 
 | shape | lines / distinct accts / dims | baseline stmts | target stmts | baseline db_ms | target db_ms | baseline wall_ms | target wall_ms |
 |---|---|---|---|---|---|---|---|
-| s2    | 2 / 2 / –   | 8    | 6 | 10  | 4  | 38  | 20 |
-| s100  | 100 / 100 / – | 204  | 6 | 63  | 10 | 87  | 24 |
-| s100r | 100 / 2 / –   | 106  | 6 | 28  | 6  | 43  | 24 |
-| s100d | 100 / 100 / 3 sets | 304 | 7 | 44 | 8 | 58 | 21 |
-| s500  | 500 / 500 / – | 1004 | 6 | 209 | 48 | 258 | 94 |
+| s2    | 2 / 2 / –   | 8    | 6 | 10  | 4  | 38  | 23 |
+| s100  | 100 / 100 / – | 204  | 6 | 63  | 10 | 87  | 32 |
+| s100r | 100 / 2 / –   | 106  | 6 | 28  | 6  | 43  | 17 |
+| s100d | 100 / 100 / 3 sets | 304 | 7 | 44 | 10 | 58 | 22 |
+| s500  | 500 / 500 / – | 1004 | 6 | 209 | 83 | 258 | 128 |
+
+Target numbers are the committed run in `hc09-perf-posting.log`; wall and
+db milliseconds vary run to run on the shared box (a second run of the
+same binary measured s500 at 48 db_ms / 94 wall_ms — the statement
+counts are the deterministic quantity, the latencies are point samples
+under load).
 
 Target shape: `resolve(1) + dim-verify(0|1) + lock(1) + head(1) +
 journal(1) + lines(1) + event-id(1)` — flat in journal size; the
@@ -83,11 +89,11 @@ the race.
 | | |
 |---|---|
 | lanes | 6 |
-| lock-waiter samples | 18–23 observed |
+| lock-waiter samples | 18–24 observed |
 | max simultaneous waiters | 5 (transient — serialization point is the single head row) |
 | deadlocks | 0 — all six posts `Committed` |
 | book head | 1..6 gapless |
-| per-lane wall_ms | 27–131 ms |
+| per-lane wall_ms | 27–164 ms |
 
 Sorted account locks mean two lanes touching the same accounts acquire
 them in the same order regardless of journal content; the only mutual
@@ -103,11 +109,11 @@ fragments). Report statement counts are flat in paging depth:
 
 | read | statements | db_ms |
 |---|---|---|
-| `trial_balance` @30k lines | 2 | 29–30 |
-| `account_ledger_page` ×6 pages (keyset) | 3 each, flat | ≤2 |
+| `trial_balance` @30k lines | 2 | 29–63 |
+| `account_ledger_page` ×6 pages (keyset) | 3 each, flat | ≤5 |
 | `ledger_page` ×4 pages of 500 (keyset) | 1 each, flat | see plan below |
 | `overview` | 4 | 53 |
-| `trial_balance` on empty tenant | 2, 520 rows, all `0.0000`, balanced | 4 |
+| `trial_balance` on empty tenant | 2, 520 rows, all `0.0000`, balanced | 4–9 |
 
 Measured plans (full `EXPLAIN (ANALYZE, BUFFERS)` text in the run log,
 `docs/finance-os/hard-cutover/evidence/hc09-perf-posting.log`):
@@ -167,9 +173,15 @@ CARGO_INCREMENTAL=0 cargo test --manifest-path tests-container/Cargo.toml \
 #           canonical_reads_measured   (run log: hc09-perf-posting.log)
 ```
 
-Full-gate results (check, clippy ×2, `cargo test`, counted container
-suite) are appended below after the final run.
+## Gate — all green on the lane commit
 
-## Gate
+| command | result |
+|---|---|
+| `CARGO_INCREMENTAL=0 cargo check --lib` | clean |
+| `CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings` | clean |
+| `CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | clean |
+| `CARGO_INCREMENTAL=0 cargo test` | 200 executed, 0 failed, 0 ignored |
+| `python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml` | **FINANCE-GATE-PASS** — 64 test binaries, 610 executed, 0 failed, 0 ignored, 551 s |
 
-TBD
+`SKIP_DOCKER_TESTS` unset; every container proof ran against real
+postgres:11-alpine instances.
