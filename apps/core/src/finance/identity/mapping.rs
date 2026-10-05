@@ -55,7 +55,8 @@ pub async fn map_existing_tenant(
     let tenant = registry
         .catalog
         .query_one(sql(
-            "SELECT id,name,target_schema_name,status::text AS status \
+            "SELECT id,name,target_schema_name,status::text AS status, \
+                    tier::text AS tier, db_connection_string \
              FROM global_catalog.tenants WHERE id=$1",
             vec![tenant_id.into()],
         ))
@@ -64,15 +65,34 @@ pub async fn map_existing_tenant(
     let name: String = tenant.try_get("", "name")?;
     let schema: String = tenant.try_get("", "target_schema_name")?;
     let tenant_status: String = tenant.try_get("", "status")?;
+    let tier: String = tenant.try_get("", "tier")?;
+    let dsn: Option<String> = tenant.try_get("", "db_connection_string")?;
+
+    // Resolve the tenant's OWN plane for the read/write probes: an
+    // ENTERPRISE_SILO row names a dedicated database (target_schema_name
+    // 'public'), and the shared pool has a 'public' schema of its own —
+    // checking the pool would satisfy the probe while the silo profile
+    // row would be written into pool public (HC10-B finding).
+    let plane = if tier == "ENTERPRISE_SILO" {
+        match &dsn {
+            Some(dsn) => Some(registry.silo(dsn).await?),
+            None => None,
+        }
+    } else {
+        Some(registry.dedicated_tenant_pool_connection().await?)
+    };
 
     // Read-only verification on the tenant side: the schema must physically
     // exist before the entity can report ACTIVE.
-    let schema_present = schema_exists(registry, &schema).await?;
+    let schema_present = match &plane {
+        Some(conn) => schema_exists(conn, &schema).await?,
+        None => false,
+    };
     // Tenant-side half of the map: bring the schema up to the P03 shape and
     // seed legal_entity_profile (migration_state='MAPPED'). A failure here is
     // honest — the entity maps as PROVISIONING and a repair re-run converges.
     let profile_seeded = if schema_present {
-        match seed_mapped_profile(registry, tenant_id, &schema, &name).await {
+        match seed_mapped_profile(plane.as_ref().expect("plane"), tenant_id, &schema, &name).await {
             Ok(done) => done,
             Err(error) => {
                 // Honest degradation: the entity maps as PROVISIONING and a
@@ -264,9 +284,12 @@ pub async fn sync_membership_mappings(
     Ok(n as usize)
 }
 
-/// Physical schema presence on the tenant pool — read-only, no FK fiction.
-async fn schema_exists(registry: &DbRegistry, schema: &str) -> Result<bool, IdentityError> {
-    let conn = registry.dedicated_tenant_pool_connection().await?;
+/// Physical schema presence on the tenant's resolved plane — read-only,
+/// no FK fiction.
+async fn schema_exists(
+    conn: &sea_orm::DatabaseConnection,
+    schema: &str,
+) -> Result<bool, IdentityError> {
     let row = conn
         .query_one(sql(
             "SELECT 1 AS present FROM information_schema.schemata WHERE schema_name=$1",
@@ -281,8 +304,11 @@ async fn schema_exists(registry: &DbRegistry, schema: &str) -> Result<bool, Iden
 /// always has one — provisioned tenants seed it), and write the
 /// `legal_entity_profile` row in one tenant-pool transaction. Catalog state
 /// is touched only afterwards, so a crash here leaves the catalog unmapped.
+/// The connection is the tenant's resolved plane — a pool schema or the
+/// silo database (where `schema` is `public`); `SET LOCAL` is legal on
+/// both.
 async fn seed_mapped_profile(
-    registry: &DbRegistry,
+    conn: &sea_orm::DatabaseConnection,
     tenant_id: Uuid,
     schema: &str,
     display_name: &str,
@@ -292,7 +318,7 @@ async fn seed_mapped_profile(
     // One transaction on one pinned connection: SET LOCAL search_path must
     // cover the DDL AND the insert — a pooled execute_unprepared acquires a
     // fresh connection per call, so a session-level SET would leak.
-    let tx = registry.tenant_pool.begin().await?;
+    let tx = conn.begin().await?;
     tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
         .await?;
     tx.execute_unprepared(ddl::TENANT_DDL).await?;
