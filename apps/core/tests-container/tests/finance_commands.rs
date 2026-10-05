@@ -517,10 +517,7 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         count_rows(&fx, "projected_ledger_entries", "WHERE 1=1").await,
         0
     );
-    assert_eq!(
-        count_rows(&fx, "book_journal_lines", "WHERE 1=1").await,
-        0
-    );
+    assert_eq!(count_rows(&fx, "book_journal_lines", "WHERE 1=1").await, 0);
 
     // Effect identity is the derived one — verifiable without reading rows.
     assert_eq!(effects.len(), 1);

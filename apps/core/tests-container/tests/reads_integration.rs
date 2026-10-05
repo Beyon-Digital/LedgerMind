@@ -115,10 +115,9 @@ async fn reads_render_exact_money_and_pages() {
 
     // Next page: the keyset walks to older history.
     let cursor = page.next_cursor.clone().expect("more history");
-    let page2 =
-        core_lib::accounting::ledger_page(&registry, &ctx, Some(&cursor), Some(10), true)
-            .await
-            .expect("ledger page 2");
+    let page2 = core_lib::accounting::ledger_page(&registry, &ctx, Some(&cursor), Some(10), true)
+        .await
+        .expect("ledger page 2");
     assert_eq!(page2.entries.len(), 1);
     assert_eq!(page2.entries[0].posted_at, "2026-01-20T12:00:00+00:00");
     assert_eq!(page2.entries[0].debit_amount, "100.0000");
@@ -147,15 +146,10 @@ async fn reads_render_exact_money_and_pages() {
             .with_timezone(&chrono::Utc),
         &uuid::Uuid::nil(),
     );
-    let empty = core_lib::accounting::ledger_page(
-        &registry,
-        &ctx,
-        Some(&exhausted),
-        Some(10),
-        true,
-    )
-    .await
-    .expect("empty tail page");
+    let empty =
+        core_lib::accounting::ledger_page(&registry, &ctx, Some(&exhausted), Some(10), true)
+            .await
+            .expect("empty tail page");
     assert_eq!(empty.total_count, Some(2));
     assert_eq!(empty.entries.len(), 0);
 
@@ -319,15 +313,10 @@ async fn account_ledger_pages_over_500_rows() {
     assert_eq!(seen.len(), N as usize, "every ledger row reachable");
 
     // A max-limit page still bounds the scan.
-    let capped = core_lib::accounting::account_ledger_page(
-        &registry,
-        &ctx,
-        "1000",
-        None,
-        Some(99999),
-    )
-    .await
-    .expect("clamped page");
+    let capped =
+        core_lib::accounting::account_ledger_page(&registry, &ctx, "1000", None, Some(99999))
+            .await
+            .expect("clamped page");
     assert_eq!(capped.rows.len(), 500, "clamped to max");
 
     // EXPLAIN evidence — the page walk must be a bounded index range scan on

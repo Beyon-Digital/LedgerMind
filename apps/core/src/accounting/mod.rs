@@ -16,9 +16,9 @@ pub mod validation;
 
 pub use service::{
     account_ledger_page, balance_sheet, general_ledger, get_account, income_statement,
-    insert_chart_account, insert_chart_account_scoped, journal_payload, ledger_page,
-    list_accounts, list_accounts_by_numbers, overview, seed_starter_chart, trial_balance,
-    AccountSpec, AccountingError, ReportRange,
+    insert_chart_account, insert_chart_account_scoped, journal_payload, ledger_page, list_accounts,
+    list_accounts_by_numbers, overview, seed_starter_chart, trial_balance, AccountSpec,
+    AccountingError, ReportRange,
 };
 pub use types::{
     Account, AccountLedgerPage, AccountType, BalanceSheet, GeneralLedger, GeneralLedgerRow,

@@ -169,9 +169,10 @@ async fn activate(fx: &Fixture) {
         .unwrap();
     core_lib::db::with_tenant_connection(&fx.registry, target, |tx| {
         Box::pin(async move {
-            let book = context::provision_primary_book(tx, mapped.entity_id, "GL", "General ledger")
-                .await
-                .expect("primary book");
+            let book =
+                context::provision_primary_book(tx, mapped.entity_id, "GL", "General ledger")
+                    .await
+                    .expect("primary book");
             let year = context::create_fiscal_year(
                 tx,
                 &context::NewFiscalYear {

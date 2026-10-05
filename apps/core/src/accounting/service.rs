@@ -150,10 +150,7 @@ pub async fn insert_chart_account(
     spec: &AccountSpec,
 ) -> Result<Uuid, sea_orm::DbErr> {
     let account_type = AccountType::parse(&spec.account_type).ok_or_else(|| {
-        sea_orm::DbErr::Custom(format!(
-            "account_type:unknown:{}",
-            spec.account_type
-        ))
+        sea_orm::DbErr::Custom(format!("account_type:unknown:{}", spec.account_type))
     })?;
     let number = spec.account_number.trim().to_string();
     if number.is_empty() {

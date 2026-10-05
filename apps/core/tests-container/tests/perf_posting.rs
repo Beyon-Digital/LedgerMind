@@ -40,8 +40,8 @@ use core_lib::db::observe;
 use core_lib::finance::commands::ddl;
 use core_lib::finance::commands::error::CommandError;
 use core_lib::finance::commands::uow::Execution;
-use core_lib::finance::{authorization, context, identity, posting};
 use core_lib::finance::posting::plan::{JournalPosting, PostingLine};
+use core_lib::finance::{authorization, context, identity, posting};
 use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::barriers::RaceGate;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
@@ -73,11 +73,7 @@ struct Fx<'a> {
     owner_ctx: authorization::ResolvedExecutionContext,
 }
 
-async fn fixture<'a>(
-    harness: &'a FinanceHarness,
-    label: &str,
-    chart_size: usize,
-) -> Fx<'a> {
+async fn fixture<'a>(harness: &'a FinanceHarness, label: &str, chart_size: usize) -> Fx<'a> {
     let tenant = harness.pool_tenant(label).await;
 
     harness
@@ -441,11 +437,41 @@ async fn measured_bulk_queries() {
         dims: bool,
     }
     let shapes = [
-        Shape { key: "s2", lines: 2, accounts: 2, offset: 0, dims: false },
-        Shape { key: "s100", lines: 100, accounts: 100, offset: 10, dims: false },
-        Shape { key: "s100r", lines: 100, accounts: 2, offset: 0, dims: false },
-        Shape { key: "s100d", lines: 100, accounts: 100, offset: 110, dims: true },
-        Shape { key: "s500", lines: 500, accounts: 500, offset: 0, dims: false },
+        Shape {
+            key: "s2",
+            lines: 2,
+            accounts: 2,
+            offset: 0,
+            dims: false,
+        },
+        Shape {
+            key: "s100",
+            lines: 100,
+            accounts: 100,
+            offset: 10,
+            dims: false,
+        },
+        Shape {
+            key: "s100r",
+            lines: 100,
+            accounts: 2,
+            offset: 0,
+            dims: false,
+        },
+        Shape {
+            key: "s100d",
+            lines: 100,
+            accounts: 100,
+            offset: 110,
+            dims: true,
+        },
+        Shape {
+            key: "s500",
+            lines: 500,
+            accounts: 500,
+            offset: 0,
+            dims: false,
+        },
     ];
 
     let mut counts = Vec::new();
@@ -459,9 +485,7 @@ async fn measured_bulk_queries() {
             s.offset,
             if s.dims { &dims } else { &[] },
         );
-        let m = measured_post(&fx, input)
-            .await
-            .expect("post commits");
+        let m = measured_post(&fx, input).await.expect("post commits");
         let (journal_id, head) = committed(m.execution);
         expected_head += 1;
         assert_eq!(head, expected_head, "gapless head across sizes");
@@ -584,14 +608,7 @@ async fn contention_invariants() {
         // Overlapping windows: lane n covers accounts [n*10, n*10+29] — a
         // different acquisition order per lane that sorted locking makes
         // safe.
-        let mut input = build_journal(
-            &fx,
-            &format!("race-{n}"),
-            LINES_PER_LANE,
-            30,
-            n * 10,
-            &[],
-        );
+        let mut input = build_journal(&fx, &format!("race-{n}"), LINES_PER_LANE, 30, n * 10, &[]);
         input.description = format!("hc09 race lane {n}");
         let binding = input.claim_binding(&ctx, input.book_id.unwrap_or(fx.book_id));
         input.claim_id = Some(
@@ -831,7 +848,11 @@ async fn canonical_reads_measured() {
 
     // ── overview aggregate ───────────────────────────────────────────
     let (s, _ov) = observe::track(accounting::overview(&big.harness.registry, &ctx_big)).await;
-    eprintln!("  overview @{seeded} rows: {} stmts, {} db_ms", s.statements, s.db_millis());
+    eprintln!(
+        "  overview @{seeded} rows: {} stmts, {} db_ms",
+        s.statements,
+        s.db_millis()
+    );
 
     // ── EXPLAIN plans for the hot canonical reads (verbatim for the
     // evidence doc) ────────────────────────────────────────────────────
@@ -903,9 +924,15 @@ async fn canonical_reads_measured() {
         // Schema-qualified names keep the pool connection's default
         // search_path out of the plan entirely.
         let sql = sql
-            .replace("book_journal_lines", &format!("\"{schema}\".book_journal_lines"))
+            .replace(
+                "book_journal_lines",
+                &format!("\"{schema}\".book_journal_lines"),
+            )
             .replace("book_journals", &format!("\"{schema}\".book_journals"))
-            .replace("chart_of_accounts", &format!("\"{schema}\".chart_of_accounts"));
+            .replace(
+                "chart_of_accounts",
+                &format!("\"{schema}\".chart_of_accounts"),
+            );
         let rows = pool
             .query_all(Statement::from_string(
                 sea_orm::DbBackend::Postgres,
