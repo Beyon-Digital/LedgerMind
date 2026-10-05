@@ -1,11 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: HC06 lane <devin>
-Subject: hc06: capabilities report endpoint — async canonical gate
+Subject: hc06: capabilities endpoint — canonical-gated report_scoped
 
-`copilot::capabilities::report` is now async and takes the DbRegistry so
-the sme.* domain can be filtered through the canonical capability set
-(LM-PAR-05). `api/mod.rs` is a shared path — this patch is for the
-controller to apply; the lane does not touch it.
+Optional upgrade, not a compile dependency: `capabilities::report(&ctx)`
+still exists unchanged, so `api/mod.rs` compiles at lane head. This patch
+points the discovery endpoint at `report_scoped(registry, ctx)` — the
+canonical-gated union that reports only tools the principal can actually
+reach (LM-PAR-05). `api/mod.rs` is a shared path — the lane does not
+touch it; the controller applies this on merge.
 ---
  apps/core/src/api/mod.rs | 6 +++++-
  1 file changed, 5 insertions(+), 1 deletion(-)
@@ -23,7 +25,7 @@ index 2eecd0e..591a0f4 100644
 +        Ok(reg) => reg,
 +        Err(r) => return r,
 +    };
-+    Json(serde_json::json!(copilot::capabilities::report(registry, &ctx).await)).into_response()
++    Json(serde_json::json!(copilot::capabilities::report_scoped(registry, &ctx).await)).into_response()
  }
  
  #[cfg(test)]

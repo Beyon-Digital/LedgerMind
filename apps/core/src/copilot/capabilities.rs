@@ -215,7 +215,20 @@ pub struct CapabilityDomain {
     pub tools: Vec<String>,
 }
 
-pub async fn report(registry: &DbRegistry, ctx: &TenantContext) -> CapabilityReport {
+/// Context-scoped report (original signature — `GET /copilot/capabilities`
+/// calls it without a registry). Canonical (`sme.*`) tools only appear via
+/// `report_scoped` once the endpoint opts in.
+pub fn report(ctx: &TenantContext) -> CapabilityReport {
+    let visible: std::collections::HashSet<&'static str> = visible_for(RunMode::Act, ctx, None)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    capability_report(visible)
+}
+
+/// Canonical-gated report: unions every mode and applies the shared
+/// `canonical_ctx` gate — what a principal can actually reach.
+pub async fn report_scoped(registry: &DbRegistry, ctx: &TenantContext) -> CapabilityReport {
     let fctx = canonical_ctx(registry, ctx).await;
     let mut visible: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
     for mode in [RunMode::Ask, RunMode::Analyze, RunMode::Act] {
@@ -225,6 +238,10 @@ pub async fn report(registry: &DbRegistry, ctx: &TenantContext) -> CapabilityRep
                 .map(|t| t.name),
         );
     }
+    capability_report(visible)
+}
+
+fn capability_report(visible: std::collections::HashSet<&'static str>) -> CapabilityReport {
     CapabilityReport {
         domains: capabilities()
             .into_iter()

@@ -77,7 +77,7 @@ async fn sme_advertised_for_capable_principal() {
         "ask mode advertised a mutation"
     );
     // The capabilities discovery report agrees with the invocable union.
-    let report = capabilities::report(&fx.harness.registry, &ctx).await;
+    let report = capabilities::report_scoped(&fx.harness.registry, &ctx).await;
     let sme_domain = report
         .domains
         .iter()

@@ -12,14 +12,14 @@
 | `apps/core/src/finance/copilot/act_gate.rs` (new) | The shared Act gate: `resolve_mcp` (true copilot channel — claims carry `channel='MCP'`) → `journal_intent_for` → `grounding::propose` (bound digest) → `decide_approval` → `grounding::execute` → `BridgedOutcome` → `{submitted, authorization_denied, status}` envelope. Anchored idempotency `copilot-act:{execution_id}:{request|decide|post}`. |
 | `apps/core/src/finance/copilot/grounding/{bridge,types,mod}.rs` | `journal_intent_for` (tool-parameterized), `TAXED_JOURNAL_TOOL` surface arm (`post_taxed_entry` → `journal.post`), per-line `tax` passthrough. |
 | `apps/core/src/copilot/command_gate.rs` | On `canonical::activated` tenants, `bookManualJournalEntry`/`postTaxedEntry` forward to `act_gate` (canonical UoW + bound approval + MCP-class claim) instead of `post_wire_journal`. `ForwardOutcome` maps Committed/Denied/Ambiguous honestly — an ambiguous post keeps `status: None` (never reports success on an unknown outcome). Scope-gate + COMMAND_SUBMITTED audit order preserved. |
-| `apps/core/src/copilot/capabilities.rs` (rewrite) | `sme-tools/v1` domain registered. `tools_for(registry, mode, ctx)` + `report(registry, ctx)` are async and gate `sme.*` through `canonical_ctx` (activated lane probe + `resolve_mcp` + entity match). `invocable_for(registry, ctx)` = union over modes for mode-less surfaces. Unauthorized/inactivated contexts never see sme tools — fixes LM-PAR-05. |
+| `apps/core/src/copilot/capabilities.rs` (rewrite) | `sme-tools/v1` domain registered. `tools_for(registry, mode, ctx)` + `report_scoped(registry, ctx)` are async and gate `sme.*` through `canonical_ctx` (activated lane probe + `resolve_mcp` + entity match). `report(&ctx)` keeps its original signature (endpoint compiles unmodified). `invocable_for(registry, ctx)` = union over modes for mode-less surfaces. Unauthorized/inactivated contexts never see sme tools — fixes LM-PAR-05. |
 | `apps/core/src/copilot/tools.rs` | `sme_dispatch` resolves via the SAME `capabilities::canonical_ctx` — a tool absent from the advertised set is uninvocable (`authorization_denied` envelope on legacy tenants, never facts). |
 | `apps/core/src/copilot/conversations/runner.rs` | Run engine advertises `capabilities::tools_for` — the model-visible set is the filtered set. |
 | `apps/core/src/mcp.rs` | `tools/list` returns `capabilities::invocable_for` (union over modes — ask/analyze-only sme reads are covered); `tools/call` hits `tools::invoke` — schemas and invocation agree by construction. |
 
 ## Surface agreement (one registry, five surfaces)
 
-- **Discovery** (`/api/v1/copilot/capabilities`) — `capabilities::report` (per-context filtered; see patch).
+- **Discovery** (`/api/v1/copilot/capabilities`) — `capabilities::report` at lane head (ctx-scoped; canonical-gated `report_scoped` via the patch).
 - **Advertised model tools** — `capabilities::tools_for` in the run engine.
 - **MCP schemas** — `mcp::tools/list` = `invocable_for` (mode union); `tools/call` = `tools::invoke`.
 - **Manual invocation** — REST `tools/invoke` + `sme_dispatch` resolve through the shared `capabilities::canonical_ctx` (identical to the advertised gate).
@@ -42,7 +42,7 @@
 
 ## Forbidden shared edits → patch files
 
-- `patches/hc06-api-capabilities-report.patch` — `api/mod.rs::copilot_capabilities`: `capabilities::report(ctx)` → `report(registry, ctx).await` (canonical gate). Verification ran on the patched worktree; the patch is applied by the controller on merge.
+- `patches/hc06-api-capabilities-report.patch` — `api/mod.rs::copilot_capabilities`: `capabilities::report(&ctx)` → `report_scoped(registry, &ctx).await` (canonical gate). **Optional upgrade, not a compile dependency** — `report(&ctx)` keeps its original signature so the endpoint compiles unmodified at lane head (it reports the ctx-scoped view until the patch lands).
 - `patches/hc06-schema-diff-worker-heartbeats.patch` — `tests-container/tests/schema_diff.rs` fold-in literal: sorted splice of `"worker_heartbeats"`. **Pre-existing failure on base `3f3cd77`**: the HC04 integration commit registered tenant migration `m20261005_000152_create_worker_heartbeats` without extending the documented fold-in list — `seaorm_sets_cover_alembic_head_ddl` fails on base by construction (verified: only delta is `worker_heartbeats`). With the splice applied the test passes.
 
 ## Commands + counts
@@ -62,5 +62,5 @@ Net with both patches applied: **649/649 green**. Engine: postgres:13 (testconta
 ## Residual risks
 
 - Legacy tenants keep the `post_wire_journal` path (as before) — the swap is activation-gated by design.
-- `report` signature change rides the patch file; un-applied, the endpoint would filter by ctx only (still correct, just non-canonical).
+- Un-applied api patch: the discovery endpoint reports the ctx-scoped view (sme domain lists no tools — honest, never over-advertises).
 - `schema_diff` red on integration until the controller applies `hc06-schema-diff-worker-heartbeats.patch` (base defect, not an HC06 regression).
