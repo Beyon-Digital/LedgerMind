@@ -139,9 +139,9 @@ async fn r_reporting_money_snapshot(
 /// Rebuild the routing shim the surviving legacy computations run on — only
 /// `tenant_id` is consumed (`resolve_target` looks the tenant schema up in
 /// the catalog); user/scopes are echoed for completeness.
-fn legacy_tenant(ctx: &crate::finance::authorization::ResolvedExecutionContext)
-    -> crate::auth::TenantContext
-{
+fn legacy_tenant(
+    ctx: &crate::finance::authorization::ResolvedExecutionContext,
+) -> crate::auth::TenantContext {
     crate::auth::TenantContext {
         user_id: ctx.principal().id().to_string(),
         tenant_id: ctx.tenant_id().to_string(),
@@ -153,9 +153,11 @@ fn legacy_tenant(ctx: &crate::finance::authorization::ResolvedExecutionContext)
 fn accounting_err(e: crate::accounting::AccountingError) -> ApiErr {
     use crate::accounting::AccountingError::*;
     match e {
-        NotFound(reason) => {
-            ApiErr::new("RESOURCE_NOT_FOUND", reason, "verify the id or list resources")
-        }
+        NotFound(reason) => ApiErr::new(
+            "RESOURCE_NOT_FOUND",
+            reason,
+            "verify the id or list resources",
+        ),
         Validation(v) => ApiErr::invalid_field(&v.field.clone(), v.message.clone()),
         Persistence(inner) => ApiErr::from(inner),
     }
@@ -182,7 +184,10 @@ async fn r_reporting_overview(
 ) -> Response {
     wire::read(state, headers, query, |r| {
         Box::pin(async move {
-            require_cap(r.ctx, crate::finance::authorization::capability::REPORT_EXPORT)?;
+            require_cap(
+                r.ctx,
+                crate::finance::authorization::capability::REPORT_EXPORT,
+            )?;
             let tenant = legacy_tenant(r.ctx);
             let v = crate::accounting::service::overview(r.registry, &tenant)
                 .await
@@ -208,7 +213,10 @@ async fn r_reporting_trial_balance(
 ) -> Response {
     wire::read(state, headers, query, |r| {
         Box::pin(async move {
-            require_cap(r.ctx, crate::finance::authorization::capability::REPORT_EXPORT)?;
+            require_cap(
+                r.ctx,
+                crate::finance::authorization::capability::REPORT_EXPORT,
+            )?;
             let range = report_range(r)?;
             let tenant = legacy_tenant(r.ctx);
             let v = crate::accounting::service::trial_balance(r.registry, &tenant, &range)
@@ -228,7 +236,10 @@ async fn r_reporting_income_statement(
 ) -> Response {
     wire::read(state, headers, query, |r| {
         Box::pin(async move {
-            require_cap(r.ctx, crate::finance::authorization::capability::REPORT_EXPORT)?;
+            require_cap(
+                r.ctx,
+                crate::finance::authorization::capability::REPORT_EXPORT,
+            )?;
             let range = report_range(r)?;
             let tenant = legacy_tenant(r.ctx);
             let v = crate::accounting::service::income_statement(r.registry, &tenant, &range)
@@ -248,7 +259,10 @@ async fn r_reporting_balance_sheet(
 ) -> Response {
     wire::read(state, headers, query, |r| {
         Box::pin(async move {
-            require_cap(r.ctx, crate::finance::authorization::capability::REPORT_EXPORT)?;
+            require_cap(
+                r.ctx,
+                crate::finance::authorization::capability::REPORT_EXPORT,
+            )?;
             let as_of = r.q_string("as_of")?;
             let tenant = legacy_tenant(r.ctx);
             let v = crate::accounting::service::balance_sheet(r.registry, &tenant, as_of)

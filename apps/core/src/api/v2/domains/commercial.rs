@@ -719,12 +719,11 @@ fn contact_cursor_unescape(s: &str) -> Result<String, ApiErr> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = s.get(i + 1..i + 3).ok_or_else(|| {
-                ApiErr::invalid_field("cursor", "malformed_cursor")
-            })?;
-            let b = u8::from_str_radix(hex, 16).map_err(|_| {
-                ApiErr::invalid_field("cursor", "malformed_cursor")
-            })?;
+            let hex = s
+                .get(i + 1..i + 3)
+                .ok_or_else(|| ApiErr::invalid_field("cursor", "malformed_cursor"))?;
+            let b = u8::from_str_radix(hex, 16)
+                .map_err(|_| ApiErr::invalid_field("cursor", "malformed_cursor"))?;
             out.push(b);
             i += 3;
         } else {
@@ -826,11 +825,7 @@ async fn r_commercial_list_contacts(
             let limit = r.limit(200)?;
             let after = r.cursor()?.map(|c| contact_cursor_parse(&c)).transpose()?;
             let (cursor_kind, cursor_name, cursor_id) = match &after {
-                Some((k, n, i)) => (
-                    Some(k.clone()),
-                    Some(n.clone()),
-                    Some(i.clone()),
-                ),
+                Some((k, n, i)) => (Some(k.clone()), Some(n.clone()), Some(i.clone())),
                 None => (None, None, None),
             };
             let rows = tx
