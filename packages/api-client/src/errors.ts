@@ -9,12 +9,16 @@ export type ApiErrorKind =
   | "network";
 
 /** Structured REST error — `kind` preserves the status semantics callers
- * must distinguish (e.g. a 409 keeps the draft instead of clearing it). */
+ * must distinguish (e.g. a 409 keeps the draft instead of clearing it).
+ * `code`/`nextAction` carry the v2 `{error:{code,reason,next_action}}`
+ * envelope when the server sent one (undefined on v1/plain-text errors). */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly kind: ApiErrorKind,
     message: string,
+    readonly code?: string,
+    readonly nextAction?: string,
   ) {
     super(message);
     this.name = "ApiError";

@@ -30,12 +30,24 @@ export const workspaceKeys = {
    * never leaks across authentication sessions. */
   tenants: () => [...workspaceKeys.sessionAll(), "tenants"] as const,
   tenant: (t: string = tenant()) => ["lm", t] as const,
+  /** The entity's active primary book — resolved via
+   * `context/active_primary_book`; every book-scoped v2 read keys on it so a
+   * book switch can never serve another book's rows. */
+  financeBook: (t: string = tenant()) => [...workspaceKeys.tenant(t), "finance-book"] as const,
   overview: (t: string = tenant()) => [...workspaceKeys.tenant(t), "overview"] as const,
-  accounts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "accounts"] as const,
-  account: (number: string, t: string = tenant()) =>
-    [...workspaceKeys.accounts(t), number] as const,
-  accountLedger: (number: string, t: string = tenant()) =>
-    [...workspaceKeys.account(number, t), "ledger"] as const,
+  /** Root of every book-scoped finance entry — invalidated wholesale on
+   * ledger writes (the v2 surface has no finer signal). */
+  books: (t: string = tenant()) => [...workspaceKeys.tenant(t), "books"] as const,
+  accounts: (t: string = tenant(), bookId?: string) =>
+    bookId
+      ? ([...workspaceKeys.books(t), bookId, "accounts"] as const)
+      : ([...workspaceKeys.tenant(t), "accounts"] as const),
+  account: (number: string, t: string = tenant(), bookId?: string) =>
+    bookId
+      ? ([...workspaceKeys.accounts(t, bookId), number] as const)
+      : ([...workspaceKeys.accounts(t), number] as const),
+  accountLedger: (number: string, t: string = tenant(), bookId?: string) =>
+    [...workspaceKeys.account(number, t, bookId), "ledger"] as const,
   ledger: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ledger"] as const,
   reports: (t: string = tenant()) => [...workspaceKeys.tenant(t), "reports"] as const,
   trialBalance: (t: string = tenant()) => [...workspaceKeys.reports(t), "trial-balance"] as const,
@@ -121,6 +133,8 @@ export async function invalidateLedgerWrites(client: QueryClient, t: string): Pr
   await Promise.all([
     client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    // Book-scoped v2 entries (accounts/detail/lines) live under ["books"].
+    client.invalidateQueries({ queryKey: workspaceKeys.books(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.ledger(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.suggestions(t) }),

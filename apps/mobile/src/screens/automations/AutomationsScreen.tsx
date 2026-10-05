@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import { Button, DataCard, ListRow } from "@finops/ui-native";
 
-import { accountingApi } from "../../lib/api";
+import { listAutomations } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
@@ -14,7 +14,7 @@ export function AutomationsScreen(): React.JSX.Element {
   const automations = useQuery({
     queryKey: workspaceKeys.automations(tenant),
     staleTime: stale.feed,
-    queryFn: ({ signal }) => accountingApi.automations({ signal }),
+    queryFn: ({ signal }) => listAutomations({ signal }),
   });
 
   return (
@@ -37,15 +37,14 @@ export function AutomationsScreen(): React.JSX.Element {
       >
         {(automations.data ?? []).map((automation, index) => (
           <ListRow
-            key={automation.id ?? index}
+            key={automation.automation_id ?? index}
             icon="automation"
             title={automation.name}
-            subtitle={`${
-              automation.required_scope
-                ? `Scope · ${automation.required_scope}`
-                : "Read-only automation"
-            }${automation.created_at ? ` · Created ${shortDate(automation.created_at)}` : ""}`}
-            status={{ label: "Configured", tone: "success" }}
+            subtitle={`${automation.schedule_kind} · ${automation.approval_mode}${automation.next_due_at ? ` · Next ${shortDate(automation.next_due_at)}` : ""}`}
+            status={{
+              label: automation.state,
+              tone: automation.state === "active" ? "success" : "neutral",
+            }}
           />
         ))}
       </DataCard>

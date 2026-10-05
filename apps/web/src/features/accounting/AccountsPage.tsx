@@ -13,11 +13,14 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
-import {
-  accountingApi,
-  type Account,
-} from "../../lib/accounting-api";
+import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
+import {
+  listBookAccounts,
+  postJournalEntry,
+  usePrimaryBook,
+  type BookAccount,
+} from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
@@ -124,10 +127,12 @@ interface EntryLine {
 
 function JournalEntryModal({
   open,
+  bookId,
   onClose,
   onSaved,
 }: {
   open: boolean;
+  bookId: string;
   onClose: () => void;
   onSaved: () => void;
 }): React.JSX.Element {
@@ -140,8 +145,14 @@ function JournalEntryModal({
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
   const post = useMutation({
-    mutationFn: (spec: Parameters<typeof accountingApi.postJournalEntry>[0]) =>
-      accountingApi.postJournalEntry(spec),
+    // journal.post through the v2 command path — the idempotency key is
+    // derived from the canonical payload, so a retry of THIS entry always
+    // replays the receipt instead of double-posting.
+    mutationFn: (spec: {
+      description: string;
+      accounting_date: string;
+      lines: { account_number: string; debit: string; credit: string }[];
+    }) => postJournalEntry(activeTenantId() ?? "default", bookId, spec),
     onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
   });
   const updateLine = (index: number, patch: Partial<EntryLine>) =>
@@ -156,13 +167,13 @@ function JournalEntryModal({
       // invalidate only what a journal post can affect.
       await post.mutateAsync({
         description: description.trim(),
-        value_date: valueDate,
+        accounting_date: valueDate,
         lines: lines
           .filter((line) => line.account.trim())
           .map((line) => ({
             account_number: line.account.trim(),
-            debit_amount: line.debit.trim() || "0.0000",
-            credit_amount: line.credit.trim() || "0.0000",
+            debit: line.debit.trim() || "0.0000",
+            credit: line.credit.trim() || "0.0000",
           })),
       });
       onSaved();
@@ -268,15 +279,19 @@ function JournalEntryModal({
 export function AccountsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const accountsQuery = useQuery({
-    queryKey: workspaceKeys.accounts(tenant),
+    // Book-scoped key — a different book's chart can never satisfy this query.
+    queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const accounts = (accountsQuery.data?.accounts ?? []).filter(
+  const accounts = (accountsQuery.data ?? []).filter(
     (account) =>
       !search.trim() ||
       `${account.account_number} ${account.account_name} ${account.account_type}`
@@ -293,7 +308,11 @@ export function AccountsPage(): React.JSX.Element {
             <Button variant="secondary" icon="plus" onClick={() => setNewAccountOpen(true)}>
               New account
             </Button>
-            <Button icon="plus" onClick={() => setEntryOpen(true)}>
+            <Button
+              icon="plus"
+              disabled={book.isLoading || bookId == null}
+              onClick={() => setEntryOpen(true)}
+            >
               Journal entry
             </Button>
           </>
@@ -302,8 +321,12 @@ export function AccountsPage(): React.JSX.Element {
       <DataCard
         title="Accounts"
         filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search accounts…" }}
-        loading={accountsQuery.isLoading}
-        error={accountsQuery.error ? { message: queryError(accountsQuery.error) } : null}
+        loading={book.isLoading || accountsQuery.isLoading}
+        error={
+          book.error || accountsQuery.error
+            ? { message: queryError(book.error ?? accountsQuery.error) }
+            : null
+        }
         onRetry={() => void accountsQuery.refetch()}
         empty={{
           title: "Your chart is empty",
@@ -315,7 +338,7 @@ export function AccountsPage(): React.JSX.Element {
           ),
         }}
       >
-        {accounts.map((account: Account) => (
+        {accounts.map((account: BookAccount) => (
           <RecordRow
             key={account.id}
             initials={account.account_number.slice(0, 1)}
@@ -340,7 +363,8 @@ export function AccountsPage(): React.JSX.Element {
         }
       />
       <JournalEntryModal
-        open={entryOpen}
+        open={entryOpen && bookId != null}
+        bookId={bookId ?? ""}
         onClose={() => setEntryOpen(false)}
         onSaved={() =>
           void queryClient.invalidateQueries({ queryKey: workspaceKeys.accounts(tenant) })
