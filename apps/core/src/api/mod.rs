@@ -2598,7 +2598,11 @@ async fn copilot_capabilities(State(state): State<AppState>, headers: HeaderMap)
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    Json(serde_json::json!(copilot::capabilities::report(&ctx))).into_response()
+    let registry = match registry(&state) {
+        Ok(reg) => reg,
+        Err(r) => return r,
+    };
+    Json(serde_json::json!(copilot::capabilities::report_scoped(registry, &ctx).await)).into_response()
 }
 
 #[cfg(test)]
