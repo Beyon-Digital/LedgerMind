@@ -318,6 +318,7 @@ fn claim_data_dir(data_dir: &Path) -> Result<OwnerGuard, LocalError> {
 }
 
 /// The `pg_ctl` binary inside the newest semver-named install dir, if any.
+#[cfg(unix)]
 fn find_pg_ctl(data_dir: &Path) -> Option<PathBuf> {
     let install = data_dir.join("pg").join("install");
     let mut candidates: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(install)
@@ -816,7 +817,7 @@ async fn local_worker_principal(
 /// runtime flips to ACTIVE at the end of the provisioning op and must drain
 /// without a restart. Membership writes remain inside the loopback data dir
 /// — the hosted multi-tenant worker's scope is untouched.
-pub(crate) async fn sync_local_worker_memberships(
+async fn sync_local_worker_memberships(
     registry: &DbRegistry,
     principal: uuid::Uuid,
 ) -> Result<u64, LocalError> {
