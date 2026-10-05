@@ -216,9 +216,10 @@ async fn mounted_server_surface() {
         "GraphQL must not short-circuit HTTP 401 (frozen contract); got {status} body={body}"
     );
 
-    // CORS preflight contract — asserted verbatim so the LM-PAR-07 gap (no
-    // last-event-id / idempotency-key / PUT) is recorded and the HC07 change
-    // is a deliberate diff, not a silent drift.
+    // CORS preflight contract — asserted verbatim. HC07 closed the LM-PAR-07
+    // gap: last-event-id (SSE resume), idempotency-key (POST /auth/workspaces)
+    // and PUT (/api/v1/preferences) are now deliberately allowed. Keep the
+    // list asserted verbatim so any further drift is a deliberate diff.
     // Default origin allowlist is http://localhost:3000 / http://127.0.0.1:3000
     // (CORE_CORS_ORIGINS unset) — the test uses a listed origin so the
     // preflight echoes the configured headers/methods.
@@ -231,7 +232,7 @@ async fn mounted_server_surface() {
             ("access-control-request-method", "GET"),
             (
                 "access-control-request-headers",
-                "authorization,content-type,x-tenant-id",
+                "authorization,content-type,x-tenant-id,last-event-id,idempotency-key",
             ),
         ],
         None,
@@ -248,31 +249,59 @@ async fn mounted_server_surface() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_uppercase();
-    for required in ["authorization", "content-type", "x-tenant-id"] {
+    for required in [
+        "authorization",
+        "content-type",
+        "x-tenant-id",
+        // HC07: SSE resume + workspace provisioning + preferences writes.
+        "last-event-id",
+        "idempotency-key",
+    ] {
         assert!(
             allow_headers.contains(required),
             "preflight must allow {required}: got {allow_headers:?}"
         );
     }
-    for required in ["GET", "POST", "OPTIONS"] {
+    for required in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
         assert!(
             allow_methods.contains(required),
             "preflight must allow {required}: got {allow_methods:?}"
         );
     }
-    // Known-absent today (LM-PAR-07): document them so HC07's addition is
-    // observable. Assert absence to record the baseline honestly.
+    // Deny-by-default posture holds: arbitrary custom headers must still be
+    // refused at preflight (no wildcard header allowlist).
     assert!(
-        !allow_headers.contains("last-event-id"),
-        "LM-PAR-07 baseline changed unexpectedly — reconcile with HC07"
+        !allow_headers.contains("x-evil"),
+        "CORS must stay deny-by-default for unlisted headers: got {allow_headers:?}"
     );
+
+    // v2 surface preflight: the same allowlist must serve /api/v2/finance/*
+    // (SSE reconnects against /api/v1/copilot/*/events also send
+    // last-event-id, so exercise a preflight requesting it directly).
+    let v2_preflight = request(
+        &router,
+        "OPTIONS",
+        "/api/v2/finance/commands/journal.post",
+        &[
+            ("origin", "http://localhost:3000"),
+            ("access-control-request-method", "POST"),
+            (
+                "access-control-request-headers",
+                "authorization,content-type,x-tenant-id",
+            ),
+        ],
+        None,
+    )
+    .await;
+    let v2_methods = v2_preflight
+        .headers()
+        .get("access-control-allow-methods")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_uppercase();
     assert!(
-        !allow_headers.contains("idempotency-key"),
-        "LM-PAR-07 baseline changed unexpectedly — reconcile with HC07"
-    );
-    assert!(
-        !allow_methods.contains("PUT"),
-        "LM-PAR-07 baseline changed unexpectedly — reconcile with HC07"
+        v2_methods.contains("POST"),
+        "v2 command preflight must allow POST: got {v2_methods:?}"
     );
 
     // Tenant scoping sanity: the provisioned tenant row exists and a scoped

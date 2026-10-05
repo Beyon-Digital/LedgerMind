@@ -22,6 +22,7 @@ import {
   type TaxResolveSuggestion,
 } from "../../lib/api";
 import { activeTenantId } from "../../lib/workspace";
+import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateTaxWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
@@ -174,10 +175,13 @@ function TaxSettingsCard(): React.JSX.Element | null {
     staleTime: stale.tax,
     queryFn: ({ signal }) => accountingApi.taxRegistrations({ signal }),
   });
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const accounts = useQuery({
-    queryKey: workspaceKeys.accounts(tenant),
+    queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
   const [enablePack, setEnablePack] = useState<TaxPack | null>(null);
   const disable = useMutation({
@@ -250,7 +254,7 @@ function TaxSettingsCard(): React.JSX.Element | null {
       {enablePack ? (
         <EnableTaxPackSheet
           pack={enablePack}
-          accounts={accounts.data?.accounts ?? []}
+          accounts={accounts.data ?? []}
           open
           onClose={() => setEnablePack(null)}
         />

@@ -261,8 +261,9 @@ export const financeV2Api = {
       params: { book_id?: string } = {},
       options: CallOptions = {},
     ) =>
+      // Server contract is `?id=` (r_account → q_uuid_req("id")).
       requestJson<AccountRead>(
-        `/api/v2/finance/reads/core/account${q({ ...params, account_id: accountId })}`,
+        `/api/v2/finance/reads/core/account${q({ ...params, id: accountId })}`,
         {},
         options,
       ),

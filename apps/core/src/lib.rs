@@ -78,6 +78,12 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         // Raw-body media uploads carry the filename in this custom header —
         // it must be CORS-allowed or browsers block the POST at preflight.
         axum::http::HeaderName::from_static("x-filename"),
+        // SSE reconnects send Last-Event-ID (sse.ts); non-safelisted header,
+        // so without this entry every resume dies at preflight.
+        axum::http::HeaderName::from_static("last-event-id"),
+        // POST /auth/workspaces requires the Idempotency-Key header
+        // (workspaces::http::create_workspace).
+        axum::http::HeaderName::from_static("idempotency-key"),
     ];
     let list = origins
         .split(',')
@@ -90,6 +96,8 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
+            // PUT /api/v1/preferences (workspace settings writes).
+            axum::http::Method::PUT,
             axum::http::Method::PATCH,
             axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,

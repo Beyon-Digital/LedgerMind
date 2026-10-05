@@ -12,17 +12,36 @@ interface WiredRequest {
   url: string;
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
+interface ErrorDetail {
+  detail: string;
+  code?: string;
+  nextAction?: string;
+}
+
+/** Extracts the human-readable detail plus the v2 structured envelope
+ * `{error:{code,reason,next_action}}` when present. v1 bodies (`error` as a
+ * string, or `{error:{message}}`) still resolve to `detail` only. */
+async function readErrorDetail(response: Response): Promise<ErrorDetail> {
   try {
     const body = (await response.json()) as {
-      error?: { message?: unknown } | string;
+      error?: { message?: unknown; code?: unknown; reason?: unknown; next_action?: unknown } | string;
     };
-    if (typeof body?.error === "string") return body.error;
-    if (typeof body?.error?.message === "string") return body.error.message;
+    if (typeof body?.error === "string") return { detail: body.error };
+    if (body?.error && typeof body.error === "object") {
+      const { code, reason, next_action: nextAction, message } = body.error;
+      if (typeof reason === "string") {
+        return {
+          detail: typeof code === "string" ? `[${code}] ${reason}` : reason,
+          code: typeof code === "string" ? code : undefined,
+          nextAction: typeof nextAction === "string" ? nextAction : undefined,
+        };
+      }
+      if (typeof message === "string") return { detail: message };
+    }
   } catch {
     // non-JSON error body — fall through to the status-only message
   }
-  return "";
+  return { detail: "" };
 }
 
 /** Transport failures (DNS, refused, reset) surface as ApiError 'network' —
@@ -35,11 +54,13 @@ function networkOrRethrow(e: unknown): never {
 }
 
 async function throwApiError(response: Response): Promise<never> {
-  const detail = await readErrorDetail(response);
+  const { detail, code, nextAction } = await readErrorDetail(response);
   throw new ApiError(
     response.status,
     errorKind(response.status),
     detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
+    code,
+    nextAction,
   );
 }
 
