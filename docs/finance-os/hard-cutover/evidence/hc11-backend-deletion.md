@@ -128,7 +128,14 @@ DB engine: PostgreSQL via testcontainers on Docker 29.7.2 (evidence run
 
 ## Patch files
 
-None — every change fits the allowed paths (`apps/core/src/**` minus
+None needed for the lane's own scope. One **out-of-scope repair** rides in
+the PR diff instead of a `patches/` drop (called out per the lane protocol):
+`apps/core/src/local/http.rs` — `let Some(local)` → `let Some(_local)` in
+`runtime_config`. Integration tip `edfd05c` (HC11-B post-merge) dropped the
+`graphqlUrl`/`websocketUrl` fields that consumed `local.port`, leaving the
+binding unused and breaking `clippy -D warnings` on the merge result; the
+binding stays because the `else` arm is the hosted-mode short-circuit.
+Everything else fits the allowed paths (`apps/core/src/**` minus
 `migrations/`, `db/`, `finance/commands/`, `finance/migration/`, `local/`;
 `apps/core/tests/`; `apps/core/tests-container/tests/`; this doc).
 `apps/web`, `apps/mobile`, `packages/` were not touched — v1 REST client
