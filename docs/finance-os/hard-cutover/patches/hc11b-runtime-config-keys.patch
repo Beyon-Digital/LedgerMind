@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HC11-B lane (Devin) <devin@cognition.ai>
+Date: Mon, 05 Oct 2026 00:00:00 +0000
+Subject: [PATCH] local http: drop graphqlUrl/websocketUrl from runtime-config.json
+
+HC11-B removed `graphqlUrl` and `websocketUrl` from the SPA's
+`RuntimeConfig` (`apps/web/src/lib/runtime-config.ts`) — the Vite app
+talks REST-only and no longer reads either key. The local-runtime
+handler should stop emitting them so the wire surface stays 1:1 with
+what clients consume. `apps/core` is outside the HC11-B lane's allowed
+paths, so this lands as a patch for the controller/core lane to apply.
+
+Note: `websocketUrl` pointed at the realtime `/ws/chat` surface, whose
+retirement is governed by the hard-cutover manifest — drop the key
+when the SPA no longer consumes it regardless of the socket's own
+retirement schedule.
+---
+ apps/core/src/local/http.rs | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/apps/core/src/local/http.rs b/apps/core/src/local/http.rs
+--- a/apps/core/src/local/http.rs
++++ b/apps/core/src/local/http.rs
+@@ -339,8 +339,6 @@
+     };
+     Json(json!({
+         "apiBaseUrl": "",
+-        "graphqlUrl": "/graphql",
+-        "websocketUrl": format!("ws://127.0.0.1:{}/ws/chat", local.port),
+         "authIssuerUrl": std::env::var(LOCAL_AUTH_ISSUER_ENV).unwrap_or_default(),
+         "authClientId": std::env::var(LOCAL_AUTH_CLIENT_ID_ENV).unwrap_or_default(),
+         "authAudience": std::env::var(LOCAL_AUTH_AUDIENCE_ENV).unwrap_or_default(),

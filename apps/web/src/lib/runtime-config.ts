@@ -1,7 +1,5 @@
 export interface RuntimeConfig {
   apiBaseUrl: string;
-  graphqlUrl: string;
-  websocketUrl: string;
   authIssuerUrl: string;
   authClientId: string;
   authAudience: string;
@@ -14,8 +12,6 @@ export interface RuntimeConfig {
 
 const defaults: RuntimeConfig = {
   apiBaseUrl: "http://localhost:8101",
-  graphqlUrl: "http://localhost:8101/graphql",
-  websocketUrl: "ws://localhost:8101/ws/chat",
   authIssuerUrl: "",
   authClientId: "",
   authAudience: "",
@@ -32,8 +28,6 @@ export function runtimeConfig(): RuntimeConfig {
   const injected = typeof window === "undefined" ? {} : (window.__LEDGERMIND_CONFIG__ ?? {});
   return {
     apiBaseUrl: injected.apiBaseUrl ?? env.VITE_API_URL ?? defaults.apiBaseUrl,
-    graphqlUrl: injected.graphqlUrl ?? env.VITE_GRAPHQL_URL ?? defaults.graphqlUrl,
-    websocketUrl: injected.websocketUrl ?? env.VITE_WS_URL ?? defaults.websocketUrl,
     authIssuerUrl: injected.authIssuerUrl ?? env.VITE_AUTH_ISSUER_URL ?? defaults.authIssuerUrl,
     authClientId: injected.authClientId ?? env.VITE_AUTH_CLIENT_ID ?? defaults.authClientId,
     authAudience: injected.authAudience ?? env.VITE_AUTH_AUDIENCE ?? defaults.authAudience,

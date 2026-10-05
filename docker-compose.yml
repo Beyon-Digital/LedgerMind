@@ -116,8 +116,6 @@ services:
       # Browser-facing URLs: the dashboard JS runs in the HOST browser, so it
       # must use the published host port, not the compose-internal name.
       VITE_API_URL: http://localhost:8101
-      VITE_GRAPHQL_URL: http://localhost:8101/graphql
-      VITE_WS_URL: ws://localhost:8101/ws/chat
       # Canonical local (legacy) auth client, from the auth service's dev
       # bootstrap manifest: public PKCE client `py-mono-control-plane-local`
       # with audience http://127.0.0.1:8001/control-plane/v1. The sign-in gate

@@ -22,5 +22,5 @@ module.exports = {
     ecmaFeatures: { jsx: true },
   },
   plugins: ["@typescript-eslint"],
-  ignorePatterns: [".next/", "next-env.d.ts"],
+  ignorePatterns: ["dist/"],
 };

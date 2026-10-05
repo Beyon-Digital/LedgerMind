@@ -64,9 +64,10 @@ Notes:
 - `cargo fmt --check` currently reports **pre-existing drift in 8 files**
   (listed in `docs/finance-os/baseline.json` `known_gaps`). Format only files
   you touch; do not bundle a whole-repo reformat into a change PR.
-- `apps/web` also contains a deliberately retained legacy `app/`,
-  `components/`, `lib/` tree whose vitest fixtures prove money/ledger/tax
-  contracts — do not delete it or its deps (see AGENTS.md table).
+- `apps/web` is only the Vite + TanStack `src/` app — the legacy
+  Next.js/urql `app/`, `components/`, `lib/` trees were deleted in the
+  Finance OS hard cutover (HC11-B); their surviving contract fixtures were
+  ported onto `src/` (see `docs/finance-os/hard-cutover/evidence/hc11-frontend-deletion.md`).
 - Per-package `npm run format` runs `prettier --check` where defined.
 
 ## Running locally
@@ -119,12 +120,15 @@ sidecar via `scripts/prepare-desktop.sh`), then `npm run build -w
 
 ## Finance OS program
 
-The `finance-os/integration` program (plan: `docs/finance-os/PLAN.md`, task
-ledger: `docs/finance-os/TASKS.md`, normative spec: `handoff.md`) adds the
-Finance OS backend. Contributors to that program branch off
-`finance-os/integration` with draft PRs back to it and must respect the
-lane/allowed-path rules in `execution-plan.json`; shared-surface changes go
-through `docs/finance-os/proposals/<TASK>/` fragments, not direct edits.
+The `finance-os-hard-cutover/integration` program (normative spec:
+`docs/finance-os/hard-cutover/HANDOFF.md`, task ledger:
+`docs/finance-os/hard-cutover/tasks.json`) delivers the hard cutover to one
+canonical finance runtime. The earlier-wave program docs (`PLAN.md`,
+`handoff.md`, archived `archive/TASKS.md` + `archive/progress.json`,
+`execution-plan.json`) are historical evidence, not current guidance.
+Contributors branch off `finance-os-hard-cutover/integration` with draft PRs
+back to it and must respect the lane/allowed-path rules assigned by the
+controller.
 
 ## Pull-request conventions
 

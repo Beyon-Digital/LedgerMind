@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Machine-readable task state for verify_execution_plan.py. docs/finance-os/TASKS.md is the human-readable canonical ledger; update both in the same commit. Only the controller writes merged_verified.",
+  "note": "ARCHIVED 2026-10-05 \u2014 superseded by docs/finance-os/hard-cutover/tasks.json as the sole mutable state ledger for the Finance OS program (ADR-0010 hard cutover, RM-20). Preserved as historical evidence of the earlier implementation wave; not current state. Former note: Machine-readable task state for verify_execution_plan.py.",
   "tasks": {
     "P00": {
       "state": "merged_verified",

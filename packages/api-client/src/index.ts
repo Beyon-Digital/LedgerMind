@@ -10,7 +10,7 @@ export { rawUpload, downloadRaw } from "./upload";
 export { copilotApi } from "./copilot";
 export { SseFrameParser, subscribeRunEvents } from "./sse";
 export type { RunEventHandlers } from "./sse";
-export { scaledMoney, formatScaled, sumMoney } from "./money";
+export { scaledMoney, formatScaled, sumMoney, isMoneyString } from "./money";
 export * from "./types";
 export * from "./copilot-types";
 export { sha256Hex, commandIdempotencyKey } from "./idempotency";

@@ -46,7 +46,7 @@ toolchain:
 | Package | Path | Toolchain | Notes |
 |---|---|---|---|
 | `@finops/core` | `apps/core` | Rust/cargo | axum + SeaORM + async-graphql + dsir 0.1.1; replaces former `apps/api` (FastAPI) + `apps/ledger` (gRPC stub) |
-| `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The `app/` + `components/` + `lib/` trees are RETAINED legacy Next.js/urql code kept deliberately: their suites (`vitest` on `{app,components,lib}/**`) still prove money/ledger/tax contract fixtures — don't delete them or their deps (`next`, `urql`, `graphql`, `decimal.js`, `@tanstack/react-table`) until the fixtures are ported; they are not in the Vite build graph |
+| `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The legacy Next.js/urql `app/` + `components/` + `lib/` trees and their deps were deleted in the hard cutover (HC11-B) after their contract fixtures were ported onto `src/` — the `src/` + `packages/api-client` TanStack stack is the single client surface |
 | `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
 | `@finops/ui-native` | `packages/ui-native` | Node | Native counterpart of `@finops/ui` — same component contracts rendered with React Native + `react-native-svg` glyphs; consumed as raw TS source by `apps/mobile` |
 | `@finops/mobile` | `apps/mobile` | Node (Expo) | Expo SDK 57 + Expo Router; custom left **drawer** nav (no bottom tabs), SecureStore token storage, `expo/fetch` SSE for Copilot run events, same tenant-scoped TanStack Query keys as the web app |
@@ -178,5 +178,5 @@ checkboxes and append dated Progress Log entries as you implement.
 
 ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
 JS/TS package. Frontend follows the Stripe-like design tokens in
-`docs/ui-spec.md` / `apps/web/tailwind.config.ts` (tabular numerals for
+`docs/ui-spec.md` / `packages/design-tokens` (tabular numerals for
 financial figures, semantic colors reserved for status).
