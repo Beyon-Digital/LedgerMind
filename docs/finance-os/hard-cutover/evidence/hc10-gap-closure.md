@@ -104,8 +104,13 @@ covers insert-or-update by number exactly like the legacy
   `accounts` sorts before `assets`).
 * `migration.backfill.batch` remains `internal` (worker-dispatched).
 
-OPS count: 320 (`core.accounts.upsert` + the 8 new command ops;
-`migration.status` was already catalogued). INVENTORY: 326 rows. READS: 245.
+OPS count: 304 routed command ops (+24 internal names such as
+`migration.backfill.batch`; `core.accounts.upsert` + the 8 new command
+ops included; `migration.status` was already catalogued). INVENTORY:
+331 rows. READS: 246.
+
+*Corrected post-review — earlier draft over-counted; generated table
+re-derived on the merged tip.*
 
 ## Executable evidence
 

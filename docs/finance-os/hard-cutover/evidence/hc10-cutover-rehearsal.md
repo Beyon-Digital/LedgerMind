@@ -9,7 +9,7 @@ docker-skip; `SKIP_DOCKER_TESTS=0`).
 
 | Cell | Already proven (existing suites) | Added by this suite | Status |
 |---|---|---|---|
-| HC-T14 claim/heartbeat/lease/fencing/dead-letter/flood bounds | `worker_host.rs` (11 tests): lease fencing, expired-lease reclaim, heartbeat persistence, dead-letter listing/resolve, tenant-round-robin under a flooded tenant, schema-epoch gate, truthful parking | `spawned_host_processes_public_migration_chain` — a spawned `jobs::standard_host` (the documented hosted topology: standard_jobs + inbox + outbox + `MigrationBackfill` lane) drains the chain staged by the public `migration.expand` command — no drain-function calls; `kill_at_external_submission_keeps_provider_identity` — kill at the external-submission boundary | PASS |
+| HC-T14 claim/heartbeat/lease/fencing/dead-letter/flood bounds | `worker_host.rs` (11 tests): lease fencing, expired-lease reclaim, heartbeat persistence, dead-letter listing/resolve, tenant-round-robin under a flooded tenant, schema-epoch gate, truthful parking | `spawned_host_processes_public_migration_chain` — a spawned `jobs::standard_host` (the documented hosted topology: standard_jobs + inbox + outbox + `MigrationBackfill` lane) drains the chain staged through `migration::service` ops (same handlers the public `migration.*` commands dispatch to — wire-level chain proven separately in `v2_operator_surface.rs`) — no drain-function calls; `kill_at_external_submission_keeps_provider_identity` — kill at the external-submission boundary | PASS |
 | HC-T18 pooled upgrade, already-migrated noop, id mapping, parity | `finance_migration.rs` (13 tests): open→…→activate on the pool, re-issue noop, deterministic ids, seeded-legacy parity report | `silo_plane_full_upgrade_rehearsal` — the whole chain on ENTERPRISE_SILO (dedicated DSN), fence physically inside the silo DB, retired-fence denial on the silo plane; `unmigrated_and_unsupported_storage_refused_safely` — typed refusals for unmigrated DDL, provisioning tenants, unmapped ops | PASS |
 | HC-T18 local/embedded storage | — | `local::embedded::LocalRuntime` **investigated**: `init_data_plane` runs the same `DbRegistry::from_settings` + `bootstrap` chain — the plane is REAL Postgres (postgresql_embedded) and the migration contract applies. BLOCKED on harness, not on code: the `local` feature is off in tests-container and the zonky binaries are absent on this box. Needs controller action (see Gaps) | BLOCKED (harness) |
 | HC-T19 backfill-resume, restore rehearsal, replay adapter prohibition | `finance_migration.rs`: `interrupted_backfill_resumes_without_duplicates`, `rehearsed_backup_verifies`, replay-context adapter denial | `interrupt_resume_every_boundary_independently` — independent kill+`migration.resume` at **preflight, quiesce, expand, verify, activation** (5 cycles; backfill already proven); `tampered_recovery_set_fails_rehearsal` — clean set rehearses PASS, `jsonb_set`-corrupted `content_fingerprint` rehearses `REHEARSED_FAIL` | PASS |
@@ -36,9 +36,10 @@ Per-test outcomes (final run, real `postgres:11-alpine` container, silo DBs
   `migration_write_retired` post-activation denials on the silo plane;
   `legal_entity_profile.migration_state = 'ACTIVE'`; 7 legacy events mapped;
   canonical-stamped insert admitted post-cutover. **PASS**
-- `spawned_host_processes_public_migration_chain` — the public
-  `migration.expand` command staged ≥1 `migration.backfill.batch` job
-  (`QUEUED`); spawned `standard_host` (`hc10b-w1`, poll 50ms) drove the op to
+- `spawned_host_processes_public_migration_chain` — the migration chain
+  (staged via `migration::service` ops; the mounted `migration.expand`
+  command dispatches to the same handler) staged ≥1
+  `migration.backfill.batch` job (`QUEUED`); spawned `standard_host` (`hc10b-w1`, poll 50ms) drove the op to
   `BACKFILLED` (passes ≥1), wrote 7 `migration_event_map` rows, left 0 open
   jobs, 0 dead_letters, ≥1 `worker_heartbeats` row. **PASS**
 - `kill_at_external_submission_keeps_provider_identity` — host-A claimed and

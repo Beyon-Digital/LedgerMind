@@ -600,8 +600,61 @@
     "HC-T22",
     "HC-T26"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "230010b0154557f050c90436c48b911840a2b93f",
+    "artifacts": [
+     "apps/core/tests-container/tests/public_journeys.rs",
+     "apps/core/tests-container/tests/cutover_rehearsal.rs",
+     "apps/core/tests-container/tests/v2_operator_surface.rs",
+     "apps/core/src/api/v2/domains/migration.rs",
+     "apps/core/src/finance/accounts/service.rs",
+     "apps/core/src/local/embedded.rs",
+     "apps/core/Dockerfile",
+     "docker-compose.yml",
+     "scripts/local-plane-rehearsal.sh",
+     "docs/deployment/packages.md",
+     "docs/deployment/local-desktop.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-public-journeys.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-cutover-rehearsal.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-domain-coverage.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-deployment-packages.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-gap-closure.md",
+     "docs/finance-os/hard-cutover/evidence/hc10e-allocation-reclass.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-local-plane.md",
+     "docs/finance-os/hard-cutover/evidence/hc10g-import-matches.md",
+     "docs/finance-os/hard-cutover/evidence/hc10h-local-quirks.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-final-container-suite.log"
+    ],
+    "results": {
+     "integrated_public_journeys": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "full_scope_rehearsal": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "cutover_recovery": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    },
+    "independent_review": {
+     "result": "PASS",
+     "reviewer": "devin-af33e6f0d9734bfeb7a3da42abbb59fb (independent gate-review session; docs/finance-os/hard-cutover/evidence/hc10-independent-review.md)",
+     "integrated_sha": "230010b0154557f050c90436c48b911840a2b93f"
+    }
+   },
    "required_checks": [
     "integrated_public_journeys",
     "full_scope_rehearsal",
