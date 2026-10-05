@@ -8,9 +8,10 @@
 //! identity derived from the command identity, and each line's id is the
 //! `journal-line:{ordinal}` derivation — replay names the same rows.
 
-use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+use sea_orm::{DatabaseTransaction, Statement};
 use uuid::Uuid;
 
+use crate::db::observe;
 use crate::finance::context::AccountingDate;
 
 use super::error::PostingError;
@@ -88,8 +89,9 @@ pub async fn advance_book_head(
     book_id: Uuid,
     journal_id: Uuid,
 ) -> Result<i64, PostingError> {
-    let row = tx
-        .query_one(Statement::from_sql_and_values(
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "INSERT INTO book_heads (book_id, head, last_journal_id) \
              VALUES ($1::uuid, 1, $2::uuid) \
@@ -99,9 +101,10 @@ pub async fn advance_book_head(
                  updated_at = NOW() \
              RETURNING head::text AS head",
             [book_id.to_string().into(), journal_id.to_string().into()],
-        ))
-        .await?
-        .ok_or_else(|| PostingError::retryable("head_advance_readback"))?;
+        ),
+    )
+    .await?
+    .ok_or_else(|| PostingError::retryable("head_advance_readback"))?;
     row_text(&row, "head")?
         .parse::<i64>()
         .map_err(|_| PostingError::retryable("head_decode"))
@@ -109,68 +112,128 @@ pub async fn advance_book_head(
 
 /// Insert the posted journal header.
 pub async fn insert_journal(tx: &DatabaseTransaction, j: &BookJournal) -> Result<(), PostingError> {
-    tx.execute(Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        "INSERT INTO book_journals \
-         (id, book_id, entity_id, fiscal_period_id, head_seq, accounting_date, \
-          description, source_event_id, command_id, reversal_of) \
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::date, \
-                 $7, $8::uuid, $9::uuid, $10::uuid)",
-        [
-            j.id.to_string().into(),
-            j.book_id.to_string().into(),
-            j.entity_id.to_string().into(),
-            j.fiscal_period_id.to_string().into(),
-            j.head_seq.into(),
-            j.accounting_date.to_db_string().into(),
-            j.description.clone().into(),
-            j.source_event_id.to_string().into(),
-            j.command_id.to_string().into(),
-            j.reversal_of.map(|u| u.to_string()).into(),
-        ],
-    ))
+    observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "INSERT INTO book_journals \
+             (id, book_id, entity_id, fiscal_period_id, head_seq, accounting_date, \
+              description, source_event_id, command_id, reversal_of) \
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::date, \
+                     $7, $8::uuid, $9::uuid, $10::uuid)",
+            [
+                j.id.to_string().into(),
+                j.book_id.to_string().into(),
+                j.entity_id.to_string().into(),
+                j.fiscal_period_id.to_string().into(),
+                j.head_seq.into(),
+                j.accounting_date.to_db_string().into(),
+                j.description.clone().into(),
+                j.source_event_id.to_string().into(),
+                j.command_id.to_string().into(),
+                j.reversal_of.map(|u| u.to_string()).into(),
+            ],
+        ),
+    )
     .await?;
     Ok(())
 }
 
-/// Insert one posted journal line.
+/// Insert one posted journal line — the single-line specialization of
+/// [`insert_journal_lines`] (the backfill lane's per-row caller keeps this
+/// signature; the emitted statement is identical to a 1-row bulk chunk).
 pub async fn insert_journal_line(
     tx: &DatabaseTransaction,
     l: &BookJournalLine,
 ) -> Result<(), PostingError> {
-    tx.execute(Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        "INSERT INTO book_journal_lines \
-         (id, journal_id, book_id, ordinal, account_id, account_number, \
-          accounting_date, debit_amount, credit_amount, currency, \
-          functional_debit, functional_credit, functional_currency, \
-          dimension_set_id, tax_snapshot, source_event_id) \
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7::date, \
-                 $8::numeric, $9::numeric, $10, $11::numeric, $12::numeric, $13, \
-                 $14::uuid, $15::jsonb, $16::uuid)",
-        [
-            l.id.to_string().into(),
-            l.journal_id.to_string().into(),
-            l.book_id.to_string().into(),
-            l.ordinal.into(),
-            l.account_id.to_string().into(),
-            l.account_number.clone().into(),
-            l.accounting_date.to_db_string().into(),
-            l.debit_amount.clone().into(),
-            l.credit_amount.clone().into(),
-            l.currency.clone().into(),
-            l.functional_debit.clone().into(),
-            l.functional_credit.clone().into(),
-            l.functional_currency.clone().into(),
-            l.dimension_set_id.map(|u| u.to_string()).into(),
-            match &l.tax_snapshot {
-                Some(v) => sea_orm::Value::Json(Some(Box::new(v.clone()))),
-                None => sea_orm::Value::Json(None),
-            },
-            l.source_event_id.to_string().into(),
-        ],
-    ))
-    .await?;
+    insert_journal_lines(tx, std::slice::from_ref(l)).await
+}
+
+/// Insert posted journal lines in bounded multi-row `VALUES` statements —
+/// same columns, same per-row cast positions, same written order (rows are
+/// listed in plan order, so stored `ordinal`s line up exactly as the
+/// per-line loop wrote them). Chunks are capped at `MAX_CHUNK` rows so a
+/// statement never approaches the 65535-parameter protocol limit
+/// (16 binds/row → ≤8000).
+pub async fn insert_journal_lines(
+    tx: &DatabaseTransaction,
+    lines: &[BookJournalLine],
+) -> Result<(), PostingError> {
+    const COLS: usize = 16;
+    const MAX_CHUNK: usize = 500;
+    // Cast suffix per column, matching the historical single-row statement.
+    const CASTS: [&str; COLS] = [
+        "::uuid",
+        "::uuid",
+        "::uuid",
+        "",
+        "::uuid",
+        "",
+        "::date",
+        "::numeric",
+        "::numeric",
+        "",
+        "::numeric",
+        "::numeric",
+        "",
+        "::uuid",
+        "::jsonb",
+        "::uuid",
+    ];
+    for chunk in lines.chunks(MAX_CHUNK) {
+        let mut binds: Vec<sea_orm::Value> = Vec::with_capacity(chunk.len() * COLS);
+        let mut tuples = String::with_capacity(chunk.len() * 120);
+        for (i, l) in chunk.iter().enumerate() {
+            tuples.push('(');
+            for (c, cast) in CASTS.iter().enumerate() {
+                if c > 0 {
+                    tuples.push(',');
+                }
+                tuples.push('$');
+                tuples.push_str(&(i * COLS + c + 1).to_string());
+                tuples.push_str(cast);
+            }
+            tuples.push_str("),");
+            binds.extend([
+                l.id.to_string().into(),
+                l.journal_id.to_string().into(),
+                l.book_id.to_string().into(),
+                l.ordinal.into(),
+                l.account_id.to_string().into(),
+                l.account_number.clone().into(),
+                l.accounting_date.to_db_string().into(),
+                l.debit_amount.clone().into(),
+                l.credit_amount.clone().into(),
+                l.currency.clone().into(),
+                l.functional_debit.clone().into(),
+                l.functional_credit.clone().into(),
+                l.functional_currency.clone().into(),
+                l.dimension_set_id.map(|u| u.to_string()).into(),
+                match &l.tax_snapshot {
+                    Some(v) => sea_orm::Value::Json(Some(Box::new(v.clone()))),
+                    None => sea_orm::Value::Json(None),
+                },
+                l.source_event_id.to_string().into(),
+            ]);
+        }
+        tuples.pop();
+        observe::execute(
+            tx,
+            Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                format!(
+                    "INSERT INTO book_journal_lines \
+                     (id, journal_id, book_id, ordinal, account_id, account_number, \
+                      accounting_date, debit_amount, credit_amount, currency, \
+                      functional_debit, functional_credit, functional_currency, \
+                      dimension_set_id, tax_snapshot, source_event_id) \
+                     VALUES {tuples}"
+                ),
+                binds,
+            ),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -180,13 +243,15 @@ pub async fn event_id_for_execution(
     tx: &DatabaseTransaction,
     execution_id: Uuid,
 ) -> Result<Option<Uuid>, PostingError> {
-    let row = tx
-        .query_one(Statement::from_sql_and_values(
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT event_id::text FROM events WHERE metadata->>'execution_id' = $1",
             [execution_id.to_string().into()],
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     row.map(|r| {
         let raw = row_text(&r, "event_id")?;
         Uuid::parse_str(&raw).map_err(|_| PostingError::retryable("event_id_decode"))
@@ -199,16 +264,18 @@ pub async fn get_journal(
     tx: &DatabaseTransaction,
     id: Uuid,
 ) -> Result<Option<BookJournal>, PostingError> {
-    let row = tx
-        .query_one(Statement::from_sql_and_values(
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT id::text, book_id::text, entity_id::text, fiscal_period_id::text, \
              head_seq::text, accounting_date::text, description, source_event_id::text, \
              command_id::text, reversal_of::text \
              FROM book_journals WHERE id = $1::uuid",
             [id.to_string().into()],
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     row.map(|r| row_to_journal(&r)).transpose()
 }
 
@@ -217,8 +284,9 @@ pub async fn journal_lines(
     tx: &DatabaseTransaction,
     journal_id: Uuid,
 ) -> Result<Vec<BookJournalLine>, PostingError> {
-    let rows = tx
-        .query_all(Statement::from_sql_and_values(
+    let rows = observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT id::text, journal_id::text, book_id::text, ordinal, account_id::text, \
              account_number, accounting_date::text, debit_amount::text, credit_amount::text, \
@@ -226,8 +294,9 @@ pub async fn journal_lines(
              functional_currency, dimension_set_id::text, tax_snapshot, source_event_id::text \
              FROM book_journal_lines WHERE journal_id = $1::uuid ORDER BY ordinal",
             [journal_id.to_string().into()],
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     rows.iter().map(row_to_line).collect()
 }
 
@@ -236,14 +305,16 @@ pub async fn book_head(
     tx: &DatabaseTransaction,
     book_id: Uuid,
 ) -> Result<Option<BookHead>, PostingError> {
-    let row = tx
-        .query_one(Statement::from_sql_and_values(
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT book_id::text, head::text, last_journal_id::text \
              FROM book_heads WHERE book_id = $1::uuid",
             [book_id.to_string().into()],
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     row.map(|r| {
         Ok(BookHead {
             book_id: parse_uuid(&row_text(&r, "book_id")?)?,
