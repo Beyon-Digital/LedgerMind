@@ -1,0 +1,34 @@
+diff --git a/.agents/skills/testing-local-runtime/SKILL.md b/.agents/skills/testing-local-runtime/SKILL.md
+index 4deb154..f5c15cf 100644
+--- a/.agents/skills/testing-local-runtime/SKILL.md
++++ b/.agents/skills/testing-local-runtime/SKILL.md
+@@ -42,3 +42,29 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
+ - `/tmp` fixtures may vanish between sessions — regenerate test files before uploading (`--data-binary @missing` silently uploads 0 bytes). GTK file dialog: `Ctrl+L` then type the absolute path, Enter.
+ - Stale-data nit observed: after an ImportModal upload, the Banking page stat cards don't re-render until the route reloads (useLiveData has no modal-close reload).
+ - Verify the served JS bundle hash changes after `vite build` — `--web-dir` serves whatever is in `apps/web/dist`, stale builds hide frontend fixes.
++# Testing the LedgerMind local runtime — crash-recovery & ownership addendum
++
++Add to the existing `testing-local-runtime` skill (same frontmatter name → merge into that file).
++
++## Ownership / crash-recovery checks (post HC10-H)
++
++- `pg-owner.json` at the data-dir root is the ownership marker `{pid, claimed_at}` — written before the engine starts, deleted on clean shutdown. `server.json` `{port,pid,origin}` is written once serving and also removed on SIGTERM. While serving, `pg-owner.json` must name the LIVE server pid.
++- Second concurrent instance on the same data dir: `ledgermind-local --data-dir <same> --port 0` must exit code 1 within ~30ms with `another local runtime (pid N) already owns this data dir`.
++- kill -9 recovery test: `kill -9 <server pid>` leaves the postmaster orphaned — verify `pgrep -f "postgres.*<data-dir>"` still alive AND `pg/data/postmaster.pid` exists BEFORE relaunching (otherwise the reap path isn't exercised). Relaunch ONCE: must serve first attempt (pre-fix needed two launches). Grep boot log (strip ANSI: `sed -e 's/\x1b\[[0-9;]*m//g'`) for `orphaned postmaster still holds the data-dir lock — stopping it (fast shutdown)` and `created=false`.
++- SIGKILL postmaster + server variant: `kill -9` both pids leaves a stale `postmaster.pid` naming a dead pid → next boot logs `removing stale postmaster.pid (dead pid)` and serves first attempt.
++- Data-intact check across restarts: mint a session, seed a journal entry (e.g. 2500.00 EXPENSE/ASSET), then `GET /api/v1/reports/trial-balance` must still show `total_debits:"2500.0000" balanced:true` after each relaunch; the pre-kill token still validates (local-signing-secret persists).
++- SIGTERM cleanliness: `local shutdown signal received`, worker log `local finance worker stopped passes=N tenants_served=M`, process exits, `server.json` + `pg-owner.json` both removed, postmaster child stopped (pgrep empty).
++
++## Worker membership fan-out (F-1) checks
++
++- The `local-worker` service principal gets `DATA_ENTRY` `entity_memberships` on EVERY ACTIVE entity — at boot and via a 2s sync loop while serving. Verify directly: `PGPASSWORD=<pg-credentials.json password> psql -h 127.0.0.1 -p <pg port> -U postgres -d global_catalog -c "SELECT entity_id, role FROM global_catalog.entity_memberships WHERE service_principal_id IS NOT NULL"` — schema-qualify tables (`global_catalog.` prefix) or you get "relation does not exist".
++- PG port comes from the boot log line `starting embedded postgres ... port=NNNNN` (ANSI-strip first).
++- Behavioral proof: `POST /api/v2/finance/identity/provision-company` → ACTIVE, then `banking.account.open` + `banking.import.stage` on the new tenant → `get_import` reaches COMMITTED within seconds WITHOUT restart. A second-tenant JWT is minted by signing HS256 claims with `<data>/local-signing-secret` (tenant_mappings including the new tenant + `tenant_<id-no-dashes>` schema) — see `scripts/local-plane-rehearsal.sh` `mint_token()`.
++
++## Gotchas learned this session
++
++- `nohup <bin> ... & echo $!` gives the bash WRAPPER pid, not the binary pid — the real server pid is the second process (~+1..+80). Always read pid from `server.json` (`pid_is_ledgermind` uses /proc/comm).
++- `pgrep -f pattern` matches the calling bash's own command line — filter `| grep -v bash` or check /proc directly.
++- `apps/web/dist` may be absent in a fresh checkout — build via `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"` then `../../node_modules/.bin/vite build` from `apps/web` (~2s, hoisted vite).
++- Fresh-data-dir PG binary seed when repo1.maven.org 429s: `mkdir -p <data>/pg/install && cp -a <any-existing-data>/pg/install/18.6.0 <data>/pg/install/` — skips the download entirely.
++- psql is installed at /usr/bin/psql — embedded cluster auth is user `postgres`, password in `<data>/pg-credentials.json`.
