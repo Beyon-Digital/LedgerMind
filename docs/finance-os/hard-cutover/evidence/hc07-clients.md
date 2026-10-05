@@ -138,7 +138,7 @@ is the recipe future lanes should reuse.
 | `npx tsc --noEmit` (`apps/web`) | clean |
 | `npx tsc --noEmit` (`apps/mobile`) | clean |
 | `npx turbo run lint --filter=@finops/{api-client,web,mobile}` | 3/3 pass, `--max-warnings=0` |
-| `npx vitest run` (`apps/web`) | **52 files / 298 tests pass** (incl. new `finance.test.ts` 22/22 — envelopes now mocked to the real wire shapes) |
+| `npx vitest run` (`apps/web`) | **52 files / 300 tests pass** (incl. new `finance.test.ts` 24/24 — envelopes now mocked to the real wire shapes + bare-uuid/read-shape pins) |
 | `npx vite build` (`apps/web`) | clean, 161 modules, 1.75s |
 | `npx jest` (`apps/mobile`) | **3 suites / 18 tests pass** |
 | `cargo clippy --all-targets -- -D warnings` (`apps/core`, `CARGO_INCREMENTAL=0`) | clean (2m08s; only pre-existing dsir future-incompat notice) — re-run after the `x-book-id` addition below |
