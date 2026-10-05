@@ -16,6 +16,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::json;
 
 use crate::config::{DbTarget, Settings};
@@ -341,11 +342,63 @@ async fn local_worker_principal(
     registry: &DbRegistry,
     tenant_id: uuid::Uuid,
 ) -> Result<uuid::Uuid, LocalError> {
+    // The bootstrap seed schema carries no `workspace_preferences` row, so
+    // `map_existing_tenant` cannot finish the legacy profile seed without one
+    // — provision the single-tenant defaults the boot is documented to have
+    // ("the workspace provisioned at boot is already active"), else the
+    // entity maps PROVISIONING and the worker principal never registers.
+    {
+        let schema = registry
+            .catalog
+            .query_one(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT target_schema_name FROM global_catalog.tenants WHERE id=$1::uuid",
+                vec![tenant_id.to_string().into()],
+            ))
+            .await
+            .map_err(|e| LocalError::Db(format!("seed tenant schema lookup: {e}")))?
+            .and_then(|row| row.try_get::<String>("", "target_schema_name").ok())
+            .ok_or_else(|| LocalError::Db("seed tenant has no schema".into()))?;
+        let safe = crate::identifiers::assert_safe_schema_name(&schema)
+            .map_err(|e| LocalError::Db(format!("seed schema unsafe: {e}")))?;
+        let tenant_conn = registry
+            .dedicated_tenant_pool_connection()
+            .await
+            .map_err(|e| LocalError::Db(format!("tenant pool connection: {e}")))?;
+        let tx = tenant_conn
+            .begin()
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs tx: {e}")))?;
+        tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs search_path: {e}")))?;
+        tx.execute_unprepared(
+            "INSERT INTO workspace_preferences \
+             (base_currency,country,fiscal_year_start_month,business_type) \
+             VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
+        )
+        .await
+        .map_err(|e| LocalError::Db(format!("seed prefs insert: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs commit: {e}")))?;
+    }
     let mapped = crate::finance::identity::map_existing_tenant(registry, tenant_id)
         .await
         .map_err(|e| LocalError::Db(format!("worker entity map: {e}")))?;
     let actor = uuid::Uuid::parse_str(super::LOCAL_USER_ID)
         .map_err(|e| LocalError::Config(format!("local user id: {e}")))?;
+    registry
+        .catalog
+        .execute(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ($1,'local-owner@local.invalid','!local-loopback','Local','Owner') \
+             ON CONFLICT (id) DO NOTHING",
+            vec![actor.into()],
+        ))
+        .await
+        .map_err(|e| LocalError::Db(format!("local user profile: {e}")))?;
     registry
         .catalog
         .execute(sea_orm::Statement::from_sql_and_values(
