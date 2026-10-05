@@ -22,9 +22,10 @@
 
 use std::collections::HashMap;
 
-use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+use sea_orm::{DatabaseTransaction, Statement};
 use uuid::Uuid;
 
+use crate::db::observe;
 use crate::finance::commands::digest;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{BusinessId, HandlerOutcome, NewEffect, OutcomeKind};
@@ -174,10 +175,11 @@ pub async fn run(
         },
     )
     .await?;
-    for line in &plan.lines {
-        rows::insert_journal_line(
-            tx,
-            &journal_line(
+    let journal_lines: Vec<BookJournalLine> = plan
+        .lines
+        .iter()
+        .map(|line| {
+            journal_line(
                 &plan,
                 line,
                 &inv.command_id,
@@ -185,10 +187,10 @@ pub async fn run(
                 book_id,
                 event_id,
                 &accounts,
-            ),
-        )
-        .await?;
-    }
+            )
+        })
+        .collect();
+    rows::insert_journal_lines(tx, &journal_lines).await?;
 
     // 8. Outcome — effects name the produced rows; the receipt stores the
     //    journal identity + commit-ordered number verbatim.
@@ -278,30 +280,35 @@ async fn resolve_accounts(
     tx: &DatabaseTransaction,
     plan: &PostingPlan,
 ) -> Result<HashMap<String, (Uuid, String, String)>, PostingError> {
-    let mut accounts = HashMap::with_capacity(plan.lines.len());
+    // One bounded fetch for the plan's distinct account numbers — the
+    // semantic walk below still iterates plan order so the first
+    // not_found / account_inactive error is byte-identical to the
+    // per-line loop it replaces.
+    let mut numbers: Vec<String> = Vec::with_capacity(plan.lines.len());
     for line in &plan.lines {
-        if accounts.contains_key(&line.account_number) {
-            continue;
+        if !numbers.contains(&line.account_number) {
+            numbers.push(line.account_number.clone());
         }
-        let row = tx
-            .query_one(Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT id::text, is_active, account_name, account_type \
-                 FROM chart_of_accounts WHERE account_number = $1",
-                [line.account_number.clone().into()],
-            ))
-            .await?;
-        let row =
-            row.ok_or_else(|| PostingError::not_found("chart_of_accounts", &line.account_number))?;
-        let active: bool = row
-            .try_get("", "is_active")
+    }
+    if numbers.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id::text, account_number, is_active, account_name, account_type \
+             FROM chart_of_accounts WHERE account_number = ANY($1::varchar[])",
+            [numbers.into()],
+        ),
+    )
+    .await?;
+    let mut fetched: HashMap<String, (Uuid, String, String, bool)> =
+        HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let number: String = row
+            .try_get("", "account_number")
             .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
-        if !active {
-            return Err(PostingError::forbidden(format!(
-                "account_inactive:{}",
-                line.account_number
-            )));
-        }
         let id = Uuid::parse_str(
             &row.try_get::<String>("", "id")
                 .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?,
@@ -313,7 +320,26 @@ async fn resolve_accounts(
         let ty: String = row
             .try_get("", "account_type")
             .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
-        accounts.insert(line.account_number.clone(), (id, name, ty));
+        let active: bool = row
+            .try_get("", "is_active")
+            .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
+        fetched.insert(number, (id, name, ty, active));
+    }
+    let mut accounts = HashMap::with_capacity(plan.lines.len());
+    for line in &plan.lines {
+        if accounts.contains_key(&line.account_number) {
+            continue;
+        }
+        let (id, name, ty, active) = fetched
+            .get(&line.account_number)
+            .ok_or_else(|| PostingError::not_found("chart_of_accounts", &line.account_number))?;
+        if !*active {
+            return Err(PostingError::forbidden(format!(
+                "account_inactive:{}",
+                line.account_number
+            )));
+        }
+        accounts.insert(line.account_number.clone(), (*id, name.clone(), ty.clone()));
     }
     Ok(accounts)
 }
@@ -332,12 +358,15 @@ async fn lock_accounts_sorted(
     if ids.is_empty() {
         return Ok(());
     }
-    tx.execute(Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        "SELECT id FROM chart_of_accounts WHERE id = ANY($1::uuid[]) \
-         ORDER BY id FOR UPDATE",
-        [ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into()],
-    ))
+    observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id FROM chart_of_accounts WHERE id = ANY($1::uuid[]) \
+             ORDER BY id FOR UPDATE",
+            [ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into()],
+        ),
+    )
     .await?;
     Ok(())
 }
@@ -348,17 +377,48 @@ async fn verify_dimension_sets(
     entity_id: Uuid,
     plan: &PostingPlan,
 ) -> Result<(), PostingError> {
+    // One bounded fetch for the plan's distinct dimension sets, then the
+    // same plan-order walk the per-line version ran — the first missing
+    // set still raises `dimension_sets` not_found on the same line.
+    let mut ids: Vec<Uuid> = Vec::new();
     for line in &plan.lines {
         if let Some(set_id) = line.dimension_set_id {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
-                    sea_orm::DatabaseBackend::Postgres,
-                    "SELECT id::text FROM dimension_sets \
-                     WHERE id = $1::uuid AND entity_id = $2::uuid",
-                    [set_id.to_string().into(), entity_id.to_string().into()],
-                ))
-                .await?;
-            if row.is_none() {
+            if !ids.contains(&set_id) {
+                ids.push(set_id);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id::text FROM dimension_sets \
+             WHERE id = ANY($1::uuid[]) AND entity_id = $2::uuid",
+            [
+                ids.iter()
+                    .map(|i| i.to_string())
+                    .collect::<Vec<_>>()
+                    .into(),
+                entity_id.to_string().into(),
+            ],
+        ),
+    )
+    .await?;
+    let mut found = std::collections::HashSet::with_capacity(rows.len());
+    for row in &rows {
+        let id = Uuid::parse_str(
+            &row.try_get::<String>("", "id")
+                .map_err(|e| PostingError::retryable(format!("dimension_set_decode:{e}")))?,
+        )
+        .map_err(|_| PostingError::retryable("dimension_set_id_decode"))?;
+        found.insert(id);
+    }
+    for line in &plan.lines {
+        if let Some(set_id) = line.dimension_set_id {
+            if !found.contains(&set_id) {
                 return Err(PostingError::not_found("dimension_sets", set_id));
             }
         }
