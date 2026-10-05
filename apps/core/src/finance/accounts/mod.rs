@@ -3,7 +3,7 @@
 //! `core.accounts.upsert` — the canonical chart-of-accounts write that
 //! replaces `POST /api/v1/accounts` (the
 //! `accounting::service::upsert_account` → `ACCOUNT_UPSERT` →
-//! `ledger::projections::apply_account_upsert` lane, retiring under
+//! `ledger::projections::apply_account_upsert` lane, retired under
 //! RM-02). Semantics are ported one-for-one — insert-or-update by
 //! `account_number`, the same validation, the same update rules — but
 //! the write now runs as a `commands::uow` command (envelope, receipt,

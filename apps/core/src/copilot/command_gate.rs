@@ -17,7 +17,10 @@
 //! 3. Delegates to `ledger::commit` inside the tenant-scoped transaction —
 //!    the same native CQRS path the perimeter resolvers use, so monetary
 //!    payload fields cross verbatim as Monetary_Strings (no float ever
-//!    serializes into the event payload).
+//!    serializes into the event payload). Journal actions forward to
+//!    `finance::copilot::act_gate` unconditionally (HC11/RM-07): the Act
+//!    gate itself returns an honest `tenant_not_activated` denial on a
+//!    non-migrated tenant — no legacy write path remains.
 
 use sea_orm::{ConnectionTrait, Statement};
 use serde_json::Value;
@@ -49,15 +52,14 @@ pub fn required_scope(action: &str) -> Option<&'static str> {
         .map(|(_, scope)| *scope)
 }
 
-/// The domain command each action commits natively (the unified core's single
-/// event vocabulary — the gRPC-era `BookManualJournalEntry` label retired with
-/// the stub that never wrote events).
-fn command_type_for(action: &str) -> Option<&'static str> {
+/// The domain command a marker action commits natively (the unified
+/// core's single event vocabulary — the gRPC-era `BookManualJournalEntry`
+/// label retired with the stub that never wrote events). Journal actions
+/// no longer map to an event type — they forward to the canonical Act
+/// gate, which posts `journal.post` commands.
+fn marker_command_type(action: &str) -> Option<&'static str> {
     match action {
-        "bookManualJournalEntry" | "postTaxedEntry" => {
-            Some(crate::graphql::BOOK_JOURNAL_ENTRY_COMMAND)
-        }
-        "overrideAiReconciliation" => Some(crate::graphql::RECONCILIATION_OVERRIDE_COMMAND),
+        "overrideAiReconciliation" => Some(crate::ledger::projections::RECONCILIATION_OVERRIDE),
         _ => None,
     }
 }
@@ -247,7 +249,29 @@ async fn forward(
     action: ScopeGatedAction,
     execution_id: Option<Uuid>,
 ) -> Result<ForwardOutcome, CopilotStoreError> {
-    let Some(command_type) = command_type_for(&action.name) else {
+    // HC11/RM-07: journal actions ALWAYS dispatch through the shared Act
+    // gate — the TRUE copilot channel (`resolve_mcp`, MCP-class claims)
+    // onto `journal_intent → bound approval → decide → journal.post`. The
+    // Act gate itself answers `tenant_not_activated` on an unmigrated
+    // tenant; no legacy ledger write survives here. The execution id
+    // anchors every command's idempotency key so a retried dispatch
+    // replays recorded receipts instead of re-staging — the same
+    // guarantee the `idx_events_execution_id` dedupe provides.
+    let tool = match action.name.as_str() {
+        "bookManualJournalEntry" => Some("submit_journal_entry"),
+        // `postTaxedEntry` dispatches the already-expanded journal payload
+        // (per-line `tax` objects passthrough) under the taxed-entry
+        // tool's own authority (`tax:write`).
+        "postTaxedEntry" => Some("post_taxed_entry"),
+        _ => None,
+    };
+    if let Some(tool) = tool {
+        return act_gate::submit_journal(registry, ctx, tool, &action.payload, execution_id)
+            .await
+            .map(ForwardOutcome::from_act)
+            .map_err(CopilotStoreError::Persistence);
+    }
+    let Some(command_type) = marker_command_type(&action.name) else {
         return Err(CopilotStoreError::Persistence(
             crate::errors::PersistenceError::Storage(format!(
                 "Unknown scope-gated action: {:?}",
@@ -255,27 +279,6 @@ async fn forward(
             )),
         ));
     };
-    // HC06: on an activated tenant, journal actions dispatch through the
-    // shared Act gate — the TRUE copilot channel (`resolve_mcp`, MCP-class
-    // claims) onto `journal_intent → bound approval → decide → journal.post`.
-    // The execution id anchors every command's idempotency key so a retried
-    // dispatch replays recorded receipts instead of re-staging — the same
-    // guarantee the legacy `idx_events_execution_id` dedupe provided.
-    let canonical_runtime = crate::accounting::canonical::activated(registry, ctx).await?;
-    if canonical_runtime && command_type == ledger::projections::BOOK_JOURNAL_ENTRY {
-        let tool = match action.name.as_str() {
-            "bookManualJournalEntry" => "submit_journal_entry",
-            // `postTaxedEntry` dispatches the already-expanded journal
-            // payload (per-line `tax` objects passthrough) under the
-            // taxed-entry tool's own authority (`tax:write`).
-            "postTaxedEntry" => "post_taxed_entry",
-            _ => unreachable!(),
-        };
-        return act_gate::submit_journal(registry, ctx, tool, &action.payload, execution_id)
-            .await
-            .map(ForwardOutcome::from_act)
-            .map_err(CopilotStoreError::Persistence);
-    }
     let target = db::routing::resolve_target(registry, ctx).await?;
     let cmd = ledger::CommitCommand {
         user_id: ctx.user_id.clone(),
@@ -288,10 +291,6 @@ async fn forward(
         expected_version: action.expected_version,
         raw_json_payload: action.payload.to_string(),
         execution_id,
-        // HC03: marker commands ride either lane; the flag records which
-        // runtime appended them and keeps the write inside the post-HC02
-        // lane fence on activated tenants.
-        canonical_runtime,
     };
     let result = db::with_tenant_connection(registry, target, |tx| {
         Box::pin(async move {

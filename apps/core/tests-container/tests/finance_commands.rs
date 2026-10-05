@@ -507,11 +507,19 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         Some(serde_json::json!({"committed_version": 1, "deduplicated": false}))
     );
 
-    // The handler's ledger write committed in the same transaction.
+    // The handler's ledger write committed in the same transaction — the
+    // event row only. HC11: raw `ledger::commit` no longer projects; the
+    // frozen projection + canonical book surfaces stay empty here (the
+    // projection lives on the journal.post pipeline, covered by
+    // finance_posting).
     assert_eq!(count_rows(&fx, "events", "WHERE 1=1").await, 1);
     assert_eq!(
         count_rows(&fx, "projected_ledger_entries", "WHERE 1=1").await,
-        2
+        0
+    );
+    assert_eq!(
+        count_rows(&fx, "book_journal_lines", "WHERE 1=1").await,
+        0
     );
 
     // Effect identity is the derived one — verifiable without reading rows.

@@ -1,55 +1,24 @@
-//! Read-path integration (tasks 4.2/4.3) — balances + ledger page against a
-//! live container, exercising the full stack: JWT → guards → routing
-//! (`search_path`) → SQL → Monetary_String/isoformat rendering.
+//! Read-path integration (tasks 4.2/4.3) — balances + ledger pages against a
+//! live container, exercising routing (`search_path`) → SQL →
+//! Monetary_String/isoformat rendering through the lane-aware accounting
+//! services (HC11: the GraphQL/REST read fields retired; the services are
+//! the surface canonical reads and the migration-fence checks share).
 
 mod common;
 
 use common::{create_database, settings_for, start_postgres};
-use http_body_util::BodyExt;
 use sea_orm::ConnectionTrait;
-use serde_json::Value;
 use std::sync::Arc;
 
-const SECRET: &str = "reads-integration-secret";
-
-fn mint(tenant_id: &str, schema: &str) -> String {
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
-        &serde_json::json!({
-            "sub": "user-reads",
-            "exp": chrono::Utc::now().timestamp() + 86_400,
-            "active_tenant_context": tenant_id,
-            "tenant_mappings": [{
-                "tenant_id": tenant_id,
-                "schema_name": schema,
-                "scopes": ["ledger:read"],
-            }],
-        }),
-        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
-    )
-    .unwrap()
-}
-
-async fn post(router: &axum::Router, query: &str, variables: Value, token: &str) -> Value {
-    use tower::ServiceExt;
-    let response = router
-        .clone()
-        .oneshot(
-            axum::http::Request::builder()
-                .method(axum::http::Method::POST)
-                .uri("/graphql")
-                .header("content-type", "application/json")
-                .header("authorization", format!("Bearer {token}"))
-                .body(axum::body::Body::from(
-                    serde_json::json!({"query": query, "variables": variables}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .expect("responds");
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).expect("JSON")
+/// Tenant context for the service calls — the same scope the retired
+/// perimeter decoded out of the JWT.
+fn ctx(tenant_id: &str, schema: &str) -> core_lib::auth::TenantContext {
+    core_lib::auth::TenantContext {
+        user_id: "user-reads".into(),
+        tenant_id: tenant_id.into(),
+        schema_name: schema.into(),
+        scopes: vec!["ledger:read".into()],
+    }
 }
 
 #[tokio::test]
@@ -59,7 +28,6 @@ async fn reads_render_exact_money_and_pages() {
         return;
     }
     let _guard = core_lib::tests_env_lock().await;
-    std::env::set_var(core_lib::auth::JWT_SIGNING_SECRET_ENV, SECRET);
 
     let (_container, base_url, host, port_raw) = start_postgres().await;
     let port: u16 = port_raw.parse().unwrap();
@@ -119,102 +87,92 @@ async fn reads_render_exact_money_and_pages() {
     .await
     .unwrap();
 
-    let router = core_lib::app_router_with(Some(registry));
-    let token = mint(&tenant_a.to_string(), "tenant_reads_a");
+    let ctx = ctx(&tenant_a.to_string(), "tenant_reads_a");
 
     // --- Balances ------------------------------------------------------------
-    let out = post(
-        &router,
-        "query($t: ID!) { getAccountBalances(tenantId: $t) { accountNumber balance } }",
-        serde_json::json!({"t": tenant_a}),
-        &token,
-    )
-    .await;
-    assert!(out["errors"].is_null(), "{out}");
-    let rows = out["data"]["getAccountBalances"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    for row in rows {
-        match row["accountNumber"].as_str().unwrap() {
-            "1000" => assert_eq!(row["balance"], "1200.5000"),
-            "2000" => assert_eq!(row["balance"], "-318204.1000"),
+    let accounts = core_lib::accounting::list_accounts(&registry, &ctx)
+        .await
+        .expect("list accounts");
+    assert_eq!(accounts.len(), 2);
+    for a in &accounts {
+        match a.account_number.as_str() {
+            "1000" => assert_eq!(a.balance, "1200.5000"),
+            "2000" => assert_eq!(a.balance, "-318204.1000"),
             other => panic!("unexpected account {other}"),
         }
     }
 
-    // --- Ledger page ---------------------------------------------------------
-    let out = post(
-        &router,
-        "query($t: ID!, $limit: Int!, $offset: Int!) { \
-           getTransactionLedger(tenantId: $t, limit: $limit, offset: $offset) { \
-             totalCount entries { postedAt debits credits description } } }",
-        serde_json::json!({"t": tenant_a, "limit": 1, "offset": 0}),
-        &token,
-    )
-    .await;
-    assert!(out["errors"].is_null(), "{out}");
-    let page = &out["data"]["getTransactionLedger"];
-    assert_eq!(page["totalCount"], 2);
-    let first = &page["entries"][0];
-    assert_eq!(first["postedAt"], "2026-01-20T12:00:00+00:00");
-    assert_eq!(first["debits"], "100.0000");
-    assert_eq!(first["credits"], "0.0000");
-    assert_eq!(first["description"], "first");
-
-    // Second page: stable ordering continues.
-    let out2 = post(
-        &router,
-        "query($t: ID!) { getTransactionLedger(tenantId: $t, limit: 10, offset: 1) { totalCount entries { postedAt credits } } }",
-        serde_json::json!({"t": tenant_a}),
-        &token,
-    )
-    .await;
-    let page2 = &out2["data"]["getTransactionLedger"];
-    assert_eq!(
-        page2["entries"][0]["postedAt"],
-        "2026-01-21T09:30:10.500000+00:00"
-    );
-    assert_eq!(page2["entries"][0]["credits"], "250.1234");
-
-    // Offset beyond count ⇒ empty page, accurate count (Req 7.3).
-    let out3 = post(
-        &router,
-        "query($t: ID!) { getTransactionLedger(tenantId: $t, limit: 10, offset: 99) { totalCount entries { id } } }",
-        serde_json::json!({"t": tenant_a}),
-        &token,
-    )
-    .await;
-    let page3 = &out3["data"]["getTransactionLedger"];
-    assert_eq!(page3["totalCount"], 2);
-    assert_eq!(page3["entries"].as_array().unwrap().len(), 0);
-
-    // Negative offset still rejected BEFORE any DB work (BAD_USER_INPUT).
-    let out4 = post(
-        &router,
-        "query($t: ID!) { getTransactionLedger(tenantId: $t, limit: 10, offset: -1) { totalCount entries { id } } }",
-        serde_json::json!({"t": tenant_a}),
-        &token,
-    )
-    .await;
-    assert_eq!(out4["errors"][0]["extensions"]["code"], "BAD_USER_INPUT");
-}
-
-async fn get(router: &axum::Router, path: &str, token: &str) -> Value {
-    use tower::ServiceExt;
-    let response = router
-        .clone()
-        .oneshot(
-            axum::http::Request::builder()
-                .method(axum::http::Method::GET)
-                .uri(path)
-                .header("authorization", format!("Bearer {token}"))
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
+    // --- Ledger page (keyset — newest first) ---------------------------------
+    let page = core_lib::accounting::ledger_page(&registry, &ctx, None, Some(1), true)
         .await
-        .expect("responds");
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).expect("JSON")
+        .expect("ledger page");
+    assert_eq!(page.total_count, Some(2));
+    let first = &page.entries[0];
+    assert_eq!(first.posted_at, "2026-01-21T09:30:10.500000+00:00");
+    assert_eq!(first.credit_amount, "250.1234");
+    assert_eq!(first.description, "second");
+    assert_eq!(first.account_number, "2000");
+
+    // Next page: the keyset walks to older history.
+    let cursor = page.next_cursor.clone().expect("more history");
+    let page2 =
+        core_lib::accounting::ledger_page(&registry, &ctx, Some(&cursor), Some(10), true)
+            .await
+            .expect("ledger page 2");
+    assert_eq!(page2.entries.len(), 1);
+    assert_eq!(page2.entries[0].posted_at, "2026-01-20T12:00:00+00:00");
+    assert_eq!(page2.entries[0].debit_amount, "100.0000");
+    assert_eq!(page2.entries[0].description, "first");
+
+    // The opaque cursor accepts only the shared keyset codec — a raw row id
+    // is not a valid cursor and must reject as validation, never SQL.
+    let page3 = core_lib::accounting::ledger_page(
+        &registry,
+        &ctx,
+        Some(page2.entries[0].id.as_str()),
+        Some(10),
+        true,
+    )
+    .await;
+    assert!(matches!(
+        page3,
+        Err(core_lib::accounting::AccountingError::Validation(_))
+    ));
+
+    // A cursor positioned before the oldest row yields the empty page with
+    // the count intact (the offset-beyond-count case of Req 7.3).
+    let exhausted = core_lib::db::cursor::encode_keyset(
+        chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        &uuid::Uuid::nil(),
+    );
+    let empty = core_lib::accounting::ledger_page(
+        &registry,
+        &ctx,
+        Some(&exhausted),
+        Some(10),
+        true,
+    )
+    .await
+    .expect("empty tail page");
+    assert_eq!(empty.total_count, Some(2));
+    assert_eq!(empty.entries.len(), 0);
+
+    // Malformed cursor rejects before any DB work — the keyset-era
+    // equivalent of the deleted negative-offset BAD_USER_INPUT guard.
+    let malformed = core_lib::accounting::ledger_page(
+        &registry,
+        &ctx,
+        Some("!!not-a-cursor!!"),
+        Some(10),
+        true,
+    )
+    .await;
+    assert!(matches!(
+        malformed,
+        Err(core_lib::accounting::AccountingError::Validation(_))
+    ));
 }
 
 /// Deep-history account ledger (>500 rows) must page backward by keyset with
@@ -227,7 +185,6 @@ async fn account_ledger_pages_over_500_rows() {
         return;
     }
     let _guard = core_lib::tests_env_lock().await;
-    std::env::set_var(core_lib::auth::JWT_SIGNING_SECRET_ENV, SECRET);
 
     let (_container, base_url, host, port_raw) = start_postgres().await;
     let port: u16 = port_raw.parse().unwrap();
@@ -301,8 +258,7 @@ async fn account_ledger_pages_over_500_rows() {
     .await
     .unwrap();
 
-    let router = core_lib::app_router_with(Some(registry));
-    let token = mint(&tenant.to_string(), "tenant_ledger_a");
+    let ctx = ctx(&tenant.to_string(), "tenant_ledger_a");
 
     // Walk all 610 rows in pages of 200 — newest window first, each page
     // chronological, opening balance exact, no OFFSET.
@@ -311,48 +267,51 @@ async fn account_ledger_pages_over_500_rows() {
     let mut expected_closing = 610_i64; // newest page ends at the full balance
     let mut page_no = 0;
     loop {
-        let mut path = "/api/v1/ledger/1000/page?limit=200".to_string();
-        if let Some(c) = &cursor {
-            path.push_str(&format!("&cursor={c}"));
-        }
-        let page = get(&router, &path, &token).await;
-        let rows = page["rows"].as_array().unwrap();
+        let page = core_lib::accounting::account_ledger_page(
+            &registry,
+            &ctx,
+            "1000",
+            cursor.as_deref(),
+            Some(200),
+        )
+        .await
+        .expect("account ledger page");
         page_no += 1;
         if page_no <= 3 {
-            assert_eq!(rows.len(), 200, "page {page_no} row count");
+            assert_eq!(page.rows.len(), 200, "page {page_no} row count");
         } else {
-            assert_eq!(rows.len(), 10, "final page row count");
+            assert_eq!(page.rows.len(), 10, "final page row count");
         }
         // Exact opening balance = (global position of first row) - 1.
-        let first_running = rows[0]["running_balance"].as_str().unwrap();
-        let opening_expected = format!("{}.0000", expected_closing - rows.len() as i64);
+        let first_running = page.rows[0].running_balance.as_str();
+        let opening_expected = format!("{}.0000", expected_closing - page.rows.len() as i64);
         assert_eq!(
-            page["opening_balance"].as_str().unwrap(),
+            page.opening_balance.as_str(),
             opening_expected,
             "page {page_no} opening"
         );
         // Rows chronological inside the page; last running balance is exact.
-        for w in rows.windows(2) {
+        for w in page.rows.windows(2) {
             assert!(
-                w[0]["posted_at"].as_str().unwrap() <= w[1]["posted_at"].as_str().unwrap(),
+                w[0].posted_at.as_str() <= w[1].posted_at.as_str(),
                 "page {page_no} not chronological"
             );
         }
         assert_eq!(
             first_running,
-            format!("{}.0000", expected_closing - rows.len() as i64 + 1)
+            format!("{}.0000", expected_closing - page.rows.len() as i64 + 1)
         );
         assert_eq!(
-            rows.last().unwrap()["running_balance"].as_str().unwrap(),
+            page.rows.last().unwrap().running_balance.as_str(),
             format!("{expected_closing}.0000"),
             "page {page_no} closing"
         );
-        for r in rows {
-            assert!(seen.insert(r["id"].as_str().unwrap().to_string()), "dup id");
+        for r in &page.rows {
+            assert!(seen.insert(r.id.clone()), "dup id");
         }
-        expected_closing -= rows.len() as i64;
-        match page["next_cursor"].as_str() {
-            Some(c) => cursor = Some(c.to_string()),
+        expected_closing -= page.rows.len() as i64;
+        match page.next_cursor {
+            Some(c) => cursor = Some(c),
             None => break,
         }
         assert!(page_no < 6, "cursor walk did not terminate");
@@ -360,12 +319,16 @@ async fn account_ledger_pages_over_500_rows() {
     assert_eq!(seen.len(), N as usize, "every ledger row reachable");
 
     // A max-limit page still bounds the scan.
-    let capped = get(&router, "/api/v1/ledger/1000/page?limit=99999", &token).await;
-    assert_eq!(
-        capped["rows"].as_array().unwrap().len(),
-        500,
-        "clamped to max"
-    );
+    let capped = core_lib::accounting::account_ledger_page(
+        &registry,
+        &ctx,
+        "1000",
+        None,
+        Some(99999),
+    )
+    .await
+    .expect("clamped page");
+    assert_eq!(capped.rows.len(), 500, "clamped to max");
 
     // EXPLAIN evidence — the page walk must be a bounded index range scan on
     // idx_ledger_account_posted_id, never a sort over the account's history.

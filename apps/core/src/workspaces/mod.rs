@@ -297,9 +297,10 @@ async fn seed_tenant(
     let target = resolve_target(registry, &context).await?;
     with_tenant_connection(registry, target, move |tx| Box::pin(async move {
         tx.execute(sql("INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING", vec![preferences.base_currency.into(), preferences.country.into(), preferences.fiscal_year_start_month.into(), preferences.business_type.clone().into()])).await?;
-        // HC03: seed the starter chart through ACCOUNT_UPSERT commits —
-        // the single write path for account-master rows on either lane,
-        // keeping the seeds inside this atomic provisioning tx.
+        // Seed the starter chart inside this atomic provisioning tx.
+        // HC11: the ACCOUNT_UPSERT commit path is retired — chart rows are
+        // written directly (chart_of_accounts is the canonical account
+        // master on both lanes).
         crate::accounting::seed_starter_chart(tx, &tenant_id, &business_type).await?;
         Ok(())
     })).await
@@ -344,7 +345,10 @@ pub async fn preferences(
         let mut result = PreferenceView { preferences: Preferences { base_currency: row.try_get("", "base_currency")?, country: row.try_get("", "country")?, fiscal_year_start_month: row.try_get("", "fiscal_year_start_month")?, business_type: row.try_get("", "business_type")? }, version: row.try_get("", "version")?, updated_at: crate::render::format_utc_isoformat(row.try_get("", "updated_at")?) };
         if let Some((value, expected)) = update {
             if result.version != expected { return Err(WorkspaceError::Conflict("Preferences version is stale")); }
-            if result.preferences.base_currency != value.base_currency && tx.query_one(sql("SELECT 1 AS posted FROM projected_ledger_entries LIMIT 1",vec![])).await?.is_some() { return Err(WorkspaceError::Conflict("Base currency cannot change after the first posting")); }
+            // A posting on EITHER era's table freezes the base currency —
+            // projected_ledger_entries covers pre-cutover history,
+            // book_journal_lines covers the canonical runtime.
+            if result.preferences.base_currency != value.base_currency && tx.query_one(sql("SELECT 1 AS posted FROM (SELECT 1 FROM projected_ledger_entries LIMIT 1 UNION ALL SELECT 1 FROM book_journal_lines LIMIT 1) p LIMIT 1",vec![])).await?.is_some() { return Err(WorkspaceError::Conflict("Base currency cannot change after the first posting")); }
             let now = chrono::Utc::now();
             tx.execute(sql("UPDATE workspace_preferences SET base_currency=$1,country=$2,fiscal_year_start_month=$3,business_type=$4,version=version+1,updated_at=$5 WHERE singleton=TRUE", vec![value.base_currency.clone().into(),value.country.clone().into(),value.fiscal_year_start_month.into(),value.business_type.clone().into(),now.into()])).await?;
             result.preferences=value; result.version+=1; result.updated_at=crate::render::format_utc_isoformat(now);

@@ -167,11 +167,15 @@ async fn resolve_journal(
         ),
         None => (String::new(), serde_json::Value::Null, None),
     };
+    // Journal ids are disjoint across the retired projection table and
+    // canonical `book_journal_lines` — summing covers both eras.
     let lines: i64 = tx
         .query_one(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT COUNT(*)::bigint AS n FROM projected_ledger_entries \
-             WHERE journal_entry_id = $1",
+            "SELECT (SELECT COUNT(*)::bigint FROM projected_ledger_entries \
+             WHERE journal_entry_id = $1) + \
+             (SELECT COUNT(*)::bigint FROM book_journal_lines \
+             WHERE journal_id = $1) AS n",
             [journal_id.into()],
         ))
         .await?

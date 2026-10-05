@@ -15,7 +15,8 @@
 //! 5. `record_first_posting` — the currency-immutability gate engages
 //!    atomically with the first posting;
 //! 6. `ledger::command::commit` — the single native write path; its event
-//!    append + legacy projections run inside THIS transaction;
+//!    append runs inside THIS transaction (append-only — no runtime
+//!    projector survives the legacy-lane deletion);
 //! 7. book-aware rows (`book_journals`, `book_journal_lines`) + the
 //!    transactional `book_heads` watermark;
 //! 8. `HandlerOutcome` carrying effects that name the produced rows.
@@ -110,16 +111,16 @@ pub async fn run(
     verify_dimension_sets(tx, inv.context.entity_id(), &plan).await?;
 
     // 5. Business-aggregate locks, in the documented sorted order *before*
-    //    the ledger call — the projection upserts inside `commit` lock
-    //    account rows in payload order, so without pre-locking, two lanes
-    //    holding different account rows could deadlock each other (lane A
-    //    holds acct-X waiting on the head row; lane B holds the head row
-    //    waiting on the FK-check share-lock of acct-X). The entity profile
-    //    sorts ahead of accounts — and EVERY lane locks it here: the
-    //    `book_journals.entity_id` FK check runs `FOR KEY SHARE` after the
-    //    head advance, so a lane that skipped this lock could hold the head
-    //    while a stamping lane holds the profile `FOR UPDATE` — each then
-    //    waits on the other's row.
+    //    the journal writes — the `book_journal_lines` inserts below take
+    //    FK share-locks on account rows in plan order, so without
+    //    pre-locking, two lanes holding different account rows could
+    //    deadlock each other (lane A holds acct-X waiting on the head row;
+    //    lane B holds the head row waiting on the FK-check share-lock of
+    //    acct-X). The entity profile sorts ahead of accounts — and EVERY
+    //    lane locks it here: the `book_journals.entity_id` FK check runs
+    //    `FOR KEY SHARE` after the head advance, so a lane that skipped
+    //    this lock could hold the head while a stamping lane holds the
+    //    profile `FOR UPDATE` — each then waits on the other's row.
     if profile.first_posted_at.is_none() {
         context::record_first_posting(tx, inv.context.entity_id()).await?;
     } else {
@@ -137,9 +138,8 @@ pub async fn run(
             command_type: ledger::projections::BOOK_JOURNAL_ENTRY.to_string(),
             aggregate_id: journal_id,
             expected_version: 0,
-            raw_json_payload: legacy_payload(&plan, &accounts).to_string(),
+            raw_json_payload: event_payload(&plan, &accounts).to_string(),
             execution_id: Some(event_effect_id),
-            canonical_runtime: true,
         },
     )
     .await?;
@@ -275,7 +275,7 @@ fn evaluate_covering(
 
 /// Every line's account must exist and be active (`is_active`) — the §6.6
 /// "existing active allowed account" rule. Returns number → (id, name, type)
-/// so the bridged payload carries the same hints the direct path does.
+/// so the event payload carries the account hints history expects.
 async fn resolve_accounts(
     tx: &DatabaseTransaction,
     plan: &PostingPlan,
@@ -346,9 +346,8 @@ async fn resolve_accounts(
 
 /// `FOR UPDATE` on every account the posting touches, in sorted `id` order —
 /// the "sorted business aggregates" tier of the lock contract. Taken before
-/// `ledger::command::commit` so the projection upserts (payload order) never
-/// acquire rows out of order, and so the line inserts' FK share-locks after
-/// the head advance find rows already exclusively held by this transaction.
+/// the journal writes so the line inserts' FK share-locks after the head
+/// advance find rows already exclusively held by this transaction.
 async fn lock_accounts_sorted(
     tx: &DatabaseTransaction,
     accounts: &HashMap<String, (Uuid, String, String)>,
@@ -423,10 +422,11 @@ async fn verify_dimension_sets(
     Ok(())
 }
 
-/// The native `BOOK_JOURNAL_ENTRY` payload — the canonical shape
-/// `apply_journal_entry` consumes (shared with the REST `journal_payload`
-/// shape so bridged and direct commits produce identical projections).
-fn legacy_payload(
+/// The `BOOK_JOURNAL_ENTRY` event payload recorded verbatim into
+/// `events.raw_json_payload` — the immutable history row. No runtime
+/// projector consumes it post-cutover; the migration tool's decoders read
+/// this same shape when replaying legacy events.
+fn event_payload(
     plan: &PostingPlan,
     accounts: &HashMap<String, (Uuid, String, String)>,
 ) -> serde_json::Value {

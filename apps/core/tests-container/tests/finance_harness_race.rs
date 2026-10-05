@@ -19,7 +19,7 @@ mod finance_harness;
 use core_lib::errors::PersistenceError;
 use core_lib::ledger::projections::BOOK_JOURNAL_ENTRY;
 use finance_harness::assertions::{
-    assert_unchanged, event_count, snapshot_balances, snapshot_financial_state,
+    assert_unchanged, event_count, scoped_rows, snapshot_balances, snapshot_financial_state,
 };
 use finance_harness::fixtures::FinanceHarness;
 use finance_harness::payloads::journal_commit;
@@ -201,21 +201,27 @@ async fn real_commit_race_exactly_one_winner() {
         "exactly one event appended"
     );
 
-    // Exactly one booking landed: +100.0000 / -100.0000 across two accounts.
+    // HC11: `ledger::commit` is append-only — the retired projection path
+    // (chart auto-upsert + projected rows) must not fire even on a winning
+    // commit. Both write surfaces stay empty; `commands::uow` is the only
+    // journal writer.
     let balances = snapshot_balances(&conn, &tenant.schema)
         .await
         .expect("balances");
-    assert_eq!(balances.rows.len(), 2, "{:?}", balances.rows);
     assert!(
-        balances.rows.iter().any(|r| r == "1100|100.0000|1"),
-        "{:?}",
+        balances.rows.is_empty(),
+        "no chart auto-upsert may fire from commit: {:?}",
         balances.rows
     );
-    assert!(
-        balances.rows.iter().any(|r| r == "2100|-100.0000|1"),
-        "{:?}",
-        balances.rows
-    );
+    for table in ["projected_ledger_entries", "book_journal_lines"] {
+        let rows = scoped_rows(&conn, &tenant.schema, table)
+            .await
+            .expect("count");
+        assert!(
+            rows.is_empty(),
+            "{table} must stay empty on the raw commit path: {rows:?}"
+        );
+    }
 
     h.shutdown().await;
 }

@@ -19,9 +19,10 @@ use crate::finance::authorization::ResolvedExecutionContext;
 ///   equal the context entity; a bound-book context also requires the
 ///   receipt's `book_id` to match when the receipt carries one.
 /// - `JOURNAL_ENTRY` — tenant-scope proof only: the aggregate must appear
-///   in `events` (or `projected_ledger_entries`). The legacy ledger tables
-///   predate entity/book columns; entity attribution arrives through the
-///   command receipt that produced the entry.
+///   in `events` (or `projected_ledger_entries`/`book_journal_lines` — the
+///   retired projection table covers pre-cutover rows). The legacy ledger
+///   tables predate entity/book columns; entity attribution arrives through
+///   the command receipt that produced the entry.
 /// - `MEDIA_OBJECT` — existence in the tenant's vault table (the row IS the
 ///   ownership proof).
 /// - `EVIDENCE_OBJECT` — the object's own entity/book columns.
@@ -68,7 +69,10 @@ pub async fn assert_target_in_scope(
                      WHERE aggregate_type = 'LEDGER' AND aggregate_id = $1 \
                      UNION ALL \
                      SELECT 1 FROM projected_ledger_entries \
-                     WHERE journal_entry_id = $1 LIMIT 1",
+                     WHERE journal_entry_id = $1 \
+                     UNION ALL \
+                     SELECT 1 FROM book_journal_lines \
+                     WHERE journal_id = $1 LIMIT 1",
                     [id.into()],
                 ))
                 .await?;

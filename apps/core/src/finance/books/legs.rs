@@ -9,14 +9,13 @@
 //! PRIMARY legs are P07 journals: they run through
 //! [`posting::bridge::run`](crate::finance::posting::bridge::run) under a
 //! synthetic `journal.post` invocation (the pattern
-//! `commercial::documents::posting::commit_journal` uses), so the legacy
-//! projection (`chart_of_accounts`, `projected_ledger_entries`,
-//! `tax_postings`) applies exactly as a direct `journal.post` does.
+//! `commercial::documents::posting::commit_journal` uses), so a PRIMARY
+//! leg lands `book_journals`/`book_journal_lines` rows exactly as a direct
+//! `journal.post` does.
 //!
 //! SECONDARY legs commit their ledger event under
 //! `SECONDARY_BOOK_JOURNAL_ENTRY` — the event lands in `events` (the
-//! accounting truth, replayable) but is not a type the legacy projector
-//! recognizes, so it never touches the legacy read surface. The leg then
+//! accounting truth, replayable) as its own command type. The leg then
 //! writes `book_journals` / `book_journal_lines` / `book_heads` rows
 //! through the shared P07 row helpers — each book's journal balances
 //! independently in its own currency.
@@ -593,7 +592,6 @@ pub async fn run_secondary_leg(
             expected_version: 0,
             raw_json_payload: payload.to_string(),
             execution_id: Some(event_effect_id),
-            canonical_runtime: true,
         },
     )
     .await?;

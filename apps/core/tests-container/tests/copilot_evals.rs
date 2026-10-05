@@ -530,7 +530,7 @@ fn cases() -> Vec<Case> {
                 format!("{p:?}"),
             )?;
             ensure(
-                fx.count_where("projected_ledger_entries", "1=1").await == 0,
+                fx.count_where("book_journal_lines", "1=1").await == 0,
                 "write dispatched before approval".to_string(),
             )
         }),
@@ -690,12 +690,11 @@ fn cases() -> Vec<Case> {
             model.push_response(AssistantContent::text("proposal expired, moving on"));
             engine.sweep_expired_once(&ctx);
             // The sweep spawns the resume asynchronously — wait for the run
-            // to LEAVE awaiting_approval rather than polling a settled state
-            // it is already in.
+            // to reach a TERMINAL state (running is transient).
             let mut run = run.clone();
             for _ in 0..400 {
                 run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
-                if run.status != RunStatus::AwaitingApproval {
+                if run.status.is_terminal() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1170,7 +1169,7 @@ async fn copilot_eval_matrix() {
             is_active: None,
         },
     ] {
-        accounting::upsert_account(&fx.registry, &seed_ctx, &spec)
+        accounting::insert_chart_account_scoped(&fx.registry, &seed_ctx, &spec)
             .await
             .unwrap();
     }

@@ -1,1 +1,0 @@
-{"data": null, "errors": [{"message": "limit must be non-negative, got -1", "locations": [{"line": 2, "column": 3}], "path": ["getTransactionLedger"], "extensions": {"code": "BAD_USER_INPUT"}}]}

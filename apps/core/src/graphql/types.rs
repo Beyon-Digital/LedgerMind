@@ -8,33 +8,6 @@ use serde::{Deserialize, Serialize};
 // Outputs
 // ---------------------------------------------------------------------------
 
-/// A single account's balance. `balance` is a string-encoded decimal.
-#[derive(Debug, Clone, SimpleObject)]
-pub struct AccountBalance {
-    pub account_id: ID,
-    pub account_number: String,
-    pub account_name: String,
-    /// String-encoded decimal — never parsed to float (Requirement 5.4).
-    pub balance: String,
-}
-
-/// A posted ledger entry. `debits`/`credits` are string-encoded.
-#[derive(Debug, Clone, SimpleObject)]
-pub struct LedgerEntry {
-    pub id: ID,
-    pub posted_at: String,
-    pub description: String,
-    pub debits: String,
-    pub credits: String,
-}
-
-/// One page of ledger entries with a total count for pagination.
-#[derive(Debug, Clone, SimpleObject)]
-pub struct LedgerResult {
-    pub total_count: i32,
-    pub entries: Vec<LedgerEntry>,
-}
-
 /// A time-bounded authorized URL for a private document.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct SecureUrlResult {
@@ -181,23 +154,6 @@ impl AutomationDefinitionType {
 // ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
-
-/// A single journal line. Amounts are string-encoded decimals.
-#[derive(Debug, Clone, InputObject)]
-pub struct JournalLineInput {
-    pub account_number: String,
-    /// String-encoded decimal — never parsed to float (Requirement 8.1).
-    pub debit_amount: String,
-    pub credit_amount: String,
-}
-
-/// A manual journal entry composed of balanced lines.
-#[derive(Debug, Clone, InputObject)]
-pub struct JournalEntryInput {
-    pub description: String,
-    pub value_date: String,
-    pub lines: Vec<JournalLineInput>,
-}
 
 /// An operator override pairing a bank transaction with a system entity.
 #[derive(Debug, Clone, InputObject)]

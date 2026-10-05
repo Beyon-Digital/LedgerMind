@@ -1,8 +1,9 @@
 //! Tenant tax registrations — the service half of the tax-pack system.
 //!
 //! A *registration* binds a bundled [`PackDescriptor`] to one jurisdiction for
-//! one tenant: enabling it upserts the role accounts (through the audited
-//! `ACCOUNT_UPSERT` path), materializes the pack's code templates into
+//! one tenant: enabling it upserts the role accounts (through the
+//! provisioning chart insert — `accounting::insert_chart_account_scoped`),
+//! materializes the pack's code templates into
 //! ordinary `tax_codes` rows stamped with `pack_id`/`pack_version`/
 //! `registration_id`, and records the registration row. Disabling soft-off's
 //! both the registration and its codes; postings keep their attribution.
@@ -261,10 +262,12 @@ fn resolve_account_map(
         .collect()
 }
 
-/// Create only the MISSING role accounts through the audited
-/// `ACCOUNT_UPSERT` path. An existing account keeps the tenant's name, type,
-/// and activity — the enable merely references it, after checking its
-/// `account_type` is compatible with the role's declared type.
+/// Create only the MISSING role accounts through the provisioning chart
+/// insert (`accounting::insert_chart_account_scoped` — the account-master
+/// write that survives the `ACCOUNT_UPSERT` commit's retirement; HC11). An
+/// existing account keeps the tenant's name, type, and activity — the
+/// enable merely references it, after checking its `account_type` is
+/// compatible with the role's declared type.
 ///
 /// All resolved numbers are fetched in ONE bulk query — not per role.
 async fn ensure_role_accounts(
@@ -314,7 +317,7 @@ async fn ensure_role_accounts(
                 }
             }
             None => {
-                crate::accounting::upsert_account(
+                crate::accounting::insert_chart_account_scoped(
                     registry,
                     ctx,
                     &crate::accounting::AccountSpec {
@@ -558,7 +561,7 @@ pub async fn enable_registration(
 
     // Order matters: resolve the role→number map and pre-check code
     // conflicts BEFORE any account write — the role accounts commit as
-    // separate `ACCOUNT_UPSERT` events, so a conflict detected later could
+    // separate chart inserts, so a conflict detected later could
     // not roll them back.
     let account_map = resolve_account_map(pack, &req.account_map);
     let specs = materialize(pack, &req.jurisdiction, &account_map, None)

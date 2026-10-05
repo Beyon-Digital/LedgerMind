@@ -2,7 +2,7 @@
 //!
 //! Configure an agentic harness (Claude Desktop, Cursor, a custom runner)
 //! with this binary and it gains the same scope-checked, audited tools the
-//! REST perimeter exposes — `list_accounts`, `post_journal_entry`,
+//! REST perimeter exposes — `submit_journal_entry`, `post_taxed_entry`,
 //! `extract_document_text`, reconciliation delegates, and friends.
 //!
 //! Two modes, selected per data dir:

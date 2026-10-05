@@ -1032,7 +1032,10 @@ async fn legacy_bridge_projection_parity() {
         panic!();
     };
 
-    // B: equivalent direct commit — the native path, verbatim payload.
+    // B: equivalent LEGACY history — seeded directly, byte-shape identical
+    // to what the retired projector wrote (event + projected rows + the
+    // frozen cache + the tax posting). The migration tool reads this same
+    // shape, so parity here IS the rehearsal invariant.
     {
         let payload = serde_json::json!({
             "description": "P07 proof posting",
@@ -1048,30 +1051,85 @@ async fn legacy_bridge_projection_parity() {
                          "base_amount": "50.0000", "line_seq": 2}},
             ],
         });
+        let journal = Uuid::new_v4();
+        let event_id = Uuid::new_v4();
         let ht = fx_b.harness.begin_tx(&fx_b.tenant).await;
-        let outcome = ledger::command::commit(
-            &ht.tx,
-            ledger::command::CommitCommand {
-                user_id: fx_b.owner.to_string(),
-                command_type: ledger::projections::BOOK_JOURNAL_ENTRY.to_string(),
-                aggregate_id: Uuid::new_v4(),
-                expected_version: 0,
-                raw_json_payload: payload.to_string(),
-                execution_id: None,
-                // Legacy-parity fixture writes through the pre-activation
-                // direct path — the LM-PAR-01 fence stays open until the
-                // tenant activates canonical books.
-                canonical_runtime: false,
-            },
-        )
-        .await
-        .expect("direct commit call");
-        assert!(
-            outcome.success,
-            "direct commit failed: {}",
-            outcome.tracking_error
-        );
-        ht.commit().await.expect("direct commit");
+        ht.tx
+            .execute(Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "INSERT INTO events \
+                 (aggregate_type, aggregate_id, version, event_type, data, metadata) \
+                 VALUES ('LEDGER', $1::uuid, 1, 'BOOK_JOURNAL_ENTRY', $2::jsonb, \
+                         $3::jsonb)",
+                [
+                    journal.to_string().into(),
+                    payload.to_string().into(),
+                    serde_json::json!({
+                        "runtime": "legacy",
+                        "command_type": "BOOK_JOURNAL_ENTRY",
+                    })
+                    .to_string()
+                    .into(),
+                ],
+            ))
+            .await
+            .expect("legacy event seed");
+        for (number, debit, credit) in [
+            ("1000", "150.0000", "0.0000"),
+            ("4000", "0.0000", "200.0000"),
+            ("2000", "50.0000", "0.0000"),
+        ] {
+            ht.tx
+                .execute(Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "INSERT INTO projected_ledger_entries \
+                     (source_event_id, journal_entry_id, account_id, debit_amount, \
+                      credit_amount, description, posted_at) \
+                     SELECT $1::uuid, $2::uuid, a.id, $3::numeric, $4::numeric, \
+                            'P07 proof posting', NOW() \
+                     FROM chart_of_accounts a WHERE a.account_number = $5",
+                    [
+                        event_id.to_string().into(),
+                        journal.to_string().into(),
+                        debit.into(),
+                        credit.into(),
+                        number.into(),
+                    ],
+                ))
+                .await
+                .expect("legacy line seed");
+        }
+        // The retired accumulator's frozen cache totals (debit − credit).
+        for (number, balance) in [
+            ("1000", "150.0000"),
+            ("4000", "-200.0000"),
+            ("2000", "50.0000"),
+        ] {
+            ht.tx
+                .execute(Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    "UPDATE chart_of_accounts SET current_balance = $2::numeric \
+                     WHERE account_number = $1",
+                    [number.into(), balance.into()],
+                ))
+                .await
+                .expect("legacy balance seed");
+        }
+        ht.tx
+            .execute(Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "INSERT INTO tax_postings \
+                 (source_event_id, journal_entry_id, account_id, tax_code, \
+                  component_name, direction, taxed_line_seq, base_amount, \
+                  tax_amount, posted_at) \
+                 SELECT $1::uuid, $2::uuid, a.id, 'GST18', 'GST', 'OUTPUT', 2, \
+                        50.0000, 50.0000, NOW() \
+                 FROM chart_of_accounts a WHERE a.account_number = '2000'",
+                [event_id.to_string().into(), journal.to_string().into()],
+            ))
+            .await
+            .expect("legacy tax seed");
+        ht.commit().await.expect("legacy history seed");
     }
 
     // Journal lines agree semantically across lanes — the canonical store
@@ -1211,7 +1269,6 @@ async fn unmapped_command_type_rejects_at_commit() {
             expected_version: 0,
             raw_json_payload: "{}".into(),
             execution_id: None,
-            canonical_runtime: false,
         },
     )
     .await
@@ -1241,41 +1298,51 @@ async fn unmapped_command_type_rejects_at_commit() {
     assert_eq!(n.try_get::<i64>("", "n").unwrap(), 0);
 }
 
-/// HC-T04: a command mapped on the canonical lane but not the legacy one
-/// rejects when it arrives on the wrong lane — SECONDARY_BOOK_JOURNAL_ENTRY
-/// owns secondary-book posting only through the canonical dispatcher.
+/// HC-T04 (retired-lane rewrite): SECONDARY_BOOK_JOURNAL_ENTRY is a
+/// dispatch-registered marker — `ledger::commit` appends it verbatim with
+/// the canonical provenance tag (the book-kind gate lives in `books::legs`,
+/// not the event boundary).
 #[tokio::test]
-async fn wrong_lane_command_type_rejects_at_commit() {
+async fn secondary_marker_commits_on_any_lane() {
     if skip() {
         return;
     }
-    let harness = FinanceHarness::boot("p07-wronglane").await.expect("docker");
-    let fx = fixture(&harness, "p07-wronglane").await;
+    let harness = FinanceHarness::boot("p07-secondary").await.expect("docker");
+    let fx = fixture(&harness, "p07-secondary").await;
 
+    let aggregate = Uuid::new_v4();
     let ht = fx.harness.begin_tx(&fx.tenant).await;
     let outcome = ledger::command::commit(
         &ht.tx,
         ledger::command::CommitCommand {
             user_id: fx.owner.to_string(),
             command_type: ledger::projections::SECONDARY_BOOK_JOURNAL_ENTRY.into(),
-            aggregate_id: Uuid::new_v4(),
+            aggregate_id: aggregate,
             expected_version: 0,
             raw_json_payload: "{}".into(),
             execution_id: None,
-            canonical_runtime: false,
         },
     )
     .await
     .expect("commit call");
     ht.commit().await.expect("tx");
-    assert!(!outcome.success);
-    assert!(
-        outcome
-            .tracking_error
-            .contains("unsupported_command_lane:SECONDARY_BOOK_JOURNAL_ENTRY:legacy"),
-        "unexpected error: {}",
-        outcome.tracking_error
-    );
+    assert!(outcome.success, "secondary marker must commit");
+    assert_eq!(outcome.dynamic_version, 1);
+    // The event carries the canonical provenance tag — the retired fence
+    // accepts it unconditionally.
+    let pool = fx.harness.pool_conn().await;
+    let row = pool
+        .query_one(Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT metadata->>'runtime' AS rt FROM {} WHERE aggregate_id = '{aggregate}'",
+                fx.tenant.table("events")
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "rt").unwrap(), "canonical");
 }
 
 /// HC-T05/T09/T10: an activated tenant posts REST wire journals through
@@ -1300,32 +1367,13 @@ async fn activated_tenant_posts_and_reads_canonical() {
     .expect("activate");
 
     let ctx = fx.tenant.ctx(&fx.owner.to_string());
-    let spec = core_lib::accounting::JournalEntrySpec {
-        description: "HC03 canonical post".into(),
-        value_date: POST_DATE.into(),
-        lines: vec![
-            core_lib::accounting::JournalLineSpec {
-                account_number: "1000".into(),
-                debit_amount: "75.0000".into(),
-                credit_amount: "0.0000".into(),
-                account_name: None,
-                account_type: None,
-                tax: None,
-            },
-            core_lib::accounting::JournalLineSpec {
-                account_number: "4000".into(),
-                debit_amount: "0.0000".into(),
-                credit_amount: "75.0000".into(),
-                account_name: None,
-                account_type: None,
-                tax: None,
-            },
-        ],
+    let mut input = standard_input(&fx, "k-canonical");
+    input.description = "HC03 canonical post".into();
+    input.lines[0].debit = "75.0000".into();
+    input.lines[1].credit = "75.0000".into();
+    let Execution::Committed { .. } = post(&fx, input).await.expect("canonical post") else {
+        panic!();
     };
-    let outcome = core_lib::accounting::post_journal_entry(&fx.harness.registry, &ctx, &spec)
-        .await
-        .expect("canonical post");
-    assert!(outcome.success, "post failed: {}", outcome.tracking_error);
 
     // Canonical store holds the lines; the legacy surface stays empty.
     assert_eq!(count_rows(&fx, "book_journal_lines", "").await, 2);

@@ -35,15 +35,6 @@ fn coded_error(message: &'static str, code: &'static str) -> async_graphql::Erro
     )
 }
 
-/// Per-operation required-scope table (Requirement 4.3) — deny-by-default.
-pub const REQUIRED_SCOPES: &[(&str, &[&str])] = &[
-    ("getAccountBalances", &["ledger:read"]),
-    ("getTransactionLedger", &["ledger:read"]),
-    ("getPrivateDocumentUrl", &["ledger:read"]),
-    ("bookManualJournalEntry", &["ledger:write"]),
-    ("overrideAiReconciliation", &["invoice:approve"]),
-];
-
 /// Composite perimeter guard enforcing auth → BOLA → RBAC in order.
 ///
 /// Constructed per-field with the field's own `tenant_id` argument (the

@@ -134,6 +134,129 @@ async fn scripted_engine(
     )
 }
 
+/// Activate the canonical finance lane on this fixture (HC11): copilot
+/// journal tools now route `command_gate → act_gate → journal.post`, which
+/// needs the entity binding + ACTIVE profile + PRIMARY book + an OPEN
+/// fiscal period + catalog memberships for the scripted users + the chart
+/// accounts the payloads reference.
+async fn activate(fx: &Fixture) {
+    use core_lib::finance::{context, identity};
+
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO \"{}\".workspace_preferences \
+                 (base_currency,country,fiscal_year_start_month,business_type) \
+                 VALUES ('USD','US',1,'service')",
+                fx.schema
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let mapped = identity::map_existing_tenant(&fx.registry, fx.tenant)
+        .await
+        .expect("map tenant");
+
+    let target = core_lib::db::routing::resolve_target(&fx.registry, &fx.ctx(&[]))
+        .await
+        .unwrap();
+    core_lib::db::with_tenant_connection(&fx.registry, target, |tx| {
+        Box::pin(async move {
+            let book = context::provision_primary_book(tx, mapped.entity_id, "GL", "General ledger")
+                .await
+                .expect("primary book");
+            let year = context::create_fiscal_year(
+                tx,
+                &context::NewFiscalYear {
+                    book_id: book.id,
+                    code: "FY26".into(),
+                    start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
+                    end_date: context::AccountingDate::parse("2027-01-01").unwrap(),
+                },
+            )
+            .await
+            .expect("fiscal year");
+            context::create_fiscal_period(
+                tx,
+                &context::NewFiscalPeriod {
+                    fiscal_year_id: year.id,
+                    book_id: book.id,
+                    seq: 1,
+                    name: "2026-01".into(),
+                    start_date: context::AccountingDate::parse("2026-01-01").unwrap(),
+                    end_date: context::AccountingDate::parse("2026-02-01").unwrap(),
+                },
+            )
+            .await
+            .expect("fiscal period");
+            tx.execute(Statement::from_string(
+                DbBackend::Postgres,
+                "INSERT INTO chart_of_accounts \
+                 (account_number, account_name, account_type, current_balance, is_active) \
+                 VALUES \
+                 ('1000','Cash','ASSET',0,true), \
+                 ('4000','Revenue','REVENUE',0,true), \
+                 ('2200','Tax Payable','LIABILITY',0,true)",
+            ))
+            .await
+            .expect("chart seed");
+            Ok::<(), core_lib::errors::PersistenceError>(())
+        })
+    })
+    .await
+    .unwrap();
+
+    // The two scripted principals need catalog users + ACTIVE entity
+    // memberships — resolve_mcp keys on TenantContext.user_id.
+    let scopes = core_lib::workspaces::OWNER_SCOPES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    for user in [
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    ] {
+        fx.registry
+            .catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.users \
+                 (id,email,password_hash,first_name,last_name) \
+                 VALUES ('{user}','{user}@cpr.test','!external-auth','','')"
+            ))
+            .await
+            .unwrap();
+        fx.registry
+            .catalog
+            .execute_unprepared(&format!(
+                "INSERT INTO global_catalog.entity_memberships \
+                 (entity_id,user_id,role,granted_scopes) \
+                 VALUES ('{}','{user}','COMPANY_OWNER',ARRAY[{scopes}]::text[])",
+                mapped.entity_id
+            ))
+            .await
+            .unwrap();
+    }
+
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".legal_entity_profile SET migration_state = 'ACTIVE'",
+                fx.schema
+            ),
+        ))
+        .await
+        .unwrap();
+}
+
 fn request(message: &str) -> StartRunRequest {
     StartRunRequest {
         message: message.to_string(),
@@ -242,7 +365,7 @@ async fn mutation_tool_gates_through_proposal_and_resumes_on_approval() {
     let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
 
     // A real account exists for the tax code component's FK check.
-    accounting::upsert_account(
+    accounting::insert_chart_account_scoped(
         &fx.registry,
         &ctx,
         &AccountSpec {
@@ -1531,25 +1654,10 @@ async fn stranded_gate_execution(
 #[tokio::test]
 async fn stranded_gate_effect_retries_exactly_once() {
     let fx = setup("cpr_gateretry").await;
+    // HC11: the journal tool commits only on the canonical lane — activate
+    // the fixture (chart '1000'/'4000' come seeded inside).
+    activate(&fx).await;
     let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
-    for spec in [
-        AccountSpec {
-            account_number: "1000".to_string(),
-            account_name: "Cash".to_string(),
-            account_type: "ASSET".to_string(),
-            is_active: None,
-        },
-        AccountSpec {
-            account_number: "4000".to_string(),
-            account_name: "Revenue".to_string(),
-            account_type: "REVENUE".to_string(),
-            is_active: None,
-        },
-    ] {
-        accounting::upsert_account(&fx.registry, &ctx, &spec)
-            .await
-            .unwrap();
-    }
     let (engine, _m) = scripted_engine(
         &fx.registry,
         vec![AssistantContent::tool_call(
@@ -1575,8 +1683,8 @@ async fn stranded_gate_effect_retries_exactly_once() {
 
     let run = settle(&fx.registry, &ctx, run.id).await;
     assert_eq!(run.status, RunStatus::Completed);
-    // The journal wrote exactly once (2 projection rows = one pair).
-    assert_eq!(fx.count("projected_ledger_entries").await, 2);
+    // The journal wrote exactly once (2 canonical book lines = one pair).
+    assert_eq!(fx.count("book_journal_lines").await, 2);
     let proposal = store::get_proposal(&fx.registry, &ctx, proposal.id)
         .await
         .unwrap();
@@ -1606,21 +1714,24 @@ async fn stranded_gate_effect_retries_exactly_once() {
     .unwrap();
     assert!(inv.invoked);
     assert!(inv.deduplicated, "same execution_id must dedupe");
-    assert_eq!(fx.count("projected_ledger_entries").await, 2);
+    assert_eq!(fx.count("book_journal_lines").await, 2);
 }
 
 // Validates: P0 truth — a domain REJECTION after a fully successful
 // dispatch (invoked=true, GateOutcome.success=false) must NOT settle as
 // committed: receipt `failed`, proposal `failed`, tool call `failed`, no
 // proposal.executed, ledger untouched, and the resumed model receives the
-// real rejection (status.success=false inside the tool result).
+// real rejection (status.success=false inside the tool result). HC11: the
+// fixture is non-activated, so act_gate refuses `tenant_not_activated`
+// after dispatch — the same settle contract a post-dispatch domain
+// rejection produces.
 #[tokio::test]
 async fn gate_domain_rejection_never_settles_committed() {
     let fx = setup("cpr_domfail").await;
     let ctx = fx.ctx(&["copilot:write", "ledger:write", "ledger:read"]);
-    // Balanced, well-formed — but account_number exceeds VARCHAR(31), so
-    // the event-store projection rejects it AFTER dispatch (a real domain
-    // failure, not a malformed call).
+    // Well-formed journal payload — the canonical gate fails it at the
+    // lane probe (tenant not activated): a real post-dispatch domain
+    // failure, not a malformed call.
     let (engine, model) = scripted_engine(
         &fx.registry,
         vec![AssistantContent::tool_call(
@@ -1843,7 +1954,7 @@ async fn committed_receipt_replays_lost_settle() {
             is_active: None,
         },
     ] {
-        accounting::upsert_account(&fx.registry, &ctx, &spec)
+        accounting::insert_chart_account_scoped(&fx.registry, &ctx, &spec)
             .await
             .unwrap();
     }
