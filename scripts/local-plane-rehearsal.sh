@@ -133,11 +133,20 @@ NEW_SCHEMA="tenant_$(echo "${NEW_TENANT:-0}" | tr -d '-')"
 echo "new tenant: ${NEW_TENANT:-<see provision.json>} schema: $NEW_SCHEMA"
 
 # --- 4. Journey smoke (exact money) ------------------------------------------
-say "v1 journal post + trial-balance"
-curl -fsS -X POST "$ORIGIN/api/v1/journal-entries" "${H[@]}" \
-  -d '{"description":"rehearsal office supplies","value_date":"2026-10-05","lines":[{"account_number":"6500","account_name":"Office supplies","account_type":"EXPENSE","debit_amount":"2500.00","credit_amount":"0"},{"account_number":"1000","account_name":"Cash","account_type":"ASSET","debit_amount":"0","credit_amount":"2500.00"}]}'
-curl -fsS "${H[@]:0:4}" "$ORIGIN/api/v1/reports/trial-balance" \
-  | python3 -c "import json,sys;d=json.load(sys.stdin);print('debits:',d['total_debits'],'credits:',d['total_credits'],'balanced:',d['balanced'])"
+say "v2 journal.post + control tie-out"
+# v2 is the only writer: chart accounts must exist before posting.
+curl -fsS -X POST "$ORIGIN/api/v2/finance/commands/core.accounts.upsert" "${H[@]}" \
+  -d '{"idempotency_key":"hc10h-acc-6500","payload":{"account_number":"6500","account_name":"Office supplies","account_type":"EXPENSE","is_active":true}}' > /dev/null
+curl -fsS -X POST "$ORIGIN/api/v2/finance/commands/core.accounts.upsert" "${H[@]}" \
+  -d '{"idempotency_key":"hc10h-acc-1000","payload":{"account_number":"1000","account_name":"Cash","account_type":"ASSET","is_active":true}}' > /dev/null
+curl -fsS -X POST "$ORIGIN/api/v2/finance/commands/journal.post" "${H[@]}" \
+  -d '{"idempotency_key":"hc10h-journal-1","payload":{"accounting_date":"2026-10-05","description":"rehearsal office supplies","lines":[{"account_number":"6500","debit":"2500.0000","credit":"0.0000"},{"account_number":"1000","debit":"0.0000","credit":"2500.0000"}]}}' \
+  | tee "$LOG_DIR/journal.json" | python3 -c "import json,sys;d=json.load(sys.stdin);print('journal state:',d['receipt']['state'])"
+BOOK_ID=$(curl -fsS -G "$ORIGIN/api/v2/finance/reads/core/books" "${H[@]:0:4}" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);items=(d.get('data',{}) or {}).get('items') or [];print(items[0]['id'])")
+curl -fsS -G "$ORIGIN/api/v2/finance/reads/reporting/control_tie_out" "${H[@]:0:4}" \
+  --data-urlencode 'spec={"as_of":"2026-10-05","limit":100}' \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);rows=d.get('data',{}).get('rows') or [];bad=[r for r in rows if r.get('difference')!='0.0000'];print('tie-out rows:',len(rows),'nonzero-diff:',len(bad));sys.exit(1 if bad else 0)"
 
 say "v2 canonical write + idempotent replay"
 for n in 1 2; do
@@ -241,9 +250,9 @@ grep -E "orphaned postmaster|stale postmaster" "$LOG_DIR/boot2-restart.log" || t
 PORT=$(python3 -c "import json;print(json.load(open('$DATA_DIR/server.json'))['port'])")
 ORIGIN="http://127.0.0.1:$PORT"
 TOKEN=$(curl -fsS -X POST "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
-curl -fsS -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
-  "$ORIGIN/api/v1/reports/trial-balance" \
-  | python3 -c "import json,sys;d=json.load(sys.stdin);print('post-restart debits:',d['total_debits'],'balanced:',d['balanced'])"
+curl -fsS -G -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
+  "$ORIGIN/api/v2/finance/reads/core/journals" --data-urlencode "book_id=$BOOK_ID" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);items=(d.get('data',{}) or {}).get('items') or [];print('post-restart journals:',len(items));sys.exit(0 if items else 1)"
 sed -e 's/\x1b\[[0-9;]*m//g' "$LOG_DIR/boot2-restart.log" | grep -q "created=false" && echo "F-2b PASSED: first boot after kill -9 succeeded with data intact" || { echo "F-2b FAILED"; exit 1; }
 
 say "F-2c: SIGKILL the postmaster + server -> stale postmaster.pid removed, boot succeeds"
@@ -259,9 +268,9 @@ sed -e 's/\x1b\[[0-9;]*m//g' "$LOG_DIR/boot3-restart.log" | grep -E "created=" |
 PORT=$(python3 -c "import json;print(json.load(open('$DATA_DIR/server.json'))['port'])")
 ORIGIN="http://127.0.0.1:$PORT"
 TOKEN=$(curl -fsS -X POST "$ORIGIN/api/v1/local/session" | python3 -c "import json,sys;print(json.load(sys.stdin)['token'])")
-curl -fsS -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
-  "$ORIGIN/api/v1/reports/trial-balance" \
-  | python3 -c "import json,sys;d=json.load(sys.stdin);print('post-crash debits:',d['total_debits'],'balanced:',d['balanced'])"
+curl -fsS -G -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: $SEED_TENANT" \
+  "$ORIGIN/api/v2/finance/reads/core/journals" --data-urlencode "book_id=$BOOK_ID" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);items=(d.get('data',{}) or {}).get('items') or [];print('post-crash journals:',len(items));sys.exit(0 if items else 1)"
 sed -e 's/\x1b\[[0-9;]*m//g' "$LOG_DIR/boot3-restart.log" | grep -q "created=false" && echo "F-2c PASSED: first boot after postmaster SIGKILL succeeded (crash recovery)" || { echo "F-2c FAILED"; exit 1; }
 
 # --- 7. Typed refusals --------------------------------------------------------
@@ -275,7 +284,7 @@ curl -sS -X POST "$ORIGIN/api/v2/finance/commands/migration.open" \
   -d '{"idempotency_key":"hc10h-mig","payload":{"migration_key":"probe","batch_size":500}}'
 echo
 curl -sS -H "Authorization: Bearer $TOKEN" -H "x-tenant-id: 00000000-0000-0000-0000-000000000099" \
-  "$ORIGIN/api/v1/accounts"
+  "$ORIGIN/api/v2/finance/reads/core/books"
 echo
 say "done — teardown"
 pkill -f "ledgermind-local.*$DATA_DIR" || true

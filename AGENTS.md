@@ -77,12 +77,15 @@ toolchain:
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Importing `core_lib` needs none of these; starting the binary does.
 
-- REST perimeter `/api/v1/*` (additive — the GraphQL contract stays frozen):
-  `/api/v1/accounts`, `/api/v1/journal-entries`,
-  `/api/v1/reports/{trial-balance,income-statement,balance-sheet}`,
-  `/api/v1/ledger/{number}`, `/api/v1/tax/{codes,codes/{code},compute,post,report}`,
-  `/api/v1/copilot/*` (engine delegates: chat/sessions/suggest/suggestions/
-  reconciliations/automations, plus tools + tools/invoke), `/api/v1/media*`.
+- REST perimeter post-HC11: financial routes are the canonical
+  `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads
+  `/api/v2/finance/reads/*`, meta `/api/v2/finance/{capabilities,outcomes}`).
+  Retained non-financial v1 surface: `/api/v1/copilot/*` (engine delegates:
+  chat/sessions/suggest/suggestions/reconciliations/automations, plus tools +
+  tools/invoke), `/api/v1/media*`, `/api/v1/preferences` (workspace settings
+  GET/PUT), `/api/v1/local/*` (local binary only), `/health`. The legacy
+  financial `/api/v1/*` routes (accounts/journal-entries/reports/ledger/tax/
+  contacts/overview) were deleted in HC11 — do not re-add them.
   Unlike `/graphql`
   these return real 401/403s; scope gates: `ledger:read|write`,
   `tax:read|write`, `media:read|write`, plus `copilot:write` on the mutating
@@ -90,8 +93,8 @@ toolchain:
   read delegates stay tenant-membership-gated like the GraphQL guards).
   Copilot tool invocations audit
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
-  `command_gate` (action `postTaxedEntry` → `BOOK_JOURNAL_ENTRY`, scope
-  `tax:write`).
+  `command_gate`, which forwards journal actions to `act_gate::submit_journal`
+  (canonical-only since HC11).
 - Build/test/clippy (ALWAYS with `CARGO_INCREMENTAL=0`):
 
   ```bash
