@@ -86,14 +86,14 @@ pub use service::{
     activate_operation, approve_operation, backup_operation, expand_operation,
     external_scan_operation, list_operations, open_operation, postcheck_operation,
     preflight_operation, quiesce_operation, rehearse_operation, resume_operation,
-    rollback_operation, run_backfill_once, status_operation, verify_operation,
-    ACTIVATE_OPERATION, APPROVE_OPERATION, BACKFILL_OPERATION, BACKUP_OPERATION,
-    EXPAND_OPERATION, EXTERNAL_SCAN_OPERATION, MIGRATION_OPERATOR_SCOPE, OPEN_OPERATION,
-    POSTCHECK_OPERATION, PREFLIGHT_OPERATION, QUIESCE_OPERATION, REHEARSE_OPERATION,
-    RESUME_OPERATION, ROLLBACK_OPERATION, STATUS_OPERATION, VERIFY_OPERATION,
+    rollback_operation, run_backfill_once, status_operation, verify_operation, ACTIVATE_OPERATION,
+    APPROVE_OPERATION, BACKFILL_OPERATION, BACKUP_OPERATION, EXPAND_OPERATION,
+    EXTERNAL_SCAN_OPERATION, MIGRATION_OPERATOR_SCOPE, OPEN_OPERATION, POSTCHECK_OPERATION,
+    PREFLIGHT_OPERATION, QUIESCE_OPERATION, REHEARSE_OPERATION, RESUME_OPERATION,
+    ROLLBACK_OPERATION, STATUS_OPERATION, VERIFY_OPERATION,
 };
 pub use transition::TRANSITION_SPEC_VERSION;
 pub use types::{
-    BatchRun, Disposition, EventMapRow, FenceRow, MigrationOperation,
-    NewMigrationOperation, OperationState, ParityReport, ReplayContext, SourceEventRow,
+    BatchRun, Disposition, EventMapRow, FenceRow, MigrationOperation, NewMigrationOperation,
+    OperationState, ParityReport, ReplayContext, SourceEventRow,
 };

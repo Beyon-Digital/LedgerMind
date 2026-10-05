@@ -558,12 +558,8 @@ async fn open_quiesce_expand(fx: &Fx, key: &str, batch_size: i32) -> Uuid {
     )
     .await;
     committed(&pref);
-    let quiesced = service::quiesce_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&quiesced);
     assert_eq!(
         read_op(fx, operation_id).await.state,
@@ -1512,10 +1508,7 @@ async fn operator_gate_denies_members_but_status_is_readable() {
         },
     )
     .await;
-    assert_eq!(
-        denied.expect_err("member open denied").code(),
-        "FORBIDDEN"
-    );
+    assert_eq!(denied.expect_err("member open denied").code(), "FORBIDDEN");
 
     let opened = service::open_operation(
         &fx.harness.registry,
@@ -1533,12 +1526,8 @@ async fn operator_gate_denies_members_but_status_is_readable() {
         .unwrap();
 
     // Member reads status fine — inspectable, not invocable.
-    let status = service::status_operation(
-        &fx.harness.registry,
-        &fx.approver_ctx,
-        &operation_id,
-    )
-    .await;
+    let status =
+        service::status_operation(&fx.harness.registry, &fx.approver_ctx, &operation_id).await;
     committed(&status);
 
     // Member cannot touch any mutating surface.
@@ -1555,7 +1544,10 @@ async fn operator_gate_denies_members_but_status_is_readable() {
         &operation_id,
     )
     .await;
-    assert_eq!(denied_backup.expect_err("member denied").code(), "FORBIDDEN");
+    assert_eq!(
+        denied_backup.expect_err("member denied").code(),
+        "FORBIDDEN"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,7 +1650,10 @@ async fn preflight_blocks_on_empty_stream_and_reviews() {
     // invented history.
     let flagged = report.dry_run["needs_review"].as_u64().unwrap_or(0)
         + report.dry_run["unsupported"].as_u64().unwrap_or(0);
-    assert!(flagged >= 2, "dry_run flags review + unsupported: {flagged}");
+    assert!(
+        flagged >= 2,
+        "dry_run flags review + unsupported: {flagged}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,12 +1684,8 @@ async fn quiesce_fences_every_financial_write_at_db_level() {
             .is_none()
     );
 
-    let quiesced = service::quiesce_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&quiesced);
     assert_eq!(
         read_op(&fx, operation_id).await.state,
@@ -1702,7 +1693,10 @@ async fn quiesce_fences_every_financial_write_at_db_level() {
     );
 
     // Watermarks + checkpointed work recorded durably.
-    assert_eq!(count_rows(&fx, "migration_fences", "WHERE mode='QUIESCED'").await, 1);
+    assert_eq!(
+        count_rows(&fx, "migration_fences", "WHERE mode='QUIESCED'").await,
+        1
+    );
     assert_eq!(count_rows(&fx, "migration_quiesced_work", "").await, 2);
 
     // Legacy event append — fenced.
@@ -1854,13 +1848,9 @@ async fn restore_rehearsal_and_rollback_lifts_fence() {
         "manifest carries no secrets: {manifest_text}"
     );
     // Rehearse — read back every recorded table into the scratch schema.
-    let rehearsed = service::rehearse_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-        None,
-    )
-    .await;
+    let rehearsed =
+        service::rehearse_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id, None)
+            .await;
     committed(&rehearsed);
     let set = recovery::latest_set(&ht.tx, operation_id)
         .await
@@ -1880,12 +1870,8 @@ async fn restore_rehearsal_and_rollback_lifts_fence() {
     )
     .await;
     committed(&pref);
-    let quiesced = service::quiesce_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let quiesced =
+        service::quiesce_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&quiesced);
     let err = raw_tenant_err(&fx, &legacy_event_sql(&fx, None))
         .await
@@ -1894,12 +1880,8 @@ async fn restore_rehearsal_and_rollback_lifts_fence() {
 
     // Pre-activation rollback: terminal for the operation, the fence is
     // lifted, and writes open again.
-    let rolled = service::rollback_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let rolled =
+        service::rollback_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     committed(&rolled);
     assert_eq!(
         read_op(&fx, operation_id).await.state,
@@ -1989,17 +1971,15 @@ async fn changed_inputs_invalidate_approval_at_activation() {
 
     // The input moves after approval — the replay lane writes one more
     // source event under the bypass (the only lawful writer).
-    assert!(
-        raw_tenant_err(
-            &fx,
-            &format!(
-                "SELECT set_config('migration.replay_bypass','on',true); {}",
-                legacy_event_sql(&fx, None)
-            ),
-        )
-        .await
-        .is_none()
-    );
+    assert!(raw_tenant_err(
+        &fx,
+        &format!(
+            "SELECT set_config('migration.replay_bypass','on',true); {}",
+            legacy_event_sql(&fx, None)
+        ),
+    )
+    .await
+    .is_none());
 
     let denied = service::activate_operation(
         &fx.harness.registry,
@@ -2032,12 +2012,9 @@ async fn full_cutover_path_postcheck_and_retired_fence() {
 
     // External-work scan before activation — report + no parked effects
     // in this fixture → CLEAN.
-    let scanned = service::external_scan_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let scanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
     committed(&scanned);
 
     drain(&fx, operation_id, 6).await;
@@ -2117,12 +2094,8 @@ async fn full_cutover_path_postcheck_and_retired_fence() {
         1
     );
 
-    let checked = service::postcheck_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let checked =
+        service::postcheck_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id).await;
     let result = committed(&checked);
     let ht = fx.harness.begin_tx(&fx.tenant).await;
     let row = ht
@@ -2217,18 +2190,12 @@ async fn external_scan_reports_parked_effects_and_work_item() {
             .is_none()
     );
 
-    let scanned = service::external_scan_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let scanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
     committed(&scanned);
 
-    assert_eq!(
-        count_rows(&fx, "migration_external_reports", "").await,
-        1
-    );
+    assert_eq!(count_rows(&fx, "migration_external_reports", "").await, 1);
     let ht = fx.harness.begin_tx(&fx.tenant).await;
     let row = ht
         .tx
@@ -2259,23 +2226,27 @@ async fn external_scan_reports_parked_effects_and_work_item() {
 
     // The durable attention item exists — dedupe-keyed per fence epoch.
     assert_eq!(
-        count_rows(&fx, "work_items", "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'").await,
+        count_rows(
+            &fx,
+            "work_items",
+            "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'"
+        )
+        .await,
         1
     );
     // A repeat scan does not mint a second work item (same dedupe key).
-    let rescanned = service::external_scan_operation(
-        &fx.harness.registry,
-        &fx.operator_ctx,
-        &operation_id,
-    )
-    .await;
+    let rescanned =
+        service::external_scan_operation(&fx.harness.registry, &fx.operator_ctx, &operation_id)
+            .await;
     committed(&rescanned);
     assert_eq!(
-        count_rows(&fx, "work_items", "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'").await,
+        count_rows(
+            &fx,
+            "work_items",
+            "WHERE item_type='MIGRATION_EXTERNAL_REVIEW'"
+        )
+        .await,
         1
     );
-    assert_eq!(
-        count_rows(&fx, "migration_external_reports", "").await,
-        2
-    );
+    assert_eq!(count_rows(&fx, "migration_external_reports", "").await, 2);
 }

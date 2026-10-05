@@ -242,10 +242,7 @@ pub(crate) async fn content_fingerprint(
 }
 
 /// PK column names for `table` (empty when the table has no PK).
-async fn pk_columns(
-    tx: &DatabaseTransaction,
-    table: &str,
-) -> Result<Vec<String>, MigrationError> {
+async fn pk_columns(tx: &DatabaseTransaction, table: &str) -> Result<Vec<String>, MigrationError> {
     let rows = tx
         .query_all(stmt(
             "SELECT a.attname FROM pg_index i \
@@ -415,7 +412,10 @@ pub(crate) async fn drift_since_manifest(
         if !was_present {
             continue;
         }
-        let old_count = entry.get("row_count").and_then(|c| c.as_i64()).unwrap_or(-1);
+        let old_count = entry
+            .get("row_count")
+            .and_then(|c| c.as_i64())
+            .unwrap_or(-1);
         let old_fp = entry
             .get("content_fingerprint")
             .and_then(|f| f.as_str())
@@ -469,7 +469,11 @@ pub async fn rehearse(
         let Some(table) = entry.get("table").and_then(|t| t.as_str()) else {
             continue;
         };
-        if !entry.get("present").and_then(|p| p.as_bool()).unwrap_or(false) {
+        if !entry
+            .get("present")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false)
+        {
             continue;
         }
         if !super::ddl::table_exists(tx, table).await? {
@@ -507,7 +511,9 @@ pub async fn rehearse(
                 vec![sea_orm::Value::Array(
                     sea_orm::sea_query::ArrayType::String,
                     Some(Box::new(
-                        keys.iter().map(|k| sea_orm::Value::from(k.clone())).collect(),
+                        keys.iter()
+                            .map(|k| sea_orm::Value::from(k.clone()))
+                            .collect(),
                     )),
                 )],
             ))
@@ -581,14 +587,22 @@ pub async fn record_rehearsal(
              WHERE set_id = $1::uuid",
             vec![
                 set.set_id.to_string().into(),
-                if passed { "REHEARSED_PASS" } else { "REHEARSED_FAIL" }.into(),
+                if passed {
+                    "REHEARSED_PASS"
+                } else {
+                    "REHEARSED_FAIL"
+                }
+                .into(),
                 evidence_id.map(|e| e.to_string()).into(),
             ],
         ))
         .await
         .map_err(MigrationError::storage)?;
     if res.rows_affected() == 0 {
-        return Err(MigrationError::not_found("migration_recovery_set", set.set_id));
+        return Err(MigrationError::not_found(
+            "migration_recovery_set",
+            set.set_id,
+        ));
     }
     Ok(())
 }

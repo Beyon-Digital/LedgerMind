@@ -354,7 +354,10 @@ async fn count_cross_book_journals(
              JOIN migration_event_map m ON bj.source_event_id = m.source_event_id \
              WHERE m.operation_id = $1::uuid AND m.disposition = 'MAPPED' \
                AND bj.book_id IS DISTINCT FROM $2::uuid",
-            vec![op.operation_id.to_string().into(), book_id.to_string().into()],
+            vec![
+                op.operation_id.to_string().into(),
+                book_id.to_string().into(),
+            ],
         ))
         .await
         .map_err(MigrationError::storage)?
@@ -444,10 +447,7 @@ async fn source_domains_untouched(
 ) -> Result<(bool, serde_json::Value), MigrationError> {
     let fence = super::fence::current(tx, op.entity_id).await?;
     let Some(fence) = fence else {
-        return Ok((
-            true,
-            serde_json::json!({"note": "no_fence", "checked": []}),
-        ));
+        return Ok((true, serde_json::json!({"note": "no_fence", "checked": []})));
     };
     if fence.mode != "QUIESCED" && fence.mode != "RETIRED" {
         return Ok((

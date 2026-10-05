@@ -50,10 +50,7 @@ pub async fn run(
              WHERE state IN ('SUBMITTED','OUTCOME_UNKNOWN','CLAIMED') \
                AND entity_id = $1::uuid \
              ORDER BY effect_id LIMIT $2",
-            vec![
-                op.entity_id.to_string().into(),
-                DETAIL_CAP.into(),
-            ],
+            vec![op.entity_id.to_string().into(), DETAIL_CAP.into()],
         ))
         .await
         .map_err(MigrationError::storage)?

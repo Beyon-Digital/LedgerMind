@@ -189,7 +189,9 @@ pub async fn current(
 fn decode(r: &sea_orm::QueryResult) -> Result<FenceRow, MigrationError> {
     Ok(FenceRow {
         entity_id: req_uuid(opt_str(r, "entity_id")?, "entity_id")?,
-        mode: r.try_get::<String>("", "mode").map_err(MigrationError::storage)?,
+        mode: r
+            .try_get::<String>("", "mode")
+            .map_err(MigrationError::storage)?,
         operation_id: opt_str(r, "operation_id")?
             .map(|s| req_uuid(Some(s), "operation_id"))
             .transpose()?,

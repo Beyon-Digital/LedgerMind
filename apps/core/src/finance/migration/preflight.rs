@@ -85,7 +85,11 @@ pub async fn run(
     let schema_head = schema_head(tx).await?;
     gates.push(Gate {
         name: "schema_supported",
-        state: if schema_head.is_some() { "PASS" } else { "BLOCKED" },
+        state: if schema_head.is_some() {
+            "PASS"
+        } else {
+            "BLOCKED"
+        },
         detail: serde_json::json!({"schema_head": schema_head}),
     });
 
@@ -179,7 +183,11 @@ pub async fn run(
         .map_err(MigrationError::storage)?;
     gates.push(Gate {
         name: "open_commands",
-        state: if open_commands.is_empty() { "PASS" } else { "REVIEW" },
+        state: if open_commands.is_empty() {
+            "PASS"
+        } else {
+            "REVIEW"
+        },
         detail: serde_json::json!({
             "open": open_commands.len(),
             "command_ids": open_commands.iter()
@@ -202,7 +210,11 @@ pub async fn run(
         .map_err(MigrationError::storage)?;
     gates.push(Gate {
         name: "open_jobs",
-        state: if open_jobs.is_empty() { "PASS" } else { "REVIEW" },
+        state: if open_jobs.is_empty() {
+            "PASS"
+        } else {
+            "REVIEW"
+        },
         detail: serde_json::json!({
             "open": open_jobs.len(),
             "jobs": open_jobs.iter().map(|r| serde_json::json!({
@@ -248,7 +260,11 @@ pub async fn run(
     };
     gates.push(Gate {
         name: "media_integrity",
-        state: if media_missing.1 == 0 { "PASS" } else { "REVIEW" },
+        state: if media_missing.1 == 0 {
+            "PASS"
+        } else {
+            "REVIEW"
+        },
         detail: serde_json::json!({
             "evidence_objects": media_missing.0,
             "missing_checksums": media_missing.1,
@@ -328,9 +344,7 @@ pub async fn run(
     let checks_json = serde_json::Value::Array(
         gates
             .iter()
-            .map(|g| {
-                serde_json::json!({"check": g.name, "state": g.state, "detail": g.detail})
-            })
+            .map(|g| serde_json::json!({"check": g.name, "state": g.state, "detail": g.detail}))
             .collect(),
     );
 

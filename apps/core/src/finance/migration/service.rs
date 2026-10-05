@@ -819,10 +819,7 @@ pub async fn rehearse_operation(
         REHEARSE_OPERATION,
         ctx.entity_id(),
         None,
-        format!(
-            "migration:{operation_id}:rehearse:{}",
-            uuid::Uuid::new_v4()
-        ),
+        format!("migration:{operation_id}:rehearse:{}", uuid::Uuid::new_v4()),
         serde_json::json!({
             "operation_id": operation_id.to_string(),
             "set_id": set_id.map(|s| s.to_string()),
@@ -848,7 +845,9 @@ pub async fn rehearse_operation(
                     .ok_or_else(|| MigrationError::not_found("migration_recovery_set", id))?,
                 None => recovery::latest_set(tx, operation_id)
                     .await?
-                    .ok_or_else(|| MigrationError::not_found("migration_recovery_set", operation_id))?,
+                    .ok_or_else(|| {
+                        MigrationError::not_found("migration_recovery_set", operation_id)
+                    })?,
             };
             let (passed, detail) = recovery::rehearse(tx, &op, &set).await?;
             recovery::record_rehearsal(tx, &set, passed, None).await?;
@@ -953,8 +952,7 @@ pub async fn quiesce_operation(
             // Drain/checkpoint accepted work before the fence is reported —
             // QUEUED rows are durably named, LEASED rows get cancel_requested
             // (§7.2). All inside the same transaction as the fence flip.
-            let (queued, leased) =
-                fence::checkpoint_live_work(tx, &op, &outcome).await?;
+            let (queued, leased) = fence::checkpoint_live_work(tx, &op, &outcome).await?;
             operation::transition(
                 tx,
                 op.operation_id,
@@ -969,8 +967,7 @@ pub async fn quiesce_operation(
             result["state"] = serde_json::json!("QUIESCED");
             result["fence_epoch"] = serde_json::json!(outcome.fence_epoch);
             result["watermarks"] = outcome.watermarks;
-            result["checkpointed"] =
-                serde_json::json!({"queued": queued, "leased": leased});
+            result["checkpointed"] = serde_json::json!({"queued": queued, "leased": leased});
             Ok(ok("QUIESCED", result))
         })
     })
@@ -1112,10 +1109,7 @@ pub async fn status_operation(
         STATUS_OPERATION,
         ctx.entity_id(),
         None,
-        format!(
-            "migration:{operation_id}:status:{}",
-            uuid::Uuid::new_v4()
-        ),
+        format!("migration:{operation_id}:status:{}", uuid::Uuid::new_v4()),
         serde_json::json!({"operation_id": operation_id.to_string()}),
         ctx.correlation_id().map(|s| s.to_string()),
         None,

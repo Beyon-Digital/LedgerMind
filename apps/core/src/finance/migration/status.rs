@@ -127,8 +127,8 @@ pub async fn list_ops(
     entity_id: Option<Uuid>,
 ) -> Result<Vec<serde_json::Value>, MigrationError> {
     let rows = match entity_id {
-        Some(e) => {
-            tx.query_all(stmt(
+        Some(e) => tx
+            .query_all(stmt(
                 "SELECT operation_id::text AS operation_id, entity_id::text AS entity_id, \
                    book_id::text AS book_id, state, plan_payload::text AS plan_payload, \
                    created_at \
@@ -137,10 +137,9 @@ pub async fn list_ops(
                 vec![e.to_string().into()],
             ))
             .await
-            .map_err(MigrationError::storage)?
-        }
-        None => {
-            tx.query_all(stmt(
+            .map_err(MigrationError::storage)?,
+        None => tx
+            .query_all(stmt(
                 "SELECT operation_id::text AS operation_id, entity_id::text AS entity_id, \
                    book_id::text AS book_id, state, plan_payload::text AS plan_payload, \
                    created_at \
@@ -148,8 +147,7 @@ pub async fn list_ops(
                 vec![],
             ))
             .await
-            .map_err(MigrationError::storage)?
-        }
+            .map_err(MigrationError::storage)?,
     };
     rows.iter()
         .map(|r| {

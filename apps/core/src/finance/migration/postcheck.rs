@@ -423,8 +423,12 @@ async fn rehearsal_probe(
     }
     .await;
     // Always unwind — the rehearsal must leave zero footprint.
-    let rollback = tx.execute_unprepared("ROLLBACK TO SAVEPOINT hc08_rehearsal").await;
-    let _ = tx.execute_unprepared("RELEASE SAVEPOINT hc08_rehearsal").await;
+    let rollback = tx
+        .execute_unprepared("ROLLBACK TO SAVEPOINT hc08_rehearsal")
+        .await;
+    let _ = tx
+        .execute_unprepared("RELEASE SAVEPOINT hc08_rehearsal")
+        .await;
     rollback.map_err(MigrationError::storage)?;
     match inner {
         Ok(detail) => Ok((true, detail)),
