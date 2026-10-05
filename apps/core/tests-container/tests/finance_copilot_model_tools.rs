@@ -162,7 +162,9 @@ async fn sme_gated_by_membership_and_capability() {
     );
     let act = capabilities::tools_for(&fx.harness.registry, RunMode::Act, &actx).await;
     assert!(
-        sme_names(&act).iter().all(|n| !n.starts_with("sme.preview_")),
+        sme_names(&act)
+            .iter()
+            .all(|n| !n.starts_with("sme.preview_")),
         "auditor saw a preview tool: {:?}",
         sme_names(&act)
     );
@@ -237,15 +239,14 @@ async fn durable_analyze_run_executes_sme_read_with_cited_facts() {
         assert!(fact["source"].is_object(), "{fact}");
     }
     // Transcript persists: the user + assistant turns are durable rows.
-    let messages =
-        core_lib::copilot::conversations::store::list_messages(
-            &fx.harness.registry,
-            &ctx,
-            run.conversation_id,
-            50,
-        )
-        .await
-        .unwrap();
+    let messages = core_lib::copilot::conversations::store::list_messages(
+        &fx.harness.registry,
+        &ctx,
+        run.conversation_id,
+        50,
+    )
+    .await
+    .unwrap();
     assert!(messages.len() >= 2, "transcript not durable: {messages:?}");
 
     // ── Resume after interruption: a queued run left stranded is picked
@@ -334,7 +335,10 @@ async fn mcp_tools_list_matches_invocable_set() {
         .iter()
         .map(|s| s.name.to_string())
         .collect();
-    assert_eq!(mcp_names, engine_set, "MCP list must equal the invocable set");
+    assert_eq!(
+        mcp_names, engine_set,
+        "MCP list must equal the invocable set"
+    );
     // The union covers ask/analyze-only reads like sme.ar_aging — an
     // Act-only comparison would drop them and disagree with tools/call.
     assert!(mcp_names.iter().any(|n| n == "sme.ar_aging"));

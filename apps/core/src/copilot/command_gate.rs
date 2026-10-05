@@ -320,12 +320,10 @@ async fn forward(
             // Degrade-don't-raise parity with the perimeter resolvers:
             // downstream failures become a failure OUTCOME, never a raised
             // error.
-            Ok(ForwardOutcome::from_commit(
-                ledger::CommitOutcome::failure(
-                    ledger::EXECUTION_CODE_VALIDATION_ERROR,
-                    e.to_string(),
-                ),
-            ))
+            Ok(ForwardOutcome::from_commit(ledger::CommitOutcome::failure(
+                ledger::EXECUTION_CODE_VALIDATION_ERROR,
+                e.to_string(),
+            )))
         }
     }
 }

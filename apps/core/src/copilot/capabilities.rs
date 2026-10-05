@@ -104,7 +104,11 @@ pub(crate) async fn canonical_ctx(
 ) -> Option<ResolvedExecutionContext> {
     let target = db::routing::resolve_target(registry, ctx).await.ok()?;
     let lane = db::with_tenant_connection(registry, target, |tx| {
-        Box::pin(async move { canonical::scope(tx).await.map_err(crate::errors::PersistenceError::from) })
+        Box::pin(async move {
+            canonical::scope(tx)
+                .await
+                .map_err(crate::errors::PersistenceError::from)
+        })
     })
     .await
     .ok()?;
@@ -157,9 +161,7 @@ fn visible_for(
         .iter()
         .flat_map(|c| c.tools.iter().copied())
         .collect();
-    let sme_allowed = fctx
-        .map(|f| sme_permitted(f, mode))
-        .unwrap_or_default();
+    let sme_allowed = fctx.map(|f| sme_permitted(f, mode)).unwrap_or_default();
     tool_specs()
         .into_iter()
         .filter(|spec| registered.contains(spec.name))
@@ -168,19 +170,13 @@ fn visible_for(
             RunMode::Act => true,
             _ => spec.effect == ToolEffect::ReadOnly,
         })
-        .filter(|spec| {
-            !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name)
-        })
+        .filter(|spec| !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name))
         .collect()
 }
 
 /// Tool specs the acting context may use in `mode` — the async variant that
 /// applies the canonical capability gate to `sme.*` tools.
-pub async fn tools_for(
-    registry: &DbRegistry,
-    mode: RunMode,
-    ctx: &TenantContext,
-) -> Vec<ToolSpec> {
+pub async fn tools_for(registry: &DbRegistry, mode: RunMode, ctx: &TenantContext) -> Vec<ToolSpec> {
     let fctx = canonical_ctx(registry, ctx).await;
     visible_for(mode, ctx, fctx.as_ref())
 }

@@ -36,8 +36,7 @@ pub mod resolver;
 pub mod types;
 
 pub use bridge::{
-    authorize, execute, journal_intent, journal_intent_for, propose, resolve_execution,
-    ToolSurface,
+    authorize, execute, journal_intent, journal_intent_for, propose, resolve_execution, ToolSurface,
 };
 pub use error::GroundingError;
 pub use memory::{notes_for_scope, record_note};

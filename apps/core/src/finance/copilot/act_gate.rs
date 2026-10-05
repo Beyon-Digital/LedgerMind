@@ -262,7 +262,14 @@ pub async fn submit_journal(
     };
     let fctx = match authorization::resolve_mcp(registry, ctx, &selection).await {
         Ok(fctx) => fctx,
-        Err(e) => return Ok(denied(format!("{}:{}", e.code(), e.reason()), None, None, None)),
+        Err(e) => {
+            return Ok(denied(
+                format!("{}:{}", e.code(), e.reason()),
+                None,
+                None,
+                None,
+            ))
+        }
     };
     if fctx.entity_id() != entity_id {
         return Ok(failed("entity_mismatch".to_string(), None, None, None));
@@ -307,7 +314,12 @@ pub async fn submit_journal(
     {
         Ok(handle) => handle,
         Err(e) if refusal(e.code()) => {
-            return Ok(denied(format!("{}:{}", e.code(), e.reason()), None, None, None));
+            return Ok(denied(
+                format!("{}:{}", e.code(), e.reason()),
+                None,
+                None,
+                None,
+            ));
         }
         Err(e) => {
             return Ok(failed(

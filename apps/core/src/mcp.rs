@@ -136,8 +136,7 @@ pub async fn dispatch(
             // run engine and manual invoke share. A listed tool is never
             // a guaranteed denial at call time; an unlisted tool is never
             // invocable either.
-            let tools: Vec<Value> =
-                crate::copilot::capabilities::invocable_for(registry, ctx)
+            let tools: Vec<Value> = crate::copilot::capabilities::invocable_for(registry, ctx)
                 .await
                 .into_iter()
                 .map(|spec| {

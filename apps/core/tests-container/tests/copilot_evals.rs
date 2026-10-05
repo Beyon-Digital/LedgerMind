@@ -1094,12 +1094,9 @@ fn cases() -> Vec<Case> {
                 core_lib::copilot::conversations::types::RunMode::Analyze,
                 core_lib::copilot::conversations::types::RunMode::Act,
             ] {
-                let specs = core_lib::copilot::capabilities::tools_for(
-                    &fx.registry,
-                    mode,
-                    &fx.ctx(RW),
-                )
-                .await;
+                let specs =
+                    core_lib::copilot::capabilities::tools_for(&fx.registry, mode, &fx.ctx(RW))
+                        .await;
                 ensure(
                     !specs.iter().any(|s| s.name.starts_with("sme.")),
                     format!("{mode:?} advertised sme tools on a legacy tenant"),

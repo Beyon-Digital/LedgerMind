@@ -141,7 +141,10 @@ async fn act_gate_commits_journal_with_bound_approval() {
         );
     }
     // The claim class is MCP — the true copilot channel.
-    assert_eq!(receipt_channel(&fx, command_id).await.as_deref(), Some("MCP"));
+    assert_eq!(
+        receipt_channel(&fx, command_id).await.as_deref(),
+        Some("MCP")
+    );
     // And the write landed under the activated entity, bound book.
     assert_eq!(
         journal_entity(&fx, command_id).await.as_deref(),
@@ -304,9 +307,15 @@ async fn approval_binds_exact_plan_and_rejects_mutation() {
     .await;
     let refused = match bad {
         Err(_) => true,
-        Ok(exec) => matches!(BridgedOutcome::from_execution(exec), BridgedOutcome::Denied { .. }),
+        Ok(exec) => matches!(
+            BridgedOutcome::from_execution(exec),
+            BridgedOutcome::Denied { .. }
+        ),
     };
-    assert!(refused, "mutated intent executed under the original approval");
+    assert!(
+        refused,
+        "mutated intent executed under the original approval"
+    );
 
     // The original intent under the same approval commits — the approval
     // was bound, not consumed by the refused attempt.
@@ -566,7 +575,10 @@ async fn act_run_proposal_executes_exactly_once_on_approve() {
         .expect("no pending proposal");
     assert_eq!(proposal.tool, "submit_journal_entry");
 
-    engine.resolve_proposal(&ctx, proposal.id, true).await.unwrap();
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
     let settled = sup::settle(&fx, &ctx, run.id).await;
     assert_eq!(settled.status, RunStatus::Completed, "{settled:?}");
     assert_eq!(journals_written(&fx).await, 1);
@@ -621,8 +633,7 @@ async fn act_run_cancelled_before_approval_writes_nothing() {
         .await
         .unwrap();
     assert!(
-        proposal.is_none()
-            || proposal.unwrap().status != ProposalStatus::Pending,
+        proposal.is_none() || proposal.unwrap().status != ProposalStatus::Pending,
         "cancelled run still has a live proposal"
     );
 }
@@ -662,10 +673,7 @@ async fn act_run_re_resolves_authority_at_execution() {
         ..ctx.clone()
     };
     let denied = engine.resolve_proposal(&weak, proposal.id, true).await;
-    assert!(
-        matches!(denied, Err(ResolveError::Denied(_))),
-        "{denied:?}"
-    );
+    assert!(matches!(denied, Err(ResolveError::Denied(_))), "{denied:?}");
     assert_eq!(journals_written(&fx).await, 0);
 }
 
