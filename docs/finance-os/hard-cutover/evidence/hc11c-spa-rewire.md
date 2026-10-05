@@ -73,10 +73,10 @@ Only copilot/media/local — the retained non-financial surface (AGENTS.md).
 
 | Gate | Result |
 |---|---|
-| `CARGO_INCREMENTAL=0 cargo test` (apps/core default suite) | TBD — see suite log |
+| `CARGO_INCREMENTAL=0 cargo test` (apps/core default suite) | 200/200, 0 failed (11 test binaries) |
 | `cargo clippy --all-targets -- -D warnings` (apps/core) | clean |
 | `cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings` | clean |
-| `run-suite-counted.py --min-executed 500 --max-ignored 0` (tests-container) | TBD — see suite log |
+| `run-suite-counted.py --min-executed 500 --max-ignored 0` (tests-container) | **suites=72 executed=664 passed=664 failed=0 ignored=0** — FINANCE-GATE-PASS (624s) |
 | `npx turbo run lint --filter=@finops/web` | green |
 | `npm run build -w @finops/web` | green (vite, 1.05s) |
 | `vitest run` (apps/web) | 69/69 |
