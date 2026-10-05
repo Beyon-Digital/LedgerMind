@@ -15,6 +15,7 @@ use crate::api::v2::rows::RowJson;
 use crate::api::v2::wire::ApiErr;
 use crate::api::v2::{specs, wire};
 use crate::AppState;
+use sea_orm::ConnectionTrait;
 
 async fn c_commercial_account_role_map(
     State(state): State<AppState>,
@@ -686,8 +687,230 @@ async fn r_commercial_get_by_external_ref(
     .await
 }
 
+// ---------------------------------------------------------------------------
+// HC11-C — hand-written SPA-compatibility read (not generator output).
+// Re-expresses the retired `GET /api/v1/contacts` over the surviving tables:
+// canonical parties carrying a live CUSTOMER/VENDOR role (entity-scoped)
+// UNION legacy `contacts` rows not yet claimed in `legacy_contact_map`.
+// `party_id`/`row_version` ride along so the SPA can issue
+// `commercial.party.update` commands; unmapped legacy rows carry NULL and
+// stay read-only until `commercial.contacts.import` claims them.
+
+/// Opaque `(kind, name, id)` keyset token — `~`/`%` are percent-escaped in
+/// the name slot so the tuple always splits on exactly two separators.
+/// Percent-escape every byte outside the RFC 3986 unreserved set so the
+/// cursor is URL-safe verbatim (spaces, UTF-8, `~` and `%` all travel as
+/// %XX); `~` remains the field separator.
+fn contact_cursor_escape(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn contact_cursor_unescape(s: &str) -> Result<String, ApiErr> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3).ok_or_else(|| {
+                ApiErr::invalid_field("cursor", "malformed_cursor")
+            })?;
+            let b = u8::from_str_radix(hex, 16).map_err(|_| {
+                ApiErr::invalid_field("cursor", "malformed_cursor")
+            })?;
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ApiErr::invalid_field("cursor", "malformed_cursor"))
+}
+
+fn contact_cursor_parse(cursor: &str) -> Result<(String, String, String), ApiErr> {
+    let mut parts = cursor.split('~');
+    let (Some(kind), Some(name), Some(id), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(ApiErr::invalid_field("cursor", "malformed_cursor"));
+    };
+    if !matches!(kind, "CUSTOMER" | "VENDOR") {
+        return Err(ApiErr::invalid_field("cursor", "malformed_cursor"));
+    }
+    Ok((
+        kind.to_string(),
+        contact_cursor_unescape(name)?,
+        id.to_string(),
+    ))
+}
+
+const LIST_CONTACTS_SQL: &str = r#"
+SELECT kind, id::text AS id, name, email, phone, notes, is_active,
+       party_id::text AS party_id, row_version::text AS row_version
+FROM (
+    SELECT r.role AS kind,
+           p.party_id AS id,
+           p.display_name AS name,
+           e.channel_value AS email,
+           ph.channel_value AS phone,
+           p.notes AS notes,
+           (p.status = 'ACTIVE') AS is_active,
+           p.party_id AS party_id,
+           p.row_version::text AS row_version
+    FROM parties p
+    JOIN party_roles r
+      ON r.party_id = p.party_id
+     AND r.entity_id = p.entity_id
+     AND r.closed_at IS NULL
+     AND r.role IN ('CUSTOMER', 'VENDOR')
+    LEFT JOIN LATERAL (
+        SELECT channel_value
+        FROM party_contact_channels c
+        WHERE c.party_id = p.party_id AND c.channel = 'EMAIL'
+        ORDER BY c.is_primary DESC, c.created_at ASC, c.contact_channel_id ASC
+        LIMIT 1
+    ) e ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT channel_value
+        FROM party_contact_channels c
+        WHERE c.party_id = p.party_id AND c.channel = 'PHONE'
+        ORDER BY c.is_primary DESC, c.created_at ASC, c.contact_channel_id ASC
+        LIMIT 1
+    ) ph ON TRUE
+    WHERE p.entity_id = $1::uuid
+    UNION ALL
+    SELECT c.kind, c.id, c.name, c.email, c.phone, c.notes, c.is_active,
+           NULL::uuid AS party_id, NULL::text AS row_version
+    FROM contacts c
+    WHERE NOT EXISTS (
+        SELECT 1 FROM legacy_contact_map m WHERE m.legacy_contact_id = c.id)
+) t
+WHERE ($2::varchar IS NULL OR kind = $2::varchar)
+  AND ($3::varchar IS NULL
+       OR (kind, name, id::text) > ($3::varchar, $4::varchar, $5::varchar))
+ORDER BY kind ASC, name ASC, id ASC
+LIMIT $6
+"#;
+
+async fn r_commercial_list_contacts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            if !r
+                .ctx
+                .has_capability(crate::finance::authorization::capability::PARTY_READ)
+            {
+                return Err(ApiErr::new(
+                    "FORBIDDEN",
+                    "capability:party:read",
+                    "request the missing capability",
+                ));
+            }
+            let kind = r.q_string("kind")?;
+            if let Some(k) = &kind {
+                if !matches!(k.as_str(), "CUSTOMER" | "VENDOR") {
+                    return Err(ApiErr::invalid_field("kind", "unknown_kind"));
+                }
+            }
+            let limit = r.limit(200)?;
+            let after = r.cursor()?.map(|c| contact_cursor_parse(&c)).transpose()?;
+            let (cursor_kind, cursor_name, cursor_id) = match &after {
+                Some((k, n, i)) => (
+                    Some(k.clone()),
+                    Some(n.clone()),
+                    Some(i.clone()),
+                ),
+                None => (None, None, None),
+            };
+            let rows = tx
+                .query_all(sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DbBackend::Postgres,
+                    LIST_CONTACTS_SQL,
+                    vec![
+                        r.entity().to_string().into(),
+                        kind.clone().into(),
+                        cursor_kind.into(),
+                        cursor_name.into(),
+                        cursor_id.into(),
+                        (limit + 1).into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| {
+                    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                })?;
+            let has_more = rows.len() as i64 > limit;
+            let mut items: Vec<Value> = Vec::with_capacity(rows.len());
+            for row in rows.iter().take(limit as usize) {
+                let kind_v: String = row.try_get("", "kind").map_err(|e| {
+                    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                })?;
+                let id_v: String = row.try_get("", "id").map_err(|e| {
+                    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                })?;
+                let name_v: String = row.try_get("", "name").map_err(|e| {
+                    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                })?;
+                let rv: Option<String> = row.try_get("", "row_version").map_err(|e| {
+                    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                })?;
+                items.push(serde_json::json!({
+                    "id": id_v,
+                    "kind": kind_v,
+                    "name": name_v,
+                    "email": row.try_get::<Option<String>>("", "email").map_err(|e| {
+                        ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                    })?,
+                    "phone": row.try_get::<Option<String>>("", "phone").map_err(|e| {
+                        ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                    })?,
+                    "notes": row.try_get::<Option<String>>("", "notes").map_err(|e| {
+                        ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                    })?,
+                    "is_active": row.try_get::<bool>("", "is_active").map_err(|e| {
+                        ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                    })?,
+                    "party_id": row.try_get::<Option<String>>("", "party_id").map_err(|e| {
+                        ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+                    })?,
+                    "row_version": rv.and_then(|s| s.parse::<i64>().ok()),
+                }));
+            }
+            let next = if has_more {
+                items.last().map(|last| {
+                    format!(
+                        "{}~{}~{}",
+                        last["kind"].as_str().unwrap_or_default(),
+                        contact_cursor_escape(last["name"].as_str().unwrap_or_default()),
+                        last["id"].as_str().unwrap_or_default()
+                    )
+                })
+            } else {
+                None
+            };
+            Ok(wire::paged(items, next))
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v2/finance/reads/commercial/list_contacts",
+            get(r_commercial_list_contacts),
+        )
         .route(
             "/api/v2/finance/commands/commercial.account_role.map",
             post(c_commercial_account_role_map),

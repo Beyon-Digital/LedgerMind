@@ -43,7 +43,7 @@ function ContactEditor({
   const save = useMutation({
     mutationFn: () =>
       editing
-        ? accountingApi.updateContact(editing.id, { name, email, phone, notes })
+        ? accountingApi.updateContact(editing, { name, email, phone, notes })
         : accountingApi.createContact({ kind, name, email, phone, notes }),
     onSuccess: () =>
       queryClient.invalidateQueries({
@@ -151,7 +151,7 @@ export function ContactsPage({
     queryFn: ({ signal }) => accountingApi.contacts({ kind, signal }),
   });
   const deactivate = useMutation({
-    mutationFn: (id: string) => accountingApi.deactivateContact(id),
+    mutationFn: (contact: Contact) => accountingApi.deactivateContact(contact),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
   });
   const contacts = (contactsQuery.data?.contacts ?? []).filter(
@@ -175,7 +175,11 @@ export function ContactsPage({
       <DataCard
         title={title}
         subtitle={`${contacts.length} records`}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: `Search ${title.toLowerCase()}…` }}
+        filter={{
+          search,
+          onSearchChange: setSearch,
+          searchPlaceholder: `Search ${title.toLowerCase()}…`,
+        }}
         loading={contactsQuery.isLoading}
         error={contactsQuery.error ? { message: queryError(contactsQuery.error) } : null}
         onRetry={() => void contactsQuery.refetch()}
@@ -200,13 +204,13 @@ export function ContactsPage({
               tone: contact.is_active ? "success" : "neutral",
             }}
             trailingBottom={
-              contact.is_active ? (
+              contact.is_active && contact.party_id != null ? (
                 <button
                   type="button"
                   className="fu-link"
                   onClick={(e) => {
                     e.stopPropagation();
-                    deactivate.mutate(contact.id);
+                    deactivate.mutate(contact);
                   }}
                 >
                   Deactivate
