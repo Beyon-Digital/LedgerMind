@@ -674,8 +674,54 @@
     "HC-T23",
     "HC-T27"
    ],
-   "state": "planned",
-   "evidence": null,
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "2689066e98357b5162547fdaf45e9c68b1347fcd",
+    "pull_requests": [
+     126,
+     127
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc11-backend-deletion.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-frontend-deletion.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-final-container-suite.log",
+     "apps/core/src/api/mod.rs",
+     "apps/core/src/ledger/projections.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/tests/golden/sdl.txt",
+     "package.json",
+     "package-lock.json",
+     "docs/finance-os/oss/dependency-inventory.md"
+    ],
+    "results": {
+     "retired_runtime_removed": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "All retirement-manifest rows dispositioned in hc11-backend-deletion.md + hc11-frontend-deletion.md: zero /api/v1 financial mounts; zero live callers of apply_journal_entry/apply_account_upsert/post_journal_entry/book_manual_journal_entry/legacy_payload; projected_ledger_entries/tax_postings/current_balance write-frozen (finance/migration tool only); commands::uow sole journal writer; retained Next.js/urql trees + deps deleted; runtime-config graphqlUrl/websocketUrl dropped."
+     },
+     "tests_preserved": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Counted suite on final tip 2689066: 72 suites / 662 executed / 0 failed / 0 ignored (FINANCE-GATE-PASS). Suite count 73->72 is the deleted contacts_integration suite whose handler surface was retired; its assertions were ported to commands/reads/copilot suites before deletion. No goldens skipped."
+     },
+     "dependency_and_docs_cleanup": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "HC11-B removed next/urql/graphql/decimal.js/@tanstack/react-table + lockfile entries and deleted apps/web/{app,components,lib}; surviving fixtures ported to src-tree vitest specs. docs updated (AGENTS.md workspace table, ui-spec, deployment docs). Known follow-ups documented in hc11-frontend-deletion.md: dependency-inventory regeneration + feature-absent flags noted for controller."
+     }
+    }
+   },
    "required_checks": [
     "retired_runtime_removed",
     "tests_preserved",
