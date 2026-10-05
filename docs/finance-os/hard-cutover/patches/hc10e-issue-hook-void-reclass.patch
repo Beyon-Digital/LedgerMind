@@ -1,0 +1,48 @@
+diff --git a/apps/core/src/finance/receivables/issue_hook.rs b/apps/core/src/finance/receivables/issue_hook.rs
+index e5a7e9e..17f635b 100644
+--- a/apps/core/src/finance/receivables/issue_hook.rs
++++ b/apps/core/src/finance/receivables/issue_hook.rs
+@@ -17,6 +17,8 @@ use uuid::Uuid;
+ use crate::finance::authorization::ResolvedExecutionContext;
+ use crate::finance::commands::uow::Invocation;
+ use crate::finance::commercial::documents::types::{DocumentHeader, DocumentKind, VoidSpec};
++use crate::finance::settlements::payments as settlement_payments;
++use crate::finance::settlements::types::SettlementSide;
+ 
+ use super::allocations;
+ use super::error::ReceivableError;
+@@ -123,7 +125,7 @@ async fn void_invoice(
+     // cash), a consumed credit's residual returns to its settlement.
+     let events = rows::list_allocations_for_item(tx, &item.open_item_id).await?;
+     for allocation_id in standing_allocations(&events) {
+-        allocations::reverse(
++        let outcome = allocations::reverse(
+             tx,
+             ctx,
+             inv,
+@@ -134,6 +136,25 @@ async fn void_invoice(
+             },
+         )
+         .await?;
++        // HC10-E: a reversed allocation on a payment-backed settlement
++        // must also post the advance↔control reverse reclass — without
++        // it the freed residual returns to customer advance on the
++        // subledger while GL never sees cash leave AR control. The
++        // helper no-ops on document-backed settlements (credit notes),
++        // so mixed-source allocations stay correct.
++        settlement_payments::reclass_reverse_for_settlement(
++            tx,
++            inv,
++            SettlementSide::Ar,
++            &outcome.allocation_id,
++            &outcome.settlement_id,
++            outcome.amount,
++            &outcome.settlement_residual,
++            &item.book_id,
++            &spec.accounting_date,
++        )
++        .await
++        .map_err(|e| ReceivableError::dependency(e.to_string()))?;
+     }
+ 
+     // close() reads the header fresh — VOID + void_journal_id are

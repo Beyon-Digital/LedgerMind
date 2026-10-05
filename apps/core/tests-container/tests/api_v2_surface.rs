@@ -890,3 +890,700 @@ async fn v2_sme_money_in_journey() {
     );
     assert_eq!(replay["replayed"], true);
 }
+
+// ---------------------------------------------------------------------------
+// hc10e — advance↔control reclass on lane-level allocation.apply/reverse
+// ---------------------------------------------------------------------------
+
+/// Same as [`cmd`] but lets the caller pick the bearer identity — the
+/// bill approval needs a second user (submitter ≠ approver).
+async fn cmd_as(
+    fx: &Fx,
+    token: &str,
+    op: &str,
+    key: &str,
+    payload: Value,
+) -> (axum::http::StatusCode, Value) {
+    request(
+        &fx.router,
+        "POST",
+        &format!("/api/v2/finance/commands/{op}"),
+        Some(token),
+        Some(fx.entity_id),
+        Some(fx.book_id),
+        Some(json!({ "idempotency_key": key, "payload": payload })),
+    )
+    .await
+}
+
+/// Percent-encode a `?spec=` JSON value without pulling a urlencode dep.
+fn url_enc(raw: &str) -> String {
+    let mut out = String::new();
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// `GET /api/v2/finance/reads/reporting/control_tie_out` for the whole
+/// book at the test cutoff — returns the `data` payload.
+async fn control_tie_out(fx: &Fx) -> Value {
+    let spec = json!({ "as_of": "2026-06-30", "book_id": fx.book_id.to_string() });
+    let (status, body) = get(
+        fx,
+        &format!(
+            "/api/v2/finance/reads/reporting/control_tie_out?spec={}",
+            url_enc(&spec.to_string())
+        ),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    body["data"].clone()
+}
+
+/// The one tie-out row for a side — the exact numbers a clean book shows.
+fn tie_out_row(tie: &Value, side: &str) -> Value {
+    tie["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["side"].as_str() == Some(side))
+        .unwrap_or_else(|| panic!("{side} row missing: {tie}"))
+        .clone()
+}
+
+/// `commercial.party.create` with the minimal journey payload.
+async fn create_party(fx: &Fx, tag: &str, name: &str, roles: Vec<&str>) -> String {
+    let (status, body) = cmd(
+        fx,
+        "commercial.party.create",
+        tag,
+        json!({
+            "display_name": name,
+            "party_kind": "ORGANIZATION",
+            "notes": name,
+            "roles": roles,
+            "addresses": [],
+            "channels": [],
+            "tax_identities": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tag}: {body}");
+    body["receipt"]["result"]["party_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_PARTY"))
+        .or_else(|| bid(&body, "PARTY"))
+        .expect("party id")
+}
+
+/// `commercial.document.draft` + `commercial.document.issue` — returns
+/// the issued header id.
+async fn draft_issue(
+    fx: &Fx,
+    tag: &str,
+    kind: &str,
+    party_id: &str,
+    price: &str,
+    date: &str,
+) -> String {
+    let (status, body) = cmd(
+        fx,
+        "commercial.document.draft",
+        &format!("{tag}-draft"),
+        json!({
+            "kind": kind,
+            "party_id": party_id,
+            "book_id": fx.book_id.to_string(),
+            "currency": "USD",
+            "memo": tag,
+            "source_channel": "API",
+            "lines": [{
+                "description": "service",
+                "quantity": "1",
+                "unit_price": price
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tag} draft: {body}");
+    let header_id = body["receipt"]["result"]["header_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_DOCUMENT"))
+        .expect("header id");
+    let (status, header) = get(
+        fx,
+        &format!("/api/v2/finance/reads/commercial/get_header?header_id={header_id}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tag} header: {header}");
+    let version = header["data"]["row_version"]
+        .as_i64()
+        .or_else(|| header["data"]["header"]["row_version"].as_i64())
+        .or_else(|| header["data"]["version"].as_i64())
+        .unwrap_or(1);
+    let (status, body) = cmd(
+        fx,
+        "commercial.document.issue",
+        &format!("{tag}-issue"),
+        json!({
+            "header_id": header_id,
+            "expected_version": version,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": date
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{tag} issue: {body}");
+    header_id
+}
+
+/// HC10-E — `receivables.allocation.apply` / `payables.allocation.apply`
+/// on payment-sourced settlements must post the SAME advance↔control
+/// reclass `payments.unapplied.apply` posts (GL was diverging: AR control
+/// kept the issued amount after the item settled). The reclass must also
+/// unwind through `*.allocation.reverse`. A document-sourced allocation
+/// (credit note → invoice) carries no parked cash and must post nothing.
+#[tokio::test]
+async fn v2_allocation_reclass_tie_out() {
+    let Some(fx) = fixture("v2reclass").await else {
+        return;
+    };
+    const OK: axum::http::StatusCode = axum::http::StatusCode::OK;
+
+    // Numbering series for every document kind the journey issues.
+    for (kind, code, prefix) in [
+        ("INVOICE", "INV-STD", "INV-"),
+        ("BILL", "BILL-STD", "BILL-"),
+        ("CREDIT_NOTE", "CN-STD", "CN-"),
+    ] {
+        let (status, body) = cmd(
+            &fx,
+            "commercial.document_series.upsert",
+            &format!("rc-series-{code}"),
+            json!({
+                "kind": kind,
+                "code": code,
+                "label": code,
+                "prefix": prefix,
+                "fiscal_profile": "STRICT",
+                "numbering_scope": "CONTINUOUS",
+                "next_number_start": 1,
+                "requires_approval": false,
+                "is_active": true
+            }),
+        )
+        .await;
+        assert_eq!(status, OK, "{kind}: {body}");
+    }
+
+    // Role map — the reclass legs resolve advance/control accounts by
+    // role. VENDOR_ADVANCE shares the minimal chart's 6000 catch-all.
+    let (accounts_status, accounts) = get(&fx, "/api/v2/finance/reads/core/accounts").await;
+    assert_eq!(accounts_status, OK, "{accounts}");
+    let acct = |num: &str| -> String {
+        accounts["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["account_number"] == num)
+            .and_then(|a| a["id"].as_str())
+            .expect("chart account")
+            .to_string()
+    };
+    for (role, num) in [
+        ("AR_CONTROL", "1200"),
+        ("AP_CONTROL", "2000"),
+        ("REVENUE_DEFAULT", "4000"),
+        ("EXPENSE_DEFAULT", "5000"),
+        ("CUSTOMER_ADVANCE", "6000"),
+        ("VENDOR_ADVANCE", "6000"),
+        ("SUSPENSE", "6000"),
+    ] {
+        let (status, body) = cmd(
+            &fx,
+            "commercial.account_role.map",
+            &format!("rc-role-{role}"),
+            json!({
+                "book_id": fx.book_id.to_string(),
+                "account_role": role,
+                "account_id": acct(num),
+                "currency": "USD",
+                "priority": 0
+            }),
+        )
+        .await;
+        assert_eq!(status, OK, "{role}: {body}");
+    }
+
+    // Customer + vendor parties.
+    let customer_id = create_party(&fx, "rc-party-c", "Acme Retail", vec!["CUSTOMER"]).await;
+    let vendor_id = create_party(&fx, "rc-party-v", "Globex Supply", vec!["VENDOR"]).await;
+
+    // Bank account — the money events' funding account.
+    let bank_gl = acct("1000");
+    let (status, body) = cmd(
+        &fx,
+        "banking.account.open",
+        "rc-bank-1",
+        json!({
+            "account_key": "main-checking",
+            "display_name": "Main checking",
+            "currency": "USD",
+            "external_ref_masked": "****1234",
+            "connector": "MANUAL",
+            "posting_role": "LEDGER",
+            "ledger_account_id": bank_gl.clone()
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let funding_account_id = bank_gl;
+
+    // ============================ AR leg ==============================
+    // Invoice 300 → item; receipt 300 parked fully in customer advance.
+    let inv1 = draft_issue(
+        &fx,
+        "rc-inv1",
+        "INVOICE",
+        &customer_id,
+        "300.0000",
+        "2026-06-20",
+    )
+    .await;
+    let (status, body) = cmd(
+        &fx,
+        "receivables.open_item.materialize",
+        "rc-mat-1",
+        json!({ "header_id": inv1 }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let ar_item = body["receipt"]["result"]["open_item_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AR_OPEN_ITEM"))
+        .expect("ar open item");
+
+    let (status, body) = cmd(
+        &fx,
+        "payments.receipt.record",
+        "rc-receipt-1",
+        json!({
+            "source_ref": "wire-acme-001",
+            "amount": "300.0000",
+            "currency": "USD",
+            "party_id": customer_id,
+            "book_id": fx.book_id.to_string(),
+            "funding_account_id": funding_account_id,
+            "accounting_date": "2026-06-21",
+            "channel": "MANUAL",
+            "targets": []
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+
+    // The defect: allocating the parked receipt through the lane-level
+    // apply posted no money leg — AR control stayed 300 over expected 0.
+    let (status, body) = cmd(
+        &fx,
+        "receivables.allocation.apply",
+        "rc-apply-1",
+        json!({
+            "source": {
+                "kind": "receipt",
+                "source_ref": "wire-acme-001",
+                "declared_total": "300.0000",
+                "accounting_date": "2026-06-21"
+            },
+            "targets": [{"open_item_id": ar_item, "amount": "300.0000"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let ar_alloc = body["receipt"]["result"]["allocations"][0]["allocation_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AR_ALLOCATION"))
+        .expect("ar allocation id");
+    assert!(
+        body["receipt"]["result"]["journal_id"].is_string(),
+        "reclass journal must post on payment-sourced apply: {body}"
+    );
+    assert!(
+        body["receipt"]["result"]["payment_id"].is_string(),
+        "the payment record must be reported: {body}"
+    );
+
+    let tie = control_tie_out(&fx).await;
+    let ar = tie_out_row(&tie, "AR");
+    assert_eq!(ar["gl_balance"].as_str().unwrap(), "0.0000", "{tie}");
+    assert_eq!(ar["expected"].as_str().unwrap(), "0.0000", "{tie}");
+    assert_eq!(ar["difference"].as_str().unwrap(), "0.0000", "{tie}");
+    assert!(tie["clean"].as_bool().unwrap(), "{tie}");
+
+    // Reversal re-parks the cash — control owes again and reconcile holds.
+    let (status, body) = cmd(
+        &fx,
+        "receivables.allocation.reverse",
+        "rc-rev-1",
+        json!({
+            "allocation_id": ar_alloc,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-22"
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert!(
+        body["receipt"]["result"]["journal_id"].is_string(),
+        "reclass journal must post on payment-sourced reverse: {body}"
+    );
+    let tie = control_tie_out(&fx).await;
+    let ar = tie_out_row(&tie, "AR");
+    assert_eq!(ar["gl_balance"].as_str().unwrap(), "300.0000", "{tie}");
+    assert_eq!(ar["expected"].as_str().unwrap(), "300.0000", "{tie}");
+    assert_eq!(ar["difference"].as_str().unwrap(), "0.0000", "{tie}");
+    let (status, body) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/receivables/get_open_item?open_item_id={ar_item}"),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert_eq!(body["data"]["item"]["open_amount"], "300.0000", "{body}");
+    assert_eq!(body["data"]["item"]["lifecycle"], "OPEN", "{body}");
+
+    // ============================ AP leg ==============================
+    // Bill 200 → register (needs a DRAFT header) → submit → decide
+    // (approver ≠ submitter) → post (posts DR expense / CR AP control +
+    // materializes the item); vendor payment 200 parked in vendor
+    // advance.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "rc-bill1-draft",
+        json!({
+            "kind": "BILL",
+            "party_id": vendor_id,
+            "book_id": fx.book_id.to_string(),
+            "currency": "USD",
+            "memo": "rc-bill1",
+            "source_channel": "API",
+            "lines": [{
+                "description": "service",
+                "quantity": "1",
+                "unit_price": "200.0000"
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "bill draft: {body}");
+    let bill1 = body["receipt"]["result"]["header_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_DOCUMENT"))
+        .expect("bill header id");
+    let (status, body) = cmd(
+        &fx,
+        "payables.bill.register",
+        "rc-breg-1",
+        json!({
+            "header_id": bill1,
+            "vendor_reference": "VND-1001",
+            "vendor_invoice_date": "2026-06-15",
+            "allow_ref_collision": false
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let bill_id = body["receipt"]["result"]["bill"]["bill_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AP_BILL"))
+        .expect("bill id");
+
+    let (status, body) = cmd(
+        &fx,
+        "payables.bill.submit",
+        "rc-bsub-1",
+        json!({
+            "bill_id": bill_id,
+            "accounting_date": "2026-06-20"
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+
+    // SoD: a second owner identity approves what the submitter filed.
+    let approver = Uuid::new_v4();
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{approver}','{approver}@v2.test','!external-auth','','') \
+             ON CONFLICT (id) DO NOTHING"
+        ))
+        .await
+        .expect("catalog user");
+    let scopes_sql = OWNER_PLUS
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments \
+             (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{approver}','{}','COMPANY_OWNER',\
+             ARRAY[{scopes_sql}]::text[])",
+            fx.tenant.tenant_id
+        ))
+        .await
+        .expect("catalog assign");
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.entity_memberships \
+             (entity_id,user_id,role,granted_scopes,tenant_assignment_id) \
+             SELECT '{}','{approver}','COMPANY_OWNER',\
+             ARRAY[{scopes_sql}]::text[],ta.id \
+             FROM global_catalog.tenant_assignments ta \
+             WHERE ta.user_id='{approver}' AND ta.tenant_id='{}'",
+            fx.entity_id, fx.tenant.tenant_id
+        ))
+        .await
+        .expect("entity membership");
+    let approver_token = mint(approver, &fx.tenant, OWNER_PLUS);
+
+    let (status, body) = cmd_as(
+        &fx,
+        &approver_token,
+        "payables.bill.decide",
+        "rc-bdec-1",
+        json!({
+            "bill_id": bill_id,
+            "decision": "APPROVE",
+            "reason": "hc10e journey"
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+
+    let (status, body) = cmd(
+        &fx,
+        "payables.bill.post",
+        "rc-bpost-1",
+        json!({
+            "bill_id": bill_id,
+            "header_id": bill1,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-20",
+            "expected_version": 1
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+
+    let (status, body) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/payables/get_open_item_by_header?origin_header_id={bill1}"),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let ap_item = body["data"]["item"]["open_item_id"]
+        .as_str()
+        .or_else(|| body["data"]["open_item_id"].as_str())
+        .map(str::to_string)
+        .expect("ap open item");
+
+    let (status, body) = cmd(
+        &fx,
+        "payments.payment.record",
+        "rc-payment-1",
+        json!({
+            "source_ref": "ach-globex-001",
+            "amount": "200.0000",
+            "currency": "USD",
+            "party_id": vendor_id,
+            "book_id": fx.book_id.to_string(),
+            "funding_account_id": funding_account_id,
+            "accounting_date": "2026-06-21",
+            "channel": "MANUAL",
+            "beneficiary_id": null,
+            "targets": []
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+
+    let (status, body) = cmd(
+        &fx,
+        "payables.allocation.apply",
+        "rc-papply-1",
+        json!({
+            "source": {
+                "kind": "payment",
+                "source_ref": "ach-globex-001",
+                "declared_total": "200.0000",
+                "accounting_date": "2026-06-21",
+                "beneficiary_id": null
+            },
+            "targets": [{"open_item_id": ap_item, "amount": "200.0000"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let ap_alloc = body["receipt"]["result"]["allocations"][0]["allocation_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AP_ALLOCATION"))
+        .expect("ap allocation id");
+    assert!(
+        body["receipt"]["result"]["journal_id"].is_string(),
+        "reclass journal must post on payment-sourced apply: {body}"
+    );
+
+    let tie = control_tie_out(&fx).await;
+    let ap = tie_out_row(&tie, "AP");
+    assert_eq!(ap["gl_balance"].as_str().unwrap(), "0.0000", "{tie}");
+    assert_eq!(ap["expected"].as_str().unwrap(), "0.0000", "{tie}");
+    assert_eq!(ap["difference"].as_str().unwrap(), "0.0000", "{tie}");
+    assert!(tie["clean"].as_bool().unwrap(), "{tie}");
+
+    let (status, body) = cmd(
+        &fx,
+        "payables.allocation.reverse",
+        "rc-prev-1",
+        json!({
+            "allocation_id": ap_alloc,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-22"
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert!(
+        body["receipt"]["result"]["journal_id"].is_string(),
+        "reclass journal must post on payment-sourced reverse: {body}"
+    );
+    let tie = control_tie_out(&fx).await;
+    let ap = tie_out_row(&tie, "AP");
+    assert_eq!(ap["gl_balance"].as_str().unwrap(), "200.0000", "{tie}");
+    assert_eq!(ap["expected"].as_str().unwrap(), "200.0000", "{tie}");
+    assert_eq!(ap["difference"].as_str().unwrap(), "0.0000", "{tie}");
+
+    // ================== non-payment-sourced: no reclass ==================
+    // Invoice 50 + credit note 50 — a document-to-document allocation.
+    // The credit's GL leg posted at issue (settlement_held); applying it
+    // must add NO journal — nothing was ever parked in advance.
+    let inv2 = draft_issue(
+        &fx,
+        "rc-inv2",
+        "INVOICE",
+        &customer_id,
+        "50.0000",
+        "2026-06-20",
+    )
+    .await;
+    let (status, body) = cmd(
+        &fx,
+        "receivables.open_item.materialize",
+        "rc-mat-2",
+        json!({ "header_id": inv2 }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    let ar_item2 = body["receipt"]["result"]["open_item_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "AR_OPEN_ITEM"))
+        .expect("ar open item 2");
+    // The credit note is a correction kind — it references the issued
+    // invoice it settles (document-to-document, no cash parked).
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "rc-cn1-draft",
+        json!({
+            "kind": "CREDIT_NOTE",
+            "party_id": customer_id,
+            "book_id": fx.book_id.to_string(),
+            "currency": "USD",
+            "memo": "rc-cn1",
+            "source_channel": "API",
+            "original_header_id": inv2,
+            "lines": [{
+                "description": "service",
+                "quantity": "1",
+                "unit_price": "50.0000"
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "cn draft: {body}");
+    let cn = body["receipt"]["result"]["header_id"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| bid(&body, "COMMERCIAL_DOCUMENT"))
+        .expect("credit note header id");
+    let (status, header) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/get_header?header_id={cn}"),
+    )
+    .await;
+    assert_eq!(status, OK, "cn header: {header}");
+    let cn_version = header["data"]["row_version"]
+        .as_i64()
+        .or_else(|| header["data"]["header"]["row_version"].as_i64())
+        .or_else(|| header["data"]["version"].as_i64())
+        .unwrap_or(1);
+    let (status, body) = cmd(
+        &fx,
+        "commercial.document.issue",
+        "rc-cn1-issue",
+        json!({
+            "header_id": cn,
+            "expected_version": cn_version,
+            "book_id": fx.book_id.to_string(),
+            "accounting_date": "2026-06-20"
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "cn issue: {body}");
+
+    let (status, body) = cmd(
+        &fx,
+        "receivables.allocation.apply",
+        "rc-cnapply-1",
+        json!({
+            "source": { "kind": "credit_note", "credit_header_id": cn },
+            "targets": [{"open_item_id": ar_item2, "amount": "50.0000"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert!(
+        body["receipt"]["result"]["journal_id"].is_null(),
+        "no reclass may post for a document-sourced allocation: {body}"
+    );
+    assert!(
+        body["receipt"]["result"]["payment_id"].is_null(),
+        "no payment record exists for a credit note: {body}"
+    );
+    let tie = control_tie_out(&fx).await;
+    let ar = tie_out_row(&tie, "AR");
+    assert_eq!(ar["difference"].as_str().unwrap(), "0.0000", "{tie}");
+    assert!(tie["clean"].as_bool().unwrap(), "{tie}");
+}

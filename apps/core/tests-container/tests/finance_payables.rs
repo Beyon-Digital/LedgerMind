@@ -44,6 +44,9 @@ mod finance {
     pub mod posting {
         pub use core_lib::finance::posting::*;
     }
+    pub mod settlements {
+        pub use core_lib::finance::settlements::*;
+    }
     pub mod workflow {
         pub use core_lib::finance::workflow::*;
     }
