@@ -150,15 +150,19 @@ async fn fixture(label: &str, plane: Plane) -> Option<Fx> {
     )
     .await;
 
-    let (entity_id, organization_id) = match plane {
-        Plane::Pool => {
-            let mapped = identity::map_existing_tenant(&harness.registry, tenant.tenant_id)
-                .await
-                .expect("map tenant");
-            (mapped.entity_id, mapped.organization_id)
-        }
-        Plane::Silo => map_silo_fixture(&harness, &tenant).await,
-    };
+    // `map_existing_tenant` resolves the tenant's own plane since the
+    // HC10-B patch landed (`d41c7a5` on the integration branch): pool →
+    // schema probe on the pool, silo → probe + profile seed inside the
+    // silo database. The silo arm now exercises the FIXED path — the
+    // proof that the mapping helper works on both planes.
+    let mapped = identity::map_existing_tenant(&harness.registry, tenant.tenant_id)
+        .await
+        .expect("map tenant");
+    assert!(
+        mapped.schema_present && mapped.profile_seeded,
+        "map must seed on the tenant's own plane: {mapped:?}"
+    );
+    let (entity_id, organization_id) = (mapped.entity_id, mapped.organization_id);
 
     identity::grant_entity_membership(
         &harness.registry,
@@ -244,82 +248,6 @@ async fn fixture(label: &str, plane: Plane) -> Option<Fx> {
         approver_ctx,
         worker_principal: sp.id,
     })
-}
-
-/// The map `map_existing_tenant` would produce — executed as explicit
-/// seeds because the helper itself is pool-bound today (it resolves the
-/// tenant schema on the shared pool and would write the
-/// `legal_entity_profile` row into pool `public`, never into the silo
-/// database — see `patches/hc10b-identity-map-silo.patch`). Statement
-/// shapes mirror `identity::mapping` verbatim so the catalog contract
-/// stays honest.
-async fn map_silo_fixture(h: &FinanceHarness, tenant: &TenantFixture) -> (Uuid, Uuid) {
-    let entity_id = identity::ids::legacy_entity_id(tenant.tenant_id);
-    let organization_id = identity::ids::legacy_organization_id(tenant.tenant_id);
-    let name = format!("silo-{}", tenant.tenant_id);
-
-    h.registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.organizations (id,name) \
-             VALUES ('{organization_id}','{name} (organization)') \
-             ON CONFLICT (id) DO NOTHING"
-        ))
-        .await
-        .expect("catalog organization");
-    h.registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.legal_entity_directory \
-             (entity_id,organization_id,tenant_id,display_name,status) \
-             VALUES ('{entity_id}','{organization_id}','{}','{name}',\
-               'ACTIVE'::global_catalog.entity_status) \
-             ON CONFLICT (entity_id) DO NOTHING",
-            tenant.tenant_id
-        ))
-        .await
-        .expect("catalog entity directory");
-    h.registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.entity_memberships \
-             (entity_id,user_id,role,granted_scopes,tenant_assignment_id) \
-             SELECT '{entity_id}',user_id,assigned_role,granted_scopes,id \
-             FROM global_catalog.tenant_assignments WHERE tenant_id='{}' \
-             ON CONFLICT DO NOTHING",
-            tenant.tenant_id
-        ))
-        .await
-        .expect("catalog memberships");
-    h.registry
-        .catalog
-        .execute_unprepared(&format!(
-            "INSERT INTO global_catalog.organization_memberships \
-             (organization_id,user_id,role) \
-             SELECT '{organization_id}',user_id, \
-               CASE WHEN assigned_role='COMPANY_OWNER' \
-                    THEN 'ORGANIZATION_OWNER'::global_catalog.organization_role \
-                    ELSE 'ORGANIZATION_MEMBER'::global_catalog.organization_role END \
-             FROM global_catalog.tenant_assignments WHERE tenant_id='{}' \
-             ON CONFLICT (organization_id,user_id) DO NOTHING",
-            tenant.tenant_id
-        ))
-        .await
-        .expect("catalog org memberships");
-
-    // Tenant-side half of the map on the SILO connection — the
-    // `legal_entity_profile` row `seed_mapped_profile` would write
-    // (migration_state='MAPPED' — the honest start state).
-    let conn = tenant_conn(h, tenant).await;
-    conn.execute_unprepared(&format!(
-        "INSERT INTO legal_entity_profile \
-         (entity_id,organization_id,display_name,legal_name,functional_currency,accounting_timezone,migration_state) \
-         VALUES ('{entity_id}','{organization_id}','{name}','{name}','USD','UTC','MAPPED') \
-         ON CONFLICT (entity_id) DO NOTHING"
-    ))
-    .await
-    .expect("silo entity profile");
-    (entity_id, organization_id)
 }
 
 /// A dedicated connection on the tenant's own storage plane.

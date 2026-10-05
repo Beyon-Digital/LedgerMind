@@ -72,15 +72,17 @@ Per-test outcomes (final run, real `postgres:11-alpine` container, silo DBs
 
 ## Patch files (shared-surface changes this lane cannot land)
 
-- `patches/hc10b-identity-map-silo.patch` — `identity::map_existing_tenant`
-  is pool-bound today: `schema_exists` + `seed_mapped_profile` pin the
-  tenant-pool connection, so for an ENTERPRISE_SILO row the `public` schema
-  check trivially "passes" on the shared pool while the profile row would
-  be written into pool `public` — the silo DB never receives it, and
-  activation's `UPDATE legal_entity_profile … WHERE migration_state='VERIFIED'`
-  would silently flip 0 rows. Patch resolves the tenant's own plane (silo
-  DSN vs pool) before both probes. The suite works around it with
-  `map_silo_fixture` (same statements the helper would emit).
+- `patches/hc10b-identity-map-silo.patch` — **APPLIED upstream** as
+  `d41c7a5` (`hc10b(post-merge): identity map_existing_tenant resolves
+  silo plane before probing`) and merged back into this lane. Before the
+  fix, `schema_exists` + `seed_mapped_profile` pinned the tenant-pool
+  connection, so an ENTERPRISE_SILO row's `public`-schema check trivially
+  "passed" on the shared pool while the profile row would have been
+  written into pool `public` — activation's
+  `UPDATE legal_entity_profile … WHERE migration_state='VERIFIED'` would
+  have flipped 0 rows. The fixture now calls the REAL helper on both
+  planes and asserts `schema_present && profile_seeded`, so the silo
+  rehearsal also verifies the patch itself.
 
 ## Gaps for the controller
 
@@ -91,12 +93,9 @@ Per-test outcomes (final run, real `postgres:11-alpine` container, silo DBs
    Either (a) extend tests-container with `--features local` + vendor the
    zonky archives, or (b) declare the plane contract-covered and schedule
    a desktop-package proof lane. Honest status: **BLOCKED (harness)**.
-2. **`map_existing_tenant` silo support** — apply the patch above (or fold
-   it into a lane owning `identity/`); without it `migration.open`'s
-   automatic map is pool-only and silo upgrades need manual catalog seeds.
-3. `map_silo_fixture` deliberately mirrors `seed_mapped_profile`'s
-   statements; if the patch lands with different columns/shape, update the
-   fixture to match.
+2. ~~`map_existing_tenant` silo support~~ — **resolved**: the patch was
+   applied verbatim (`d41c7a5`); the suite's silo fixture exercises the
+   fixed path and asserts `schema_present && profile_seeded`.
 
 ## Fixture / common-file note
 
