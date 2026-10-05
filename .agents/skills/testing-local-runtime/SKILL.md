@@ -25,7 +25,7 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
 ## Useful API checks (shell)
 
 - `GET /api/v1/local/status` → mode/port/data_dir/tenant/cloud.connected/ocr.models_bundled/media_root (bearer-gated — it leaks paths).
-- Seed an account: `POST /api/v1/accounts` `{"account_number":"1000","account_name":"Cash","account_type":"asset"}` → makes `/app/accounting/accounts` show a live row + drillable detail/ledger view.
+- Seed an account: `POST /api/v2/finance/commands/core.accounts.upsert` `{"idempotency_key":"<key>","payload":{"account_number":"1000","account_name":"Cash","account_type":"ASSET","is_active":true}}` → makes `/app/accounting/accounts` show a live row + drillable detail/ledger view.
 - Cloud connect without an IdP: `POST /api/v1/local/cloud/connect` `{"token":"any","base_url":"https://example.invalid","model":"m"}` → `{"connected":true,"lm_bound":true}` (dsir validates lazily on first call). Disconnect via the card's button or `POST /api/v1/local/cloud/disconnect` → clears `cloud-session.json` + unbinds LM live.
 - Media: `POST /api/v1/media` (raw bytes + `x-filename` + `content-type` headers) → `{"object":{id,...}}`; `GET /api/v1/media`; `GET /api/v1/media/{id}/download` round-trips bytes. Note: a 0-byte body still registers an object (extract then 415s).
 - OCR: `POST /api/v1/media/{id}/extract` → 503 code `OCR_MODELS_UNAVAILABLE` with remediation hint when `models_bundled=false`; 415 `UNSUPPORTED_MEDIA_TYPE` for non-images. Decode is checked before models.
