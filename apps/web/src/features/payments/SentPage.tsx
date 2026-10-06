@@ -8,7 +8,7 @@
 //!
 //! Route: `/app/money/payments/sent?intent=<id>`.
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Divider, Kv, PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
 import { navigate } from "../../lib/router";
@@ -21,6 +21,7 @@ import {
   intentStage,
   lifecycleLabel,
   parseTargets,
+  type PaymentIntent,
 } from "./paymentsLib";
 
 function params(): URLSearchParams {
@@ -49,13 +50,18 @@ export function PaymentSentPage(): React.JSX.Element {
     },
     staleTime: 0,
   });
+  const qc = useQueryClient();
   const dispatchQ = useQuery({
     queryKey: workspaceKeys.paymentDispatch(intentId ?? ""),
     queryFn: ({ signal }) => getDispatchByIntent(intentId!, null, { signal }),
     enabled: !!intentId,
     refetchInterval: (q) => {
       const st = dispatchStage((q.state.data as { state?: string } | null)?.state);
-      return st === "settled" || st === "failed" ? false : 3000;
+      if (st === "settled" || st === "failed") return false;
+      // SANDBOX settles in-transaction — the intent carries payment_id but
+      // no provider_dispatches row is ever written; stop polling the 404.
+      const i = qc.getQueryData<PaymentIntent | null>(workspaceKeys.paymentIntent(intentId ?? ""));
+      return i?.payment_id ? false : 3000;
     },
     staleTime: 0,
   });
@@ -99,9 +105,12 @@ export function PaymentSentPage(): React.JSX.Element {
     );
   }
 
-  const settled = dsp === "settled" || (stage === "released" && !!dispatch?.payment_id);
-  const failed = dsp === "failed";
+  // A provider dispatch is the LIVE path to SETTLED; the sandbox connector
+  // settles in-transaction and the intent itself carries payment_id — either
+  // is definitive, neither is optimistic.
   const paymentId = dispatch?.payment_id ?? intent?.payment_id ?? null;
+  const settled = dsp === "settled" || (stage === "released" && !!paymentId);
+  const failed = dsp === "failed";
 
   return (
     <div className="lm-page">

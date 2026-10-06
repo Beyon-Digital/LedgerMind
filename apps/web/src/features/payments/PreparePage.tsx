@@ -57,10 +57,11 @@ function useVendorContacts(enabled: boolean) {
   });
 }
 
-function useVendorOpenItems(partyId: string | null, enabled: boolean) {
+function useVendorOpenItems(partyId: string | null, bookId: string | null, enabled: boolean) {
   return useQuery({
-    queryKey: [...workspaceKeys.tenant(), "open-items", "vendor", partyId ?? "*"],
-    queryFn: ({ signal }) => listOpenItems({ party_id: partyId, lifecycle: "open" }, { signal }),
+    queryKey: [...workspaceKeys.tenant(), "open-items", "vendor", partyId ?? "*", bookId ?? "-"],
+    queryFn: ({ signal }) =>
+      listOpenItems({ party_id: partyId, lifecycle: "OPEN", bookId }, { signal }),
     staleTime: stale.feed,
     enabled,
   });
@@ -86,10 +87,10 @@ export function PreparePaymentPage(): React.JSX.Element {
   // list first so the item's own party_id can drive the vendor select.
   const deepLinkedItem = initial.get("open_item");
   const contacts = useVendorContacts(true);
-  const openItems = useVendorOpenItems(partyId, true);
+  const openItems = useVendorOpenItems(partyId, bookId, true);
   const cashAccounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(),
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.feed,
   });
 
@@ -224,7 +225,7 @@ export function PreparePaymentPage(): React.JSX.Element {
           {openItems.error ? (
             <ErrorState error={openItems.error} onRetry={() => openItems.refetch()} />
           ) : null}
-          {!openItems.isLoading && items.length === 0 ? (
+          {!openItems.isLoading && !openItems.error && items.length === 0 ? (
             <EmptyState
               title="Nothing open for this vendor"
               body="Every bill for this vendor is already settled, written off or on hold."
@@ -329,7 +330,7 @@ export function PreparePaymentPage(): React.JSX.Element {
             >
               <option value="">Choose an account…</option>
               {(cashAccounts.data ?? []).map((a) => (
-                <option key={a.cash_account_id} value={a.cash_account_id}>
+                <option key={a.cash_account_id} value={a.account_id}>
                   {a.cash_key} · {a.currency}
                 </option>
               ))}

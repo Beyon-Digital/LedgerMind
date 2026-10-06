@@ -63,11 +63,16 @@ export function PaymentSentScreen(): React.JSX.Element {
     staleTime: stale.feed,
     refetchInterval: (q) => {
       const s = dispatchStage(q.state.data?.state);
-      return s === "settled" || s === "failed" ? false : 3000;
+      if (s === "settled" || s === "failed") return false;
+      // SANDBOX settles in-transaction — intent carries payment_id with no
+      // dispatch row ever written; stop polling the 404.
+      return intent?.payment_id ? false : 3000;
     },
   });
   const dispatch = dispatchQ.data;
   const dStage = dispatchStage(dispatch?.state);
+  // LIVE settles via provider_dispatches; sandbox settles on the intent.
+  const settled = dStage === "settled" || !!intent?.payment_id;
 
   if (!intentId) {
     return (
@@ -147,7 +152,7 @@ export function PaymentSentScreen(): React.JSX.Element {
             ))}
           </CardShell>
 
-          {dStage === "settled" ? (
+          {settled ? (
             <Button
               block
               onPress={() =>

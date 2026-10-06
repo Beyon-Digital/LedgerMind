@@ -52,7 +52,7 @@ function params(): URLSearchParams {
 export function PaymentApprovalQueue({ limit = 50 }: { limit?: number }): React.JSX.Element {
   const queue = useQuery({
     queryKey: workspaceKeys.approvals("requested"),
-    queryFn: ({ signal }) => listApprovals("requested", { signal }),
+    queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
   const rows = (queue.data?.items ?? []).filter(isPaymentApproval).slice(0, limit);

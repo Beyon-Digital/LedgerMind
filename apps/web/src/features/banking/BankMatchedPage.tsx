@@ -74,7 +74,7 @@ export function BankMatchedPage(): React.JSX.Element {
   const m = matchQ.data;
   const producedIds = m ? matchProducedPayment(m.produced) : [];
   const linked = m?.linked_payment_id ?? null;
-  const leftLines = leftQ.data?.items ?? [];
+  const leftLines = leftQ.data ?? [];
   const right = m ? rightAllocations(m) : [];
   const totalLeft = matchAllocations(m ?? { allocations: null }).filter((a) => a.side === "left");
 

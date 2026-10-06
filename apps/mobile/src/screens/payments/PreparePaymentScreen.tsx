@@ -72,7 +72,10 @@ export function PreparePaymentScreen(): React.JSX.Element {
     ],
     enabled: !!partyId,
     queryFn: ({ signal }) =>
-      listOpenItems({ party_id: partyId, lifecycle: "open" }, { signal }),
+      listOpenItems(
+        { party_id: partyId, lifecycle: "OPEN", bookId },
+        { signal },
+      ),
     staleTime: stale.feed,
   });
   const items = (openItems.data?.items ?? []).filter(
@@ -96,7 +99,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
     }));
   const cashAccounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(tenant),
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
   });
   const funding = cashAccounts.data ?? [];
@@ -196,7 +199,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
                 {openItems.error.message}
               </NText>
             ) : null}
-            {!openItems.isLoading && items.length === 0 ? (
+            {!openItems.isLoading && !openItems.error && items.length === 0 ? (
               <EmptyState
                 title="Nothing open"
                 body="Every bill for this vendor is settled, written off or on hold."
@@ -269,8 +272,8 @@ export function PreparePaymentScreen(): React.JSX.Element {
                     key={a.cash_account_id}
                     title={a.cash_key}
                     subtitle={a.currency}
-                    selected={fundingAccountId === a.cash_account_id}
-                    onPress={() => setFundingAccountId(a.cash_account_id)}
+                    selected={fundingAccountId === a.account_id}
+                    onPress={() => setFundingAccountId(a.account_id)}
                   />
                 ))}
               </View>

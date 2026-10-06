@@ -36,6 +36,8 @@ export function ImportModal({
 }): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const uploadMutation = useMutation({
     mutationFn: (file: File) => accountingApi.uploadMedia(file),
     onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
@@ -49,7 +51,7 @@ export function ImportModal({
 
   const cashAccounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(),
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
     enabled: open,
   });

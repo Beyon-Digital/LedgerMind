@@ -26,6 +26,7 @@ import {
 } from "@finops/ui";
 
 import { navigate } from "../../lib/router";
+import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { ErrorState } from "../common/States";
 import {
@@ -55,9 +56,11 @@ const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
  * window dates, asserted balances. Errors render the server reason; a
  * `session_already_open:<id>` conflict offers a jump to that session. */
 function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }) {
+  const bookQuery = usePrimaryBook();
+  const bookId = bookQuery.data ?? null;
   const cash = useQuery({
     queryKey: workspaceKeys.cashAccounts(),
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
   });
   const [accountId, setAccountId] = useState("");

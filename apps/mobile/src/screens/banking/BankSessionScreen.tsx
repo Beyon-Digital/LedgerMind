@@ -23,6 +23,7 @@ import {
 } from "@finops/ui-native";
 
 import { stale, workspaceKeys } from "../../lib/query";
+import { usePrimaryBook } from "../../lib/finance";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import {
   commandErrorText,
@@ -233,9 +234,11 @@ function OpenSessionForm(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
   const tenant = useActiveTenant();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const cash = useQuery({
     queryKey: workspaceKeys.cashAccounts(tenant),
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
   });
   const [accountId, setAccountId] = useState("");

@@ -170,12 +170,39 @@ export function fetchMatch(matchId: string, options: CallOptions = {}): Promise<
   return readFound<ReconMatch>(`${R}/fetch_match`, { match_id: matchId }, options);
 }
 
-/** The bank lines on the left side of a match. */
-export function matchLeftLines(
+/** `reconciliation/match_left_lines` answers bank-line ID STRINGS (not rows —
+ * verified against the wire: `items:[uuid]`). Resolve each id through
+ * `fetch_bank_line` for the evidence rows; a line that 404s is skipped —
+ * the allocation list still renders its identity. */
+export async function matchLeftLineIds(
   matchId: string,
   options: CallOptions = {},
-): Promise<PagedItems<BankLine>> {
-  return readPath<PagedItems<BankLine>>(`${R}/match_left_lines`, { match_id: matchId }, options);
+): Promise<string[]> {
+  const res = await readPath<PagedItems<unknown>>(
+    `${R}/match_left_lines`,
+    { match_id: matchId },
+    options,
+  );
+  return (res.items ?? [])
+    .map((i) =>
+      typeof i === "string"
+        ? i
+        : i && typeof i === "object"
+          ? ((i as { bank_line_id?: string; id?: string }).bank_line_id ??
+            (i as { bank_line_id?: string; id?: string }).id ??
+            null)
+          : null,
+    )
+    .filter((i): i is string => !!i);
+}
+
+export async function matchLeftLines(
+  matchId: string,
+  options: CallOptions = {},
+): Promise<BankLine[]> {
+  const ids = await matchLeftLineIds(matchId, options);
+  const lines = await Promise.all(ids.map((id) => fetchBankLine(id, options)));
+  return lines.filter((l): l is BankLine => l != null);
 }
 
 /** Session matches — defaults to the open lifecycle states. */

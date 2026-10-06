@@ -28,7 +28,7 @@ function useApprovedIntents() {
   return useQuery({
     queryKey: [...workspaceKeys.tenant(), "payments", "awaiting-release"],
     queryFn: async ({ signal }) => {
-      const approvals = await listApprovals("approved", { signal });
+      const approvals = await listApprovals("APPROVED", { signal });
       const rows = approvals.items.filter(isPaymentApproval);
       const intents = await Promise.all(
         rows

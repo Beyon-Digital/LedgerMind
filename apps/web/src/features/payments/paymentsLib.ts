@@ -273,9 +273,13 @@ export interface PagedItems<T> {
   next_cursor: string | null;
 }
 
-/** `workflow/list_approvals` — `state` is the lower_snake approval state. */
+/** `workflow/list_approvals` — `state` is the UPPER_SNAKE approval state
+ * (lower_snake 400s `unknown_variant`). NOTE: the server additionally 500s
+ * on REQUESTED today (`approval_state = text` enum cast — backend bug,
+ * tracked as a contract gap); the page renders that error verbatim.
+ */
 export function listApprovals(
-  state: "requested" | "approved" | "rejected" | "expired" | "revoked",
+  state: "REQUESTED" | "APPROVED" | "REJECTED" | "EXPIRED" | "REVOKED",
   options: CallOptions = {},
 ): Promise<PagedItems<ApprovalRow>> {
   return readPath<PagedItems<ApprovalRow>>(
@@ -291,22 +295,26 @@ export function listApprovals(
 export function listOpenItems(
   filter: {
     party_id?: string | null;
-    lifecycle?: "open" | "settled" | "written_off" | "closed" | null;
+    lifecycle?: "OPEN" | "SETTLED" | "WRITTEN_OFF" | "CLOSED" | null;
+    /** Book scope binds through `x-book-id` — reads without it 403
+     * `book_required`. */
+    bookId?: string | null;
   },
   options: CallOptions = {},
 ): Promise<PagedItems<OpenItem>> {
+  const book = filter.bookId ?? null;
   return readPath<PagedItems<OpenItem>>(
     "/api/v2/finance/reads/payables/list_open_items",
     {
       filter: {
         party_id: filter.party_id ?? null,
-        lifecycle: filter.lifecycle ?? "open",
+        lifecycle: filter.lifecycle ?? "OPEN",
         hold_state: null,
         cursor: null,
         limit: 200,
       } as unknown as string,
     },
-    options,
+    book ? { ...options, headers: { "x-book-id": book, ...options.headers } } : options,
   );
 }
 
@@ -339,13 +347,17 @@ export function listSettlementAllocations(
 
 /** `treasury/list_cash_accounts` — ledger↔bank mappings for the active book
  * (funding_account_id candidates for payments.prepare; bank_account_id for
- * recon sessions). Requires `audit:read` — a principal without it gets an
- * honest capability error, not a fabricated list. */
-export async function listCashAccounts(options: CallOptions = {}): Promise<CashAccountRow[]> {
+ * recon sessions). Book scope binds through `x-book-id` — the read 403s
+ * `book_required` without it. Requires `audit:read` — a principal without it
+ * gets an honest capability error, not a fabricated list. */
+export async function listCashAccounts(
+  bookId: string | null = null,
+  options: CallOptions = {},
+): Promise<CashAccountRow[]> {
   const res = await readPath<{ cash_accounts?: CashAccountRow[] }>(
     "/api/v2/finance/reads/treasury/list_cash_accounts",
     {},
-    options,
+    bookId ? { ...options, headers: { "x-book-id": bookId, ...options.headers } } : options,
   );
   return res.cash_accounts ?? [];
 }

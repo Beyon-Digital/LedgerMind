@@ -142,7 +142,7 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
   const left = matchAllocations(m).filter((a) => a.side === "left");
   const right = rightAllocations(m);
   const open = matchNeedsDecision(m.state);
-  const lines = leftQ.data?.items ?? [];
+  const lines = leftQ.data ?? [];
 
   return (
     <DecisionScaffold

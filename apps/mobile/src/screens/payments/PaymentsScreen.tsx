@@ -26,7 +26,7 @@ export function PaymentsScreen(): React.JSX.Element {
   const tenant = useActiveTenant();
   const approvals = useQuery({
     queryKey: workspaceKeys.approvals("requested", tenant),
-    queryFn: ({ signal }) => listApprovals("requested", { signal }),
+    queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
   const queue = (approvals.data?.items ?? []).filter(isPaymentApproval);

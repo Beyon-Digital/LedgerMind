@@ -137,7 +137,9 @@ export interface CashAccountRow {
   cash_account_id: string;
   cash_key: string;
   revision: number;
-  account_id: string | null;
+  /** The chart-of-accounts id — this is what `payments.prepare` expects as
+   * `funding_account_id` (NOT `cash_account_id`, the treasury mapping row). */
+  account_id: string;
   bank_account_id: string | null;
   role: string;
   currency: string;
@@ -251,15 +253,30 @@ export function listApprovals(state: string, options: CallOptions = {}) {
 }
 
 export function listOpenItems(
-  filter: { party_id?: string | null; lifecycle?: string | null },
+  filter: {
+    party_id?: string | null;
+    lifecycle?: "OPEN" | "SETTLED" | "WRITTEN_OFF" | "CLOSED" | null;
+    /** Book scope binds through `x-book-id` — reads without it 403
+     * `book_required`. */
+    bookId?: string | null;
+  },
   options: CallOptions = {},
 ): Promise<PagedItems<OpenItem>> {
+  const book = filter.bookId ?? null;
   return readPath<PagedItems<OpenItem>>(
     "/api/v2/finance/reads/payables/list_open_items",
     {
-      filter,
+      filter: {
+        party_id: filter.party_id ?? null,
+        lifecycle: filter.lifecycle ?? "OPEN",
+        hold_state: null,
+        cursor: null,
+        limit: 200,
+      },
     },
-    options,
+    book
+      ? { ...options, headers: { "x-book-id": book, ...options.headers } }
+      : options,
   );
 }
 
@@ -277,11 +294,18 @@ export function listContacts(
   );
 }
 
-export function listCashAccounts(options: CallOptions = {}) {
+/** `treasury/list_cash_accounts` — book scope binds through `x-book-id`;
+ * without it the read 403s `book_required`. */
+export function listCashAccounts(
+  bookId: string | null = null,
+  options: CallOptions = {},
+) {
   return readPath<{ cash_accounts?: CashAccountRow[] }>(
     "/api/v2/finance/reads/treasury/list_cash_accounts",
     {},
-    options,
+    bookId
+      ? { ...options, headers: { "x-book-id": bookId, ...options.headers } }
+      : options,
   ).then((r) => r.cash_accounts ?? []);
 }
 
