@@ -1,0 +1,327 @@
+//! `screen.invoice-review` — the decision checkpoint (native): render the
+//! stored draft (header + server-computed line columns), then
+//! `commercial.document.issue` → `invoice-issued`. Same contract gap as
+//! web: no `commercial/preview` read, so stored line columns stand in and
+//! the notice says totals land at issue.
+
+import React, { useState } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  DataCard,
+  ErrorState,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
+
+import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { ScreenShell } from "../../components/shell";
+import {
+  discardInvoiceDraft,
+  getDocumentHeader,
+  issueInvoice,
+  listCommercialContacts,
+  listDocumentLines,
+  receiptError,
+  receiptSucceeded,
+} from "./api";
+import { documentRef, todayIsoDate } from "./model";
+import {
+  DecisionBar,
+  Fact,
+  LaneLoading,
+  LaneNotice,
+  Money,
+  partyName,
+} from "./shared";
+
+export function InvoiceReviewScreen(): React.JSX.Element {
+  const params = useLocalSearchParams<{ headerId: string }>();
+  const headerId = params.headerId ?? "";
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  const { colors } = useTheme();
+  const [error, setError] = useState("");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const queryClient = useQueryClient();
+
+  const headerQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "header"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
+  });
+  const linesQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "lines"],
+    staleTime: stale.feed,
+    enabled: headerQuery.data != null,
+    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
+  });
+  const contactsQuery = useQuery({
+    queryKey: workspaceKeys.moneyCustomers(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
+  });
+
+  const header = headerQuery.data;
+  const lines = linesQuery.data ?? [];
+
+  const issue = useMutation({
+    mutationFn: () =>
+      issueInvoice(tenant, {
+        header_id: headerId,
+        expected_version: header?.row_version ?? 0,
+        book_id: header?.book_id ?? "",
+        accounting_date: todayIsoDate(),
+        issue_date: todayIsoDate(),
+      }),
+    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+  });
+
+  const discard = useMutation({
+    mutationFn: () =>
+      discardInvoiceDraft(
+        tenant,
+        headerId,
+        header?.row_version ?? 0,
+        header?.book_id ?? null,
+      ),
+    onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
+  });
+
+  const onIssue = async () => {
+    setError("");
+    try {
+      const result = await issue.mutateAsync();
+      if (!receiptSucceeded(result)) {
+        setError(receiptError(result));
+        return;
+      }
+      router.push(`/money/invoices/${headerId}/issued` as never);
+    } catch (reason) {
+      setError(queryError(reason));
+    }
+  };
+
+  const onDiscard = async () => {
+    setError("");
+    try {
+      const result = await discard.mutateAsync();
+      if (!receiptSucceeded(result)) {
+        setError(receiptError(result));
+        return;
+      }
+      router.push("/money/incoming" as never);
+    } catch (reason) {
+      setError(queryError(reason));
+    }
+  };
+
+  if (headerQuery.isLoading) {
+    return (
+      <ScreenShell title="Review invoice">
+        <LaneLoading />
+      </ScreenShell>
+    );
+  }
+  if (headerQuery.isError) {
+    return (
+      <ScreenShell title="Review invoice">
+        <ErrorState
+          title="Draft unavailable"
+          body={queryError(headerQuery.error)}
+          onRetry={() => void headerQuery.refetch()}
+        />
+      </ScreenShell>
+    );
+  }
+  if (!header) {
+    return (
+      <ScreenShell title="Review invoice">
+        <ErrorState
+          title="Not found"
+          body="This draft doesn't exist (or was discarded)."
+        />
+      </ScreenShell>
+    );
+  }
+  if (header.status !== "DRAFT") {
+    router.push(`/money/invoices/${headerId}` as never);
+    return <View style={{ flex: 1 }} />;
+  }
+
+  const hasTotals = !(
+    header.gross_total === "0.0000" &&
+    lines.every((l) => l.gross_amount === "0.0000")
+  );
+
+  return (
+    <ScreenShell title="Review invoice" scroll={false}>
+      <View style={{ flex: 1 }}>
+        <ScrollView contentContainerStyle={styles.body}>
+          <NText variant="small" color={colors.textTertiary}>
+            {documentRef(header)} — confirm the details before it goes to the
+            customer.
+          </NText>
+
+          <DataCard
+            title={documentRef(header)}
+            subtitle={partyName(contactsQuery.data, header.party_id)}
+          >
+            <View style={styles.facts}>
+              <Fact label="Customer">
+                {partyName(contactsQuery.data, header.party_id)}
+              </Fact>
+              <Fact label="Currency">{header.currency}</Fact>
+              <Fact label="Due date">
+                {header.due_date ? shortDate(header.due_date) : "On receipt"}
+              </Fact>
+              {header.memo ? <Fact label="Memo">{header.memo}</Fact> : null}
+            </View>
+          </DataCard>
+
+          <DataCard
+            title="Lines"
+            subtitle={
+              linesQuery.isLoading
+                ? "Loading…"
+                : hasTotals
+                  ? "Stored amounts"
+                  : "Amounts are calculated and stored when the draft saves"
+            }
+            loading={linesQuery.isLoading}
+            error={
+              linesQuery.error
+                ? { message: queryError(linesQuery.error) }
+                : null
+            }
+            onRetry={() => void linesQuery.refetch()}
+            empty={{
+              title: "No lines",
+              body: "A draft needs at least one line — go back and add one.",
+            }}
+          >
+            {lines.map((line) => (
+              <View key={line.line_id} style={styles.lineRow}>
+                <NText
+                  variant="smallMedium"
+                  color={colors.textPrimary}
+                  style={{ flex: 1 }}
+                  numberOfLines={2}
+                >
+                  {line.description}
+                </NText>
+                <NText
+                  variant="small"
+                  color={colors.textTertiary}
+                  style={styles.lineQty}
+                >
+                  {line.quantity} ×{" "}
+                </NText>
+                <Money
+                  amount={line.gross_amount || line.extended}
+                  currency={header.currency}
+                  variant="smallMedium"
+                />
+              </View>
+            ))}
+          </DataCard>
+
+          {hasTotals ? (
+            <DataCard title="Totals">
+              <View style={styles.facts}>
+                <Fact label="Net">
+                  <Money amount={header.net_total} currency={header.currency} />
+                </Fact>
+                <Fact label="Tax">
+                  <Money amount={header.tax_total} currency={header.currency} />
+                </Fact>
+                <Fact label="Total due">
+                  <Money
+                    amount={header.gross_total}
+                    currency={header.currency}
+                    variant="heading"
+                  />
+                </Fact>
+              </View>
+            </DataCard>
+          ) : (
+            <LaneNotice>
+              Totals are computed when the invoice is issued — the review shows
+              the stored line inputs exactly as saved.
+            </LaneNotice>
+          )}
+
+          {error ? <LaneNotice tone="warning">{error}</LaneNotice> : null}
+
+          {confirmDiscard ? (
+            <LaneNotice tone="warning">
+              Discard this draft? It can't be recovered — this is permanent.
+            </LaneNotice>
+          ) : null}
+          {confirmDiscard ? (
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <Button
+                variant="secondary"
+                size="sm"
+                style={{ flex: 1 }}
+                onPress={() => setConfirmDiscard(false)}
+              >
+                Keep draft
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                style={{ flex: 1 }}
+                onPress={() => void onDiscard()}
+                loading={discard.isPending}
+              >
+                Discard
+              </Button>
+            </View>
+          ) : null}
+        </ScrollView>
+
+        <DecisionBar note="Issuing assigns the invoice number, posts revenue, and opens the receivable.">
+          <Button
+            variant="ghost"
+            onPress={() =>
+              router.push(`/money/invoices/${headerId}/edit` as never)
+            }
+          >
+            Edit
+          </Button>
+          <Button
+            variant="secondary"
+            onPress={() => setConfirmDiscard(true)}
+            disabled={confirmDiscard}
+          >
+            Discard
+          </Button>
+          <Button
+            icon="check"
+            style={{ flex: 1 }}
+            onPress={() => void onIssue()}
+            loading={issue.isPending}
+          >
+            Issue invoice
+          </Button>
+        </DecisionBar>
+      </View>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 20, gap: 14 },
+  facts: { flexDirection: "row", flexWrap: "wrap" },
+  lineRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 6,
+  },
+  lineQty: { maxWidth: 90 },
+});

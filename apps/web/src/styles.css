@@ -114,9 +114,13 @@ button {
 
 /* Drawer chrome only exists ≤940px; hide outright above so a stray open
  * state can never paint an unstyled panel. */
-.lm-drawer { display: none; }
+.lm-drawer {
+  display: none;
+}
 
-.lm-sidebar-desktop { display: contents; }
+.lm-sidebar-desktop {
+  display: contents;
+}
 @media (max-width: 940px) {
   .lm-shell > .lm-sidebar-desktop {
     display: none;
@@ -311,16 +315,120 @@ button {
 
 /* TopBar variants — exactly one renders per form factor. `!important`
  * because TopBar's inline `display:flex` would otherwise beat these. */
-.lm-topbar-mobile { display: none !important; }
+.lm-topbar-mobile {
+  display: none !important;
+}
 @media (max-width: 940px) {
-  .lm-topbar-desktop { display: none !important; }
-  .lm-topbar-mobile { display: flex !important; }
+  .lm-topbar-desktop {
+    display: none !important;
+  }
+  .lm-topbar-mobile {
+    display: flex !important;
+  }
 }
 
 /* Copilot mobile: the rail swaps with the thread (list/thread) so the
  * back link to the conversation list is the only extra affordance —
  * no second header row, no card. */
-.lm-copilot-back { display: none; }
+.lm-copilot-back {
+  display: none;
+}
 @media (max-width: 940px) {
-  .lm-copilot-back { display: inline-flex; align-self: flex-start; margin: -4px 0 4px; }
+  .lm-copilot-back {
+    display: inline-flex;
+    align-self: flex-start;
+    margin: -4px 0 4px;
+  }
+}
+
+/* ── UX v2 money-in lane ─────────────────────────────────────────── */
+/* Decision layout: the primary action sticks to the viewport bottom on
+ * every form factor (design map: "single-column sticky primary action"). */
+.lm-decision-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 12px 16px;
+  margin: 0 -8px;
+  background: var(--lm-surface-primary);
+  border: 1px solid var(--lm-border-default);
+  border-radius: var(--lm-radius-lg);
+  box-shadow: var(--lm-shadow-md);
+  z-index: 10;
+}
+
+.lm-decision-bar .lm-decision-bar-note {
+  margin-right: auto;
+  color: var(--lm-text-tertiary);
+  font-size: 13px;
+}
+
+@media (max-width: 940px) {
+  .lm-decision-bar {
+    flex-wrap: wrap;
+    position: sticky;
+  }
+  .lm-decision-bar .lm-decision-bar-note {
+    flex: 1 1 100%;
+  }
+}
+
+/* Document lines — a light table inside a card; columns are verbatim
+ * server-computed money strings (tabular numerals via tokens). */
+.lm-lines {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.lm-lines th {
+  text-align: left;
+  color: var(--lm-text-tertiary);
+  font-weight: 500;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--lm-border-default);
+}
+
+.lm-lines td {
+  padding: 10px;
+  border-bottom: 1px solid var(--lm-border-subtle, var(--lm-border-default));
+  vertical-align: top;
+}
+
+.lm-lines tr:last-child td {
+  border-bottom: none;
+}
+
+.lm-lines .lm-lines-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lm-lines th.lm-lines-num {
+  text-align: right;
+}
+
+/* Fact grid on detail/review screens — label/value pairs, wraps. */
+.lm-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px 20px;
+}
+
+.lm-facts .lm-fact-label {
+  font-size: 12px;
+  color: var(--lm-text-tertiary);
+}
+
+.lm-facts .lm-fact-value {
+  font-size: 14px;
+  color: var(--lm-text-primary);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
 }

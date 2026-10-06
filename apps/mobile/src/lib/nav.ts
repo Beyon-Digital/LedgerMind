@@ -5,6 +5,9 @@ export interface MobileNavItem {
   label: string;
   icon: IconName;
   route: string;
+  /** Optional extra route prefix that also highlights this item (e.g.
+   * detail/sub-screens under a different root than the landing route). */
+  matchPrefix?: string;
 }
 
 export interface MobileNavGroup {
@@ -23,23 +26,49 @@ export const NAV_GROUPS: MobileNavGroup[] = [
     items: [
       { id: "overview", label: "Overview", icon: "home", route: "/overview" },
       { id: "inbox", label: "Inbox", icon: "inbox", route: "/inbox" },
-      { id: "messages", label: "Messages", icon: "message", route: "/messages" },
+      {
+        id: "messages",
+        label: "Messages",
+        icon: "message",
+        route: "/messages",
+      },
     ],
   },
   {
     id: "money-in",
     label: "Money in",
     items: [
-      { id: "invoices", label: "Sales", icon: "receipt", route: "/sales/invoices" },
-      { id: "customers", label: "Customers", icon: "users", route: "/sales/customers" },
+      {
+        id: "invoices",
+        label: "Money coming in",
+        icon: "receipt",
+        route: "/money/incoming",
+        matchPrefix: "/money/",
+      },
+      {
+        id: "customers",
+        label: "Customers",
+        icon: "users",
+        route: "/sales/customers",
+      },
     ],
   },
   {
     id: "money-out",
     label: "Money out",
     items: [
-      { id: "bills", label: "Purchases", icon: "wallet", route: "/purchases/bills" },
-      { id: "vendors", label: "Vendors", icon: "users", route: "/purchases/vendors" },
+      {
+        id: "bills",
+        label: "Purchases",
+        icon: "wallet",
+        route: "/purchases/bills",
+      },
+      {
+        id: "vendors",
+        label: "Vendors",
+        icon: "users",
+        route: "/purchases/vendors",
+      },
     ],
   },
   {
@@ -47,11 +76,31 @@ export const NAV_GROUPS: MobileNavGroup[] = [
     label: "Control",
     items: [
       { id: "banking", label: "Banking", icon: "bank", route: "/banking" },
-      { id: "accounting", label: "Accounting", icon: "book", route: "/accounting/accounts" },
-      { id: "inventory", label: "Inventory", icon: "package", route: "/inventory" },
+      {
+        id: "accounting",
+        label: "Accounting",
+        icon: "book",
+        route: "/accounting/accounts",
+      },
+      {
+        id: "inventory",
+        label: "Inventory",
+        icon: "package",
+        route: "/inventory",
+      },
       { id: "reports", label: "Reports", icon: "chart", route: "/reports" },
-      { id: "documents", label: "Documents", icon: "file", route: "/documents" },
-      { id: "automations", label: "Automations", icon: "automation", route: "/automations" },
+      {
+        id: "documents",
+        label: "Documents",
+        icon: "file",
+        route: "/documents",
+      },
+      {
+        id: "automations",
+        label: "Automations",
+        icon: "automation",
+        route: "/automations",
+      },
     ],
   },
 ];
@@ -68,10 +117,16 @@ export function activeNavId(pathname: string): string {
   let best = "overview";
   let bestLen = 0;
   for (const item of all) {
-    if (pathname === item.route || pathname.startsWith(`${item.route}/`)) {
-      if (item.route.length > bestLen) {
+    const match =
+      pathname === item.route ||
+      pathname.startsWith(`${item.route}/`) ||
+      (item.matchPrefix != null && pathname.startsWith(item.matchPrefix));
+    if (match) {
+      const len =
+        item.matchPrefix != null ? item.matchPrefix.length : item.route.length;
+      if (len > bestLen) {
         best = item.id;
-        bestLen = item.route.length;
+        bestLen = len;
       }
     }
   }

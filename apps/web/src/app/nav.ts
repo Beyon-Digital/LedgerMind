@@ -32,7 +32,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "money-in",
     label: "Money in",
     items: [
-      { id: "sales", label: "Sales", href: "/app/sales/invoices", icon: "receipt" },
+      { id: "sales", label: "Money coming in", href: "/app/money/incoming", icon: "receipt" },
       { id: "customers", label: "Customers", href: "/app/sales/customers", icon: "users" },
     ],
   },
