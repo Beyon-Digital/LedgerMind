@@ -83,11 +83,14 @@ export function ThemeProvider({
       setMode,
     };
   }, [mode, system, setMode]);
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return (
+    <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  );
 }
 
 export function useTheme(): NativeTheme {
   const theme = useContext(ThemeContext);
-  if (!theme) throw new Error("ui-native components must render inside <ThemeProvider>");
+  if (!theme)
+    throw new Error("ui-native components must render inside <ThemeProvider>");
   return theme;
 }

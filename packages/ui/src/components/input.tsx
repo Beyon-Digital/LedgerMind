@@ -8,7 +8,9 @@ export type ControlSize = "sm" | "md" | "lg";
 const controlHeights: Record<ControlSize, number> = {
   sm: sizing.controlSm,
   md: sizing.controlMd,
-  lg: sizing.controlLg,
+  /** Figma input master measures 52px (v2.0.1) — distinct from the 48px
+   * action controls. */
+  lg: sizing.input,
 };
 
 export interface TextFieldProps extends Omit<
