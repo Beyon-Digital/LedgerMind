@@ -82,9 +82,13 @@ async fn main() {
             registry: Arc::clone(&registry),
             secret,
         };
+        // The dev router merges after `app` was layered — give it the same
+        // CORS layer or browser preflights to /dev/token 405 and the
+        // email-code sign-in UI can never complete on dev-auth stacks.
         let dev_router = axum::Router::new()
             .route("/dev/token", axum::routing::post(dev_token))
-            .with_state(dev);
+            .with_state(dev)
+            .layer(core_lib::cors_layer());
         let app = app.merge(dev_router);
         serve(app).await;
     } else {

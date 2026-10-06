@@ -67,7 +67,7 @@ async fn health() -> axum::Json<serde_json::Value> {
 /// a web app (CORS). Defaults to the local Next.js dev server origins.
 pub const CORE_CORS_ORIGINS_ENV: &str = "CORE_CORS_ORIGINS";
 
-fn cors_layer() -> tower_http::cors::CorsLayer {
+pub fn cors_layer() -> tower_http::cors::CorsLayer {
     let origins = std::env::var(CORE_CORS_ORIGINS_ENV)
         .unwrap_or_else(|_| "http://localhost:3000,http://127.0.0.1:3000".to_string());
     let allowed: Vec<axum::http::HeaderName> = vec![

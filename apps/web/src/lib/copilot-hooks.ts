@@ -177,7 +177,12 @@ export function useRunEvents(runId: string | null, afterSequence = 0): RunStream
   });
 
   useEffect(() => {
-    if (!runId) return;
+    if (!runId) {
+      // No live run — drop the previous run's tail or a fresh conversation
+      // renders the last run's tool rows as stale "Completed" rows.
+      setState({ events: [], lastSequence: afterSequence, terminal: false, error: null });
+      return;
+    }
     const controller = new AbortController();
     const seen = new Set<number>();
     // The hook's event list lives OUTSIDE the tenant-scoped query cache —
