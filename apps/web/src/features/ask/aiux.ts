@@ -24,7 +24,11 @@ export function messageText(content: unknown): string {
   return "";
 }
 
-function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | null {
+/** One event per tool-call phase (started/completed) — collapse onto the
+ * call so a tool renders as a single row with its latest status. */
+function eventTool(
+  event: CopilotRunEvent,
+): { key: string; name: string; meta?: string; done: boolean } | null {
   if (!event.event_type.includes("tool")) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const name =
@@ -33,9 +37,16 @@ function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | nu
       : typeof data.tool === "string"
         ? data.tool
         : event.event_type;
+  const key =
+    typeof data.tool_call_id === "string"
+      ? data.tool_call_id
+      : typeof data.id === "string"
+        ? data.id
+        : name;
   const meta =
     typeof data.duration_ms === "number" ? `${Math.round(data.duration_ms)}ms` : undefined;
-  return { name, meta };
+  const done = /completed|finished|done|failed|succeeded/i.test(event.event_type);
+  return { key, name, meta, done };
 }
 
 /** A staged write surfaces on the event stream — pull the proposal id out
@@ -151,14 +162,19 @@ export function toSnapshot(args: {
   const durableForRun = liveRunId
     ? messages.some((m) => m.run_id === liveRunId && m.role !== "user")
     : false;
-  const tools = streamEvents
-    .map(eventTool)
-    .filter((e): e is { name: string; meta?: string } => e !== null)
-    .map((tool, i) => ({
-      id: `${liveRunId}-tool-${i}`,
+  const toolsByCall = new Map<string, { name: string; done: boolean }>();
+  for (const tool of streamEvents.map(eventTool)) {
+    if (!tool) continue;
+    toolsByCall.set(tool.key, {
       name: tool.meta ? `${tool.name} · ${tool.meta}` : tool.name,
-      status: (streamTerminal ? "completed" : "running") as "completed" | "running",
-    }));
+      done: tool.done,
+    });
+  }
+  const tools = [...toolsByCall.entries()].map(([key, tool]) => ({
+    id: `${liveRunId}-tool-${key}`,
+    name: tool.name,
+    status: (tool.done || streamTerminal ? "completed" : "running") as "completed" | "running",
+  }));
   const streamText = streamEvents
     .filter((e) => /delta|token/i.test(e.event_type))
     .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))

@@ -5,7 +5,6 @@
 import React, { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   View,
@@ -74,7 +73,7 @@ export default function VerifyCodeScreen(): React.JSX.Element {
   return (
     <KeyboardAvoidingView
       style={[styles.shell, { backgroundColor: colors.bgBase }]}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      behavior="padding"
       keyboardVerticalOffset={0}
     >
       <ScrollView

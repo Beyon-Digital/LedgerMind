@@ -67,9 +67,11 @@ function runErrorText(error: unknown): string {
   return "The run failed before finishing.";
 }
 
+/** One event per tool-call phase (started/completed) — collapse onto the
+ * call so a tool renders as a single row with its latest status. */
 function eventTool(
   event: CopilotRunEvent,
-): { name: string; meta?: string } | null {
+): { key: string; name: string; meta?: string; done: boolean } | null {
   if (!event.event_type.includes("tool")) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const name =
@@ -78,11 +80,20 @@ function eventTool(
       : typeof data.tool === "string"
         ? data.tool
         : event.event_type;
+  const key =
+    typeof data.tool_call_id === "string"
+      ? data.tool_call_id
+      : typeof data.id === "string"
+        ? data.id
+        : name;
   const meta =
     typeof data.duration_ms === "number"
       ? `${Math.round(data.duration_ms)}ms`
       : undefined;
-  return { name, meta };
+  const done = /completed|finished|done|failed|succeeded/i.test(
+    event.event_type,
+  );
+  return { key, name, meta, done };
 }
 
 /** Inline markdown for assistant prose — bold/italic/code spans inside a
@@ -133,10 +144,22 @@ function assistantBlocks(
       const line = raw.trimEnd();
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line))
         return { kind: "hr" as const };
+      // Markdown table separator row (| --- | --- |) — the border, not data.
+      if (/^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes("-"))
+        return { kind: "hr" as const };
       const heading = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
       const bullet =
         line.match(/^\s*[-*+]\s+(.*)$/) ?? line.match(/^\s*\d+[.)]\s+(.*)$/);
-      const body = heading?.[1] ?? bullet?.[1] ?? line;
+      // Markdown table row → cells joined on ·; the |---| separator row
+      // falls through to the hr rule above.
+      const table =
+        !heading && /^\s*\|/.test(line)
+          ? line
+              .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
+              .split(/\s*\|\s*/)
+              .join("  ·  ")
+          : null;
+      const body = heading?.[1] ?? bullet?.[1] ?? table ?? line;
       const prefix = heading ? "" : bullet ? "• " : "";
       const spans = inlineMarkdown(prefix + body).map((s) =>
         heading
@@ -357,10 +380,23 @@ export function CopilotScreen(): React.JSX.Element {
   };
 
   // Keyed off liveRunId — a fresh conversation must not inherit the
-  // previous run's tool rows while the stream state resets.
-  const toolEvents = (liveRunId ? stream.events : [])
-    .map(eventTool)
-    .filter((e): e is { name: string; meta?: string } => e !== null);
+  // previous run's tool rows while the stream state resets. Events arrive
+  // per tool-call phase; collapse onto the call so each tool renders once.
+  const toolEvents = useMemo(() => {
+    const byCall = new Map<
+      string,
+      { name: string; meta?: string; done: boolean }
+    >();
+    for (const tool of (liveRunId ? stream.events : []).map(eventTool)) {
+      if (!tool) continue;
+      byCall.set(tool.key, {
+        name: tool.name,
+        meta: tool.meta ?? byCall.get(tool.key)?.meta,
+        done: tool.done,
+      });
+    }
+    return [...byCall.values()];
+  }, [liveRunId, stream.events]);
   const settled =
     stream.terminal ||
     !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
@@ -412,9 +448,12 @@ export function CopilotScreen(): React.JSX.Element {
           New
         </Button>
       </View>
+      {/* padding self-measures the view's own frame → pads by the real
+          keyboard overlap; "height" mis-measures inside the tab navigator
+          (its parent is shorter than the screen by top bar + tab bar). */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior="padding"
         keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 52 : 0}
       >
         <ScrollView
@@ -442,6 +481,17 @@ export function CopilotScreen(): React.JSX.Element {
                   New conversation
                 </Button>
               }
+            />
+          ) : null}
+          {selectedId &&
+          !conversation.isLoading &&
+          !conversation.error &&
+          messages.length === 0 &&
+          !liveRunId ? (
+            <EmptyState
+              icon="sparkles"
+              title="Nothing here yet"
+              body="Ask about your ledger, documents, and reports — every write waits for your approval."
             />
           ) : null}
           {selectedId && conversation.isLoading ? <Spinner /> : null}
@@ -496,17 +546,20 @@ export function CopilotScreen(): React.JSX.Element {
               </View>
             );
           })}
-          {toolEvents.map((tool, i) => (
-            <CopilotToolCard
-              key={`${liveRunId}-${i}`}
-              name={tool.name}
-              meta={tool.meta}
-              status={{
-                label: stream.terminal ? "Done" : "Running",
-                tone: stream.terminal ? "success" : "info",
-              }}
-            />
-          ))}
+          {toolEvents.map((tool, i) => {
+            const done = tool.done || stream.terminal;
+            return (
+              <CopilotToolCard
+                key={`${liveRunId}-${i}`}
+                name={tool.name}
+                meta={tool.meta}
+                status={{
+                  label: done ? "Done" : "Running",
+                  tone: done ? "success" : "info",
+                }}
+              />
+            );
+          })}
           {busy && streamText ? (
             <CopilotMessage role="assistant">{`${streamText}▍`}</CopilotMessage>
           ) : null}
