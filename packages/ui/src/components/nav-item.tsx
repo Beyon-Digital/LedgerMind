@@ -5,6 +5,8 @@ import { Icon } from "./icon";
 import { Avatar } from "./badge";
 import type { IconName } from "@finops/icons";
 
+export type NavItemLayout = "row" | "tab" | "rail";
+
 export interface NavItemProps extends Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   icon: IconName;
   label: string;
@@ -12,19 +14,58 @@ export interface NavItemProps extends Omit<React.AnchorHTMLAttributes<HTMLAnchor
   /** Rendered by the router — anchor by default. */
   href?: string;
   onNavigate?: () => void;
+  /** Figma `molecule.nav-item` v2.0.1 styles — `row` = wide sidebar,
+   * `rail` = 88px medium rail (icon-only), `tab` = compact bottom tab. */
+  layout?: NavItemLayout;
 }
 
-/** NavItem — Figma molecule: h40 row, gap10 px10 r12, 18px icon,
- * selected = accent-subtle bg + accent-strong text. */
+/** NavItem — Figma molecule v2.0.1 (row/tab/rail):
+ * selected = accent-subtle bg + accent-strong fg. */
 export const NavItem = React.forwardRef<HTMLAnchorElement, NavItemProps>(
-  ({ icon, label, selected = false, href, onNavigate, className, style, ...props }, ref) => {
+  (
+    { icon, label, selected = false, href, onNavigate, layout = "row", className, style, ...props },
+    ref,
+  ) => {
+    if (layout === "rail") {
+      return (
+        <a
+          ref={ref}
+          href={href}
+          aria-current={selected ? "page" : undefined}
+          aria-label={label}
+          title={label}
+          className={cn("fu-navitem fu-navitem--rail fu-focusable", selected && "fu-navitem--selected", className)}
+          style={style}
+          onClick={onNavigate}
+          {...props}
+        >
+          <Icon name={icon} size={20} />
+        </a>
+      );
+    }
+    if (layout === "tab") {
+      return (
+        <a
+          ref={ref}
+          href={href}
+          aria-current={selected ? "page" : undefined}
+          className={cn("fu-navtab fu-focusable", selected && "fu-navtab--selected", className)}
+          style={style}
+          onClick={onNavigate}
+          {...props}
+        >
+          <Icon name={icon} size={20} />
+          <span>{label}</span>
+        </a>
+      );
+    }
     return (
       <a
         ref={ref}
         href={href}
         aria-current={selected ? "page" : undefined}
         className={cn("fu-navitem fu-focusable", selected && "fu-navitem--selected", className)}
-        style={{ height: 40, ...style }}
+        style={{ height: 44, ...style }}
         onClick={onNavigate}
         {...props}
       >

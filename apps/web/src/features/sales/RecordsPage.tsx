@@ -22,7 +22,11 @@ export function RecordsPage({
       <PageHeader title={title} subtitle={description} />
       <DataCard
         title={title}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: `Search ${title.toLowerCase()}…` }}
+        filter={{
+          search,
+          onSearchChange: setSearch,
+          searchPlaceholder: `Search ${title.toLowerCase()}…`,
+        }}
         loading={false}
         error={null}
         empty={{ title: emptyTitle, body: emptyBody }}

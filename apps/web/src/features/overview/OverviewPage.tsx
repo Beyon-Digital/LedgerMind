@@ -103,11 +103,7 @@ export function OverviewPage(): React.JSX.Element {
             ) : undefined
           }
         />
-        <RecentActivityCard
-          title="Recent activity"
-          items={recent}
-          onViewAll={journalOpen}
-        />
+        <RecentActivityCard title="Recent activity" items={recent} onViewAll={journalOpen} />
       </div>
       <DataCard
         title="Transactions"

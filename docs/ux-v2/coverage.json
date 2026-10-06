@@ -761,11 +761,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "@finops/ui CopilotWorkspace/Composer",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -795,11 +795,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (busy row + Stop)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (busy row + Stop)",
+    "component": "CopilotToolCard",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -830,11 +830,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (EvidenceChips)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (evidence chips)",
+    "component": "CopilotMessage + evidence chips",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -864,11 +864,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "CopilotApprovalCard",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -898,11 +898,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "CopilotMessage/tool cards",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -932,11 +932,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (cancelled copy)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (cancelled copy)",
+    "component": "CopilotMessage",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -966,11 +966,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/ChatHistoryPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (conversations sheet)",
+    "component": "RecordRow list",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1247,11 +1247,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (OutcomeRecoveryPage @ /app/recovery/unknown)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "polls commands/read_receipt until RECEIVED/AMBIGUOUS -> SUCCEEDED|FAILED|DENIED; never re-submits",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1307,11 +1307,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (PeriodBlockedPage @ /app/recovery/period-blocked)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "PERIOD_CLOSED (422) verbatim reason + close-checklist exit; routed via routeCommandError()",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1461,11 +1461,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/ask/AiSettingsPage.tsx",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "real capabilities+models catalog",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1495,11 +1495,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/ask/MemoryClearedPage.tsx",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "honest forget flow — no server memory-delete endpoint exists (contract gap)",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1967,7 +1967,7 @@
    "dependencies": {
     "tax": {
      "status": "unclear",
-     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs \u2014 verify"
+     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs — verify"
     },
     "workspace-context": {
      "status": "usable",
@@ -2275,11 +2275,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx via useTheme dark tokens",
+    "native_route": "native ThemeProvider dark",
+    "component": "ledgermind.theme",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }

@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "./accounting-api"; // side-effect: wires configureClientEnvironment for requestJson
-import { ApiError, commandIdempotencyKey, sumMoney, scaledMoney, formatScaled, unwrapV2Read } from "@finops/api-client";
+import {
+  ApiError,
+  commandIdempotencyKey,
+  sumMoney,
+  scaledMoney,
+  formatScaled,
+  unwrapV2Read,
+} from "@finops/api-client";
 
 import { resolveActiveWorkspace, clearWorkspace, selectWorkspace } from "./active-workspace";
 import {
@@ -135,7 +142,9 @@ describe("exact money (ported from lib/money/decimal)", () => {
   it("renders grouped with exactly 4 fractional digits", () => {
     expect(formatScaled(123456789n)).toBe("12,345.6789");
     expect(formatScaled(-5000n)).toBe("-0.5000");
-    expect(sumMoney(["9999999999999999999999.9999", "0.0001"])).toBe("10,000,000,000,000,000,000,000.0000");
+    expect(sumMoney(["9999999999999999999999.9999", "0.0001"])).toBe(
+      "10,000,000,000,000,000,000,000.0000",
+    );
   });
 });
 
@@ -350,9 +359,16 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
   it("a 5xx retries the SAME key once, then resolves the recorded outcome", async () => {
     const fetchMock = stubFetch((url) => {
       if (url.includes("/outcomes/")) {
-        return jsonResponse(200, { found: true, status: "committed", receipt: RECEIPT, effects: [] });
+        return jsonResponse(200, {
+          found: true,
+          status: "committed",
+          receipt: RECEIPT,
+          effects: [],
+        });
       }
-      return jsonResponse(500, { error: { code: "unavailable", reason: "down", next_action: "retry" } });
+      return jsonResponse(500, {
+        error: { code: "unavailable", reason: "down", next_action: "retry" },
+      });
     });
     const result = await postJournalEntry("tenant-a", "book-1", input);
     expect((result as { recovered?: boolean }).recovered).toBe(true);
@@ -371,7 +387,11 @@ describe("journal.post (ported from journal-entry-form suite — wire contract)"
   it("a 4xx is NOT retried — the structured error surfaces immediately", async () => {
     const fetchMock = stubFetch(() =>
       jsonResponse(422, {
-        error: { code: "unbalanced_lines", reason: "debits do not equal credits", next_action: "fix_lines" },
+        error: {
+          code: "unbalanced_lines",
+          reason: "debits do not equal credits",
+          next_action: "fix_lines",
+        },
       }),
     );
     const err = await postJournalEntry("tenant-a", "book-1", input).catch((e: unknown) => e);
@@ -385,7 +405,11 @@ describe("structured errors (ported status→kind map + v2 envelope)", () => {
   it("maps {error:{code,reason,next_action}} into ApiError.code/nextAction + detail", async () => {
     stubFetch(() =>
       jsonResponse(409, {
-        error: { code: "book_closed", reason: "The book is closed for posting", next_action: "reopen_book" },
+        error: {
+          code: "book_closed",
+          reason: "The book is closed for posting",
+          next_action: "reopen_book",
+        },
       }),
     );
     const err = await listBookAccounts("book-1").catch((e: unknown) => e);

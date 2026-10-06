@@ -1,13 +1,15 @@
+import { useEffect } from "react";
+
 import { AccountsPage } from "../features/accounting/AccountsPage";
 import { AccountDetailPage } from "../features/accounting/AccountDetailPage";
 import { AutomationsPage } from "../features/automations/AutomationsPage";
 import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
-import { CopilotPage } from "../features/copilot/CopilotPage";
-import { DocumentsPage } from "../features/documents/DocumentsPage";
-import { InboxPage } from "../features/inbox/InboxPage";
-import { InventoryPage } from "../features/inventory/InventoryPage";
-import { MessagesPage } from "../features/messages/MessagesPage";
+import { AskPage } from "../features/ask/AskPage";
+import { AiSettingsPage } from "../features/ask/AiSettingsPage";
+import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
+import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
+import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
 import { IncomingPage } from "../features/money-in/IncomingPage";
 import { InvoiceDetailPage } from "../features/money-in/InvoiceDetailPage";
 import { InvoiceIssuedPage } from "../features/money-in/InvoiceIssuedPage";
@@ -15,17 +17,37 @@ import { InvoiceNewPage } from "../features/money-in/InvoiceNewPage";
 import { InvoiceReviewPage } from "../features/money-in/InvoiceReviewPage";
 import { ReceiptPage } from "../features/money-in/ReceiptPage";
 import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
-import { OverviewPage } from "../features/overview/OverviewPage";
+import { DocumentsPage } from "../features/documents/DocumentsPage";
+import { HomePage } from "../features/home/HomePage";
+import { InventoryPage } from "../features/inventory/InventoryPage";
+import { MoneyPage } from "../features/money/MoneyPage";
 import { RecordsPage } from "../features/sales/RecordsPage";
 import { ReportsPage } from "../features/reports/ReportsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { TasksPage } from "../features/tasks/TasksPage";
+import { ToolPlaceholder, ToolsPage } from "../features/tools/ToolsPage";
+import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
+import { navigate } from "../lib/router";
+import { LEGACY_REDIRECTS } from "./nav";
 
-/** Route dispatch — keeps every Figma route reachable. Unmatched paths land
- * on Overview, matching the previous shell's behavior. */
+function Redirect({ to }: { to: string }): null {
+  useEffect(() => {
+    navigate(to);
+  }, [to]);
+  return null;
+}
+
+/** Route dispatch — v2 information architecture: four destinations
+ * (Home, Tasks, Money, Ask) plus the More-tools expert hub. Legacy v1
+ * paths redirect through LEGACY_REDIRECTS so old deep links keep working.
+ * Expert surfaces landing in later phases render an honest placeholder
+ * rather than a dead link. */
 export function RoutePage({ path }: { path: string }): React.JSX.Element {
   const tenant = useActiveTenant();
-  const detail = path.match(/^\/app\/accounting\/accounts\/([^/]+)$/);
+  const legacy = LEGACY_REDIRECTS[path];
+  if (legacy) return <Redirect to={legacy} />;
+  const detail = path.match(/^\/app\/tools\/accounting\/accounts\/([^/]+)$/);
   if (detail) return <AccountDetailPage number={decodeURIComponent(detail[1] ?? "")} />;
   // UX v2 money-in lane — parameterized subroutes resolve before the switch.
   const invoice = path.match(
@@ -49,21 +71,61 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     );
   }
   switch (path) {
-    case "/app/overview":
-      return <OverviewPage />;
-    case "/app/inbox":
-      return <InboxPage />;
-    case "/app/messages":
-      return <MessagesPage />;
-    // UX v2: the v1 "Invoices" records page is superseded by the money-in
-    // workspace — the legacy path now lands on the new screen.
+    case "/app":
+    case "/app/":
+    case "/app/home":
+      return <HomePage />;
+    case "/app/tasks":
+      return <TasksPage />;
     case "/app/money":
+      return <MoneyPage />;
+    case "/app/ask":
+      return <AskPage />;
+    case "/app/ask/history":
+      return <ChatHistoryPage />;
+    case "/app/ask/settings":
+      return <AiSettingsPage />;
+    case "/app/ask/memory-cleared":
+      return <MemoryClearedPage />;
+    // ── Shared command-recovery surfaces (any command surface routes here) ──
+    case "/app/recovery/unknown":
+      return <OutcomeRecoveryPage />;
+    case "/app/recovery/period-blocked":
+      return <PeriodBlockedPage />;
+    case "/app/tools":
+      return <ToolsPage />;
+    case "/app/workspace":
+      return <WorkspacePage />;
+    case "/app/settings":
+      return <SettingsPage />;
+    // ── Money sub-surfaces (Phase 3 lanes build the journeys) ──
     case "/app/money/incoming":
-    case "/app/sales/invoices":
       return <IncomingPage tenant={tenant} />;
     case "/app/money/invoices/new":
       return <InvoiceNewPage tenant={tenant} />;
-    case "/app/sales/customers":
+    case "/app/money/outgoing":
+      return (
+        <RecordsPage
+          title="Money going out"
+          description="Bills, expenses and what you owe."
+          emptyTitle="Nothing going out yet"
+          emptyBody="Bills you record appear here — add a document or ask LedgerMind."
+        />
+      );
+    case "/app/money/bank":
+      return <BankingPage />;
+    // ── Expert tools — mounted real surfaces today ──
+    case "/app/tools/accounting":
+      return <AccountsPage />;
+    case "/app/tools/reports":
+      return <ReportsPage />;
+    case "/app/tools/inventory":
+      return <InventoryPage />;
+    case "/app/tools/documents":
+      return <DocumentsPage />;
+    case "/app/tools/automations":
+      return <AutomationsPage />;
+    case "/app/tools/customers":
       return (
         <ContactsPage
           tenant={tenant}
@@ -73,16 +135,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
           singular="Customer"
         />
       );
-    case "/app/purchases/bills":
-      return (
-        <RecordsPage
-          title="Bills"
-          description="What you owe, on time."
-          emptyTitle="No bills yet"
-          emptyBody="Bills you record appear here — import a statement or ask Copilot to log the first one."
-        />
-      );
-    case "/app/purchases/vendors":
+    case "/app/tools/vendors":
       return (
         <ContactsPage
           tenant={tenant}
@@ -92,24 +145,78 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
           singular="Vendor"
         />
       );
-    case "/app/banking":
-      return <BankingPage />;
-    case "/app/accounting":
-    case "/app/accounting/accounts":
-      return <AccountsPage />;
-    case "/app/inventory":
-      return <InventoryPage />;
-    case "/app/reports":
-      return <ReportsPage />;
-    case "/app/documents":
-      return <DocumentsPage />;
-    case "/app/automations":
-      return <AutomationsPage />;
-    case "/app/settings":
-      return <SettingsPage />;
-    case "/app/copilot":
-      return <CopilotPage />;
+    // ── Expert tools landing in Phase 4/5 — typed placeholder, no dead end ──
+    case "/app/tools/payments":
+      return (
+        <ToolPlaceholder
+          title="Payments"
+          body="Prepare, approve and release transfers — landing with the payments lane. Nothing you record elsewhere is affected."
+        />
+      );
+    case "/app/tools/expenses":
+      return (
+        <ToolPlaceholder
+          title="Expenses"
+          body="Employee expense submission and review — landing with the outgoing-money lane."
+        />
+      );
+    case "/app/tools/close":
+      return (
+        <ToolPlaceholder
+          title="Close the month"
+          body="Period checklist, blockers and the close preview — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/procurement":
+      return (
+        <ToolPlaceholder
+          title="Procurement"
+          body="Purchase requests and order flow — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/projects":
+      return (
+        <ToolPlaceholder
+          title="Projects"
+          body="Project profitability — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/assets":
+      return (
+        <ToolPlaceholder
+          title="Assets"
+          body="Fixed assets and depreciation schedules — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/tax":
+      return (
+        <ToolPlaceholder
+          title="Tax"
+          body="Tax readiness and filings — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/treasury":
+      return (
+        <ToolPlaceholder
+          title="Cash ahead"
+          body="Forecast, runway and treasury positions — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/group":
+      return (
+        <ToolPlaceholder
+          title="Group reporting"
+          body="Consolidated view across entities — landing with the expert-surfaces phase."
+        />
+      );
+    case "/app/tools/audit":
+      return (
+        <ToolPlaceholder
+          title="Audit"
+          body="Auditor workspace — evidence and trail. Landing with the expert-surfaces phase."
+        />
+      );
     default:
-      return <OverviewPage />;
+      return <HomePage />;
   }
 }

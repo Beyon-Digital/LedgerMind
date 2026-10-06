@@ -1,2 +1,5 @@
-import { CopilotScreen } from "../../screens/copilot/CopilotScreen";
-export default CopilotScreen;
+import { Redirect } from "expo-router";
+
+export default function CopilotRedirect(): React.JSX.Element {
+  return <Redirect href="/ask" />;
+}
