@@ -371,13 +371,12 @@ export function InvoiceNewPage({
                     <FormField label={`Line ${index + 1}`} required>
                       <TextField
                         value={line.description}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const value = e.currentTarget.value;
                           setLines((prev) =>
-                            prev.map((l, i) =>
-                              i === index ? { ...l, description: e.currentTarget.value } : l,
-                            ),
-                          )
-                        }
+                            prev.map((l, i) => (i === index ? { ...l, description: value } : l)),
+                          );
+                        }}
                         placeholder="Design sprint, March"
                       />
                     </FormField>
@@ -385,13 +384,12 @@ export function InvoiceNewPage({
                       <FormField label="Qty" required>
                         <TextField
                           value={line.quantity}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.currentTarget.value;
                             setLines((prev) =>
-                              prev.map((l, i) =>
-                                i === index ? { ...l, quantity: e.currentTarget.value } : l,
-                              ),
-                            )
-                          }
+                              prev.map((l, i) => (i === index ? { ...l, quantity: value } : l)),
+                            );
+                          }}
                           inputMode="decimal"
                           placeholder="1"
                         />
@@ -399,13 +397,12 @@ export function InvoiceNewPage({
                       <FormField label={`Unit price (${effectiveCurrency || "—"})`} required>
                         <TextField
                           value={line.unit_price}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const value = e.currentTarget.value;
                             setLines((prev) =>
-                              prev.map((l, i) =>
-                                i === index ? { ...l, unit_price: e.currentTarget.value } : l,
-                              ),
-                            )
-                          }
+                              prev.map((l, i) => (i === index ? { ...l, unit_price: value } : l)),
+                            );
+                          }}
                           inputMode="decimal"
                           placeholder="0.0000"
                         />

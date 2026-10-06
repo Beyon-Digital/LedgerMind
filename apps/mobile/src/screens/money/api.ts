@@ -701,16 +701,16 @@ export async function createCustomerParty(
 ): Promise<ExecutionResult> {
   const payload: JsonRecord = {
     display_name: input.display_name,
-    party_kind: "organization",
+    party_kind: "ORGANIZATION",
     external_ref: null,
     notes: input.notes ?? "",
-    roles: ["customer"],
+    roles: ["CUSTOMER"],
     addresses: [],
     channels: input.email
       ? [
           {
             channel_key: "primary-email",
-            channel: "email",
+            channel: "EMAIL",
             channel_value: input.email,
             is_primary: true,
           },
