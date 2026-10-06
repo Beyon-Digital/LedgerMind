@@ -135,10 +135,7 @@ export function CopilotPage(): React.JSX.Element {
   const conversation = useCopilotConversation(selectedId);
   const send = useSendMessage(selectedId ?? "");
 
-  const messages = useMemo(
-    () => conversation.data?.messages ?? [],
-    [conversation.data],
-  );
+  const messages = useMemo(() => conversation.data?.messages ?? [], [conversation.data]);
   // The run to stream: the one we just started, else the newest run id any
   // message on this conversation carries (durable resumption).
   const lastMessageRunId = useMemo(() => {

@@ -1,14 +1,7 @@
 import { useRef, useState } from "react";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  Button,
-  DataCard,
-  PageHeader,
-  RecordRow,
-  Surface,
-  Text,
-} from "@finops/ui";
+import { Button, DataCard, PageHeader, RecordRow, Surface, Text } from "@finops/ui";
 import { accountingApi, type MediaObject } from "../../lib/accounting-api";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -107,8 +100,7 @@ export function DocumentsPage(): React.JSX.Element {
         }
       >
         {objects.map((object) => {
-          const name =
-            object.original_filename ?? object.object_key.split("/").at(-1) ?? object.id;
+          const name = object.original_filename ?? object.object_key.split("/").at(-1) ?? object.id;
           return (
             <RecordRow
               key={object.id}

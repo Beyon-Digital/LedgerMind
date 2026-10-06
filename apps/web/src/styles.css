@@ -78,6 +78,42 @@ button {
   padding: 24px 32px 64px;
 }
 
+/* v2 shell brand row inside sidebar/rail */
+.lm-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  color: var(--lm-text-primary);
+  text-decoration: none;
+  border-radius: 10px;
+}
+
+/* Focus/decision screens (used by journey surfaces): content scrolls,
+ * the decision bar stays pinned — incl. safe-area on mobile web. */
+.lm-decisionbar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0 calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--lm-surface-primary);
+  border-top: 1px solid var(--lm-border-default);
+}
+
+/* Compact bottom-nav offset */
+@media (max-width: 767px) {
+  .lm-content {
+    padding: 16px 16px 96px;
+  }
+}
+@media (min-width: 768px) and (max-width: 1199px) {
+  .lm-content {
+    padding: 20px 24px 56px;
+  }
+}
+
 .lm-page {
   display: flex;
   flex-direction: column;
@@ -107,59 +143,26 @@ button {
   gap: 20px;
 }
 
-/* ── Mobile drawer + compact shell ─────────────────────────────────── */
+/* ── Compact shell extras ──────────────────────────────────────────── */
 .lm-drawer-scrim {
-  display: none;
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(13, 17, 24, 0.44);
+  animation: fu-fade-in 140ms ease-out;
 }
 
-/* Drawer chrome only exists ≤940px; hide outright above so a stray open
- * state can never paint an unstyled panel. */
-.lm-drawer { display: none; }
-
-.lm-sidebar-desktop { display: contents; }
-@media (max-width: 940px) {
-  .lm-shell > .lm-sidebar-desktop {
-    display: none;
-  }
-  .lm-content {
-    padding: 20px 16px 96px;
-  }
+@media (max-width: 767px) {
   .lm-grid-2,
   .lm-grid-3 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .lm-drawer-scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-    background: rgba(13, 17, 24, 0.44);
-    animation: fu-fade-in 140ms ease-out;
-  }
-  .lm-drawer {
-    display: block;
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 320px;
-    max-width: 84vw;
-    z-index: 61;
-    background: var(--lm-surface-primary);
-    box-shadow: var(--lm-shadow-xl);
-    animation: fu-drawer-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
-    overflow-y: auto;
-  }
 }
 
-@keyframes fu-drawer-in {
+@keyframes fu-fade-in {
   from {
-    transform: translateX(-24px);
-    opacity: 0.4;
-  }
-  to {
-    transform: none;
-    opacity: 1;
+    opacity: 0;
   }
 }
 
@@ -307,20 +310,4 @@ button {
   justify-content: center;
   color: var(--lm-text-primary);
   font-weight: 600;
-}
-
-/* TopBar variants — exactly one renders per form factor. `!important`
- * because TopBar's inline `display:flex` would otherwise beat these. */
-.lm-topbar-mobile { display: none !important; }
-@media (max-width: 940px) {
-  .lm-topbar-desktop { display: none !important; }
-  .lm-topbar-mobile { display: flex !important; }
-}
-
-/* Copilot mobile: the rail swaps with the thread (list/thread) so the
- * back link to the conversation list is the only extra affordance —
- * no second header row, no card. */
-.lm-copilot-back { display: none; }
-@media (max-width: 940px) {
-  .lm-copilot-back { display: inline-flex; align-self: flex-start; margin: -4px 0 4px; }
 }

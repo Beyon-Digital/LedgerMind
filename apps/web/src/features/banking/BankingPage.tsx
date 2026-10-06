@@ -161,7 +161,12 @@ export function BankingPage(): React.JSX.Element {
         }
       />
       <KPIGrid>
-        <MetricCard label="Cash accounts" value={accounts.data ? String(cash.length) : "—"} footer="In the ledger" loading={loading} />
+        <MetricCard
+          label="Cash accounts"
+          value={accounts.data ? String(cash.length) : "—"}
+          footer="In the ledger"
+          loading={loading}
+        />
         <MetricCard
           label="Documents in vault"
           value={stats.data ? String(stats.data.total_objects) : "—"}
@@ -188,7 +193,11 @@ export function BankingPage(): React.JSX.Element {
             title: "No cash accounts yet",
             body: "Create a cash or bank account on the ledger and its balance shows up here.",
             action: (
-              <Button variant="secondary" size="sm" onClick={() => navigate("/app/accounting/accounts")}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => navigate("/app/accounting/accounts")}
+              >
                 Manage accounts
               </Button>
             ),
@@ -213,8 +222,19 @@ export function BankingPage(): React.JSX.Element {
             />
           ))}
         </DataCard>
-        <CardShell title="Bring in a statement" subtitle="Statements are stored in the document vault, ready for matching and OCR extraction.">
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "18px 0 8px" }}>
+        <CardShell
+          title="Bring in a statement"
+          subtitle="Statements are stored in the document vault, ready for matching and OCR extraction."
+        >
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 10,
+              padding: "18px 0 8px",
+            }}
+          >
             <Icon name="upload" size={26} style={{ color: "var(--lm-accent-strong)" }} />
             <Button variant="secondary" onClick={() => setImportOpen(true)}>
               Choose a file
