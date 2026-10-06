@@ -101,6 +101,23 @@ export function AskPage(): React.JSX.Element {
   const proposals = useResolveProposal(liveRunId);
   const pendingProposal = pendingProposalId(stream.events);
 
+  // Runs settle before the conversation's durable assistant message refetches
+  // — pull it the moment the stream goes terminal (or the polled run status
+  // does, covering a dropped stream).
+  const settled =
+    stream.terminal ||
+    !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
+  useEffect(() => {
+    if (!settled || !selectedId) return;
+    const t = activeTenantId() ?? "default";
+    void queryClient.invalidateQueries({
+      queryKey: workspaceKeys.copilotConversation(selectedId, t),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: workspaceKeys.copilotConversations(t),
+    });
+  }, [settled, selectedId, queryClient]);
+
   const newChat = () => {
     setSendError("");
     createConversation.mutate(undefined, {
@@ -189,10 +206,7 @@ export function AskPage(): React.JSX.Element {
       .finally(() => setUploading(false));
   };
 
-  const running =
-    !!liveRunId &&
-    !stream.terminal &&
-    !(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
+  const running = !!liveRunId && !settled;
 
   const attachmentEntities: ContextEntity[] = attachments.map((a) => ({
     id: `attachment:${a.id}`,

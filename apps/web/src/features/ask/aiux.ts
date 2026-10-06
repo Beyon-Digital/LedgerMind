@@ -182,12 +182,17 @@ export function toSnapshot(args: {
       status = "failed";
     }
     if (markdown) parts.push({ type: "markdown", id: `${liveRunId}-stream`, markdown });
-    mapped.push({
-      id: `live-${liveRunId}`,
-      role: "assistant",
-      status,
-      parts,
-    });
+    // A run can settle before the durable assistant message refetches — with
+    // no tools and no streamed text the synthetic would be an empty bubble,
+    // so only render it when it carries something.
+    if (parts.length > 0) {
+      mapped.push({
+        id: `live-${liveRunId}`,
+        role: "assistant",
+        status,
+        parts,
+      });
+    }
   }
 
   return {

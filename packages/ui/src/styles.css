@@ -5,6 +5,10 @@
  * Import once in the app entry (apps/web/src/main.tsx).
  */
 
+/* AIUX conversation surface (vendored from Beyon-Digital/AIUX renderers/web)
+ * — @import must precede every other statement or the browser drops it. */
+@import "./aiux/styles.css";
+
 .fu-reset {
   box-sizing: border-box;
   margin: 0;
@@ -559,5 +563,3 @@
   }
 }
 
-/* AIUX conversation surface (vendored from Beyon-Digital/AIUX renderers/web). */
-@import "./aiux/styles.css";

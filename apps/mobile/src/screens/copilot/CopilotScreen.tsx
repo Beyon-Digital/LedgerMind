@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   KeyboardAvoidingView,
@@ -261,10 +261,22 @@ export function CopilotScreen(): React.JSX.Element {
   const toolEvents = stream.events
     .map(eventTool)
     .filter((e): e is { name: string; meta?: string } => e !== null);
-  const running =
-    !!liveRunId &&
-    !stream.terminal &&
-    !(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
+  const settled =
+    stream.terminal ||
+    !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
+  // The durable assistant message lands via the conversation query — pull it
+  // the moment the run settles instead of leaving the stream's last frame.
+  useEffect(() => {
+    if (!settled || !selectedId) return;
+    const t = activeTenantId() ?? "default";
+    void queryClient.invalidateQueries({
+      queryKey: workspaceKeys.copilotConversation(selectedId, t),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: workspaceKeys.copilotConversations(t),
+    });
+  }, [settled, selectedId, queryClient]);
+  const running = !!liveRunId && !settled;
   const busy = send.isPending || running;
   const streamText = stream.events
     .filter((e) => /delta|token/i.test(e.event_type))
