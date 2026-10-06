@@ -122,6 +122,14 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     group: "records",
   },
   {
+    id: "close",
+    label: "Close the month",
+    icon: "check",
+    route: "/close",
+    blurb: "Period checklist, blockers and close preview",
+    group: "records",
+  },
+  {
     id: "tax",
     label: "Tax",
     icon: "document",

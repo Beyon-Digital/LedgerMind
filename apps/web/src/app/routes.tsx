@@ -15,6 +15,7 @@ import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
 import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
 import { BankMatchPage } from "../features/banking/BankMatchPage";
 import { BankMatchedPage } from "../features/banking/BankMatchedPage";
+import { ClosePage } from "../features/close/ClosePage";
 import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
 import { ApprovePaymentPage } from "../features/payments/ApprovePage";
 import { PaymentsPage } from "../features/payments/PaymentsPage";
@@ -228,12 +229,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/tools/expenses":
       return <ExpensePage />;
     case "/app/tools/close":
-      return (
-        <ToolPlaceholder
-          title="Close the month"
-          body="Period checklist, blockers and the close preview — landing with the expert-surfaces phase."
-        />
-      );
+      return <ClosePage />;
     case "/app/tools/procurement":
       return <ProcurementPage />;
     case "/app/tools/journal":

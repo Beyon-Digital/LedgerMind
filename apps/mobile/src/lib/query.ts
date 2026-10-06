@@ -141,6 +141,21 @@ export const workspaceKeys = {
     [...workspaceKeys.banking(t), "bank-line", bankLineId] as const,
   cashAccounts: (t: string = tenant()) =>
     [...workspaceKeys.books(t), "cash-accounts"] as const,
+  /** Workspace preferences (`GET /api/v1/preferences`) — tenant-scoped. */
+  preferences: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "preferences"] as const,
+  /** Resolved capability scope for settings/access. */
+  capabilities: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "capabilities"] as const,
+  /** Month-end close — book-scoped definitions/periods plus run state. */
+  close: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "close"] as const,
+  closeDefinitions: (bookId: string, t: string = tenant()) =>
+    [...workspaceKeys.close(t), bookId, "definitions"] as const,
+  closePeriods: (bookId: string, t: string = tenant()) =>
+    [...workspaceKeys.close(t), bookId, "periods"] as const,
+  closeChecks: (definitionId: string, version: number, t: string = tenant()) =>
+    [...workspaceKeys.close(t), "checks", definitionId, version] as const,
 };
 
 /** Domain stale times — per-domain policy, not one global magic value. */
