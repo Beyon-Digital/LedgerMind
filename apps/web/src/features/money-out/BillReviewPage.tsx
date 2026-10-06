@@ -1,0 +1,414 @@
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+
+import {
+  Badge,
+  Button,
+  CardShell,
+  ErrorState,
+  FormField,
+  MoneyText,
+  PageHeader,
+  Surface,
+  Text,
+  TextField,
+} from "@finops/ui";
+import { accountingApi } from "../../lib/accounting-api";
+import { usePrimaryBook } from "../../lib/finance";
+import { Link, navigate } from "../../lib/router";
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import {
+  cancelBill,
+  decideBill,
+  moneyOutReads,
+  postBill,
+  submissionKey,
+  submitBill,
+  type BillEvent,
+} from "./api";
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  REGISTERED: "Registered",
+  SUBMITTED: "Submitted for approval",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  POSTED: "Posted to the books",
+  CANCELLED: "Cancelled",
+  DUPLICATE_CONFIRMED: "Confirmed a duplicate",
+  DUPLICATE_CLEARED: "Cleared — not a duplicate",
+};
+
+function EventRow({ event }: { event: BillEvent }): React.JSX.Element {
+  return (
+    <div
+      style={{
+        display: "flex",
+        justifyContent: "space-between",
+        gap: 12,
+        padding: "8px 0",
+        borderBottom: "1px solid var(--lm-border-default)",
+      }}
+    >
+      <div>
+        <Text variant="smallMedium" color="primary">
+          {EVENT_LABELS[event.kind] ?? event.kind.replace(/_/g, " ")}
+        </Text>
+        <Text variant="caption" color="tertiary">
+          {event.created_at ? shortDate(event.created_at) : ""} · seq {event.seq}
+        </Text>
+      </div>
+    </div>
+  );
+}
+
+/** screen.bill-review — "Review a bill" (decision layout). Actions follow
+ * the bill's lifecycle; every one posts a v2 command and the screen only
+ * shows the refetched server state — no optimistic success. */
+export function BillReviewPage({ billId }: { billId: string }): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const book = usePrimaryBook();
+  const detail = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "bill", billId],
+    queryFn: () => moneyOutReads.getBill(billId),
+    staleTime: stale.feed,
+  });
+  const vendors = useQuery({
+    queryKey: [...workspaceKeys.contacts(tenant), "VENDOR"],
+    queryFn: ({ signal }) => accountingApi.contacts({ kind: "VENDOR", signal }),
+    staleTime: stale.accounts,
+  });
+  const bill = detail.data?.bill ?? null;
+  const vendorName =
+    vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ?? "Vendor on file";
+  const [accountingDate, setAccountingDate] = useState(today());
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({
+      queryKey: [...workspaceKeys.tenant(tenant), "money-out"],
+    });
+    await detail.refetch();
+  };
+
+  const act = async (label: string, fn: () => Promise<unknown>) => {
+    setBusy(label);
+    setNotice("");
+    try {
+      await fn();
+      await refresh();
+    } catch (e) {
+      setNotice(queryError(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  if (detail.error) {
+    return (
+      <div className="lm-page">
+        <PageHeader title="Review a bill" />
+        <ErrorState
+          title="Couldn't load the bill"
+          body={queryError(detail.error)}
+          onRetry={() => void detail.refetch()}
+        />
+      </div>
+    );
+  }
+  if (!bill) {
+    return (
+      <div className="lm-page">
+        <PageHeader title="Review a bill" subtitle={detail.isLoading ? "Loading…" : undefined} />
+      </div>
+    );
+  }
+
+  const terminal = ["POSTED", "REJECTED", "CANCELLED", "DUPLICATE"].includes(bill.lifecycle);
+
+  return (
+    <div className="lm-page">
+      <PageHeader
+        title="Review a bill"
+        subtitle={`${vendorName} · recording is not sending — approval is not settlement.`}
+        actions={
+          <Badge
+            tone={
+              bill.lifecycle === "POSTED"
+                ? "success"
+                : bill.lifecycle === "APPROVED"
+                  ? "warning"
+                  : bill.lifecycle === "REJECTED" || bill.lifecycle === "DUPLICATE"
+                    ? "danger"
+                    : "accent"
+            }
+          >
+            {bill.lifecycle}
+          </Badge>
+        }
+      />
+      {notice ? (
+        <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
+          <Text variant="small" color="primary">
+            {notice}
+          </Text>
+        </Surface>
+      ) : null}
+      {bill.duplicate_state === "SUSPECT" ? (
+        <Surface tone="secondary" radius="md" style={{ padding: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+            }}
+          >
+            <Text variant="smallMedium" color="primary">
+              This bill is flagged as a possible duplicate.
+            </Text>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => navigate(`/app/money/bills/${bill.bill_id}/duplicate`)}
+            >
+              Review duplicates
+            </Button>
+          </div>
+        </Surface>
+      ) : null}
+      <div className="lm-grid-2">
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <CardShell title="Bill" subtitle={bill.document_number ?? "Not posted yet"}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {[
+                ["Vendor", vendorName],
+                ["Vendor reference", bill.vendor_reference],
+                ["Invoice date", shortDate(bill.vendor_invoice_date)],
+                ["Planned accounting date", bill.planned_accounting_date ?? "—"],
+                ["Book", bill.book_id ? `${bill.book_id.slice(0, 8)}…` : "—"],
+              ].map(([label, value]) => (
+                <div
+                  key={label}
+                  style={{ display: "flex", justifyContent: "space-between", gap: 12 }}
+                >
+                  <Text variant="small" color="tertiary">
+                    {label}
+                  </Text>
+                  <Text variant="smallMedium" color="primary">
+                    {value}
+                  </Text>
+                </div>
+              ))}
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                <Text variant="small" color="tertiary">
+                  Declared total
+                </Text>
+                <MoneyText
+                  amount={bill.declared_total}
+                  currency={bill.currency === "INR" ? "₹" : ""}
+                  variant="bodyMedium"
+                />
+              </div>
+            </div>
+            {bill.evidence_id ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon="file"
+                onClick={() => navigate(`/app/money/evidence/${bill.evidence_id}`)}
+              >
+                Follow the evidence
+              </Button>
+            ) : null}
+          </CardShell>
+          <CardShell title="History" subtitle="The bill's ordered lifecycle journal">
+            {(detail.data?.events ?? []).length === 0 ? (
+              <Text variant="small" color="tertiary">
+                No events yet.
+              </Text>
+            ) : (
+              (detail.data?.events ?? []).map((event) => (
+                <EventRow key={event.event_id} event={event} />
+              ))
+            )}
+          </CardShell>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <CardShell
+            title="Next step"
+            subtitle="Each action posts one command — nothing is optimistic"
+          >
+            <div className="lm-form">
+              {bill.lifecycle === "RECEIVED" ? (
+                <>
+                  <FormField label="Accounting date" hint="The date the post will bind" required>
+                    <TextField
+                      type="date"
+                      value={accountingDate}
+                      onChange={(event) => setAccountingDate(event.target.value)}
+                    />
+                  </FormField>
+                  <Button
+                    onClick={() =>
+                      void act("submit", () =>
+                        submitBill(
+                          bill.bill_id,
+                          accountingDate,
+                          submissionKey("payables.bill.submit", { billId, accountingDate }),
+                        ),
+                      )
+                    }
+                    loading={busy === "submit"}
+                  >
+                    Submit for approval
+                  </Button>
+                </>
+              ) : null}
+              {bill.lifecycle === "SUBMITTED" ? (
+                <>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <Button
+                      onClick={() =>
+                        void act("approve", () =>
+                          decideBill(
+                            bill.bill_id,
+                            "APPROVE",
+                            reason || null,
+                            submissionKey("payables.bill.decide", { billId, d: "APPROVE" }),
+                          ),
+                        )
+                      }
+                      loading={busy === "approve"}
+                    >
+                      Approve
+                    </Button>
+                    <Button
+                      variant="danger"
+                      onClick={() =>
+                        void act("reject", () =>
+                          decideBill(
+                            bill.bill_id,
+                            "REJECT",
+                            reason || null,
+                            submissionKey("payables.bill.decide", { billId, d: "REJECT" }),
+                          ),
+                        )
+                      }
+                      loading={busy === "reject"}
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                  <Text
+                    variant="caption"
+                    color="tertiary"
+                    style={{ display: "block", marginTop: 8 }}
+                  >
+                    The approval binds the exact post payload — changing details later needs a fresh
+                    preview.
+                  </Text>
+                </>
+              ) : null}
+              {bill.lifecycle === "APPROVED" ? (
+                <>
+                  <FormField label="Accounting date" required>
+                    <TextField
+                      type="date"
+                      value={bill.planned_accounting_date ?? accountingDate}
+                      onChange={(event) => setAccountingDate(event.target.value)}
+                      disabled={!!bill.planned_accounting_date}
+                    />
+                  </FormField>
+                  <Button
+                    disabled={!book.data}
+                    onClick={() =>
+                      void act("post", async () => {
+                        // `payables.bill.post` validates expected_version
+                        // against the commercial HEADER's row_version —
+                        // `bill_json` carries the bill's own version, so the
+                        // header version must come from commercial/get_header.
+                        const header = await moneyOutReads.getCommercialHeader(bill.header_id);
+                        const expectedVersion = Number(header.row_version);
+                        if (!Number.isFinite(expectedVersion)) {
+                          throw new Error("Couldn't read the document version to post against.");
+                        }
+                        return postBill(
+                          {
+                            bill_id: bill.bill_id,
+                            header_id: bill.header_id,
+                            book_id: bill.book_id ?? book.data!,
+                            accounting_date: bill.planned_accounting_date ?? accountingDate,
+                            expected_version: expectedVersion,
+                          },
+                          submissionKey("payables.bill.post", {
+                            billId,
+                            v: expectedVersion,
+                          }),
+                        );
+                      })
+                    }
+                    loading={busy === "post"}
+                  >
+                    Post to the books
+                  </Button>
+                  <Text variant="caption" color="tertiary">
+                    Posting issues the bill document and opens the payable — payment stays a
+                    separate step.
+                  </Text>
+                </>
+              ) : null}
+              {bill.lifecycle === "POSTED" ? (
+                <Button onClick={() => navigate(`/app/money/bills/${bill.bill_id}/approved`)}>
+                  Open the approved bill
+                </Button>
+              ) : null}
+              {terminal && bill.lifecycle !== "POSTED" ? (
+                <Text variant="small" color="secondary">
+                  This bill is terminal — nothing left to do here.
+                </Text>
+              ) : null}
+              {!terminal ? (
+                <>
+                  <FormField label="Note / reason" hint="Used by reject or cancel">
+                    <TextField
+                      value={reason}
+                      placeholder="Optional"
+                      onChange={(event) => setReason(event.target.value)}
+                    />
+                  </FormField>
+                  <Button
+                    variant="ghost"
+                    disabled={!reason.trim()}
+                    onClick={() =>
+                      void act("cancel", () =>
+                        cancelBill(
+                          bill.bill_id,
+                          reason,
+                          submissionKey("payables.bill.cancel", { billId, reason }),
+                        ),
+                      )
+                    }
+                    loading={busy === "cancel"}
+                  >
+                    Cancel bill
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          </CardShell>
+        </div>
+      </div>
+      <Text variant="caption" color="tertiary">
+        <Link href="/app/money/bills">← All bills</Link>
+      </Text>
+    </div>
+  );
+}

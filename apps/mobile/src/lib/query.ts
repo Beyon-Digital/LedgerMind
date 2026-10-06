@@ -63,6 +63,24 @@ export const workspaceKeys = {
     [...workspaceKeys.reports(t), "balance-sheet"] as const,
   contacts: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "contacts"] as const,
+  /** UX v2 money-in lane — receivables/documents/settlements + the customer
+   * pick-list (v2 `list_contacts`, not the v1 contacts page). */
+  moneyIn: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "money-in"] as const,
+  moneyIncoming: (bookId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "incoming", bookId ?? "none"] as const,
+  moneyDocument: (headerId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "document", headerId] as const,
+  moneyOpenItems: (partyId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-items", partyId ?? "all"] as const,
+  moneyOpenItem: (openItemId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-item", openItemId] as const,
+  moneySettlement: (settlementId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "settlement", settlementId] as const,
+  moneyCustomers: (t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "customers"] as const,
+  entityProfile: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "entity-profile"] as const,
   media: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "media"] as const,
   mediaStats: (t: string = tenant()) =>
@@ -86,12 +104,47 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  /** Payments + approvals — book-scoped where the wire needs a book; the
+   * `books` root means ledger writes invalidate them wholesale. */
+  payments: (t: string = tenant()) =>
+    [...workspaceKeys.books(t), "payments"] as const,
+  paymentIntent: (intentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "intent", intentId] as const,
+  paymentRecord: (paymentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "record", paymentId] as const,
+  paymentDispatch: (intentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "dispatch", intentId] as const,
+  approvals: (state: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", state] as const,
+  approval: (approvalId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", "id", approvalId] as const,
+  /** Bank recon — session-scoped reads for the bank-match lane. */
+  banking: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "banking"] as const,
+  reconSession: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "recon-session", sessionId] as const,
+  reconLines: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.reconSession(sessionId, t), "lines"] as const,
+  reconMatches: (
+    sessionId: string,
+    state: string | null,
+    t: string = tenant(),
+  ) =>
+    [
+      ...workspaceKeys.reconSession(sessionId, t),
+      "matches",
+      state ?? "open",
+    ] as const,
+  reconMatch: (matchId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "recon-match", matchId] as const,
+  bankLine: (bankLineId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "bank-line", bankLineId] as const,
+  cashAccounts: (t: string = tenant()) =>
+    [...workspaceKeys.books(t), "cash-accounts"] as const,
   /** Workspace preferences (`GET /api/v1/preferences`) — tenant-scoped. */
   preferences: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "preferences"] as const,
-  /** Legal-entity profile + resolved capability scope for settings/access. */
-  entityProfile: (t: string = tenant()) =>
-    [...workspaceKeys.tenant(t), "entity-profile"] as const,
+  /** Resolved capability scope for settings/access. */
   capabilities: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "capabilities"] as const,
   /** Month-end close — book-scoped definitions/periods plus run state. */
@@ -174,6 +227,21 @@ export async function invalidateLedgerWrites(
     client.invalidateQueries({ queryKey: workspaceKeys.ledger(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.suggestions(t) }),
+  ]);
+}
+
+/** Entries a commercial/receivable write can affect — invoice/receipt
+ * commands move open items, snapshots, aging, and book balances. */
+export async function invalidateMoneyInWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.moneyIn(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.books(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
   ]);
 }
 

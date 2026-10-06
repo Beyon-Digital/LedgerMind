@@ -28,11 +28,11 @@ describe("mobile nav (v2 IA)", () => {
     expect(routes).toContain("/accounting/accounts");
     expect(routes).toContain("/inventory");
     expect(routes).toContain("/reports");
-    expect(routes).toContain("/documents");
+    expect(routes).toContain("/money/evidence");
     expect(routes).toContain("/automations");
-    expect(routes).toContain("/sales/invoices");
+    expect(routes).toContain("/money/incoming");
     expect(routes).toContain("/sales/customers");
-    expect(routes).toContain("/purchases/bills");
+    expect(routes).toContain("/money/bills");
     expect(routes).toContain("/purchases/vendors");
     expect(routes).toContain("/messages");
     // Secondary navigation
@@ -55,7 +55,7 @@ describe("mobile nav (v2 IA)", () => {
     expect(activeDestination("/tasks")).toBe("tasks");
     expect(activeDestination("/money")).toBe("money");
     expect(activeDestination("/ask")).toBe("ask");
-    expect(activeDestination("/sales/invoices")).toBe("money");
+    expect(activeDestination("/money/incoming")).toBe("money");
     expect(activeDestination("/purchases/bills")).toBe("money");
     expect(activeDestination("/banking")).toBe("money");
     expect(activeDestination("/messages")).toBe("ask");
@@ -64,7 +64,7 @@ describe("mobile nav (v2 IA)", () => {
 
   it("resolves labels for the context bar", () => {
     expect(navLabelFor("/home")).toBe("Home");
-    expect(navLabelFor("/sales/invoices")).toBe("Money coming in");
+    expect(navLabelFor("/money/incoming")).toBe("Money coming in");
     expect(navLabelFor("/nope")).toBe("LedgerMind");
   });
 });

@@ -112,6 +112,20 @@ export function MoneyScreen(): React.JSX.Element {
           <Button
             variant="secondary"
             size="lg"
+            onPress={() => router.push("/payments/prepare" as never)}
+          >
+            Prepare a payment
+          </Button>
+          <Button
+            variant="secondary"
+            size="lg"
+            onPress={() => router.push("/payments" as never)}
+          >
+            Review payments
+          </Button>
+          <Button
+            variant="secondary"
+            size="lg"
             onPress={() => router.push("/documents" as never)}
           >
             Add a document
