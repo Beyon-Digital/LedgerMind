@@ -71,6 +71,19 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  /** Workspace preferences (`GET /api/v1/preferences`) — tenant-scoped. */
+  preferences: (t: string = tenant()) => [...workspaceKeys.tenant(t), "preferences"] as const,
+  /** Legal-entity profile + resolved capability scope for settings/access. */
+  entityProfile: (t: string = tenant()) => [...workspaceKeys.tenant(t), "entity-profile"] as const,
+  capabilities: (t: string = tenant()) => [...workspaceKeys.tenant(t), "capabilities"] as const,
+  /** Month-end close — book-scoped definitions/periods plus run state. */
+  close: (t: string = tenant()) => [...workspaceKeys.tenant(t), "close"] as const,
+  closeDefinitions: (bookId: string, t: string = tenant()) =>
+    [...workspaceKeys.close(t), bookId, "definitions"] as const,
+  closePeriods: (bookId: string, t: string = tenant()) =>
+    [...workspaceKeys.close(t), bookId, "periods"] as const,
+  closeChecks: (definitionId: string, version: number, t: string = tenant()) =>
+    [...workspaceKeys.close(t), "checks", definitionId, version] as const,
 };
 
 /** Domain stale times — per-domain policy, not one global magic value. */

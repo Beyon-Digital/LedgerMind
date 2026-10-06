@@ -69,6 +69,14 @@ export function readAccessToken(): string | null {
   return cachedToken;
 }
 
+/** Persist a token issued outside the OIDC exchange (the dev-auth
+ * `/dev/token` email-code seam) — same slot + notify as `exchangeCode`. */
+export async function acceptToken(token: string): Promise<void> {
+  cachedToken = token;
+  await store.set(token);
+  emit();
+}
+
 export async function signOut(): Promise<void> {
   cachedToken = null;
   try {
@@ -80,7 +88,9 @@ export async function signOut(): Promise<void> {
 }
 
 const discovery = (): AuthSession.DiscoveryDocument => {
-  const issuer = (runtimeConfig().authIssuerUrl ?? "https://issuer.invalid").replace(/\/$/, "");
+  const issuer = (
+    runtimeConfig().authIssuerUrl ?? "https://issuer.invalid"
+  ).replace(/\/$/, "");
   return {
     authorizationEndpoint: `${issuer}/oauth/authorize`,
     tokenEndpoint: `${issuer}/oauth/token`,

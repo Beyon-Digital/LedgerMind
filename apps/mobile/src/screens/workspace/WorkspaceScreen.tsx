@@ -1,8 +1,19 @@
+//! UX v2.0.1 lifecycle lane — `screen.workspace` (switcher) and
+//! `screen.workspace-empty`. Switching goes through `selectWorkspace` — the
+//! shared mechanism that bumps the workspace epoch and wipes tenant-scoped
+//! caches; nothing here fabricates a workspace or fakes balances.
+
 import React, { useMemo, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { ListRow, NText, useTheme } from "@finops/ui-native";
+import {
+  Button,
+  EmptyState,
+  ListRow,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
 
 import { accountingApi, type TenantsPayload } from "../../lib/api";
 import { readAccessToken } from "../../lib/auth";
@@ -27,8 +38,6 @@ function initials(label: string): string {
   );
 }
 
-/** Switch workspace — the screen.workspace surface. Selecting a mapping
- * restarts scoped queries against the chosen tenant. */
 export function WorkspaceScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -53,39 +62,68 @@ export function WorkspaceScreen(): React.JSX.Element {
   );
 
   return (
-    <ScreenShell title="Switch workspace">
+    <ScreenShell title="Workspaces">
       <NText variant="body" color={colors.textSecondary}>
-        Queries restart against the workspace you choose.
+        Each workspace has its own books — queries restart against the one you
+        pick.
       </NText>
       {tenants.error ? (
         <NText variant="small" color={colors.dangerDefault}>
           {queryError(tenants.error)}
         </NText>
       ) : null}
-      <View style={{ gap: 4 }}>
-        {mappings.map((m) => {
-          const label = m.label ?? m.name ?? "Workspace";
-          const active = m.tenant_id === workspace?.tenant_id;
-          return (
-            <ListRow
-              key={m.tenant_id}
-              title={label}
-              subtitle={active ? "Signed in" : m.tenant_id}
-              status={active ? { label: "Current", tone: "accent" } : undefined}
-              initials={initials(label)}
-              onPress={() => {
-                if (!active) selectWorkspace(m.tenant_id);
-                router.back();
-              }}
-            />
-          );
-        })}
-        {mappings.length === 0 && !tenants.isPending ? (
-          <NText variant="body" color={colors.textSecondary}>
-            No workspaces available for this account.
-          </NText>
-        ) : null}
-      </View>
+      {mappings.length === 0 && !tenants.isPending ? (
+        // screen.workspace-empty — honest zero-membership state with a real
+        // way forward.
+        <EmptyState
+          icon="inbox"
+          title="No workspaces yet"
+          body="Your account isn't a member of any workspace yet — create one to start the books."
+          action={
+            <Button
+              variant="primary"
+              onPress={() => router.push("/onboarding" as never)}
+            >
+              Create a workspace
+            </Button>
+          }
+        />
+      ) : (
+        <View style={{ gap: 4 }}>
+          {mappings.map((m) => {
+            const label = m.label ?? m.name ?? "Workspace";
+            const active = m.tenant_id === workspace?.tenant_id;
+            const scopeLine =
+              m.scopes && m.scopes.length > 0
+                ? m.scopes.join(" · ")
+                : m.tenant_id;
+            return (
+              <ListRow
+                key={m.tenant_id}
+                title={label}
+                subtitle={active ? `Signed in · ${scopeLine}` : scopeLine}
+                status={
+                  active ? { label: "Current", tone: "accent" } : undefined
+                }
+                initials={initials(label)}
+                onPress={() => {
+                  if (!active) selectWorkspace(m.tenant_id);
+                  router.back();
+                }}
+              />
+            );
+          })}
+        </View>
+      )}
+      {mappings.length > 0 ? (
+        <Button
+          variant="secondary"
+          style={{ marginTop: 14, alignSelf: "flex-start" }}
+          onPress={() => router.push("/onboarding" as never)}
+        >
+          Create another workspace
+        </Button>
+      ) : null}
     </ScreenShell>
   );
 }

@@ -9,6 +9,7 @@ import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
+import { ClosePage } from "../features/close/ClosePage";
 import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
 import { HomePage } from "../features/home/HomePage";
@@ -138,12 +139,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
         />
       );
     case "/app/tools/close":
-      return (
-        <ToolPlaceholder
-          title="Close the month"
-          body="Period checklist, blockers and the close preview — landing with the expert-surfaces phase."
-        />
-      );
+      return <ClosePage />;
     case "/app/tools/procurement":
       return (
         <ToolPlaceholder
