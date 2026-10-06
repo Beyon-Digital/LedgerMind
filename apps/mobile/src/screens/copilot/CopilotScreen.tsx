@@ -1,5 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from "react-native";
 import {
   Button,
   CopilotApprovalCard,
@@ -14,6 +20,7 @@ import {
 } from "@finops/ui-native";
 
 import {
+  useCancelRun,
   useCopilotConversation,
   useCopilotConversations,
   useCopilotRun,
@@ -23,7 +30,11 @@ import {
   useSendMessage,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
-import type { CopilotRunEvent } from "../../lib/copilot-api";
+import type {
+  ContextRef,
+  CopilotRunEvent,
+  RunMode,
+} from "../../lib/copilot-api";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
@@ -49,7 +60,9 @@ function runErrorText(error: unknown): string {
   return "The run failed before finishing.";
 }
 
-function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | null {
+function eventTool(
+  event: CopilotRunEvent,
+): { name: string; meta?: string } | null {
   if (!event.event_type.includes("tool")) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const name =
@@ -59,7 +72,9 @@ function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | nu
         ? data.tool
         : event.event_type;
   const meta =
-    typeof data.duration_ms === "number" ? `${Math.round(data.duration_ms)}ms` : undefined;
+    typeof data.duration_ms === "number"
+      ? `${Math.round(data.duration_ms)}ms`
+      : undefined;
   return { name, meta };
 }
 
@@ -76,7 +91,8 @@ function eventProposalId(event: CopilotRunEvent): string | null {
   return null;
 }
 
-const RESOLVED_PROPOSAL_EVENT = /^proposal\.(approved|rejected|expired|executed)/i;
+const RESOLVED_PROPOSAL_EVENT =
+  /^proposal\.(approved|rejected|expired|executed)/i;
 
 /** The card acts on the first proposal that has no resolution event on the
  * stream — an approved/rejected/expired proposal must stop offering actions. */
@@ -96,11 +112,32 @@ function pendingProposalId(events: CopilotRunEvent[]): string | null {
 }
 
 const PROMPTS = [
-  "What changed in my books this week?",
-  "Summarize receivables by customer",
-  "Draft a journal entry for office rent",
-  "Which documents are missing a match?",
+  "What needs my attention today?",
+  "Who owes me money right now?",
+  "Which bills are waiting on me?",
+  "Show money coming in this month",
 ];
+
+/** Run modes per design: ask + analyze are read-only; act may stage a
+ * reviewable proposal but never executes inline. */
+const RUN_MODES: { id: RunMode; label: string }[] = [
+  { id: "ask", label: "Ask" },
+  { id: "analyze", label: "Analyze" },
+  { id: "act", label: "Act" },
+];
+
+/** `context_refs` arrives as `unknown` JSON — keep entries with the
+ * grounding shape. */
+function contextRefsOf(raw: unknown): ContextRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r): r is ContextRef =>
+      !!r &&
+      typeof r === "object" &&
+      typeof (r as ContextRef).kind === "string" &&
+      typeof (r as ContextRef).id === "string",
+  );
+}
 
 export function CopilotScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -119,8 +156,12 @@ export function CopilotScreen(): React.JSX.Element {
   const selectedId = activeId ?? items[0]?.id ?? null;
   const conversation = useCopilotConversation(selectedId);
   const send = useSendMessage(selectedId ?? "");
+  const [mode, setMode] = useState<RunMode>("ask");
 
-  const messages = useMemo(() => conversation.data?.messages ?? [], [conversation.data]);
+  const messages = useMemo(
+    () => conversation.data?.messages ?? [],
+    [conversation.data],
+  );
   const lastMessageRunId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i]?.run_id) return messages[i]!.run_id!;
@@ -130,6 +171,7 @@ export function CopilotScreen(): React.JSX.Element {
   const liveRunId = pendingRunId ?? lastMessageRunId;
   const run = useCopilotRun(liveRunId);
   const stream = useRunEvents(liveRunId);
+  const cancelRun = useCancelRun(liveRunId);
   const proposals = useResolveProposal(liveRunId);
   const pendingProposal = pendingProposalId(stream.events);
 
@@ -149,7 +191,7 @@ export function CopilotScreen(): React.JSX.Element {
     setSendError("");
     setDraft("");
     void send
-      .send(message)
+      .sendMode(message, mode)
       .then(({ run: started }) => setPendingRunId(started.id))
       .catch((error) => setSendError(queryError(error)));
   };
@@ -164,14 +206,19 @@ export function CopilotScreen(): React.JSX.Element {
   const busy = send.isPending || running;
   const streamText = stream.events
     .filter((e) => /delta|token/i.test(e.event_type))
-    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
+    .map((e) =>
+      messageText(
+        (e.data as Record<string, unknown> | undefined)?.delta ?? e.data,
+      ),
+    )
     .join("");
 
   const activeTitle =
     items.find((i) => i.id === selectedId)?.title ?? "New conversation";
+  const cancelled = run.data?.run?.status === "cancelled";
 
   return (
-    <ScreenShell title="Copilot" scroll={false}>
+    <ScreenShell title="Ask LedgerMind" scroll={false}>
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Button
           size="sm"
@@ -182,7 +229,12 @@ export function CopilotScreen(): React.JSX.Element {
         >
           {activeTitle}
         </Button>
-        <Button size="sm" icon="plus" onPress={newChat} loading={createConversation.isPending}>
+        <Button
+          size="sm"
+          icon="plus"
+          onPress={newChat}
+          loading={createConversation.isPending}
+        >
           New
         </Button>
       </View>
@@ -202,7 +254,11 @@ export function CopilotScreen(): React.JSX.Element {
               title="Ask LedgerMind anything"
               body="Copilot answers from your ledger, documents, and reports — every write waits for your approval."
               action={
-                <Button size="sm" onPress={newChat} loading={createConversation.isPending}>
+                <Button
+                  size="sm"
+                  onPress={newChat}
+                  loading={createConversation.isPending}
+                >
                   New conversation
                 </Button>
               }
@@ -210,15 +266,48 @@ export function CopilotScreen(): React.JSX.Element {
           ) : null}
           {selectedId && conversation.isLoading ? <Spinner /> : null}
           {selectedId && conversation.error ? (
-            <EmptyState title="Conversation unavailable" body={queryError(conversation.error)} />
+            <EmptyState
+              title="Conversation unavailable"
+              body={queryError(conversation.error)}
+            />
           ) : null}
           {messages.map((message) => {
             const text = messageText(message.content);
             const role = message.role === "user" ? "user" : "assistant";
+            const refs =
+              role === "assistant" ? contextRefsOf(message.context_refs) : [];
             return (
-              <CopilotMessage key={message.id} role={role}>
-                {text || "—"}
-              </CopilotMessage>
+              <View key={message.id}>
+                <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
+                {refs.length > 0 ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      gap: 6,
+                      marginTop: 4,
+                    }}
+                  >
+                    {refs.map((ref) => (
+                      <View
+                        key={`${ref.kind}:${ref.id}`}
+                        style={{
+                          borderRadius: 999,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3,
+                          backgroundColor: colors.surfaceSecondary,
+                          borderWidth: 1,
+                          borderColor: colors.borderDefault,
+                        }}
+                      >
+                        <NText variant="caption" color={colors.textSecondary}>
+                          {ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`}
+                        </NText>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
             );
           })}
           {toolEvents.map((tool, i) => (
@@ -236,9 +325,34 @@ export function CopilotScreen(): React.JSX.Element {
             <CopilotMessage role="assistant">{streamText}</CopilotMessage>
           ) : null}
           {busy ? (
-            <NText variant="caption" color={colors.textTertiary}>
-              Copilot is working…
-            </NText>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
+            >
+              <NText
+                variant="caption"
+                color={colors.textTertiary}
+                style={{ flex: 1 }}
+              >
+                {mode === "act"
+                  ? "Working — a proposal may need your approval…"
+                  : "Working…"}
+              </NText>
+              {liveRunId ? (
+                <Pressable
+                  onPress={() => cancelRun.mutate()}
+                  disabled={cancelRun.isPending}
+                >
+                  <NText variant="smallMedium" color={colors.accentStrong}>
+                    {cancelRun.isPending ? "Cancelling…" : "Stop"}
+                  </NText>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+          {cancelled ? (
+            <CopilotMessage role="assistant">
+              Stopped before it changed anything — nothing was posted.
+            </CopilotMessage>
           ) : null}
           {run.data?.run?.status === "failed" ? (
             <CopilotMessage role="assistant">
@@ -267,6 +381,37 @@ export function CopilotScreen(): React.JSX.Element {
             {sendError}
           </NText>
         ) : null}
+        <View
+          accessibilityRole="radiogroup"
+          style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}
+        >
+          {RUN_MODES.map((m) => {
+            const active = mode === m.id;
+            return (
+              <Pressable
+                key={m.id}
+                onPress={() => setMode(m.id)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+                style={{
+                  borderRadius: 999,
+                  paddingHorizontal: 12,
+                  paddingVertical: 4,
+                  backgroundColor: active
+                    ? colors.accentDefault
+                    : colors.surfaceSecondary,
+                }}
+              >
+                <NText
+                  variant="smallMedium"
+                  color={active ? colors.textInverse : colors.textSecondary}
+                >
+                  {m.label}
+                </NText>
+              </Pressable>
+            );
+          })}
+        </View>
         <CopilotComposer
           value={draft}
           onChange={setDraft}
@@ -274,7 +419,9 @@ export function CopilotScreen(): React.JSX.Element {
           onPrompt={sendNow}
           sending={send.isPending}
           disabled={!selectedId}
-          placeholder={selectedId ? "Ask LedgerMind…" : "Start a conversation to begin"}
+          placeholder={
+            selectedId ? "Ask LedgerMind…" : "Start a conversation to begin"
+          }
           prompts={PROMPTS}
         />
       </KeyboardAvoidingView>
@@ -284,7 +431,12 @@ export function CopilotScreen(): React.JSX.Element {
         subtitle="Your Copilot history for this workspace"
         onClose={() => setPickerOpen(false)}
       >
-        <Button size="sm" icon="plus" onPress={newChat} loading={createConversation.isPending}>
+        <Button
+          size="sm"
+          icon="plus"
+          onPress={newChat}
+          loading={createConversation.isPending}
+        >
           New conversation
         </Button>
         <View style={{ marginTop: 10 }}>
@@ -293,9 +445,13 @@ export function CopilotScreen(): React.JSX.Element {
               key={item.id}
               icon="sparkles"
               title={item.title ?? "Conversation"}
-              subtitle={item.updated_at ? shortDate(item.updated_at) : undefined}
+              subtitle={
+                item.updated_at ? shortDate(item.updated_at) : undefined
+              }
               status={
-                item.id === selectedId ? { label: "Open", tone: "accent" } : undefined
+                item.id === selectedId
+                  ? { label: "Open", tone: "accent" }
+                  : undefined
               }
               onPress={() => {
                 setActiveId(item.id);

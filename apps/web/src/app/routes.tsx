@@ -5,11 +5,13 @@ import { AccountDetailPage } from "../features/accounting/AccountDetailPage";
 import { AutomationsPage } from "../features/automations/AutomationsPage";
 import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
-import { CopilotPage } from "../features/copilot/CopilotPage";
+import { AskPage } from "../features/ask/AskPage";
+import { AiSettingsPage } from "../features/ask/AiSettingsPage";
+import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
+import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
-import { MessagesPage } from "../features/messages/MessagesPage";
 import { MoneyPage } from "../features/money/MoneyPage";
 import { RecordsPage } from "../features/sales/RecordsPage";
 import { ReportsPage } from "../features/reports/ReportsPage";
@@ -49,9 +51,13 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/money":
       return <MoneyPage />;
     case "/app/ask":
-      return <CopilotPage />;
+      return <AskPage />;
     case "/app/ask/history":
-      return <MessagesPage />;
+      return <ChatHistoryPage />;
+    case "/app/ask/settings":
+      return <AiSettingsPage />;
+    case "/app/ask/memory-cleared":
+      return <MemoryClearedPage />;
     case "/app/tools":
       return <ToolsPage />;
     case "/app/workspace":

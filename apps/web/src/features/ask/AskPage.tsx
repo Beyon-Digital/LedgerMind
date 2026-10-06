@@ -14,6 +14,7 @@ import {
   Text,
 } from "@finops/ui";
 import {
+  useCancelRun,
   useCopilotConversation,
   useCopilotConversations,
   useCopilotRun,
@@ -23,7 +24,8 @@ import {
   useSendMessage,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
-import type { CopilotRunEvent } from "../../lib/copilot-api";
+import type { ContextRef, CopilotRunEvent, RunMode } from "../../lib/copilot-api";
+import { navigate } from "../../lib/router";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 
 /** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
@@ -88,6 +90,49 @@ function pendingProposalId(events: CopilotRunEvent[]): string | null {
   return null;
 }
 
+/** `CopilotMessage.context_refs` is `unknown` JSON — keep only the entries
+ * that carry the grounding shape (`kind`/`id`, optional `label`). */
+export function contextRefsOf(raw: unknown): ContextRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r): r is ContextRef =>
+      !!r &&
+      typeof r === "object" &&
+      typeof (r as ContextRef).kind === "string" &&
+      typeof (r as ContextRef).id === "string",
+  );
+}
+
+/** Assistant messages can cite grounding — render each ref as an inspectable
+ * source chip (read-only; resolving deeper source views is a later lane). */
+function EvidenceChips({ refs }: { refs: ContextRef[] }): React.JSX.Element | null {
+  if (refs.length === 0) return null;
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+      {refs.map((ref) => (
+        <span
+          key={`${ref.kind}:${ref.id}`}
+          title={`${ref.kind} · ${ref.id}`}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            borderRadius: 999,
+            padding: "3px 10px",
+            fontSize: 11,
+            lineHeight: "16px",
+            color: "var(--lm-text-secondary)",
+            background: "var(--lm-surface-secondary)",
+            border: "1px solid var(--lm-border-default)",
+          }}
+        >
+          {ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function runErrorText(error: unknown): string {
   if (error && typeof error === "object") {
     const e = error as Record<string, unknown>;
@@ -98,10 +143,18 @@ function runErrorText(error: unknown): string {
 }
 
 const PROMPTS = [
-  "What changed in my books this week?",
-  "Summarize receivables by customer",
-  "Draft a journal entry for office rent",
-  "Which documents are missing a match?",
+  "What needs my attention today?",
+  "Who owes me money right now?",
+  "Which bills are waiting on me?",
+  "Show money coming in this month",
+];
+
+/** Run modes are the designed surface: ask + analyze are read-only; act may
+ * stage a reviewable proposal but never executes it inline. */
+const RUN_MODES: { id: RunMode; label: string }[] = [
+  { id: "ask", label: "Ask" },
+  { id: "analyze", label: "Analyze" },
+  { id: "act", label: "Act" },
 ];
 
 function useNarrow(breakpoint = 940): boolean {
@@ -117,7 +170,7 @@ function useNarrow(breakpoint = 940): boolean {
   return narrow;
 }
 
-export function CopilotPage(): React.JSX.Element {
+export function AskPage(): React.JSX.Element {
   const conversations = useCopilotConversations();
   const [activeId, setActiveId] = useState<string | null>(null);
   const createConversation = useCreateConversation();
@@ -134,6 +187,7 @@ export function CopilotPage(): React.JSX.Element {
   const selectedId = activeId ?? items[0]?.id ?? null;
   const conversation = useCopilotConversation(selectedId);
   const send = useSendMessage(selectedId ?? "");
+  const [mode, setMode] = useState<RunMode>("ask");
 
   const messages = useMemo(() => conversation.data?.messages ?? [], [conversation.data]);
   // The run to stream: the one we just started, else the newest run id any
@@ -147,6 +201,7 @@ export function CopilotPage(): React.JSX.Element {
   const liveRunId = pendingRunId ?? lastMessageRunId;
   const run = useCopilotRun(liveRunId);
   const stream = useRunEvents(liveRunId);
+  const cancelRun = useCancelRun(liveRunId);
   const proposals = useResolveProposal(liveRunId);
   const pendingProposal = pendingProposalId(stream.events);
 
@@ -166,7 +221,7 @@ export function CopilotPage(): React.JSX.Element {
     setSendError("");
     setDraft("");
     void send
-      .send(message)
+      .sendMode(message, mode)
       .then(({ run: started }) => setPendingRunId(started.id))
       .catch((error) => setSendError(queryError(error)));
   };
@@ -227,15 +282,35 @@ export function CopilotPage(): React.JSX.Element {
           Load older
         </button>
       ) : null}
+      <div style={{ flex: 1 }} />
+      <RecordRow
+        icon="clock"
+        title="Chat history"
+        style={{ minHeight: 40, padding: "0 8px" }}
+        onClick={() => navigate("/app/ask/history")}
+      />
+      <RecordRow
+        icon="settings"
+        title="AI settings"
+        style={{ minHeight: 40, padding: "0 8px" }}
+        onClick={() => navigate("/app/ask/settings")}
+      />
     </>
   );
 
-  const activeTitle = items.find((i) => i.id === selectedId)?.title ?? "New conversation";
+  const activeTitle = items.find((i) => i.id === selectedId)?.title ?? "Ask LedgerMind";
   const runMeta = run.data?.run;
   const threadMeta = [
-    runMeta?.mode ? runMeta.mode[0]!.toUpperCase() + runMeta.mode.slice(1) : "Ask",
+    runMeta?.mode
+      ? runMeta.mode[0]!.toUpperCase() + runMeta.mode.slice(1)
+      : mode === "act"
+        ? "Act"
+        : mode === "analyze"
+          ? "Analyze"
+          : "Ask",
     runMeta?.model_id ?? "LedgerMind Auto",
   ].join(" · ");
+  const cancelled = runMeta?.status === "cancelled";
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -276,6 +351,46 @@ export function CopilotPage(): React.JSX.Element {
                 {sendError}
               </Text>
             ) : null}
+            <div
+              role="group"
+              aria-label="Run mode"
+              style={{ display: "flex", gap: 4, marginBottom: 8 }}
+            >
+              {RUN_MODES.map((m) => {
+                const active = mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMode(m.id)}
+                    style={{
+                      border: "none",
+                      borderRadius: 999,
+                      padding: "4px 12px",
+                      fontSize: 12,
+                      lineHeight: "18px",
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                      background: active
+                        ? "var(--lm-accent-default)"
+                        : "var(--lm-surface-secondary)",
+                      color: active
+                        ? "var(--lm-accent-contrast, #fff)"
+                        : "var(--lm-text-secondary)",
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+              {mode === "act" ? (
+                <Text variant="caption" color="tertiary" style={{ alignSelf: "center" }}>
+                  Act stages a proposal — nothing posts until you approve.
+                </Text>
+              ) : null}
+            </div>
             <CopilotComposer
               value={draft}
               onChange={setDraft}
@@ -326,10 +441,12 @@ export function CopilotPage(): React.JSX.Element {
         {messages.map((message) => {
           const text = messageText(message.content);
           const role = message.role === "user" ? "user" : "assistant";
+          const refs = role === "assistant" ? contextRefsOf(message.context_refs) : [];
           return (
-            <CopilotMessage key={message.id} role={role}>
-              {text || "—"}
-            </CopilotMessage>
+            <div key={message.id}>
+              <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
+              <EvidenceChips refs={refs} />
+            </div>
           );
         })}
         {toolEvents.map((tool, i) => (
@@ -345,9 +462,27 @@ export function CopilotPage(): React.JSX.Element {
         ))}
         {busy && streamText ? <CopilotMessage role="assistant">{streamText}</CopilotMessage> : null}
         {busy ? (
-          <Text variant="caption" color="tertiary" style={{ display: "block", padding: "4px 0" }}>
-            Copilot is working…
-          </Text>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 0" }}>
+            <Text variant="caption" color="tertiary" style={{ flex: 1 }}>
+              {mode === "act" ? "Working — a proposal may need your approval…" : "Working…"}
+            </Text>
+            {liveRunId ? (
+              <button
+                type="button"
+                className="fu-link"
+                onClick={() => cancelRun.mutate()}
+                disabled={cancelRun.isPending}
+                style={{ fontSize: 12 }}
+              >
+                {cancelRun.isPending ? "Cancelling…" : "Stop"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {cancelled ? (
+          <CopilotMessage role="assistant">
+            Stopped before it changed anything — nothing was posted.
+          </CopilotMessage>
         ) : null}
         {run.data?.run?.status === "failed" ? (
           <CopilotMessage role="assistant">
