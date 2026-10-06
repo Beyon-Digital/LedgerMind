@@ -48,11 +48,16 @@ export function useCopilotConversation(conversationId: string | null) {
     queryKey: workspaceKeys.copilotConversation(conversationId ?? "none", t),
     staleTime: stale.feed,
     enabled: conversationId !== null,
-    queryFn: ({ signal }) => copilotApi.conversation(conversationId!, { signal }),
+    queryFn: ({ signal }) =>
+      copilotApi.conversation(conversationId!, { signal }),
   });
 }
 
-export const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+export const TERMINAL_RUN_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+]);
 
 /** Durable run row — the event stream is the live feed, but the row is
  * polled while the run is live so a missed terminal event can never leave
@@ -98,16 +103,23 @@ export function useCreateConversation(): UseMutationResult<
   return useMutation({
     mutationFn: (title?: string) => copilotApi.createConversation(title),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant()) }),
+      queryClient.invalidateQueries({
+        queryKey: workspaceKeys.copilotConversations(tenant()),
+      }),
   });
 }
 
 export function useStartRun(
   conversationId: string,
-): UseMutationResult<Awaited<ReturnType<typeof copilotApi.startRun>>, Error, StartRunBody> {
+): UseMutationResult<
+  Awaited<ReturnType<typeof copilotApi.startRun>>,
+  Error,
+  StartRunBody
+> {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: StartRunBody) => copilotApi.startRun(conversationId, body),
+    mutationFn: (body: StartRunBody) =>
+      copilotApi.startRun(conversationId, body),
     onSuccess: ({ run }) => {
       const t = tenant();
       void queryClient.invalidateQueries({
@@ -167,7 +179,10 @@ export interface RunStreamState {
  * sequence on drops; resolves on the verified terminal event; dies with the
  * caller's unmount OR a workspace switch — tenant-A frames never land in B
  * because the subscription lives under the tenant-scoped hook. */
-export function useRunEvents(runId: string | null, afterSequence = 0): RunStreamState {
+export function useRunEvents(
+  runId: string | null,
+  afterSequence = 0,
+): RunStreamState {
   const t = useWorkspaceTenant();
   const [state, setState] = useState<RunStreamState>({
     events: [],
@@ -177,14 +192,21 @@ export function useRunEvents(runId: string | null, afterSequence = 0): RunStream
   });
 
   useEffect(() => {
-    if (!runId) return;
-    const controller = new AbortController();
-    const seen = new Set<number>();
     // The hook's event list lives OUTSIDE the tenant-scoped query cache —
     // the workspace cache wipe can't clear it. Depend on `t` so a switch
     // aborts the stream, resets this state, and resubscribes under the new
     // tenant (the fetch picks up the fresh x-tenant-id at call time).
-    setState({ events: [], lastSequence: afterSequence, terminal: false, error: null });
+    // Reset BEFORE the null guard — a cleared runId must drop the previous
+    // run's events, or a fresh conversation inherits stale tool chips.
+    setState({
+      events: [],
+      lastSequence: afterSequence,
+      terminal: false,
+      error: null,
+    });
+    if (!runId) return;
+    const controller = new AbortController();
+    const seen = new Set<number>();
 
     void subscribeRunEvents(
       runId,
@@ -222,7 +244,10 @@ export function useSendMessage(conversationId: string) {
     ...startRun,
     send: (message: string, opts: Omit<StartRunBody, "message"> = {}) =>
       startRun.mutateAsync({ message, ...opts }),
-    sendMode: (message: string, mode: RunMode, opts: Omit<StartRunBody, "message" | "mode"> = {}) =>
-      startRun.mutateAsync({ message, mode, ...opts }),
+    sendMode: (
+      message: string,
+      mode: RunMode,
+      opts: Omit<StartRunBody, "message" | "mode"> = {},
+    ) => startRun.mutateAsync({ message, mode, ...opts }),
   };
 }

@@ -11,7 +11,7 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { rollupJournalLines } from "@finops/api-client";
+import { rollupJournalLines, scaledMoney } from "@finops/api-client";
 
 import { accountingApi, type Overview } from "../../lib/api";
 import { usePrimaryBook } from "../../lib/finance";
@@ -55,6 +55,13 @@ export function MoneyScreen(): React.JSX.Element {
   });
   const data = overview.data;
   const activity = rollupJournalLines(data?.activity ?? []);
+  // lifecycle OPEN includes fully-settled items — count what still owes.
+  const receivableCount = (openReceivables.data ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
+  const payableCount = (openPayables.data?.items ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
 
   return (
     <ScreenShell title="Money">
@@ -90,7 +97,7 @@ export function MoneyScreen(): React.JSX.Element {
             style={{ marginTop: 4 }}
           />
           <NText variant="small" color={colors.textTertiary}>
-            {openReceivables.data?.length ?? 0} open
+            {receivableCount} open
           </NText>
           <Button
             variant="ghost"
@@ -111,7 +118,7 @@ export function MoneyScreen(): React.JSX.Element {
             style={{ marginTop: 4 }}
           />
           <NText variant="small" color={colors.textTertiary}>
-            {openPayables.data?.items.length ?? 0} open
+            {payableCount} open
           </NText>
           <Button
             variant="ghost"

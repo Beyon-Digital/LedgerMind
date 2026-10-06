@@ -1,60 +1,54 @@
 import React from "react";
-import { StyleSheet, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Tabs, usePathname, useRouter } from "expo-router";
-import { NavItem, useTheme } from "@finops/ui-native";
+import { NativeTabs } from "expo-router/unstable-native-tabs";
+import { useTheme } from "@finops/ui-native";
 
-import { DESTINATIONS, activeDestination } from "../../../lib/nav";
-
-/** Custom bottom tab bar — 4 v2 destinations, safe-area padded, tab
- * layout from the shared molecule (64px target, icon + overline label). */
-function BottomTabs(): React.JSX.Element {
-  const { colors } = useTheme();
-  const pathname = usePathname();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const active = activeDestination(pathname);
-  return (
-    <View
-      style={[
-        styles.bar,
-        {
-          backgroundColor: colors.surfacePrimary,
-          borderTopColor: colors.borderDefault,
-          paddingBottom: insets.bottom,
-        },
-      ]}
-    >
-      {DESTINATIONS.map((item) => (
-        <NavItem
-          key={item.id}
-          item={item}
-          layout="tab"
-          active={active === item.id}
-          onPress={() => router.push(item.route as never)}
-        />
-      ))}
-    </View>
-  );
-}
-
+/** v2 bottom navigation — platform-native tab bar (UITabBarController on
+ * iOS, Material bottom navigation on Android) so system insets, touch
+ * feedback, badges and accessibility come free. The four v2 destinations
+ * match the web shell; expert surfaces stay behind the More screen. */
 export default function TabsLayout(): React.JSX.Element {
+  const { colors } = useTheme();
   return (
-    <Tabs screenOptions={{ headerShown: false }} tabBar={() => <BottomTabs />}>
-      <Tabs.Screen name="home" />
-      <Tabs.Screen name="tasks" />
-      <Tabs.Screen name="money" />
-      <Tabs.Screen name="ask" />
-    </Tabs>
+    <NativeTabs
+      tintColor={colors.accentStrong}
+      iconColor={{
+        default: colors.textTertiary,
+        selected: colors.accentStrong,
+      }}
+      labelStyle={{
+        default: { color: colors.textTertiary },
+        selected: { color: colors.accentStrong },
+      }}
+      backgroundColor={colors.surfacePrimary}
+      shadowColor={colors.borderDefault}
+      indicatorColor={colors.accentSubtle}
+      minimizeBehavior="onScrollDown"
+    >
+      <NativeTabs.Trigger name="home">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: "house", selected: "house.fill" }}
+          md="home"
+        />
+        <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="tasks">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: "checklist.unchecked", selected: "checklist" }}
+          md="checklist"
+        />
+        <NativeTabs.Trigger.Label>Tasks</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="money">
+        <NativeTabs.Trigger.Icon
+          sf={{ default: "banknote", selected: "banknote.fill" }}
+          md="payments"
+        />
+        <NativeTabs.Trigger.Label>Money</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="ask">
+        <NativeTabs.Trigger.Icon sf="sparkles" md="auto_awesome" />
+        <NativeTabs.Trigger.Label>Ask</NativeTabs.Trigger.Label>
+      </NativeTabs.Trigger>
+    </NativeTabs>
   );
 }
-
-const styles = StyleSheet.create({
-  bar: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    justifyContent: "space-around",
-    minHeight: 64,
-    borderTopWidth: 1,
-  },
-});

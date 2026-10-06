@@ -418,9 +418,16 @@ export function CopilotMessage({
             : { backgroundColor: "transparent" },
         ]}
       >
-        <NText variant="body" color={colors.textPrimary}>
-          {children}
-        </NText>
+        {typeof children === "string" ? (
+          <NText variant="body" color={colors.textPrimary}>
+            {children}
+          </NText>
+        ) : (
+          // Structured content (e.g. markdown-rendered assistant prose)
+          // brings its own NText/Views — Views inside a Text are unreliable
+          // on Android, so they can't nest under the string wrapper.
+          children
+        )}
       </View>
     </View>
   );

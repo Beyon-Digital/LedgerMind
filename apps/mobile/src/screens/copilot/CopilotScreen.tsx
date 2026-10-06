@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  StyleSheet,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -84,6 +85,102 @@ function eventTool(
   return { name, meta };
 }
 
+/** Inline markdown for assistant prose — bold/italic/code spans inside a
+ * single Text flow (nesting real views inside Text is unreliable on
+ * Android). Block syntax is normalised to clean lines first. */
+// Plain-object style — assignable to NText's style prop while staying
+// spreadable for the heading transform (StyleProp can be array/false).
+type MdSpan = {
+  text: string;
+  style?: {
+    fontFamily?: string;
+    fontWeight?: "400" | "500" | "600" | "700";
+    fontStyle?: "italic" | "normal";
+  };
+};
+
+function inlineMarkdown(line: string): MdSpan[] {
+  const spans: MdSpan[] = [];
+  // **bold** / __bold__ / *italic* / _italic_ / `code`
+  const re = /(\*\*|__|\*|_|`)(.+?)\1/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line))) {
+    if (m.index > last) spans.push({ text: line.slice(last, m.index) });
+    const style: MdSpan["style"] =
+      m[1] === "`"
+        ? {
+            fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
+          }
+        : m[1] === "**" || m[1] === "__"
+          ? { fontWeight: "700" as const }
+          : { fontStyle: "italic" as const };
+    spans.push({ text: m[2]!, style });
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) spans.push({ text: line.slice(last) });
+  return spans.length ? spans : [{ text: line }];
+}
+
+/** LLM markdown → RN-friendly blocks: headings become bold lines, rules
+ * become a visual divider, bullets become • — nothing raw leaks. */
+function assistantBlocks(
+  text: string,
+): { kind: "hr" | "text"; spans?: MdSpan[] }[] {
+  return text
+    .split(/\r?\n/)
+    .map((raw) => {
+      const line = raw.trimEnd();
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line))
+        return { kind: "hr" as const };
+      const heading = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+      const bullet =
+        line.match(/^\s*[-*+]\s+(.*)$/) ?? line.match(/^\s*\d+[.)]\s+(.*)$/);
+      const body = heading?.[1] ?? bullet?.[1] ?? line;
+      const prefix = heading ? "" : bullet ? "• " : "";
+      const spans = inlineMarkdown(prefix + body).map((s) =>
+        heading
+          ? { ...s, style: { ...s.style, fontWeight: "700" as const } }
+          : s,
+      );
+      return { kind: "text" as const, spans };
+    })
+    .filter((b) => b.kind === "hr" || b.spans?.some((s) => s.text.trim()));
+}
+
+function AssistantBody({ text }: { text: string }): React.JSX.Element {
+  const { colors } = useTheme();
+  return (
+    <View>
+      {assistantBlocks(text).map((block, i) =>
+        block.kind === "hr" ? (
+          <View
+            key={i}
+            style={{
+              height: StyleSheet.hairlineWidth,
+              backgroundColor: colors.borderDefault,
+              marginVertical: 6,
+            }}
+          />
+        ) : (
+          <NText key={i} variant="body" color={colors.textPrimary}>
+            {block.spans!.map((s, j) => (
+              <NText
+                key={j}
+                variant="body"
+                color={colors.textPrimary}
+                style={s.style}
+              >
+                {s.text}
+              </NText>
+            ))}
+          </NText>
+        ),
+      )}
+    </View>
+  );
+}
+
 function eventProposalId(event: CopilotRunEvent): string | null {
   if (!/(approval|proposal)/i.test(event.event_type)) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
@@ -155,6 +252,7 @@ export function CopilotScreen(): React.JSX.Element {
   const [sendError, setSendError] = useState("");
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const feedRef = useRef<ScrollView>(null);
   const [attachments, setAttachments] = useState<
     { id: string; name: string }[]
   >([]);
@@ -258,7 +356,9 @@ export function CopilotScreen(): React.JSX.Element {
     });
   };
 
-  const toolEvents = stream.events
+  // Keyed off liveRunId — a fresh conversation must not inherit the
+  // previous run's tool rows while the stream state resets.
+  const toolEvents = (liveRunId ? stream.events : [])
     .map(eventTool)
     .filter((e): e is { name: string; meta?: string } => e !== null);
   const settled =
@@ -314,13 +414,19 @@ export function CopilotScreen(): React.JSX.Element {
       </View>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={insets.top + 52}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 52 : 0}
       >
         <ScrollView
+          ref={feedRef}
           style={{ flex: 1 }}
           contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
           showsVerticalScrollIndicator={false}
+          // Chat contract: the newest bubble/tool row/“Working…” indicator is
+          // always what you see — no dead air below the fold mid-run.
+          onContentSizeChange={() =>
+            feedRef.current?.scrollToEnd({ animated: true })
+          }
         >
           {!selectedId ? (
             <EmptyState
@@ -352,7 +458,13 @@ export function CopilotScreen(): React.JSX.Element {
               role === "assistant" ? contextRefsOf(message.context_refs) : [];
             return (
               <View key={message.id}>
-                <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
+                {role === "assistant" && text ? (
+                  <CopilotMessage role={role}>
+                    <AssistantBody text={text} />
+                  </CopilotMessage>
+                ) : (
+                  <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
+                )}
                 {refs.length > 0 ? (
                   <View
                     style={{

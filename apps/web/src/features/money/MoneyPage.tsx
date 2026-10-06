@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Button, MoneyText, Text } from "@finops/ui";
-import { rollupJournalLines } from "@finops/api-client";
+import { rollupJournalLines, scaledMoney } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -41,6 +41,13 @@ export function MoneyPage(): React.JSX.Element {
   }
   const data = overview.data;
   const activity = rollupJournalLines(data?.activity ?? []);
+  // lifecycle OPEN includes fully-settled items — count what still owes.
+  const receivableCount = (openReceivables.data ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
+  const payableCount = (openPayables.data?.items ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
 
   return (
     <div className="lm-page">
@@ -55,14 +62,14 @@ export function MoneyPage(): React.JSX.Element {
         <MoneyCard
           label="Customers owe you"
           amount={displayMoney(data?.receivables)}
-          caption={`${openReceivables.data?.length ?? 0} open`}
+          caption={`${receivableCount} open`}
           href="/app/money/incoming"
           cta="See what's coming in"
         />
         <MoneyCard
           label="You owe suppliers"
           amount={displayMoney(data?.payables)}
-          caption={`${openPayables.data?.items.length ?? 0} open`}
+          caption={`${payableCount} open`}
           href="/app/money/outgoing"
           cta="See what's going out"
         />
