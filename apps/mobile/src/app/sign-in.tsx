@@ -8,7 +8,12 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { StyleSheet, View } from "react-native";
+import {
+  KeyboardAvoidingView,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useAuthRequest } from "expo-auth-session";
@@ -105,92 +110,98 @@ export default function SignInScreen(): React.JSX.Element {
   };
 
   return (
-    <View
-      style={[
-        styles.shell,
-        {
-          backgroundColor: colors.bgBase,
+    <KeyboardAvoidingView
+      style={[styles.shell, { backgroundColor: colors.bgBase }]}
+      behavior="padding"
+      keyboardVerticalOffset={0}
+    >
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "space-between",
           paddingTop: insets.top + 28,
           paddingBottom: insets.bottom + 28,
-        },
-      ]}
-    >
-      <View style={styles.brand}>
-        <LogoMark size={44} />
-        <NText
-          variant="title"
-          color={colors.textPrimary}
-          style={{ marginTop: 14 }}
-        >
-          Sign in to LedgerMind
-        </NText>
-        <NText
-          variant="body"
-          color={colors.textSecondary}
-          style={{ marginTop: 6, textAlign: "center" }}
-        >
-          Enter your work email — we&apos;ll send a one-time code.
-        </NText>
-      </View>
-      <View style={styles.actions}>
-        <TextField
-          value={email}
-          onChangeText={setEmail}
-          placeholder="you@company.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoComplete="email"
-          autoCorrect={false}
-          style={{ marginBottom: 10 }}
-        />
-        {emailError ? (
-          <Notice
-            tone="warning"
-            title="Email sign-in"
-            style={{ marginBottom: 10 }}
+        }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.brand}>
+          <LogoMark size={44} />
+          <NText
+            variant="title"
+            color={colors.textPrimary}
+            style={{ marginTop: 14 }}
           >
-            {emailError}
-          </Notice>
-        ) : null}
-        <Button
-          variant="primary"
-          size="lg"
-          block
-          loading={sending}
-          disabled={email.trim().length === 0}
-          onPress={() => void sendCode()}
-        >
-          Continue with email
-        </Button>
-        {authConfigured() ? (
+            Sign in to LedgerMind
+          </NText>
+          <NText
+            variant="body"
+            color={colors.textSecondary}
+            style={{ marginTop: 6, textAlign: "center" }}
+          >
+            Enter your work email — we&apos;ll send a one-time code.
+          </NText>
+        </View>
+        <View style={styles.actions}>
+          <TextField
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@company.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoComplete="email"
+            autoCorrect={false}
+            style={{ marginBottom: 10 }}
+          />
+          {emailError ? (
+            <Notice
+              tone="warning"
+              title="Email sign-in"
+              style={{ marginBottom: 10 }}
+            >
+              {emailError}
+            </Notice>
+          ) : null}
           <Button
-            variant="secondary"
+            variant="primary"
             size="lg"
             block
-            style={{ marginTop: 10 }}
-            disabled={!request || submitting}
-            loading={submitting}
-            onPress={startSignIn}
+            loading={sending}
+            disabled={email.trim().length === 0}
+            onPress={() => void sendCode()}
           >
-            Single sign-on
+            Continue with email
           </Button>
-        ) : (
-          <NText
-            variant="small"
-            color={colors.textTertiary}
-            style={{ marginTop: 10, textAlign: "center" }}
-          >
-            Set EXPO_PUBLIC_AUTH_ISSUER_URL and EXPO_PUBLIC_AUTH_CLIENT_ID to
-            enable single sign-on.
-          </NText>
-        )}
-      </View>
-    </View>
+          {authConfigured() ? (
+            <Button
+              variant="secondary"
+              size="lg"
+              block
+              style={{ marginTop: 10 }}
+              disabled={!request || submitting}
+              loading={submitting}
+              onPress={startSignIn}
+            >
+              Single sign-on
+            </Button>
+          ) : (
+            <NText
+              variant="small"
+              color={colors.textTertiary}
+              style={{ marginTop: 10, textAlign: "center" }}
+            >
+              Set EXPO_PUBLIC_AUTH_ISSUER_URL and EXPO_PUBLIC_AUTH_CLIENT_ID to
+              enable single sign-on.
+            </NText>
+          )}
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  shell: { flex: 1, justifyContent: "space-between", paddingHorizontal: 28 },
+  shell: { flex: 1, paddingHorizontal: 28 },
   brand: { alignItems: "center", marginTop: 88, paddingHorizontal: 20 },
   actions: { marginBottom: 36 },
 });
