@@ -19,7 +19,24 @@ import { PreparePaymentPage } from "../features/payments/PreparePage";
 import { ReleasePaymentPage } from "../features/payments/ReleasePage";
 import { PaymentSentPage } from "../features/payments/SentPage";
 import { PaymentSettledPage } from "../features/payments/SettledPage";
+import { IncomingPage } from "../features/money-in/IncomingPage";
+import { InvoiceDetailPage } from "../features/money-in/InvoiceDetailPage";
+import { InvoiceIssuedPage } from "../features/money-in/InvoiceIssuedPage";
+import { InvoiceNewPage } from "../features/money-in/InvoiceNewPage";
+import { InvoiceReviewPage } from "../features/money-in/InvoiceReviewPage";
+import { ReceiptPage } from "../features/money-in/ReceiptPage";
+import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
+import { ExpensePage } from "../features/expenses/ExpensePage";
+import { ExpenseSubmittedPage } from "../features/expenses/ExpenseSubmittedPage";
+import { BillApprovedPage } from "../features/money-out/BillApprovedPage";
+import { BillReviewPage } from "../features/money-out/BillReviewPage";
+import { BillsPage } from "../features/money-out/BillsPage";
+import { DocumentReviewPage } from "../features/money-out/DocumentReviewPage";
+import { DuplicatePage } from "../features/money-out/DuplicatePage";
+import { EvidenceDetailPage } from "../features/money-out/EvidenceDetailPage";
+import { EvidencePage } from "../features/money-out/EvidencePage";
+import { UploadPage } from "../features/money-out/UploadPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
 import { MoneyPage } from "../features/money/MoneyPage";
@@ -51,6 +68,46 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (legacy) return <Redirect to={legacy} />;
   const detail = path.match(/^\/app\/tools\/accounting\/accounts\/([^/]+)$/);
   if (detail) return <AccountDetailPage number={decodeURIComponent(detail[1] ?? "")} />;
+  // UX v2 money-in lane — parameterized subroutes resolve before the switch.
+  const invoice = path.match(
+    /^\/app\/money\/invoices\/(?!new(?:\/|$))([^/]+)(?:\/(review|issued|edit))?$/,
+  );
+  if (invoice) {
+    const headerId = decodeURIComponent(invoice[1] ?? "");
+    if (invoice[2] === "review") return <InvoiceReviewPage tenant={tenant} headerId={headerId} />;
+    if (invoice[2] === "issued") return <InvoiceIssuedPage tenant={tenant} headerId={headerId} />;
+    if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
+    return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
+  }
+  const receiptNew = path.match(/^\/app\/money\/receipts\/new(?:\/([^/]+))?$/);
+  if (receiptNew) {
+    return <ReceiptPage tenant={tenant} openItemId={receiptNew[1]} />;
+  }
+  const receipt = path.match(/^\/app\/money\/receipts\/([^/]+)$/);
+  if (receipt) {
+    return (
+      <ReceiptRecordedPage tenant={tenant} settlementId={decodeURIComponent(receipt[1] ?? "")} />
+    );
+  }
+  // UX v2 money-out lane — parameterized subroutes resolve before the switch.
+  const billDuplicate = path.match(/^\/app\/money\/bills\/([^/]+)\/duplicate$/);
+  if (billDuplicate) return <DuplicatePage billId={decodeURIComponent(billDuplicate[1] ?? "")} />;
+  const billApproved = path.match(/^\/app\/money\/bills\/([^/]+)\/approved$/);
+  if (billApproved) return <BillApprovedPage billId={decodeURIComponent(billApproved[1] ?? "")} />;
+  const billDetail = path.match(/^\/app\/money\/bills\/([^/]+)$/);
+  if (billDetail) return <BillReviewPage billId={decodeURIComponent(billDetail[1] ?? "")} />;
+  const documentDetail = path.match(/^\/app\/money\/documents\/([^/]+)$/);
+  if (documentDetail) {
+    return <DocumentReviewPage evidenceId={decodeURIComponent(documentDetail[1] ?? "")} />;
+  }
+  const evidenceDetail = path.match(/^\/app\/money\/evidence\/([^/]+)$/);
+  if (evidenceDetail) {
+    return <EvidenceDetailPage evidenceId={decodeURIComponent(evidenceDetail[1] ?? "")} />;
+  }
+  const expenseSubmitted = path.match(/^\/app\/tools\/expense\/([^/]+)\/submitted$/);
+  if (expenseSubmitted) {
+    return <ExpenseSubmittedPage claimId={decodeURIComponent(expenseSubmitted[1] ?? "")} />;
+  }
   switch (path) {
     case "/app":
     case "/app/":
@@ -88,23 +145,18 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <SettingsPage />;
     // ── Money sub-surfaces (Phase 3 lanes build the journeys) ──
     case "/app/money/incoming":
-      return (
-        <RecordsPage
-          title="Money coming in"
-          description="Invoices, receipts and what customers owe."
-          emptyTitle="Nothing coming in yet"
-          emptyBody="Invoices you issue appear here — create the first one."
-        />
-      );
+      return <IncomingPage tenant={tenant} />;
+    case "/app/money/invoices/new":
+      return <InvoiceNewPage tenant={tenant} />;
     case "/app/money/outgoing":
-      return (
-        <RecordsPage
-          title="Money going out"
-          description="Bills, expenses and what you owe."
-          emptyTitle="Nothing going out yet"
-          emptyBody="Bills you record appear here — add a document or ask LedgerMind."
-        />
-      );
+    case "/app/money/bills":
+      return <BillsPage />;
+    case "/app/money/documents/new":
+      return <UploadPage />;
+    case "/app/money/evidence":
+      return <EvidencePage />;
+    case "/app/tools/expense":
+      return <ExpensePage />;
     case "/app/money/bank":
       return <BankingPage />;
     case "/app/money/bank/match":

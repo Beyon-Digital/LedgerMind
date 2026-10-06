@@ -63,6 +63,24 @@ export const workspaceKeys = {
     [...workspaceKeys.reports(t), "balance-sheet"] as const,
   contacts: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "contacts"] as const,
+  /** UX v2 money-in lane — receivables/documents/settlements + the customer
+   * pick-list (v2 `list_contacts`, not the v1 contacts page). */
+  moneyIn: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "money-in"] as const,
+  moneyIncoming: (bookId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "incoming", bookId ?? "none"] as const,
+  moneyDocument: (headerId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "document", headerId] as const,
+  moneyOpenItems: (partyId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-items", partyId ?? "all"] as const,
+  moneyOpenItem: (openItemId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-item", openItemId] as const,
+  moneySettlement: (settlementId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "settlement", settlementId] as const,
+  moneyCustomers: (t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "customers"] as const,
+  entityProfile: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "entity-profile"] as const,
   media: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "media"] as const,
   mediaStats: (t: string = tenant()) =>
@@ -194,6 +212,21 @@ export async function invalidateLedgerWrites(
     client.invalidateQueries({ queryKey: workspaceKeys.ledger(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.suggestions(t) }),
+  ]);
+}
+
+/** Entries a commercial/receivable write can affect — invoice/receipt
+ * commands move open items, snapshots, aging, and book balances. */
+export async function invalidateMoneyInWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.moneyIn(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.books(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
   ]);
 }
 
