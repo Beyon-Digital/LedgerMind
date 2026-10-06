@@ -2,9 +2,12 @@ import { useEffect } from "react";
 
 import { AccountsPage } from "../features/accounting/AccountsPage";
 import { AccountDetailPage } from "../features/accounting/AccountDetailPage";
+import { AssetsPage } from "../features/assets/AssetsPage";
+import { AuditPage } from "../features/audit/AuditPage";
 import { AutomationsPage } from "../features/automations/AutomationsPage";
 import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
+import { GroupPage } from "../features/group/GroupPage";
 import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
@@ -13,12 +16,19 @@ import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/Recov
 import { DocumentsPage } from "../features/documents/DocumentsPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
+import { InventoryItemPage } from "../features/inventory/InventoryItemPage";
+import { JournalDetailPage } from "../features/journal/JournalDetailPage";
+import { JournalPage } from "../features/journal/JournalPage";
 import { MoneyPage } from "../features/money/MoneyPage";
+import { ProcurementPage } from "../features/procurement/ProcurementPage";
+import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { RecordsPage } from "../features/sales/RecordsPage";
 import { ReportsPage } from "../features/reports/ReportsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { TasksPage } from "../features/tasks/TasksPage";
+import { TaxPage } from "../features/tax/TaxPage";
 import { ToolPlaceholder, ToolsPage } from "../features/tools/ToolsPage";
+import { TreasuryPage } from "../features/treasury/TreasuryPage";
 import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { navigate } from "../lib/router";
@@ -42,6 +52,10 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (legacy) return <Redirect to={legacy} />;
   const detail = path.match(/^\/app\/tools\/accounting\/accounts\/([^/]+)$/);
   if (detail) return <AccountDetailPage number={decodeURIComponent(detail[1] ?? "")} />;
+  const journalDetail = path.match(/^\/app\/tools\/journal\/([^/]+)$/);
+  if (journalDetail) return <JournalDetailPage id={journalDetail[1] ?? ""} />;
+  const itemDetail = path.match(/^\/app\/tools\/inventory\/items\/([^/]+)$/);
+  if (itemDetail) return <InventoryItemPage id={itemDetail[1] ?? ""} />;
   switch (path) {
     case "/app":
     case "/app/":
@@ -145,54 +159,21 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
         />
       );
     case "/app/tools/procurement":
-      return (
-        <ToolPlaceholder
-          title="Procurement"
-          body="Purchase requests and order flow — landing with the expert-surfaces phase."
-        />
-      );
+      return <ProcurementPage />;
+    case "/app/tools/journal":
+      return <JournalPage />;
     case "/app/tools/projects":
-      return (
-        <ToolPlaceholder
-          title="Projects"
-          body="Project profitability — landing with the expert-surfaces phase."
-        />
-      );
+      return <ProjectsPage />;
     case "/app/tools/assets":
-      return (
-        <ToolPlaceholder
-          title="Assets"
-          body="Fixed assets and depreciation schedules — landing with the expert-surfaces phase."
-        />
-      );
+      return <AssetsPage />;
     case "/app/tools/tax":
-      return (
-        <ToolPlaceholder
-          title="Tax"
-          body="Tax readiness and filings — landing with the expert-surfaces phase."
-        />
-      );
+      return <TaxPage />;
     case "/app/tools/treasury":
-      return (
-        <ToolPlaceholder
-          title="Cash ahead"
-          body="Forecast, runway and treasury positions — landing with the expert-surfaces phase."
-        />
-      );
+      return <TreasuryPage />;
     case "/app/tools/group":
-      return (
-        <ToolPlaceholder
-          title="Group reporting"
-          body="Consolidated view across entities — landing with the expert-surfaces phase."
-        />
-      );
+      return <GroupPage />;
     case "/app/tools/audit":
-      return (
-        <ToolPlaceholder
-          title="Audit"
-          body="Auditor workspace — evidence and trail. Landing with the expert-surfaces phase."
-        />
-      );
+      return <AuditPage />;
     default:
       return <HomePage />;
   }
