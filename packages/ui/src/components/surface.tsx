@@ -58,7 +58,15 @@ export function Surface({
 }
 
 export type TextVariant = TypeToken;
-export type TextColor = "primary" | "secondary" | "tertiary" | "inverse" | "accent" | "inherit";
+export type TextColor =
+  | "primary"
+  | "secondary"
+  | "tertiary"
+  | "inverse"
+  | "accent"
+  | "warning"
+  | "danger"
+  | "inherit";
 
 const colorVar: Record<TextColor, string> = {
   primary: "var(--lm-text-primary)",
@@ -66,6 +74,8 @@ const colorVar: Record<TextColor, string> = {
   tertiary: "var(--lm-text-tertiary)",
   inverse: "var(--lm-text-inverse)",
   accent: "var(--lm-accent-strong)",
+  warning: "var(--lm-warning-default)",
+  danger: "var(--lm-danger-default)",
   inherit: "inherit",
 };
 
@@ -133,7 +143,9 @@ export function MoneyText({
   style,
   ...props
 }: MoneyTextProps) {
-  const display = `${currency ?? ""}${amount}`;
+  // Signed zero arrives from the wire for rows that are exactly zero —
+  // display the unsigned form (a nonzero sign is preserved verbatim).
+  const display = `${currency ?? ""}${amount.replace(/^-(?=0+(\.0+)?$)/, "")}`;
   const t = typography[variant];
   return (
     <span

@@ -1,10 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Button, MoneyText, Text } from "@finops/ui";
+import { rollupJournalLines } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
-import { displayMoney } from "../../lib/finance";
+import { displayMoney, usePrimaryBook } from "../../lib/finance";
+import { listOpenItems as listPayableOpenItems } from "../payments/paymentsLib";
+import { listOpenItems as listReceivableOpenItems } from "../money-in/api";
 import { Card, ErrorState } from "../common/States";
 
 /** Money — separates cash, money customers owe and money owed to
@@ -17,11 +20,27 @@ export function MoneyPage(): React.JSX.Element {
     staleTime: stale.overview,
     queryFn: ({ signal }) => accountingApi.overview({ signal }),
   });
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  // overview's *_count fields count ledger ACCOUNTS, not open items — the
+  // real open counts come from the open-items reads.
+  const openReceivables = useQuery({
+    queryKey: [...workspaceKeys.overview(), "open-receivable-count"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listReceivableOpenItems({ lifecycle: "OPEN" }, { signal }),
+  });
+  const openPayables = useQuery({
+    queryKey: [...workspaceKeys.overview(), "open-payable-count", bookId ?? "none"],
+    staleTime: stale.feed,
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listPayableOpenItems({ lifecycle: "OPEN", bookId }, { signal }),
+  });
 
   if (overview.isError) {
     return <ErrorState error={overview.error} onRetry={() => overview.refetch()} />;
   }
   const data = overview.data;
+  const activity = rollupJournalLines(data?.activity ?? []);
 
   return (
     <div className="lm-page">
@@ -36,14 +55,14 @@ export function MoneyPage(): React.JSX.Element {
         <MoneyCard
           label="Customers owe you"
           amount={displayMoney(data?.receivables)}
-          caption={`${data?.receivable_count ?? 0} open`}
+          caption={`${openReceivables.data?.length ?? 0} open`}
           href="/app/money/incoming"
           cta="See what's coming in"
         />
         <MoneyCard
           label="You owe suppliers"
           amount={displayMoney(data?.payables)}
-          caption={`${data?.payable_count ?? 0} open`}
+          caption={`${openPayables.data?.items.length ?? 0} open`}
           href="/app/money/outgoing"
           cta="See what's going out"
         />
@@ -85,15 +104,15 @@ export function MoneyPage(): React.JSX.Element {
           Recent activity
         </Text>
         <Card>
-          {(data?.activity ?? []).length === 0 ? (
+          {activity.length === 0 ? (
             <Text variant="body" color="secondary">
               No posted activity yet. Journals you post appear here with their source.
             </Text>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {data!.activity.slice(0, 6).map((a) => (
+              {activity.slice(0, 6).map((a) => (
                 <div
-                  key={a.id}
+                  key={a.journal_entry_id}
                   style={{
                     display: "flex",
                     alignItems: "baseline",
@@ -108,15 +127,7 @@ export function MoneyPage(): React.JSX.Element {
                   <Text variant="label" color="primary" style={{ flex: 1, minWidth: 0 }} truncate>
                     {a.description}
                   </Text>
-                  <Text variant="small" color="secondary" truncate style={{ maxWidth: 140 }}>
-                    {a.account_name}
-                  </Text>
-                  <MoneyText
-                    amount={displayMoney(
-                      a.debit_amount !== "0.0000" ? a.debit_amount : a.credit_amount,
-                    )}
-                    variant="label"
-                  />
+                  <MoneyText amount={displayMoney(a.amount)} variant="label" />
                 </div>
               ))}
             </div>

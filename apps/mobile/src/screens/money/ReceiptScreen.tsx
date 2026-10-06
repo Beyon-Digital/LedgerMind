@@ -286,6 +286,9 @@ export function ReceiptScreen(): React.JSX.Element {
               {error ? <LaneNotice tone="warning">{error}</LaneNotice> : null}
             </>
           )}
+          {openItems.length === 0 && !selectedItem && error ? (
+            <LaneNotice tone="warning">{error}</LaneNotice>
+          ) : null}
         </ScrollView>
 
         <DecisionBar note="Books the receipt and applies it to the invoice — retrying is safe.">
@@ -297,6 +300,7 @@ export function ReceiptScreen(): React.JSX.Element {
             style={{ flex: 1 }}
             onPress={() => void submit()}
             loading={record.isPending}
+            disabled={openItems.length === 0 && !selectedItem}
           >
             Record receipt
           </Button>

@@ -9,7 +9,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { IconName } from "@finops/icons";
-import { scaledMoney } from "@finops/api-client";
+import { displayMoney, scaledMoney } from "@finops/api-client";
 
 import {
   Badge,
@@ -286,7 +286,7 @@ export function FinancialReport({
                 key={i}
                 variant="caption"
                 color={colors.textTertiary}
-                style={{ width: 96, textAlign: "right" }}
+                style={{ width: 104, flexShrink: 0, textAlign: "right" }}
                 numberOfLines={1}
               >
                 {c}
@@ -307,7 +307,7 @@ export function FinancialReport({
                   <NText
                     variant="small"
                     color={colors.textPrimary}
-                    style={{ flex: 1 }}
+                    style={{ flex: 1, minWidth: 0 }}
                     numberOfLines={1}
                   >
                     {row.accountNumber} · {row.accountName}
@@ -317,10 +317,12 @@ export function FinancialReport({
                       key={i}
                       variant="smallMedium"
                       color={colors.textPrimary}
-                      style={{ width: 96, textAlign: "right" }}
+                      style={{ width: 104, flexShrink: 0, textAlign: "right" }}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.72}
                     >
-                      {a}
+                      {displayMoney(a)}
                     </NText>
                   ))}
                 </View>
@@ -344,9 +346,12 @@ export function FinancialReport({
                       key={i}
                       variant="smallMedium"
                       color={colors.textPrimary}
-                      style={{ width: 96, textAlign: "right" }}
+                      style={{ width: 104, flexShrink: 0, textAlign: "right" }}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.72}
                     >
-                      {a}
+                      {displayMoney(a)}
                     </NText>
                   ))}
                 </View>
@@ -376,9 +381,12 @@ export function FinancialReport({
                   key={i}
                   variant="bodyMedium"
                   color={colors.textPrimary}
-                  style={{ width: 96, textAlign: "right" }}
+                  style={{ width: 112, flexShrink: 0, textAlign: "right" }}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
-                  {a}
+                  {displayMoney(a)}
                 </NText>
               ))}
             </View>

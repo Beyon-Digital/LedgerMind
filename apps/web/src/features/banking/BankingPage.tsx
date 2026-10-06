@@ -14,7 +14,7 @@ import {
   Surface,
   Text,
 } from "@finops/ui";
-import { accountingApi, type Account } from "../../lib/accounting-api";
+import { accountingApi } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
@@ -23,9 +23,6 @@ import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
 import { BankSessionPanel } from "./BankSessionPanel";
 import { runV2Command, listCashAccounts } from "../payments/paymentsLib";
 import { Select, FormField } from "@finops/ui";
-
-const nameMatches = (account: Account, ...keywords: string[]): boolean =>
-  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
 
 export function ImportModal({
   open,
@@ -268,21 +265,32 @@ export function BankingPage(): React.JSX.Element {
     enabled: bookId != null,
     queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
+  // Canonical cash-account source — the same treasury read Treasury and
+  // payments use — enriched with the GL account for name/number/balance.
+  const cashAccounts = useQuery({
+    queryKey: workspaceKeys.cashAccounts(),
+    staleTime: stale.accounts,
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
+  });
   // One aggregate stats call — never a full vault materialization.
   const stats = useQuery({
     queryKey: workspaceKeys.mediaStats(tenant),
     staleTime: stale.media,
     queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
   });
-  const loading = book.isLoading || accounts.isLoading || stats.isLoading;
+  const loading = book.isLoading || accounts.isLoading || cashAccounts.isLoading || stats.isLoading;
   const error =
     (book.error && queryError(book.error)) ||
     (accounts.error && queryError(accounts.error)) ||
+    (cashAccounts.error && queryError(cashAccounts.error)) ||
     (stats.error && queryError(stats.error)) ||
     "";
-  const cash = (accounts.data ?? []).filter((account) =>
-    nameMatches(account, "cash", "bank", "checking", "operating"),
-  );
+  const accountsById = new Map((accounts.data ?? []).map((account) => [account.id, account]));
+  const cash = (cashAccounts.data ?? []).map((row) => ({
+    row,
+    account: accountsById.get(row.account_id),
+  }));
   return (
     <div className="lm-page">
       <PageHeader
@@ -297,7 +305,7 @@ export function BankingPage(): React.JSX.Element {
       <KPIGrid>
         <MetricCard
           label="Cash accounts"
-          value={accounts.data ? String(cash.length) : "—"}
+          value={cashAccounts.data ? String(cash.length) : "—"}
           footer="In the ledger"
           loading={loading}
         />
@@ -321,11 +329,12 @@ export function BankingPage(): React.JSX.Element {
           error={error ? { message: error } : null}
           onRetry={() => {
             void accounts.refetch();
+            void cashAccounts.refetch();
             void stats.refetch();
           }}
           empty={{
             title: "No cash accounts yet",
-            body: "Create a cash or bank account on the ledger and its balance shows up here.",
+            body: "Treasury setup registers a ledger account as a cash account — payments can only draw on registered accounts.",
             action: (
               <Button
                 variant="secondary"
@@ -342,17 +351,17 @@ export function BankingPage(): React.JSX.Element {
             </Link>
           }
         >
-          {cash.map((account) => (
+          {cash.map(({ row, account }) => (
             <RecordRow
-              key={account.id}
+              key={row.cash_account_id}
               icon="bank"
-              title={account.account_name}
-              subtitle={account.account_number}
+              title={account?.account_name ?? row.cash_key}
+              subtitle={`${account?.account_number ?? row.cash_key} · ${row.role}`}
               status={{
-                label: account.is_active ? "Active" : "Inactive",
-                tone: account.is_active ? "success" : "neutral",
+                label: row.status,
+                tone: row.status === "ACTIVE" ? "success" : "neutral",
               }}
-              trailingTop={account.balance}
+              trailingTop={account?.balance}
             />
           ))}
         </DataCard>

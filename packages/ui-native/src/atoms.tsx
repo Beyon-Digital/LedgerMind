@@ -91,9 +91,12 @@ export function MoneyText({
   style,
   ...props
 }: { amount: string } & Omit<NTextProps, "children">): React.JSX.Element {
+  // Signed zero arrives from the wire for rows that are exactly zero —
+  // display the unsigned form (a nonzero sign is preserved verbatim).
+  const display = amount.replace(/^-(?=0+(\.0+)?$)/, "");
   return (
     <NText variant={variant} color={color} style={style} {...props}>
-      {amount}
+      {display}
     </NText>
   );
 }

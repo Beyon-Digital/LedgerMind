@@ -27,6 +27,7 @@ import {
   shortId,
   titleCase,
 } from "../../lib/workbench";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 
@@ -166,10 +167,11 @@ function RequestSheet({
         </View>
       </View>
       <FormField label="Needed by">
-        <TextField
+        <DateField
           value={neededBy}
-          onChangeText={setNeededBy}
-          placeholder="2026-10-31"
+          onChange={setNeededBy}
+          placeholder="Optional — pick a date"
+          required={false}
         />
       </FormField>
       <FormField label="Justification">

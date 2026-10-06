@@ -318,21 +318,21 @@ export function AccountsScreen(): React.JSX.Element {
         <Button
           variant="secondary"
           onPress={() => setAccountOpen(true)}
-          style={{ flex: 1 }}
+          style={styles.action}
         >
           New account
         </Button>
         <Button
           disabled={book.isLoading || bookId == null}
           onPress={() => setEntryOpen(true)}
-          style={{ flex: 1 }}
+          style={styles.action}
         >
           Journal entry
         </Button>
         <Button
           variant="secondary"
           onPress={() => router.push("/journal" as never)}
-          style={{ flex: 1 }}
+          style={styles.action}
         >
           Journal explorer
         </Button>
@@ -391,6 +391,7 @@ export function AccountsScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", gap: 10 },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  action: { flexBasis: "47%", flexGrow: 1 },
   entryRow: { flexDirection: "row", gap: 8 },
 });

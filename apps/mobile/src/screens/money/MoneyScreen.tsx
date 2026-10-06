@@ -11,9 +11,14 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
+import { rollupJournalLines } from "@finops/api-client";
+
 import { accountingApi, type Overview } from "../../lib/api";
+import { usePrimaryBook } from "../../lib/finance";
+import { listOpenItems as listPayableOpenItems } from "../../lib/payments";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { listOpenItems as listReceivableOpenItems } from "./api";
 import { ScreenShell } from "../../components/shell";
 
 /** Money — separates cash, receivables and payables; entry actions
@@ -27,7 +32,29 @@ export function MoneyScreen(): React.JSX.Element {
     queryFn: ({ signal }) => accountingApi.overview({ signal }),
     staleTime: stale.overview,
   });
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  // overview's *_count fields count ledger ACCOUNTS, not open items — the
+  // real open counts come from the open-items reads.
+  const openReceivables = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "open-receivable-count"],
+    queryFn: ({ signal }) =>
+      listReceivableOpenItems({ lifecycle: "OPEN" }, { signal }),
+    staleTime: stale.feed,
+  });
+  const openPayables = useQuery({
+    queryKey: [
+      ...workspaceKeys.tenant(tenant),
+      "open-payable-count",
+      bookId ?? "none",
+    ],
+    enabled: bookId != null,
+    queryFn: ({ signal }) =>
+      listPayableOpenItems({ lifecycle: "OPEN", bookId }, { signal }),
+    staleTime: stale.feed,
+  });
   const data = overview.data;
+  const activity = rollupJournalLines(data?.activity ?? []);
 
   return (
     <ScreenShell title="Money">
@@ -63,7 +90,7 @@ export function MoneyScreen(): React.JSX.Element {
             style={{ marginTop: 4 }}
           />
           <NText variant="small" color={colors.textTertiary}>
-            {data?.receivable_count ?? 0} open
+            {openReceivables.data?.length ?? 0} open
           </NText>
           <Button
             variant="ghost"
@@ -84,7 +111,7 @@ export function MoneyScreen(): React.JSX.Element {
             style={{ marginTop: 4 }}
           />
           <NText variant="small" color={colors.textTertiary}>
-            {data?.payable_count ?? 0} open
+            {openPayables.data?.items.length ?? 0} open
           </NText>
           <Button
             variant="ghost"
@@ -137,15 +164,15 @@ export function MoneyScreen(): React.JSX.Element {
         Recent activity
       </NText>
       <Card>
-        {(data?.activity ?? []).length === 0 ? (
+        {activity.length === 0 ? (
           <NText variant="body" color={colors.textSecondary}>
             No posted activity yet.
           </NText>
         ) : (
           <View style={{ gap: 10 }}>
-            {data!.activity.slice(0, 5).map((a) => (
+            {activity.slice(0, 5).map((a) => (
               <View
-                key={a.id}
+                key={a.journal_entry_id}
                 style={{
                   flexDirection: "row",
                   gap: 10,
@@ -167,14 +194,7 @@ export function MoneyScreen(): React.JSX.Element {
                 >
                   {a.description}
                 </NText>
-                <MoneyText
-                  amount={
-                    a.debit_amount !== "0.0000"
-                      ? a.debit_amount
-                      : a.credit_amount
-                  }
-                  variant="label"
-                />
+                <MoneyText amount={a.amount} variant="label" />
               </View>
             ))}
           </View>

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
   CardShell,
@@ -108,34 +108,30 @@ export function AuditScreen(): React.JSX.Element {
 
   return (
     <ScreenShell title="Audit">
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          {TABS.map((t) => (
-            <Pressable
-              key={t.value}
-              onPress={() => setTab(t.value)}
-              style={{
-                paddingHorizontal: 12,
-                paddingVertical: 8,
-                borderRadius: 999,
-                backgroundColor:
-                  tab === t.value
-                    ? colors.accentSubtle
-                    : colors.surfaceSecondary,
-              }}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {TABS.map((t) => (
+          <Pressable
+            key={t.value}
+            onPress={() => setTab(t.value)}
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 999,
+              backgroundColor:
+                tab === t.value ? colors.accentSubtle : colors.surfaceSecondary,
+            }}
+          >
+            <NText
+              variant="label"
+              color={
+                tab === t.value ? colors.accentStrong : colors.textTertiary
+              }
             >
-              <NText
-                variant="label"
-                color={
-                  tab === t.value ? colors.accentStrong : colors.textTertiary
-                }
-              >
-                {t.label}
-              </NText>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+              {t.label}
+            </NText>
+          </Pressable>
+        ))}
+      </View>
 
       {tab === "approvals" ? (
         <DataCard

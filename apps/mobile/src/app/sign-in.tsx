@@ -2,7 +2,12 @@
 //! runs through the `email-auth` transport seam: real against the dev
 //! issuer, honestly unavailable elsewhere. SSO stays the production path.
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -10,7 +15,13 @@ import { useAuthRequest } from "expo-auth-session";
 import { Button, Notice, NText, TextField, useTheme } from "@finops/ui-native";
 
 import { authConfigured } from "../lib/config";
-import { authRequestConfig, exchangeCode, signOut } from "../lib/auth";
+import {
+  authRequestConfig,
+  exchangeCode,
+  onAuthChange,
+  readAccessToken,
+  signOut,
+} from "../lib/auth";
 import { requestEmailCode } from "../lib/email-auth";
 import { clearWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
@@ -26,6 +37,16 @@ export default function SignInScreen(): React.JSX.Element {
   );
   const [submitting, setSubmitting] = useState(false);
   const [email, setEmail] = useState("");
+  // Back-nav can land here with a live session (verify-code only replaces
+  // itself) — a valid gate never sits under Home.
+  const token = useSyncExternalStore(
+    onAuthChange,
+    readAccessToken,
+    readAccessToken,
+  );
+  useEffect(() => {
+    if (token) router.replace("/home");
+  }, [token, router]);
   const [sending, setSending] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
 

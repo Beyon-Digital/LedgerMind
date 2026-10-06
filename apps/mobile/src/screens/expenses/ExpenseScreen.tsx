@@ -94,6 +94,17 @@ export function ExpenseScreen(): React.JSX.Element {
     employeePartyId.trim().length > 0 &&
     lines.every(lineComplete) &&
     !busy;
+  const missing: string[] = [];
+  if (!employeePartyId.trim()) missing.push("claimant party id");
+  lines.forEach((line, i) => {
+    if (!lineComplete(line)) {
+      const parts = [
+        !line.description.trim() ? "description" : null,
+        !line.amount.trim() ? "amount" : null,
+      ].filter(Boolean);
+      missing.push(`line ${i + 1} ${parts.join(" and ")}`);
+    }
+  });
 
   const setLine = (index: number, patch: Partial<DraftLine>) =>
     setLines((prev) =>
@@ -318,6 +329,11 @@ export function ExpenseScreen(): React.JSX.Element {
             >
               Submit expense
             </Button>
+            {!canSubmit && !busy && missing.length > 0 ? (
+              <NText variant="caption" color={colors.warningDefault}>
+                Still needed: {missing.join("; ")}
+              </NText>
+            ) : null}
             <NText variant="caption" color={colors.textTertiary}>
               Entity {entity.data?.display_name ?? "…"} · policy{" "}
               {policy.data?.name ?? "DEFAULT"} checks the claim on submit

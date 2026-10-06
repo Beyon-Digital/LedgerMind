@@ -84,6 +84,17 @@ export function ExpensePage(): React.JSX.Element {
     line.description.trim().length > 0 && line.amount.trim().length > 0;
   const canSubmit =
     !!book.data && employeePartyId.trim().length > 0 && lines.every(lineComplete) && !busy;
+  const missing: string[] = [];
+  if (!employeePartyId.trim()) missing.push("claimant party id");
+  lines.forEach((line, i) => {
+    if (!lineComplete(line)) {
+      const parts = [
+        !line.description.trim() ? "description" : null,
+        !line.amount.trim() ? "amount" : null,
+      ].filter(Boolean);
+      missing.push(`line ${i + 1} ${parts.join(" and ")}`);
+    }
+  });
 
   const setLine = (index: number, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((line, i) => (i === index ? { ...line, ...patch } : line)));
@@ -303,6 +314,11 @@ export function ExpensePage(): React.JSX.Element {
                   <Button onClick={() => void submit()} loading={busy} disabled={!canSubmit}>
                     Submit expense
                   </Button>
+                  {!canSubmit && !busy && missing.length > 0 ? (
+                    <Text variant="caption" color="warning">
+                      Still needed: {missing.join("; ")}
+                    </Text>
+                  ) : null}
                   <Text variant="caption" color="tertiary">
                     Entity {entity.data?.display_name ?? "…"} · policy{" "}
                     {policy.data?.name ?? "DEFAULT"} checks the claim on submit

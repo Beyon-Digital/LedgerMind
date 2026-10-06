@@ -364,9 +364,9 @@ function FormCard({
       </FormField>
       <FormField label="Needed by">
         <TextField
+          type="date"
           value={neededBy}
           onChange={(e) => setNeededBy(e.currentTarget.value)}
-          placeholder="YYYY-MM-DD"
         />
       </FormField>
       <FormField label="Justification">
