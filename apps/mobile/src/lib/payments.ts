@@ -80,6 +80,7 @@ export interface ApprovalRow {
   currency?: string | null;
   beneficiary_id?: string | null;
   requester?: string | null;
+  expires_at?: string | null;
   state: string;
   decision_reason?: string | null;
   row_version: number;
