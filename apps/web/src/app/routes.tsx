@@ -5,9 +5,20 @@ import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
 import { CopilotPage } from "../features/copilot/CopilotPage";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
+import { ExpensePage } from "../features/expenses/ExpensePage";
+import { ExpenseSubmittedPage } from "../features/expenses/ExpenseSubmittedPage";
 import { InboxPage } from "../features/inbox/InboxPage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
 import { MessagesPage } from "../features/messages/MessagesPage";
+import { BillApprovedPage } from "../features/money-out/BillApprovedPage";
+import { BillReviewPage } from "../features/money-out/BillReviewPage";
+import { BillsPage } from "../features/money-out/BillsPage";
+import { DocumentReviewPage } from "../features/money-out/DocumentReviewPage";
+import { DuplicatePage } from "../features/money-out/DuplicatePage";
+import { EvidenceDetailPage } from "../features/money-out/EvidenceDetailPage";
+import { EvidencePage } from "../features/money-out/EvidencePage";
+import { PaymentsPlaceholderPage } from "../features/money-out/PaymentsPlaceholderPage";
+import { UploadPage } from "../features/money-out/UploadPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { RecordsPage } from "../features/sales/RecordsPage";
 import { ReportsPage } from "../features/reports/ReportsPage";
@@ -20,6 +31,28 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   const tenant = useActiveTenant();
   const detail = path.match(/^\/app\/accounting\/accounts\/([^/]+)$/);
   if (detail) return <AccountDetailPage number={decodeURIComponent(detail[1] ?? "")} />;
+  // money-out / documents lane (ux-v2): static routes first ("/new" would
+  // otherwise match the detail regex), then detail routes, then the rest.
+  if (path === "/app/money/documents/new") return <UploadPage />;
+  if (path === "/app/money/bills") return <BillsPage />;
+  if (path === "/app/money/evidence") return <EvidencePage />;
+  if (path === "/app/money/payments") return <PaymentsPlaceholderPage />;
+  if (path === "/app/tools/expense") return <ExpensePage />;
+  const billDuplicate = path.match(/^\/app\/money\/bills\/([^/]+)\/duplicate$/);
+  if (billDuplicate) return <DuplicatePage billId={decodeURIComponent(billDuplicate[1] ?? "")} />;
+  const billApproved = path.match(/^\/app\/money\/bills\/([^/]+)\/approved$/);
+  if (billApproved) return <BillApprovedPage billId={decodeURIComponent(billApproved[1] ?? "")} />;
+  const billDetail = path.match(/^\/app\/money\/bills\/([^/]+)$/);
+  if (billDetail) return <BillReviewPage billId={decodeURIComponent(billDetail[1] ?? "")} />;
+  const documentDetail = path.match(/^\/app\/money\/documents\/([^/]+)$/);
+  if (documentDetail)
+    return <DocumentReviewPage evidenceId={decodeURIComponent(documentDetail[1] ?? "")} />;
+  const evidenceDetail = path.match(/^\/app\/money\/evidence\/([^/]+)$/);
+  if (evidenceDetail)
+    return <EvidenceDetailPage evidenceId={decodeURIComponent(evidenceDetail[1] ?? "")} />;
+  const expenseSubmitted = path.match(/^\/app\/tools\/expense\/([^/]+)\/submitted$/);
+  if (expenseSubmitted)
+    return <ExpenseSubmittedPage claimId={decodeURIComponent(expenseSubmitted[1] ?? "")} />;
   switch (path) {
     case "/app/overview":
       return <OverviewPage />;

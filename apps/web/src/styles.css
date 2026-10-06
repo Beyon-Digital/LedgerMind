@@ -114,9 +114,13 @@ button {
 
 /* Drawer chrome only exists ≤940px; hide outright above so a stray open
  * state can never paint an unstyled panel. */
-.lm-drawer { display: none; }
+.lm-drawer {
+  display: none;
+}
 
-.lm-sidebar-desktop { display: contents; }
+.lm-sidebar-desktop {
+  display: contents;
+}
 @media (max-width: 940px) {
   .lm-shell > .lm-sidebar-desktop {
     display: none;
@@ -311,16 +315,42 @@ button {
 
 /* TopBar variants — exactly one renders per form factor. `!important`
  * because TopBar's inline `display:flex` would otherwise beat these. */
-.lm-topbar-mobile { display: none !important; }
+.lm-topbar-mobile {
+  display: none !important;
+}
 @media (max-width: 940px) {
-  .lm-topbar-desktop { display: none !important; }
-  .lm-topbar-mobile { display: flex !important; }
+  .lm-topbar-desktop {
+    display: none !important;
+  }
+  .lm-topbar-mobile {
+    display: flex !important;
+  }
 }
 
 /* Copilot mobile: the rail swaps with the thread (list/thread) so the
  * back link to the conversation list is the only extra affordance —
  * no second header row, no card. */
-.lm-copilot-back { display: none; }
+.lm-copilot-back {
+  display: none;
+}
 @media (max-width: 940px) {
-  .lm-copilot-back { display: inline-flex; align-self: flex-start; margin: -4px 0 4px; }
+  .lm-copilot-back {
+    display: inline-flex;
+    align-self: flex-start;
+    margin: -4px 0 4px;
+  }
+}
+
+/* Decision-layout sticky primary action (phone) — the design calls for a
+ * sticky CTA under 940px; desktop keeps the in-flow button. */
+@media (max-width: 940px) {
+  .lm-sticky-cta {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 0;
+    background: var(--lm-bg-base);
+  }
 }

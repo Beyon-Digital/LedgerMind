@@ -23,23 +23,61 @@ export const NAV_GROUPS: MobileNavGroup[] = [
     items: [
       { id: "overview", label: "Overview", icon: "home", route: "/overview" },
       { id: "inbox", label: "Inbox", icon: "inbox", route: "/inbox" },
-      { id: "messages", label: "Messages", icon: "message", route: "/messages" },
+      {
+        id: "messages",
+        label: "Messages",
+        icon: "message",
+        route: "/messages",
+      },
     ],
   },
   {
     id: "money-in",
     label: "Money in",
     items: [
-      { id: "invoices", label: "Sales", icon: "receipt", route: "/sales/invoices" },
-      { id: "customers", label: "Customers", icon: "users", route: "/sales/customers" },
+      {
+        id: "invoices",
+        label: "Sales",
+        icon: "receipt",
+        route: "/sales/invoices",
+      },
+      {
+        id: "customers",
+        label: "Customers",
+        icon: "users",
+        route: "/sales/customers",
+      },
     ],
   },
   {
     id: "money-out",
     label: "Money out",
     items: [
-      { id: "bills", label: "Purchases", icon: "wallet", route: "/purchases/bills" },
-      { id: "vendors", label: "Vendors", icon: "users", route: "/purchases/vendors" },
+      { id: "bills", label: "Bills", icon: "receipt", route: "/money/bills" },
+      {
+        id: "add-document",
+        label: "Add document",
+        icon: "upload",
+        route: "/money/documents/new",
+      },
+      {
+        id: "expenses",
+        label: "Expenses",
+        icon: "wallet",
+        route: "/tools/expense",
+      },
+      {
+        id: "evidence",
+        label: "Evidence",
+        icon: "file",
+        route: "/money/evidence",
+      },
+      {
+        id: "vendors",
+        label: "Vendors",
+        icon: "users",
+        route: "/purchases/vendors",
+      },
     ],
   },
   {
@@ -47,11 +85,31 @@ export const NAV_GROUPS: MobileNavGroup[] = [
     label: "Control",
     items: [
       { id: "banking", label: "Banking", icon: "bank", route: "/banking" },
-      { id: "accounting", label: "Accounting", icon: "book", route: "/accounting/accounts" },
-      { id: "inventory", label: "Inventory", icon: "package", route: "/inventory" },
+      {
+        id: "accounting",
+        label: "Accounting",
+        icon: "book",
+        route: "/accounting/accounts",
+      },
+      {
+        id: "inventory",
+        label: "Inventory",
+        icon: "package",
+        route: "/inventory",
+      },
       { id: "reports", label: "Reports", icon: "chart", route: "/reports" },
-      { id: "documents", label: "Documents", icon: "file", route: "/documents" },
-      { id: "automations", label: "Automations", icon: "automation", route: "/automations" },
+      {
+        id: "documents",
+        label: "Documents",
+        icon: "file",
+        route: "/documents",
+      },
+      {
+        id: "automations",
+        label: "Automations",
+        icon: "automation",
+        route: "/automations",
+      },
     ],
   },
 ];

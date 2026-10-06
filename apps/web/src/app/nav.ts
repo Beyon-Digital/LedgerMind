@@ -40,7 +40,15 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "money-out",
     label: "Money out",
     items: [
-      { id: "purchases", label: "Purchases", href: "/app/purchases/bills", icon: "wallet" },
+      { id: "bills", label: "Bills", href: "/app/money/bills", icon: "receipt" },
+      {
+        id: "add-document",
+        label: "Add document",
+        href: "/app/money/documents/new",
+        icon: "upload",
+      },
+      { id: "expenses", label: "Expenses", href: "/app/tools/expense", icon: "wallet" },
+      { id: "evidence", label: "Evidence", href: "/app/money/evidence", icon: "file" },
       { id: "vendors", label: "Vendors", href: "/app/purchases/vendors", icon: "users" },
     ],
   },
