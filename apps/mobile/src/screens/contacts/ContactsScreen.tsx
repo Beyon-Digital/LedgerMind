@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Alert } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -161,6 +162,19 @@ export function ContactsScreen({
         queryKey: workspaceKeys.contacts(tenant),
       }),
   });
+  const confirmDeactivate = (contact: Contact) =>
+    Alert.alert(
+      `Deactivate ${contact.name}?`,
+      "They stop appearing as a payee or bill-to party. Their ledger history stays.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Deactivate",
+          style: "destructive",
+          onPress: () => deactivate.mutate(contact),
+        },
+      ],
+    );
 
   const rows = (contacts.data?.contacts ?? []).filter(
     (c) => !search || c.name.toLowerCase().includes(search.toLowerCase()),
@@ -206,7 +220,7 @@ export function ContactsScreen({
               contact.is_active && contact.party_id != null ? (
                 <NText
                   variant="caption"
-                  onPress={() => deactivate.mutate(contact)}
+                  onPress={() => confirmDeactivate(contact)}
                   style={{ color: "#b00020", marginTop: 4 }}
                 >
                   Deactivate

@@ -1,0 +1,343 @@
+import React, { useState } from "react";
+import { StyleSheet, View } from "react-native";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Button,
+  CardShell,
+  DataCard,
+  FormField,
+  Kv,
+  ListRow,
+  NText,
+  TextField,
+  useTheme,
+} from "@finops/ui-native";
+import { ApiError } from "@finops/api-client";
+
+import { usePrimaryBook } from "../../lib/finance";
+import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import {
+  createRequisition,
+  fmtDate,
+  fmtDateTime,
+  getRequisition,
+  money,
+  pick,
+  shortId,
+  titleCase,
+} from "../../lib/workbench";
+import { DateField } from "../../components/date-field";
+import { ScreenShell } from "../../components/shell";
+import { Sheet } from "../../components/sheet";
+
+const isUuid = (v: string) =>
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
+    v.trim(),
+  );
+
+function RequestSheet({
+  open,
+  bookId,
+  onClose,
+  onSubmitted,
+}: {
+  open: boolean;
+  bookId: string;
+  onClose: () => void;
+  onSubmitted: (requisitionId: string | null) => void;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const [currency, setCurrency] = useState("INR");
+  const [description, setDescription] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [unitPrice, setUnitPrice] = useState("");
+  const [neededBy, setNeededBy] = useState("");
+  const [justification, setJustification] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = useMutation({
+    mutationFn: async () => {
+      const idempotencyKey = `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return createRequisition(
+        {
+          book_id: bookId,
+          currency: currency.trim(),
+          needed_by: neededBy.trim() || null,
+          justification: justification.trim() || null,
+          lines: [
+            {
+              line_kind: "GOODS",
+              description: description.trim(),
+              quantity: quantity.trim(),
+              estimated_unit_price: unitPrice.trim() || "0.0000",
+            },
+          ],
+        },
+        idempotencyKey,
+        // The command claim binds the book through the `x-book-id` header.
+        { headers: { "x-book-id": bookId } },
+      );
+    },
+    onSuccess: (result) => {
+      const receipt = result.receipt;
+      const ids = [
+        ((receipt?.business_ids ?? {}) as Record<string, unknown>)
+          .requisition_id,
+        ((receipt?.result ?? {}) as Record<string, unknown>).requisition_id,
+        ...(result.effects ?? []).map((e) => e.target),
+      ];
+      const requisitionId = ids.find(
+        (v): v is string => typeof v === "string" && isUuid(v),
+      );
+      onSubmitted(requisitionId ?? null);
+      onClose();
+      setDescription("");
+      setJustification("");
+      void invalidateLedgerWrites(queryClient, tenant);
+    },
+    onError: (e) =>
+      setError(
+        e instanceof ApiError
+          ? `${e.code ?? "error"}: ${e.message}`
+          : queryError(e),
+      ),
+  });
+  const valid =
+    currency.trim().length === 3 && description.trim() && quantity.trim();
+
+  return (
+    <Sheet
+      open={open}
+      title="Request a purchase"
+      subtitle="Creates a draft requisition — approval flows handle the rest."
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onPress={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!valid}
+            loading={submit.isPending}
+            onPress={() => submit.mutate()}
+          >
+            Request
+          </Button>
+        </>
+      }
+    >
+      <FormField label="Currency">
+        <TextField
+          value={currency}
+          onChangeText={setCurrency}
+          placeholder="INR"
+          autoFocus
+        />
+      </FormField>
+      <FormField label="What do you need?">
+        <TextField
+          value={description}
+          onChangeText={setDescription}
+          placeholder="e.g. 20 packing cartons"
+        />
+      </FormField>
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <FormField label="Quantity">
+            <TextField
+              value={quantity}
+              onChangeText={setQuantity}
+              placeholder="1"
+              keyboardType="decimal-pad"
+            />
+          </FormField>
+        </View>
+        <View style={{ flex: 1 }}>
+          <FormField label="Est. unit price">
+            <TextField
+              value={unitPrice}
+              onChangeText={setUnitPrice}
+              placeholder="0.0000"
+              keyboardType="decimal-pad"
+            />
+          </FormField>
+        </View>
+      </View>
+      <FormField label="Needed by">
+        <DateField
+          value={neededBy}
+          onChange={setNeededBy}
+          placeholder="Optional — pick a date"
+          required={false}
+        />
+      </FormField>
+      <FormField label="Justification">
+        <TextField
+          value={justification}
+          onChangeText={setJustification}
+          placeholder="Why this purchase"
+        />
+      </FormField>
+      {error ? (
+        <NText
+          variant="small"
+          color={colors.dangerDefault}
+          style={{ marginTop: 8 }}
+        >
+          {error}
+        </NText>
+      ) : null}
+    </Sheet>
+  );
+}
+
+/** `screen.procurement` — "Request a purchase": the small-business
+ * front-end on `procurement.*` — a create sheet plus a requisition
+ * inspector (no list read exists; requests are tracked by id). */
+export function ProcurementScreen(): React.JSX.Element {
+  const { colors } = useTheme();
+  const tenant = useActiveTenant();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  const [formOpen, setFormOpen] = useState(false);
+  const [lookupInput, setLookupInput] = useState("");
+  const [inspecting, setInspecting] = useState<string | null>(null);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+
+  const detail = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "requisition", inspecting],
+    staleTime: stale.overview,
+    enabled: inspecting != null,
+    queryFn: ({ signal }) => getRequisition(inspecting as string, { signal }),
+  });
+  const d = detail.data;
+
+  return (
+    <ScreenShell title="Procurement">
+      <View style={styles.actions}>
+        <Button
+          style={{ flex: 1 }}
+          disabled={book.isLoading || bookId == null}
+          onPress={() => setFormOpen(true)}
+        >
+          Request a purchase
+        </Button>
+      </View>
+      {submitted ? (
+        <NText variant="small" color={colors.positiveDefault}>
+          {submitted}
+        </NText>
+      ) : null}
+      <CardShell
+        title="Inspect a requisition"
+        subtitle="No list read exists yet — paste a requisition id."
+      >
+        <View>
+          <TextField
+            value={lookupInput}
+            onChangeText={(v) => {
+              setLookupInput(v);
+              if (isUuid(v)) setInspecting(v.trim());
+            }}
+            placeholder="Requisition id (UUID)…"
+            autoCapitalize="none"
+          />
+        </View>
+      </CardShell>
+      {d ? (
+        <>
+          <CardShell
+            title={`Requisition ${shortId(d.requisition.requisition_id)}`}
+            subtitle={`${d.requisition.currency} · ${titleCase(d.requisition.lifecycle)}`}
+          >
+            <Kv label="Lifecycle" value={titleCase(d.requisition.lifecycle)} />
+            <Kv
+              label="Estimated total"
+              value={money(d.requisition.estimated_total)}
+            />
+            <Kv label="Reserved" value={money(d.requisition.reserved_amount)} />
+            <Kv label="Needed by" value={fmtDate(d.requisition.needed_by)} />
+            <Kv
+              label="Requester"
+              value={`${d.requisition.requester_kind} ${shortId(d.requisition.requester_id)}`}
+            />
+            <Kv label="Approval" value={shortId(d.requisition.approval_id)} />
+            <Kv
+              label="Converted PO"
+              value={shortId(d.requisition.converted_po_id)}
+            />
+            <Kv label="Created" value={fmtDateTime(d.requisition.created_at)} />
+          </CardShell>
+          <DataCard
+            title="Lines"
+            loading={detail.isLoading}
+            empty={{
+              title: "No lines",
+              body: "This requisition has no lines.",
+            }}
+          >
+            {d.lines.map((l) => (
+              <ListRow
+                key={l.requisition_line_id}
+                icon="package"
+                title={l.description || titleCase(l.line_kind)}
+                subtitle={`${l.quantity} × ${pick(l.estimated_unit_price)} · ${pick(l.uom_code)}`}
+              />
+            ))}
+          </DataCard>
+          <DataCard
+            title="Events"
+            loading={detail.isLoading}
+            empty={{
+              title: "No events",
+              body: "Lifecycle events appear here.",
+            }}
+          >
+            {d.events.map((e) => (
+              <ListRow
+                key={e.event_id}
+                icon="shield"
+                title={titleCase(e.kind)}
+                subtitle={`seq ${e.seq} · ${fmtDateTime(e.created_at)}`}
+              />
+            ))}
+          </DataCard>
+        </>
+      ) : inspecting ? (
+        <DataCard
+          title="Requisition"
+          loading={detail.isLoading}
+          error={detail.error ? { message: queryError(detail.error) } : null}
+          onRetry={() => void detail.refetch()}
+          empty={{
+            title: detail.isLoading ? "Loading" : "Not found",
+            body: "Check the requisition id.",
+          }}
+        >
+          {null}
+        </DataCard>
+      ) : null}
+      <RequestSheet
+        open={formOpen}
+        bookId={bookId ?? ""}
+        onClose={() => setFormOpen(false)}
+        onSubmitted={(id) => {
+          setSubmitted(
+            id
+              ? `Requisition ${shortId(id)} submitted — the receipt is the authority.`
+              : "Submitted — the command receipt is the authority.",
+          );
+          if (id) setInspecting(id);
+        }}
+      />
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  actions: { flexDirection: "row", gap: 10 },
+  row: { flexDirection: "row", gap: 8 },
+});

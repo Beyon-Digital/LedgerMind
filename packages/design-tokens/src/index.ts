@@ -1,10 +1,6 @@
 export { primitives } from "./primitives";
 export type { PrimitiveColor } from "./primitives";
-export {
-  lightColors,
-  darkColors,
-  themes,
-} from "./themes";
+export { lightColors, darkColors, themes } from "./themes";
 export type { SemanticColors, ThemeName } from "./themes";
 export { spacing } from "./spacing";
 export type { SpaceToken } from "./spacing";

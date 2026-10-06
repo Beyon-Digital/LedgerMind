@@ -14,7 +14,11 @@ import {
 } from "@finops/ui-native";
 
 import { accountingApi } from "../../lib/api";
-import { listBookAccounts, postJournalEntry, usePrimaryBook } from "../../lib/finance";
+import {
+  listBookAccounts,
+  postJournalEntry,
+  usePrimaryBook,
+} from "../../lib/finance";
 import { activeTenantId } from "../../lib/workspace";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -52,7 +56,8 @@ function NewAccountSheet({
       account_name: string;
       account_type: string;
     }) => accountingApi.upsertAccount(spec),
-    onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+    onSuccess: () =>
+      invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
   });
   const submit = async () => {
     setError("");
@@ -67,7 +72,11 @@ function NewAccountSheet({
       setNumber("");
       setName("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Account could not be saved.");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Account could not be saved.",
+      );
     }
   };
   return (
@@ -100,11 +109,18 @@ function NewAccountSheet({
         <Segmented<AccountType>
           value={type}
           onChange={setType}
-          options={ACCOUNT_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+          options={ACCOUNT_TYPES.map((t) => ({
+            value: t.value,
+            label: t.label,
+          }))}
         />
       </FormField>
       <FormField label="Account name">
-        <TextField value={name} onChangeText={setName} placeholder="Operating cash" />
+        <TextField
+          value={name}
+          onChangeText={setName}
+          placeholder="Operating cash"
+        />
       </FormField>
       {error ? (
         <NText variant="small" color={colors.dangerDefault}>
@@ -134,7 +150,9 @@ function JournalEntrySheet({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const [description, setDescription] = useState("");
-  const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [valueDate, setValueDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
   const [lines, setLines] = useState<EntryLine[]>([
     { account: "", debit: "", credit: "" },
     { account: "", debit: "", credit: "" },
@@ -150,7 +168,8 @@ function JournalEntrySheet({
       accounting_date: string;
       lines: { account_number: string; debit: string; credit: string }[];
     }) => postJournalEntry(activeTenantId() ?? "default", bookId, spec),
-    onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
+    onSuccess: () =>
+      invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
   });
   const updateLine = (index: number, patch: Partial<EntryLine>) =>
     setLines((current) =>
@@ -178,7 +197,9 @@ function JournalEntrySheet({
         { account: "", debit: "", credit: "" },
       ]);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Entry could not be posted.");
+      setError(
+        reason instanceof Error ? reason.message : "Entry could not be posted.",
+      );
     }
   };
   return (
@@ -207,7 +228,11 @@ function JournalEntrySheet({
         />
       </FormField>
       <FormField label="Value date">
-        <TextField value={valueDate} onChangeText={setValueDate} placeholder="2026-09-30" />
+        <TextField
+          value={valueDate}
+          onChangeText={setValueDate}
+          placeholder="2026-09-30"
+        />
       </FormField>
       {lines.map((line, index) => (
         <View key={index} style={styles.entryRow}>
@@ -246,12 +271,18 @@ function JournalEntrySheet({
       <Button
         variant="secondary"
         size="sm"
-        onPress={() => setLines((ls) => [...ls, { account: "", debit: "", credit: "" }])}
+        onPress={() =>
+          setLines((ls) => [...ls, { account: "", debit: "", credit: "" }])
+        }
       >
         Add line
       </Button>
       {error ? (
-        <NText variant="small" color={colors.dangerDefault} style={{ marginTop: 8 }}>
+        <NText
+          variant="small"
+          color={colors.dangerDefault}
+          style={{ marginTop: 8 }}
+        >
           {error}
         </NText>
       ) : null}
@@ -284,15 +315,26 @@ export function AccountsScreen(): React.JSX.Element {
   return (
     <ScreenShell title="Accounting">
       <View style={styles.actions}>
-        <Button variant="secondary" onPress={() => setAccountOpen(true)} style={{ flex: 1 }}>
+        <Button
+          variant="secondary"
+          onPress={() => setAccountOpen(true)}
+          style={styles.action}
+        >
           New account
         </Button>
         <Button
           disabled={book.isLoading || bookId == null}
           onPress={() => setEntryOpen(true)}
-          style={{ flex: 1 }}
+          style={styles.action}
         >
           Journal entry
+        </Button>
+        <Button
+          variant="secondary"
+          onPress={() => router.push("/journal" as never)}
+          style={styles.action}
+        >
+          Journal explorer
         </Button>
       </View>
       <DataCard
@@ -304,7 +346,11 @@ export function AccountsScreen(): React.JSX.Element {
             : null
         }
         onRetry={() => void accounts.refetch()}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search accounts…" }}
+        filter={{
+          search,
+          onSearchChange: setSearch,
+          searchPlaceholder: "Search accounts…",
+        }}
         empty={{
           title: "No accounts yet",
           body: "Create your first account to start the books.",
@@ -322,7 +368,9 @@ export function AccountsScreen(): React.JSX.Element {
             }}
             amount={account.balance}
             onPress={() =>
-              router.push(`/accounting/accounts/${account.account_number}` as never)
+              router.push(
+                `/accounting/accounts/${account.account_number}` as never,
+              )
             }
           />
         ))}
@@ -343,6 +391,7 @@ export function AccountsScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", gap: 10 },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  action: { flexBasis: "47%", flexGrow: 1 },
   entryRow: { flexDirection: "row", gap: 8 },
 });

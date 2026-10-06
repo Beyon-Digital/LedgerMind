@@ -18,8 +18,8 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   tone?: BadgeTone;
 }
 
-/** Badge — Figma atom: h24 px8 centered, 11/16 Medium +1% tracking,
- * tones neutral/accent/success/warning/danger/info. */
+/** Badge — Figma atom v2.0.1: 999px pill, subtle tone bg + default tone fg,
+ * Small 12/18 text; tones neutral/accent/success/warning/danger/info. */
 export function Badge({ tone = "neutral", className, style, children, ...props }: BadgeProps) {
   const colors = toneVars[tone];
   return (
@@ -35,10 +35,10 @@ export function Badge({ tone = "neutral", className, style, children, ...props }
         borderRadius: 999,
         background: colors.bg,
         color: colors.fg,
-        fontSize: typography.caption.fontSize,
-        lineHeight: `${typography.caption.lineHeight}px`,
-        fontWeight: typography.caption.fontWeight,
-        letterSpacing: `${typography.caption.letterSpacing}px`,
+        fontSize: typography.small.fontSize,
+        lineHeight: `${typography.small.lineHeight}px`,
+        fontWeight: 500,
+        letterSpacing: `${typography.small.letterSpacing}px`,
         whiteSpace: "nowrap",
         ...style,
       }}

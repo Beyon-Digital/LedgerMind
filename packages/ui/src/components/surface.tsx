@@ -4,7 +4,7 @@ import { cn } from "../lib/utils";
 import { radius, typography, type TypeToken } from "@finops/design-tokens";
 
 export type SurfaceTone = "primary" | "secondary" | "elevated" | "selected" | "subtle";
-export type SurfaceRadius = "md" | "lg" | "xl" | "2xl" | "3xl";
+export type SurfaceRadius = "md" | "lg" | "xl" | "2xl" | "3xl" | "full";
 
 const toneVar: Record<SurfaceTone, string> = {
   primary: "var(--lm-surface-primary)",
@@ -18,7 +18,9 @@ const radiusValue: Record<SurfaceRadius, number> = {
   lg: radius.lg,
   xl: radius.xl,
   "2xl": radius["2xl"],
-  "3xl": radius["3xl"],
+  /** v2.0.1 scale tops out at 24 — 3xl folds onto 2xl. */
+  "3xl": radius["2xl"],
+  full: radius.full,
 };
 
 export interface SurfaceProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -56,7 +58,15 @@ export function Surface({
 }
 
 export type TextVariant = TypeToken;
-export type TextColor = "primary" | "secondary" | "tertiary" | "inverse" | "accent" | "inherit";
+export type TextColor =
+  | "primary"
+  | "secondary"
+  | "tertiary"
+  | "inverse"
+  | "accent"
+  | "warning"
+  | "danger"
+  | "inherit";
 
 const colorVar: Record<TextColor, string> = {
   primary: "var(--lm-text-primary)",
@@ -64,6 +74,8 @@ const colorVar: Record<TextColor, string> = {
   tertiary: "var(--lm-text-tertiary)",
   inverse: "var(--lm-text-inverse)",
   accent: "var(--lm-accent-strong)",
+  warning: "var(--lm-warning-default)",
+  danger: "var(--lm-danger-default)",
   inherit: "inherit",
 };
 
@@ -126,12 +138,14 @@ export interface MoneyTextProps extends Omit<TextProps, "children" | "tabular"> 
 export function MoneyText({
   amount,
   currency,
-  variant = "bodyMedium",
+  variant = "strong",
   color = "primary",
   style,
   ...props
 }: MoneyTextProps) {
-  const display = `${currency ?? ""}${amount}`;
+  // Signed zero arrives from the wire for rows that are exactly zero —
+  // display the unsigned form (a nonzero sign is preserved verbatim).
+  const display = `${currency ?? ""}${amount.replace(/^-(?=0+(\.0+)?$)/, "")}`;
   const t = typography[variant];
   return (
     <span

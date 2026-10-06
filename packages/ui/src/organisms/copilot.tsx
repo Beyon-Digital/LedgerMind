@@ -106,7 +106,13 @@ export function CopilotApprovalCard({
         <Button size="md" onClick={onApprove} loading={approving} disabled={rejecting}>
           Approve
         </Button>
-        <Button size="md" variant="secondary" onClick={onReject} loading={rejecting} disabled={approving}>
+        <Button
+          size="md"
+          variant="secondary"
+          onClick={onReject}
+          loading={rejecting}
+          disabled={approving}
+        >
           Reject
         </Button>
       </div>
@@ -114,10 +120,8 @@ export function CopilotApprovalCard({
   );
 }
 
-export interface CopilotComposerProps extends Omit<
-  React.HTMLAttributes<HTMLDivElement>,
-  "onChange"
-> {
+export interface CopilotComposerProps
+  extends Omit<React.HTMLAttributes<HTMLDivElement>, "onChange"> {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
@@ -220,7 +224,10 @@ export interface CopilotWorkspaceProps extends React.HTMLAttributes<HTMLDivEleme
   header?: React.ReactNode;
   /** Message stream area. */
   children: React.ReactNode;
-  composer: React.ReactNode;
+  composer?: React.ReactNode;
+  /** children fill the thread body edge-to-edge (self-scrolling surfaces like
+   * the AIUX conversation) instead of the default padded scroll area. */
+  fill?: boolean;
   onClose?: () => void;
 }
 
@@ -233,6 +240,7 @@ export function CopilotWorkspace({
   header,
   children,
   composer,
+  fill = false,
   onClose,
   className,
   style,
@@ -298,10 +306,19 @@ export function CopilotWorkspace({
             <div style={{ height: 1, background: "var(--lm-border-default)" }} />
           </div>
         ) : null}
-        <div className="fu-scroll" style={{ flex: 1, overflowY: "auto", padding: "14px 20px" }}>
+        <div
+          className={fill ? undefined : "fu-scroll"}
+          style={
+            fill
+              ? { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }
+              : { flex: 1, overflowY: "auto", padding: "14px 20px" }
+          }
+        >
           {children}
         </div>
-        <div style={{ padding: "12px 20px 18px" }}>{composer}</div>
+        {composer !== undefined && composer !== null ? (
+          <div style={{ padding: "12px 20px 18px" }}>{composer}</div>
+        ) : null}
       </div>
     </div>
   );
@@ -314,7 +331,13 @@ export interface CopilotMessageProps extends React.HTMLAttributes<HTMLDivElement
 
 /** Message row — user = left-aligned accent/subtle r16 band (Figma),
  * assistant = plain text. */
-export function CopilotMessage({ role, children, className, style, ...props }: CopilotMessageProps) {
+export function CopilotMessage({
+  role,
+  children,
+  className,
+  style,
+  ...props
+}: CopilotMessageProps) {
   const user = role === "user";
   return (
     <div

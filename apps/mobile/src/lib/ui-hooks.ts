@@ -22,11 +22,17 @@ export function queryError(error: unknown): string {
 
 const DAY_MS = 86_400_000;
 
-/** "Sep 30" style short date for list rows. */
+/** "Sep 30" style short date for list rows. Date-only values are
+ * wire dates — rendered in UTC so they never shift a day back. */
 export function shortDate(iso: string): string {
-  const date = new Date(iso);
+  const dateOnly = iso.length === 10;
+  const date = new Date(dateOnly ? `${iso}T00:00:00Z` : iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(dateOnly ? { timeZone: "UTC" } : {}),
+  });
 }
 
 /** "September 2026" — report/KPI period subtitle. */

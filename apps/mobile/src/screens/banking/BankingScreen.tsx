@@ -13,16 +13,14 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { accountingApi, type Account } from "../../lib/api";
+import { accountingApi } from "../../lib/api";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { pickDocument, uploadDocument } from "../../lib/documents";
+import { listCashAccounts } from "../../lib/payments";
 import { activeTenantId } from "../../lib/workspace";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
-
-const nameMatches = (account: Account, ...keywords: string[]): boolean =>
-  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
 
 export function BankingScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -38,6 +36,14 @@ export function BankingScreen(): React.JSX.Element {
     enabled: bookId != null,
     queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
+  // Canonical cash-account source — the same treasury read Treasury and
+  // payments use — enriched with the GL account for name/number/balance.
+  const cashAccounts = useQuery({
+    queryKey: workspaceKeys.cashAccounts(tenant, bookId),
+    staleTime: stale.accounts,
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
+  });
   const stats = useQuery({
     queryKey: workspaceKeys.mediaStats(tenant),
     staleTime: stale.media,
@@ -49,34 +55,45 @@ export function BankingScreen(): React.JSX.Element {
       if (!picked) return null;
       return uploadDocument(picked);
     },
-    onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
+    onSuccess: () =>
+      invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
   });
   const upload = async () => {
     setNotice("");
     try {
       const result = await importMutation.mutateAsync();
-      if (result) setNotice(`${result.original_filename ?? "File"} is in the vault.`);
+      if (result)
+        setNotice(`${result.original_filename ?? "File"} is in the vault.`);
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Upload failed.");
     }
   };
 
-  const loading = book.isLoading || accounts.isLoading || stats.isLoading;
+  const loading =
+    book.isLoading ||
+    accounts.isLoading ||
+    cashAccounts.isLoading ||
+    stats.isLoading;
   const error =
     (book.error && queryError(book.error)) ||
     (accounts.error && queryError(accounts.error)) ||
+    (cashAccounts.error && queryError(cashAccounts.error)) ||
     (stats.error && queryError(stats.error)) ||
     "";
-  const cash = (accounts.data ?? []).filter((account) =>
-    nameMatches(account, "cash", "bank", "checking", "operating"),
+  const accountsById = new Map(
+    (accounts.data ?? []).map((account) => [account.id, account]),
   );
+  const cash = (cashAccounts.data ?? []).map((row) => ({
+    row,
+    account: accountsById.get(row.account_id),
+  }));
 
   return (
     <ScreenShell title="Banking">
       <View style={styles.metricGrid}>
         <MetricCard
           label="Cash accounts"
-          value={accounts.data ? String(cash.length) : "—"}
+          value={cashAccounts.data ? String(cash.length) : "—"}
           footer="In the ledger"
           loading={loading}
           style={styles.metric}
@@ -90,7 +107,11 @@ export function BankingScreen(): React.JSX.Element {
         />
         <MetricCard
           label="Last imported"
-          value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
+          value={
+            stats.data?.latest_created_at
+              ? shortDate(stats.data.latest_created_at)
+              : "—"
+          }
           footer="Media vault"
           loading={loading}
           style={styles.metric}
@@ -102,26 +123,32 @@ export function BankingScreen(): React.JSX.Element {
         error={error ? { message: error } : null}
         onRetry={() => {
           void accounts.refetch();
+          void cashAccounts.refetch();
           void stats.refetch();
         }}
         empty={{
           title: "No cash accounts yet",
-          body: "Create a cash or bank account on the ledger and its balance shows up here.",
+          body: "Treasury setup registers a ledger account as a cash account — payments can only draw on registered accounts.",
         }}
       >
-        {cash.map((account) => (
+        {cash.map(({ row, account }) => (
           <ListRow
-            key={account.id}
+            key={row.cash_account_id}
             icon="bank"
-            title={account.account_name}
-            subtitle={account.account_number}
+            title={account?.account_name ?? row.cash_key}
+            subtitle={`${account?.account_number ?? row.cash_key} · ${row.role}`}
             status={{
-              label: account.is_active ? "Active" : "Inactive",
-              tone: account.is_active ? "success" : "neutral",
+              label: row.status,
+              tone: row.status === "ACTIVE" ? "success" : "neutral",
             }}
-            amount={account.balance}
-            onPress={() =>
-              router.push(`/accounting/accounts/${account.account_number}` as never)
+            amount={account?.balance}
+            onPress={
+              account
+                ? () =>
+                    router.push(
+                      `/accounting/accounts/${account.account_number}` as never,
+                    )
+                : undefined
             }
           />
         ))}
@@ -140,7 +167,11 @@ export function BankingScreen(): React.JSX.Element {
             Choose a file
           </Button>
           {notice ? (
-            <NText variant="small" color={colors.textSecondary} style={{ textAlign: "center" }}>
+            <NText
+              variant="small"
+              color={colors.textSecondary}
+              style={{ textAlign: "center" }}
+            >
               {notice}
             </NText>
           ) : null}
@@ -148,13 +179,19 @@ export function BankingScreen(): React.JSX.Element {
       </CardShell>
       <DataCard
         title="Transaction inbox"
-        subtitle="Imported bank lines appear here for matching once a statement is parsed."
+        subtitle="Open a matching session to reconcile a statement window."
         empty={{
-          title: "Nothing to match yet",
-          body: "Imported bank lines appear here for matching once a statement is parsed.",
+          title: "No open session",
+          body: "Imported bank lines appear in a matching session once a statement is parsed.",
         }}
       >
-        {[]}
+        <Button
+          variant="secondary"
+          icon="bank"
+          onPress={() => router.push("/banking/session" as never)}
+        >
+          Start a matching session
+        </Button>
       </DataCard>
     </ScreenShell>
   );

@@ -28,8 +28,7 @@ export interface WorkbenchSuggestion {
   currency?: string;
 }
 
-export interface ReconciliationWorkbenchProps
-  extends React.HTMLAttributes<HTMLDivElement> {
+export interface ReconciliationWorkbenchProps extends React.HTMLAttributes<HTMLDivElement> {
   /** e.g. "12 transactions need review". */
   summary: string;
   tab: string;
@@ -118,7 +117,24 @@ export function ReconciliationWorkbench({
           {transactions.map((tx) => (
             <div
               key={tx.id}
-              className={cn("fu-reset fu-row fu-row--clickable", tx.selected && "fu-row--selected")}
+              role={onToggle ? "button" : undefined}
+              tabIndex={onToggle ? 0 : undefined}
+              onClick={onToggle ? () => onToggle(tx.id, !(tx.selected ?? false)) : undefined}
+              onKeyDown={
+                onToggle
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onToggle(tx.id, !(tx.selected ?? false));
+                      }
+                    }
+                  : undefined
+              }
+              className={cn(
+                "fu-reset fu-row",
+                onToggle && "fu-row--clickable",
+                tx.selected && "fu-row--selected",
+              )}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -128,11 +144,16 @@ export function ReconciliationWorkbench({
               }}
             >
               {onToggle ? (
-                <Checkbox
-                  checked={tx.selected ?? false}
-                  onChange={(e) => onToggle(tx.id, e.currentTarget.checked)}
-                  aria-label={`Select ${tx.entity}`}
-                />
+                <span
+                  onClick={(e) => e.stopPropagation()}
+                  style={{ display: "inline-flex", flex: "none" }}
+                >
+                  <Checkbox
+                    checked={tx.selected ?? false}
+                    onChange={(e) => onToggle(tx.id, e.currentTarget.checked)}
+                    aria-label={`Select ${tx.entity}`}
+                  />
+                </span>
               ) : null}
               <Text variant="small" color="secondary" style={{ width: 70, flex: "none" }}>
                 {tx.date}
@@ -171,7 +192,14 @@ export function ReconciliationWorkbench({
           }}
         >
           {suggestions.map((s) => (
-            <Surface key={s.id} tone="primary" radius="lg" bordered elevation="lg" style={{ padding: 14 }}>
+            <Surface
+              key={s.id}
+              tone="primary"
+              radius="lg"
+              bordered
+              elevation="lg"
+              style={{ padding: 14 }}
+            >
               <div
                 style={{
                   display: "flex",

@@ -1,0 +1,2451 @@
+{
+ "schema": "ux2-coverage/1",
+ "design_version": "2.0.1",
+ "baseline_sha": "639aed9",
+ "integration_branch": "devin/ux2-integration",
+ "screens": [
+  {
+   "id": "screen.home",
+   "title": "Home",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:2",
+    "mobile": "16:2",
+    "tablet-portrait": "20:2",
+    "tablet-landscape": "20:1755",
+    "native-desktop": "20:3169",
+    "android": "20:4033",
+    "mobile-web": "20:4723"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "work-items": {
+     "status": "usable",
+     "contract": "workflow/list_work_items + get_work_item + workitem.claim/transition"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/home/HomePage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.tasks",
+   "title": "Tasks",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:231",
+    "mobile": "16:303",
+    "tablet-portrait": "20:293",
+    "tablet-landscape": "20:1962",
+    "native-desktop": "20:3347",
+    "android": "20:4198",
+    "mobile-web": "20:4870"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "work-items": {
+     "status": "usable",
+     "contract": "workflow/list_work_items + get_work_item + workitem.claim/transition"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/tasks/TasksPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.money",
+   "title": "Money",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:483",
+    "mobile": "16:583",
+    "tablet-portrait": "20:583",
+    "tablet-landscape": "20:2156",
+    "native-desktop": "20:3512",
+    "android": "20:4310",
+    "mobile-web": "20:4966"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "receivables": {
+     "status": "unclear",
+     "contract": "receivables"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money/MoneyPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.incoming",
+   "title": "Money coming in",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "8:660",
+    "mobile": "19:751"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "receivables": {
+     "status": "unclear",
+     "contract": "receivables"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/IncomingPage.tsx (/app/money/incoming)",
+    "native_route": "apps/mobile:screens/money/IncomingScreen.tsx (/money/incoming)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.bill-review",
+   "title": "Review a bill",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "8:783",
+    "mobile": "16:814",
+    "tablet-portrait": "20:1055",
+    "tablet-landscape": "20:2500",
+    "native-desktop": "20:3798",
+    "android": "20:4565",
+    "mobile-web": "20:5189"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/BillsPage.tsx (/app/money/bills)",
+    "native_route": "apps/mobile:screens/money-out/BillsScreen.tsx (/money/bills)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.invoice-new",
+   "title": "Create an invoice",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:809",
+    "mobile": "16:966"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/InvoiceNewPage.tsx (/app/money/invoices/new)",
+    "native_route": "apps/mobile:screens/money/InvoiceNewScreen.tsx (/money/invoices/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.invoice-review",
+   "title": "Review invoice",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:961",
+    "mobile": "16:1086"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/InvoiceReviewPage.tsx (/app/money/invoices/:id/review)",
+    "native_route": "apps/mobile:screens/money/InvoiceReviewScreen.tsx (/money/invoices/[id]/review)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.invoice-issued",
+   "title": "Invoice issued",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1102",
+    "mobile": "19:969"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/InvoiceIssuedPage.tsx (/app/money/invoices/:id/issued)",
+    "native_route": "apps/mobile:screens/money/InvoiceIssuedScreen.tsx (/money/invoices/[id]/issued)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.invoice",
+   "title": "Invoice details",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1219",
+    "mobile": "19:1108"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.receipt",
+   "title": "Record money received",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1340",
+    "mobile": "19:1255"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/ReceiptPage.tsx (/app/money/receipts/new)",
+    "native_route": "apps/mobile:screens/money/ReceiptScreen.tsx (/money/receipts/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.receipt-recorded",
+   "title": "Receipt recorded",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1469",
+    "mobile": "19:1393"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/ReceiptRecordedPage.tsx (/app/money/receipts/:settlementId)",
+    "native_route": "apps/mobile:screens/money/ReceiptRecordedScreen.tsx (/money/receipts/[settlementId])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.invoice-part-paid",
+   "title": "Invoice part paid",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1567",
+    "mobile": "19:1517"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
+   }
+  },
+  {
+   "id": "screen.bill-approved",
+   "title": "Bill approved, not paid",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "10:1663",
+    "mobile": "19:1661",
+    "tablet-portrait": "20:1227",
+    "tablet-landscape": "20:2666",
+    "native-desktop": "20:3935",
+    "android": "20:4644",
+    "mobile-web": "20:5270"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/BillApprovedPage.tsx (/app/money/bills/:id/approved)",
+    "native_route": "apps/mobile:screens/money-out/BillApprovedScreen.tsx (/money/bills/[id]/approved)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.bank",
+   "title": "Bank activity",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:1617",
+    "mobile": "19:1817"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/bank (BankingPage + BankSessionPanel; session id in ?session=)",
+    "native_route": "apps/mobile:/banking/session (BankSessionScreen)",
+    "component": "recon.session.open form + dashboard; OFX\u22648KiB stage\u2192parse\u2192commit in import modal; vault-only otherwise",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest bankingLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.bank-match",
+   "title": "Match a bank transfer",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:1801",
+    "mobile": "19:2001"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/bank/match?match=|session=&line= (BankMatchPage)",
+    "native_route": "apps/mobile:/banking/match?match=|session=&line= (BankMatchScreen)",
+    "component": "confirm\u2192commit / reject w/ reason; per-line park/ignore dispositions; covering matches via left allocations",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest bankingLib.test.ts",
+     "jest payments.test.ts"
+    ],
+    "evidence": "verified: live-e2e fix verified + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.bank-matched",
+   "title": "Transfer matched",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:2009",
+    "mobile": "19:2155"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/bank/matched?match= (BankMatchedPage)",
+    "native_route": "apps/mobile:/banking/matched?match= (BankMatchedScreen)",
+    "component": "committed match evidence; produced vs linked payment rendered honestly",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: types/lint/unit (no live backend run)"
+   }
+  },
+  {
+   "id": "screen.upload",
+   "title": "Add a document",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2178",
+    "mobile": "19:2279"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/UploadPage.tsx (/app/money/documents/new)",
+    "native_route": "apps/mobile:screens/money-out/UploadScreen.tsx (/money/documents/new)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.document-review",
+   "title": "Check extracted details",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2348",
+    "mobile": "19:2412"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/DocumentReviewPage.tsx (/app/money/documents/:id)",
+    "native_route": "apps/mobile:screens/money-out/DocumentReviewScreen.tsx (/money/documents/[id])",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.duplicate",
+   "title": "Possible duplicate",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2542",
+    "mobile": "19:2550"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/DuplicatePage.tsx (/app/money/bills/:id/duplicate)",
+    "native_route": "apps/mobile:screens/money-out/DuplicateScreen.tsx (/money/bills/[id]/duplicate)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.evidence",
+   "title": "Follow the evidence",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2721",
+    "mobile": "19:2701",
+    "tablet-portrait": "20:1565",
+    "tablet-landscape": "20:2979"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/money-out/EvidencePage.tsx (/app/money/evidence)",
+    "native_route": "apps/mobile:screens/money-out/EvidenceScreen.tsx (/money/evidence)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.ask",
+   "title": "Ask LedgerMind",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2356",
+    "mobile": "16:1232",
+    "tablet-portrait": "20:818",
+    "tablet-landscape": "20:2332",
+    "native-desktop": "20:3659",
+    "android": "20:4454",
+    "mobile-web": "20:5094"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "@finops/ui CopilotWorkspace/Composer",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-working",
+   "title": "Ask working",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2610",
+    "mobile": "19:2888"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/AskPage.tsx (busy row + Stop)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (busy row + Stop)",
+    "component": "CopilotToolCard",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-answer",
+   "title": "Answer with evidence",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2808",
+    "mobile": "19:3079",
+    "tablet-landscape": "20:2793"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/AskPage.tsx (EvidenceChips)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (evidence chips)",
+    "component": "CopilotMessage + evidence chips",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-proposal",
+   "title": "Review AI action",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3014",
+    "mobile": "19:3217"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/ask/proposal?run= (AskProposalPage)",
+    "native_route": "apps/mobile:/ask/proposal?run= (AskProposalScreen)",
+    "component": "run-event stream \u2192 pending proposal; approve/reject via copilotApi.proposals/{id}/* only \u2014 never auto-executes",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.ask-result",
+   "title": "Verified AI result",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3243",
+    "mobile": "19:3391"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/ask/result?run= (AskResultPage)",
+    "native_route": "apps/mobile:/ask/result?run= (AskResultScreen)",
+    "component": "verified terminal status from durable run row + stream",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.ask-cancelled",
+   "title": "Ask cancelled",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3410",
+    "mobile": "19:3515"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/ask/cancelled?run= (AskCancelledPage)",
+    "native_route": "apps/mobile:/ask/cancelled?run= (AskCancelledScreen)",
+    "component": "cancelled-before-effect; nothing-written honest empty state",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.chat-history",
+   "title": "Chat history",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3565",
+    "mobile": "19:3643"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/ChatHistoryPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (conversations sheet)",
+    "component": "RecordRow list",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-prepare",
+   "title": "Prepare a payment",
+   "role": "preparer",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:3735",
+    "mobile": "19:3805",
+    "tablet-portrait": "20:1369"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/payments/prepare (PreparePaymentPage; deep-links ?party=&open_item=)",
+    "native_route": "apps/mobile:/payments/prepare (PreparePaymentScreen)",
+    "component": "vendor \u2192 open items \u2192 funding account \u2192 value date \u2192 connector; payments.prepare flat payload + x-book-id; beneficiary-set guard; verbatim errors",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts",
+     "jest payments.test.ts"
+    ],
+    "evidence": "verified: types/lint/unit (no live backend run)"
+   }
+  },
+  {
+   "id": "screen.payment-approve",
+   "title": "Approve, then release",
+   "role": "approver",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:3960",
+    "mobile": "19:3974"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/payments/approve?intent=&approval= (ApprovePaymentPage + PaymentApprovalQueue)",
+    "native_route": "apps/mobile:/payments/approve?intent= (ApprovePaymentScreen) + /payments queue",
+    "component": "decision scaffold, approve/reject w/ verbatim reason; self-approval surfaces server FORBIDDEN; queue off workflow/list_approvals",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.payment-release",
+   "title": "Payment release",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4196",
+    "mobile": "19:4143"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/payments/release?intent= (ReleasePaymentPage)",
+    "native_route": "apps/mobile:/payments/release?intent= (ReleasePaymentScreen)",
+    "component": "approved-gate; accounting_date optional; RELEASE_DISABLED honest work-item state, never fake success",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.payment-sent",
+   "title": "Sent, awaiting bank",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4421",
+    "mobile": "19:4312"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/payments/sent?intent= (PaymentSentPage)",
+    "native_route": "apps/mobile:/payments/sent?intent= (PaymentSentScreen)",
+    "component": "polls get_intent until released then get_dispatch_by_intent until SETTLED|FAILED; provider_ref verbatim",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.payment-settled",
+   "title": "Bank confirms payment",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4584",
+    "mobile": "19:4436"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:/app/money/payments/settled?intent=|payment= (PaymentSettledPage)",
+    "native_route": "apps/mobile:/payments/settled?intent= (PaymentSettledScreen)",
+    "component": "payment record + dispatch + payables/list_allocations_for_settlement",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
+   }
+  },
+  {
+   "id": "screen.offline",
+   "title": "Saved on this device",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:4747",
+    "mobile": "19:4560"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.conflict",
+   "title": "Details have changed",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:4911",
+    "mobile": "19:4685"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.unknown",
+   "title": "Checking payment outcome",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:5075",
+    "mobile": "19:4810"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (OutcomeRecoveryPage @ /app/recovery/unknown)",
+    "native_route": null,
+    "component": "polls commands/read_receipt until RECEIVED/AMBIGUOUS -> SUCCEEDED|FAILED|DENIED; never re-submits",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: reused (integration-owner implementation; lane routes to it via routeCommandError)",
+    "verified": "reused"
+   }
+  },
+  {
+   "id": "screen.unavailable",
+   "title": "Transfers not enabled",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:5239",
+    "mobile": "19:4935"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.period-blocked",
+   "title": "This month is locked",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "12:5403",
+    "mobile": "19:5060"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (PeriodBlockedPage @ /app/recovery/period-blocked)",
+    "native_route": null,
+    "component": "PERIOD_CLOSED (422) verbatim reason + close-checklist exit; routed via routeCommandError()",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": "verified: reused (integration-owner implementation; lane routes to it via routeCommandError)",
+    "verified": "reused"
+   }
+  },
+  {
+   "id": "screen.tools",
+   "title": "More tools",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4160",
+    "mobile": "19:5185"
+   },
+   "dependencies": {
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/tools/ToolsPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.workspace",
+   "title": "Switch workspace",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4444",
+    "mobile": "19:5444"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/workspace/WorkspacePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.workspace-empty",
+   "title": "Workspace empty",
+   "role": "viewer",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4558",
+    "mobile": "19:5622"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/workspace/WorkspacePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.settings",
+   "title": "Settings and access",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4656",
+    "mobile": "19:5748"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/settings/SettingsPage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.ai-settings",
+   "title": "Ai settings",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4863",
+    "mobile": "19:5944"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/AiSettingsPage.tsx",
+    "native_route": null,
+    "component": "real capabilities+models catalog",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.memory-cleared",
+   "title": "Memory cleared",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "13:5054",
+    "mobile": "19:6143"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/MemoryClearedPage.tsx",
+    "native_route": null,
+    "component": "honest forget flow \u2014 no server memory-delete endpoint exists (contract gap)",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.sign-in",
+   "title": "Sign in",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5221",
+    "mobile": "19:6267"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:App.tsx SignInPage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.verify-code",
+   "title": "Verify code",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5324",
+    "mobile": "19:6316"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:App.tsx VerifyCodePage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.onboarding",
+   "title": "Set up your business",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5425",
+    "mobile": "19:6361"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:App.tsx onboarding",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.welcome",
+   "title": "Your workspace is ready",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5551",
+    "mobile": "19:6433"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:App.tsx WelcomePage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.expense",
+   "title": "Submit an expense",
+   "role": "employee",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "13:5663",
+    "mobile": "19:6557"
+   },
+   "dependencies": {
+    "expense-claim": {
+     "status": "usable",
+     "contract": "expenses.claim.register/submit + expenses/* reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/expenses/ExpensePage.tsx (/app/tools/expense)",
+    "native_route": "apps/mobile:screens/expenses/ExpenseScreen.tsx (/tools/expense)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.expense-submitted",
+   "title": "Expense submitted",
+   "role": "employee",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "13:5826",
+    "mobile": "19:6666"
+   },
+   "dependencies": {
+    "expense-claim": {
+     "status": "usable",
+     "contract": "expenses.claim.register/submit + expenses/* reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/expenses/ExpenseSubmittedPage.tsx (/app/tools/expense/:id/submitted)",
+    "native_route": "apps/mobile:screens/expenses/ExpenseSubmittedScreen.tsx (/tools/expense/[id]/submitted)",
+    "component": "v2 contracts via features/money-out/api.ts + commandWithRecovery",
+    "owner": "worker:devin-6d7c7b1b24ac441ab6473c6d64731feb",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (api.test.ts)",
+     "apps/mobile jest (money-out.test.ts)"
+    ],
+    "evidence": "PR #131 merged to devin/ux2-integration; live E2E on seeded tenant (upload\u2192review\u2192duplicate\u2192approve\u2192post\u2192expense) + recordings"
+   }
+  },
+  {
+   "id": "screen.close",
+   "title": "Close the month",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5989",
+    "mobile": "19:6790"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.close-blocked",
+   "title": "Close needs attention",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6182",
+    "mobile": "19:6987"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.close-ready",
+   "title": "Close ready",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6339",
+    "mobile": "19:7128"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.close-confirm",
+   "title": "Close confirm",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6514",
+    "mobile": "19:7302"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.close-closed",
+   "title": "Close closed",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6701",
+    "mobile": "19:7472"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
+   }
+  },
+  {
+   "id": "screen.procurement",
+   "title": "Request a purchase",
+   "role": "preparer",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6864",
+    "mobile": "19:7600"
+   },
+   "dependencies": {
+    "procurement": {
+     "status": "usable",
+     "contract": "procurement/* + match_tie_out"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/procurement/ProcurementPage.tsx (/app/tools/procurement)",
+    "native_route": "apps/mobile:screens/procurement/ (/tools/procurement)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.inventory",
+   "title": "Stock and costs",
+   "role": "operator",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7046",
+    "mobile": "19:7767"
+   },
+   "dependencies": {
+    "inventory": {
+     "status": "usable",
+     "contract": "inventory/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/inventory/InventoryPage.tsx (/app/tools/inventory)",
+    "native_route": "apps/mobile:screens/inventory/ (/tools/inventory)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.projects",
+   "title": "Project profitability",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7228",
+    "mobile": "19:7934"
+   },
+   "dependencies": {
+    "projects": {
+     "status": "usable",
+     "contract": "projects/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/projects/ProjectsPage.tsx (/app/tools/projects)",
+    "native_route": "apps/mobile:screens/projects/ (/tools/projects)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.assets",
+   "title": "Assets and schedules",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7410",
+    "mobile": "19:8101"
+   },
+   "dependencies": {
+    "assets": {
+     "status": "usable",
+     "contract": "assets/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/assets/AssetsPage.tsx (/app/tools/assets)",
+    "native_route": "apps/mobile:screens/assets/ (/tools/assets)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.tax",
+   "title": "Tax readiness",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7592",
+    "mobile": "19:8268"
+   },
+   "dependencies": {
+    "tax": {
+     "status": "unclear",
+     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs \u2014 verify"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/tax/TaxPage.tsx (/app/tools/tax)",
+    "native_route": "apps/mobile:screens/tax/ (/tools/tax)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.treasury",
+   "title": "Cash ahead",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7774",
+    "mobile": "19:8435"
+   },
+   "dependencies": {
+    "treasury": {
+     "status": "usable",
+     "contract": "treasury/* reads + commands"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/treasury/TreasuryPage.tsx (/app/tools/treasury)",
+    "native_route": "apps/mobile:screens/treasury/ (/tools/treasury)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.group",
+   "title": "Group reporting",
+   "role": "controller",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7978",
+    "mobile": "19:8645"
+   },
+   "dependencies": {
+    "group": {
+     "status": "usable",
+     "contract": "consolidation/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/group/GroupPage.tsx (/app/tools/group)",
+    "native_route": "apps/mobile:screens/group/ (/tools/group)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.automations",
+   "title": "Review your automations",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8170",
+    "mobile": "19:8831"
+   },
+   "dependencies": {
+    "automations": {
+     "status": "usable",
+     "contract": "copilot/list_automations + agent.automation.* + copilot/get_automation"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/automations/AutomationsPage.tsx (/app/tools/automations)",
+    "native_route": "apps/mobile:screens/automations/ (/tools/automations)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.audit",
+   "title": "Auditor workspace",
+   "role": "auditor",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8362",
+    "mobile": "19:9017"
+   },
+   "dependencies": {
+    "audit": {
+     "status": "usable",
+     "contract": "commands/list_audit_for_command + evidence/list_* + controls/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/audit/AuditPage.tsx (/app/tools/audit)",
+    "native_route": "apps/mobile:screens/audit/ (/tools/audit)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.report",
+   "title": "Business report",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8554",
+    "mobile": "19:9203"
+   },
+   "dependencies": {
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/reports/ReportsPage.tsx (/app/tools/reports)",
+    "native_route": "apps/mobile:screens/reports/ (/tools/reports)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.accounting",
+   "title": "Accounting",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8746",
+    "mobile": "19:9389"
+   },
+   "dependencies": {
+    "journal": {
+     "status": "usable",
+     "contract": "posting/get_journal + posting/journal_lines + books/* + temporal/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/accounting/AccountsPage.tsx (/app/tools/accounting)",
+    "native_route": "apps/mobile:screens/accounts/ (/tools/accounting)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.inventory-item",
+   "title": "Inventory item",
+   "role": "operator",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8938",
+    "mobile": "19:9575"
+   },
+   "dependencies": {
+    "inventory": {
+     "status": "usable",
+     "contract": "inventory/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/inventory/InventoryItemPage.tsx (/app/tools/inventory/items/:id)",
+    "native_route": "apps/mobile:screens/inventory/ (/tools/inventory/items/:id)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.journal",
+   "title": "Journal",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:9102",
+    "mobile": "19:9722"
+   },
+   "dependencies": {
+    "journal": {
+     "status": "usable",
+     "contract": "posting/get_journal + posting/journal_lines + books/* + temporal/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/journal/JournalPage.tsx (/app/tools/journal)",
+    "native_route": "apps/mobile:screens/journal/ (/tools/journal)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
+   }
+  },
+  {
+   "id": "screen.home-dark",
+   "title": "Home dark",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "18:7121",
+    "mobile": "19:9887"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/home/HomePage.tsx + dark theme tokens",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
+   }
+  },
+  {
+   "id": "screen.ask-dark",
+   "title": "Ask dark",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "18:7147",
+    "mobile": "19:10112"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": "apps/web:features/ask/AskPage.tsx via useTheme dark tokens",
+    "native_route": "native ThemeProvider dark",
+    "component": "ledgermind.theme",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [],
+    "evidence": null
+   }
+  }
+ ]
+}

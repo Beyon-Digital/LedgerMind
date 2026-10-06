@@ -111,71 +111,72 @@ export function FinancialReport({
           ))}
         </div>
       ) : null}
-      {!loading && sections.map((section) => (
-        <div key={section.name}>
-          <Text
-            variant="smallMedium"
-            color="secondary"
-            style={{ display: "block", padding: "12px 16px 4px", textTransform: "uppercase" }}
-          >
-            {section.name}
-          </Text>
-          {section.rows.map((row, i) => (
+      {!loading &&
+        sections.map((section) => (
+          <div key={section.name}>
+            <Text
+              variant="smallMedium"
+              color="secondary"
+              style={{ display: "block", padding: "12px 16px 4px", textTransform: "uppercase" }}
+            >
+              {section.name}
+            </Text>
+            {section.rows.map((row, i) => (
+              <div
+                key={`${row.accountNumber}-${i}`}
+                role="row"
+                className="fu-reset fu-row"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: `minmax(0,1fr) repeat(${columns.length}, 140px)`,
+                  gap: 8,
+                  padding: "8px 16px",
+                  alignItems: "center",
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <Text variant="smallMedium" color="primary" truncate>
+                    {row.accountName}
+                  </Text>
+                  <Text variant="caption" color="tertiary" truncate>
+                    {row.accountNumber}
+                  </Text>
+                </div>
+                {row.amounts.map((amount, ci) => (
+                  <MoneyText
+                    key={ci}
+                    amount={amount}
+                    variant="small"
+                    style={{ textAlign: "right", display: "block" }}
+                  />
+                ))}
+              </div>
+            ))}
             <div
-              key={`${row.accountNumber}-${i}`}
-              role="row"
-              className="fu-reset fu-row fu-row--clickable"
+              className="fu-reset"
               style={{
                 display: "grid",
                 gridTemplateColumns: `minmax(0,1fr) repeat(${columns.length}, 140px)`,
                 gap: 8,
                 padding: "8px 16px",
                 alignItems: "center",
+                background: "var(--lm-surface-secondary)",
               }}
             >
-              <div style={{ minWidth: 0 }}>
-                <Text variant="smallMedium" color="primary" truncate>
-                  {row.accountName}
-                </Text>
-                <Text variant="caption" color="tertiary" truncate>
-                  {row.accountNumber}
-                </Text>
-              </div>
-              {row.amounts.map((amount, ci) => (
+              <Text variant="smallMedium" color="primary">
+                Total {section.name}
+              </Text>
+              {section.total.map((amount, ci) => (
                 <MoneyText
                   key={ci}
                   amount={amount}
-                  variant="small"
+                  variant="smallMedium"
                   style={{ textAlign: "right", display: "block" }}
                 />
               ))}
             </div>
-          ))}
-          <div
-            className="fu-reset"
-            style={{
-              display: "grid",
-              gridTemplateColumns: `minmax(0,1fr) repeat(${columns.length}, 140px)`,
-              gap: 8,
-              padding: "8px 16px",
-              alignItems: "center",
-              background: "var(--lm-surface-secondary)",
-            }}
-          >
-            <Text variant="smallMedium" color="primary">
-              Total {section.name}
-            </Text>
-            {section.total.map((amount, ci) => (
-              <MoneyText
-                key={ci}
-                amount={amount}
-                variant="smallMedium"
-                style={{ textAlign: "right", display: "block" }}
-              />
-            ))}
           </div>
-        </div>
-      ))}
+        ))}
       {totals ? (
         <div
           className="fu-reset"

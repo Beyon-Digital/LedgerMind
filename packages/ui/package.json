@@ -9,6 +9,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./aiux": "./src/aiux/index.ts",
     "./styles.css": "./src/styles.css"
   },
   "files": [
@@ -29,7 +30,9 @@
     "@tanstack/react-table": "8.20.5",
     "class-variance-authority": "0.7.0",
     "clsx": "2.1.1",
-    "tailwind-merge": "2.5.4"
+    "tailwind-merge": "2.5.4",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "peerDependencies": {
     "react": "^18.2.0",

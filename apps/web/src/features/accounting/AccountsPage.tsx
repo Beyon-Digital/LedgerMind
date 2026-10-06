@@ -2,12 +2,11 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  Badge,
   Button,
-  DataCard,
   FormField,
   Modal,
-  PageHeader,
-  RecordRow,
+  MoneyText,
   Select,
   Surface,
   Text,
@@ -20,12 +19,18 @@ import {
   journalTotals,
   listBookAccounts,
   postJournalEntry,
-  usePrimaryBook,
   type BookAccount,
 } from "../../lib/finance";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
+import {
+  BookScopeSelect,
+  TableCard,
+  Workbench,
+  titleCase,
+  useBookScope,
+} from "../workbench/Workbench";
 
 function NewAccountModal({
   open,
@@ -296,13 +301,16 @@ export function JournalEntryModal({
   );
 }
 
-/** AccountsPage (chart of accounts) — live balances + new account /
- * journal entry flows behind the same command path as before. */
+/** AccountsPage — `screen.accounting` (expert-workbench): the book-scoped
+ * chart of accounts as a dense table plus the two ledger mutations that
+ * have v2 commands (accounts.upsert, journal.post). The v1 record-row list
+ * becomes the workbench table; detail rows land on
+ * `/app/tools/accounting/accounts/<number>` (the routed v2 detail). */
 export function AccountsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const queryClient = useQueryClient();
-  const book = usePrimaryBook();
-  const bookId = book.data ?? null;
+  const scope = useBookScope();
+  const bookId = scope.bookId;
   const accountsQuery = useQuery({
     // Book-scoped key — a different book's chart can never satisfy this query.
     queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
@@ -321,62 +329,76 @@ export function AccountsPage(): React.JSX.Element {
         .includes(search.trim().toLowerCase()),
   );
   return (
-    <div className="lm-page">
-      <PageHeader
-        title="Chart of accounts"
-        subtitle="Live balances from your ledger."
-        actions={
-          <>
-            <Button variant="secondary" icon="plus" onClick={() => setNewAccountOpen(true)}>
-              New account
-            </Button>
-            <Button
-              icon="plus"
-              disabled={book.isLoading || bookId == null}
-              onClick={() => setEntryOpen(true)}
-            >
-              Journal entry
-            </Button>
-          </>
-        }
-      />
-      <DataCard
+    <Workbench
+      title="Accounting"
+      subtitle="Chart of accounts, journal and periods."
+      actions={
+        <>
+          <Button variant="ghost" onClick={() => navigate("/app/tools/journal")}>
+            Journal
+          </Button>
+          <Button variant="secondary" icon="plus" onClick={() => setNewAccountOpen(true)}>
+            New account
+          </Button>
+          <Button
+            icon="plus"
+            disabled={scope.loading || bookId == null}
+            onClick={() => setEntryOpen(true)}
+          >
+            Journal entry
+          </Button>
+        </>
+      }
+      scope={<BookScopeSelect scope={scope} />}
+    >
+      <TableCard<BookAccount>
         title="Accounts"
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search accounts…" }}
-        loading={book.isLoading || accountsQuery.isLoading}
+        columns={[
+          { label: "Number", width: "100px", render: (a) => a.account_number },
+          { label: "Name", width: "2fr", render: (a) => a.account_name },
+          { label: "Type", width: "110px", render: (a) => titleCase(a.account_type) },
+          {
+            label: "Status",
+            width: "90px",
+            render: (a) => (
+              <Badge tone={a.is_active ? "success" : "neutral"}>
+                {a.is_active ? "Active" : "Inactive"}
+              </Badge>
+            ),
+          },
+          {
+            label: "Balance",
+            width: "140px",
+            align: "right",
+            render: (a) => <MoneyText amount={displayMoney(a.balance)} variant="small" />,
+          },
+        ]}
+        rows={accounts}
+        getKey={(a) => a.id}
+        onRowClick={(a) =>
+          navigate(`/app/tools/accounting/accounts/${encodeURIComponent(a.account_number)}`)
+        }
+        filter={{
+          search,
+          onSearchChange: setSearch,
+          searchPlaceholder: "Search accounts…",
+          extra: <BookScopeSelect scope={scope} />,
+        }}
+        loading={scope.loading || accountsQuery.isLoading}
         error={
-          book.error || accountsQuery.error
-            ? { message: queryError(book.error ?? accountsQuery.error) }
+          scope.error || accountsQuery.error
+            ? (scope.error ?? queryError(accountsQuery.error))
             : null
         }
         onRetry={() => void accountsQuery.refetch()}
-        empty={{
-          title: "Your chart is empty",
-          body: "Create an account or post your first journal entry to begin.",
-          action: (
-            <Button variant="secondary" onClick={() => setNewAccountOpen(true)}>
-              New account
-            </Button>
-          ),
-        }}
-      >
-        {accounts.map((account: BookAccount) => (
-          <RecordRow
-            key={account.id}
-            initials={account.account_number.slice(0, 1)}
-            title={`${account.account_number} · ${account.account_name}`}
-            subtitle={account.account_type}
-            status={{
-              label: account.is_active ? "Active" : "Inactive",
-              tone: account.is_active ? "success" : "neutral",
-            }}
-            trailingTop={displayMoney(account.balance)}
-            onClick={() =>
-              navigate(`/app/accounting/accounts/${encodeURIComponent(account.account_number)}`)
-            }
-          />
-        ))}
-      </DataCard>
+        emptyTitle="Your chart is empty"
+        emptyBody="Create an account or post your first journal entry to begin."
+        emptyAction={
+          <Button variant="secondary" onClick={() => setNewAccountOpen(true)}>
+            New account
+          </Button>
+        }
+      />
       <NewAccountModal
         open={newAccountOpen}
         onClose={() => setNewAccountOpen(false)}
@@ -392,6 +414,6 @@ export function AccountsPage(): React.JSX.Element {
           void queryClient.invalidateQueries({ queryKey: workspaceKeys.accounts(tenant) })
         }
       />
-    </div>
+    </Workbench>
   );
 }

@@ -68,17 +68,22 @@ export {
   NavItem,
   WorkspaceSwitcher,
   type NavItemProps,
+  type NavItemLayout,
   type WorkspaceSwitcherProps,
 } from "./components/nav-item";
+export { MetricCard, KPIGrid, type MetricCardProps } from "./components/metric-card";
 export {
-  MetricCard,
-  KPIGrid,
-  type MetricCardProps,
-} from "./components/metric-card";
-export { FormField, FilterBar, type FormFieldProps, type FilterBarProps } from "./components/form-field";
+  FormField,
+  FilterBar,
+  type FormFieldProps,
+  type FilterBarProps,
+} from "./components/form-field";
 export {
   TransactionRow,
   RecordRow,
+  TaskRow,
+  MoneyRow,
+  EvidenceRow,
   ActivityItem,
   PromptChip,
   EmptyState,
@@ -87,11 +92,26 @@ export {
   RowSkeleton,
   type TransactionRowProps,
   type RecordRowProps,
+  type TaskRowProps,
+  type MoneyRowProps,
+  type EvidenceRowProps,
   type ActivityItemProps,
   type PromptChipProps,
   type EmptyStateProps,
   type ErrorStateProps,
 } from "./components/rows";
+export {
+  Notice,
+  Kv,
+  Step,
+  Choice,
+  type NoticeProps,
+  type NoticeTone,
+  type KvProps,
+  type StepProps,
+  type StepState,
+  type ChoiceProps,
+} from "./components/blocks";
 
 // organisms
 export {

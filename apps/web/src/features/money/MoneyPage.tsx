@@ -1,0 +1,180 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { Button, MoneyText, Text } from "@finops/ui";
+import { rollupJournalLines, scaledMoney } from "@finops/api-client";
+import { accountingApi } from "../../lib/accounting-api";
+import { stale, workspaceKeys } from "../../lib/query";
+import { navigate } from "../../lib/router";
+import { displayMoney, usePrimaryBook } from "../../lib/finance";
+import { listOpenItems as listPayableOpenItems } from "../payments/paymentsLib";
+import { listOpenItems as listReceivableOpenItems } from "../money-in/api";
+import { Card, ErrorState } from "../common/States";
+
+/** Money — separates cash, money customers owe and money owed to
+ * suppliers (handoff §2). Entry actions distinguish "record money
+ * already received" from "prepare a payment". Reads the reporting
+ * overview aggregate — Monetary_Strings verbatim. */
+export function MoneyPage(): React.JSX.Element {
+  const overview = useQuery({
+    queryKey: workspaceKeys.overview(),
+    staleTime: stale.overview,
+    queryFn: ({ signal }) => accountingApi.overview({ signal }),
+  });
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  // overview's *_count fields count ledger ACCOUNTS, not open items — the
+  // real open counts come from the open-items reads.
+  const openReceivables = useQuery({
+    queryKey: [...workspaceKeys.overview(), "open-receivable-count"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listReceivableOpenItems({ lifecycle: "OPEN" }, { signal }),
+  });
+  const openPayables = useQuery({
+    queryKey: [...workspaceKeys.overview(), "open-payable-count", bookId ?? "none"],
+    staleTime: stale.feed,
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listPayableOpenItems({ lifecycle: "OPEN", bookId }, { signal }),
+  });
+
+  if (overview.isError) {
+    return <ErrorState error={overview.error} onRetry={() => overview.refetch()} />;
+  }
+  const data = overview.data;
+  const activity = rollupJournalLines(data?.activity ?? []);
+  // lifecycle OPEN includes fully-settled items — count what still owes.
+  const receivableCount = (openReceivables.data ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
+  const payableCount = (openPayables.data?.items ?? []).filter(
+    (i) => scaledMoney(i.open_amount) !== 0n,
+  ).length;
+
+  return (
+    <div className="lm-page">
+      <div className="lm-grid-3">
+        <MoneyCard
+          label="Cash"
+          amount={displayMoney(data?.total_assets)}
+          caption="Balances across accounts"
+          href="/app/money/bank"
+          cta="Bank activity"
+        />
+        <MoneyCard
+          label="Customers owe you"
+          amount={displayMoney(data?.receivables)}
+          caption={`${receivableCount} open`}
+          href="/app/money/incoming"
+          cta="See what's coming in"
+        />
+        <MoneyCard
+          label="You owe suppliers"
+          amount={displayMoney(data?.payables)}
+          caption={`${payableCount} open`}
+          href="/app/money/outgoing"
+          cta="See what's going out"
+        />
+      </div>
+
+      <Card>
+        <Text variant="heading" color="primary">
+          What do you want to do?
+        </Text>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+            gap: 12,
+            marginTop: 14,
+          }}
+        >
+          <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/receipts/new")}>
+            Record money received
+          </Button>
+          <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/payments")}>
+            Prepare a payment
+          </Button>
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={() => navigate("/app/money/documents/new")}
+          >
+            Add a document
+          </Button>
+          <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/reports")}>
+            View a report
+          </Button>
+        </div>
+      </Card>
+
+      <section>
+        <Text variant="heading" color="primary" style={{ marginBottom: 12 }}>
+          Recent activity
+        </Text>
+        <Card>
+          {activity.length === 0 ? (
+            <Text variant="body" color="secondary">
+              No posted activity yet. Journals you post appear here with their source.
+            </Text>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {activity.slice(0, 6).map((a) => (
+                <div
+                  key={a.journal_entry_id}
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    gap: 12,
+                    paddingBottom: 12,
+                    borderBottom: "1px solid var(--lm-border-default)",
+                  }}
+                >
+                  <Text variant="small" color="tertiary" style={{ width: 90, flex: "none" }}>
+                    {new Date(a.posted_at).toLocaleDateString()}
+                  </Text>
+                  <Text variant="label" color="primary" style={{ flex: 1, minWidth: 0 }} truncate>
+                    {a.description}
+                  </Text>
+                  <MoneyText amount={displayMoney(a.amount)} variant="label" />
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </section>
+    </div>
+  );
+}
+
+function MoneyCard({
+  label,
+  amount,
+  caption,
+  href,
+  cta,
+}: {
+  label: string;
+  amount: string;
+  caption: string;
+  href: string;
+  cta: string;
+}): React.JSX.Element {
+  return (
+    <Card>
+      <Text variant="small" color="secondary">
+        {label}
+      </Text>
+      <MoneyText amount={amount} variant="title" style={{ display: "block", marginTop: 6 }} />
+      <Text variant="small" color="tertiary" style={{ marginTop: 4 }}>
+        {caption}
+      </Text>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() => navigate(href)}
+        style={{ marginTop: 12, paddingLeft: 0 }}
+      >
+        {cta} →
+      </Button>
+    </Card>
+  );
+}

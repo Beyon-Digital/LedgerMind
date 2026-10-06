@@ -14,13 +14,16 @@ interface RowShellProps extends React.HTMLAttributes<HTMLDivElement> {
   flagged?: boolean;
 }
 
-/** Shared row shell — h56, gap10, hover/selected/flagged treatments. */
+/** Shared row shell — h56, gap10, hover/selected/flagged treatments. The
+ * clickable affordance is applied only when the row actually has a press
+ * handler — a hoverable row that does nothing reads as a dead control. */
 function RowShell({ selected, flagged, className, style, ...props }: RowShellProps) {
+  const interactive = typeof props.onClick === "function" || props.role === "button";
   return (
     <div
       className={cn(
         "fu-reset fu-row",
-        "fu-row--clickable",
+        interactive && "fu-row--clickable",
         selected && "fu-row--selected",
         flagged && "fu-row--flagged",
         className,
@@ -222,6 +225,202 @@ export function RecordRow({
   );
 }
 
+export interface TaskRowProps extends Omit<RowShellProps, "children"> {
+  /** Row title — Strong 16/24 (e.g. "Match 3 bank transactions"). */
+  title: string;
+  /** Secondary line — Small 12/18 (e.g. "Due today · Money"). */
+  subtitle?: string;
+  status?: { label: string; tone: BadgeTone };
+  /** Leading icon tile (36px secondary surface). */
+  icon?: IconName;
+  /** Trailing affordance — chevron by default, or a money figure. */
+  amount?: string;
+  currency?: string;
+  /** Optional accent edge marking urgency. */
+  urgent?: boolean;
+}
+
+/** TaskRow — Figma `molecule.task-row` v2.0.1: radius-16 surface card,
+ * Strong title + Small secondary, 80px target, selected surface-selected. */
+export function TaskRow({
+  title,
+  subtitle,
+  status,
+  icon = "tasks",
+  amount,
+  currency,
+  urgent = false,
+  selected,
+  className,
+  ...props
+}: TaskRowProps) {
+  return (
+    <div
+      className={cn("fu-reset fu-row fu-row--clickable", selected && "fu-row--selected", className)}
+      role="button"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        minHeight: 80,
+        padding: "12px 16px",
+        borderRadius: 16,
+        background: selected ? "var(--lm-surface-selected)" : "var(--lm-surface-primary)",
+        border: urgent
+          ? "1px solid var(--lm-warning-default)"
+          : "1px solid var(--lm-border-default)",
+      }}
+      {...props}
+    >
+      <span
+        className="fu-reset"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 40,
+          height: 40,
+          borderRadius: 12,
+          background: "var(--lm-surface-secondary)",
+          color: "var(--lm-text-secondary)",
+          flex: "none",
+        }}
+      >
+        <Icon name={icon} size={18} />
+      </span>
+      <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
+        <Text variant="strong" color="primary" truncate>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text variant="small" color="secondary" truncate>
+            {subtitle}
+          </Text>
+        ) : null}
+      </div>
+      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
+      {amount ? (
+        <MoneyText amount={amount} currency={currency} variant="strong" style={{ flex: "none" }} />
+      ) : (
+        <Icon name="chevron" size={16} style={{ color: "var(--lm-text-tertiary)", flex: "none" }} />
+      )}
+    </div>
+  );
+}
+
+export interface MoneyRowProps extends Omit<RowShellProps, "children"> {
+  /** Counterparty / document label. */
+  title: string;
+  subtitle?: string;
+  /** Signed Monetary_String rendered right-aligned. */
+  amount: string;
+  currency?: string;
+  status?: { label: string; tone: BadgeTone };
+  icon?: IconName;
+  /** Visual direction cue — in (positive/inbound) vs out. */
+  direction?: "in" | "out";
+}
+
+/** MoneyRow — Figma `molecule.money-row` v2.0.1: icon tile + title/secondary
+ * + right-aligned money + status pill; 64px target. */
+export function MoneyRow({
+  title,
+  subtitle,
+  amount,
+  currency,
+  status,
+  icon,
+  direction,
+  selected,
+  ...props
+}: MoneyRowProps) {
+  const resolvedIcon: IconName =
+    icon ?? (direction === "in" ? "arrow" : direction === "out" ? "money" : "money");
+  return (
+    <RowShell {...props} selected={selected} style={{ minHeight: 64 }}>
+      <span
+        className="fu-reset"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 40,
+          height: 40,
+          borderRadius: 12,
+          background:
+            direction === "in" ? "var(--lm-positive-subtle)" : "var(--lm-surface-secondary)",
+          color: direction === "in" ? "var(--lm-positive-default)" : "var(--lm-text-secondary)",
+          flex: "none",
+        }}
+      >
+        <Icon name={resolvedIcon} size={18} />
+      </span>
+      <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
+        <Text variant="strong" color="primary" truncate>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text variant="small" color="secondary" truncate>
+            {subtitle}
+          </Text>
+        ) : null}
+      </div>
+      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
+      <MoneyText
+        amount={amount}
+        currency={currency}
+        variant="strong"
+        style={{ flex: "none", textAlign: "right" }}
+      />
+    </RowShell>
+  );
+}
+
+export interface EvidenceRowProps extends Omit<RowShellProps, "children"> {
+  /** Document/evidence filename. */
+  title: string;
+  /** e.g. "PDF · 214 KB · uploaded 09:41" */
+  meta?: string;
+  status?: { label: string; tone: BadgeTone };
+}
+
+/** EvidenceRow — Figma `molecule.evidence-row` v2.0.1: document tile + name
+ * + meta + status; links an action/decision to its source. */
+export function EvidenceRow({ title, meta, status, ...props }: EvidenceRowProps) {
+  return (
+    <RowShell {...props} style={{ minHeight: 56 }}>
+      <span
+        className="fu-reset"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 36,
+          height: 36,
+          borderRadius: 10,
+          background: "var(--lm-info-subtle)",
+          color: "var(--lm-info-default)",
+          flex: "none",
+        }}
+      >
+        <Icon name="document" size={16} />
+      </span>
+      <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
+        <Text variant="label" color="primary" truncate>
+          {title}
+        </Text>
+        {meta ? (
+          <Text variant="small" color="tertiary" truncate>
+            {meta}
+          </Text>
+        ) : null}
+      </div>
+      {status ? <Badge tone={status.tone}>{status.label}</Badge> : null}
+      <Icon name="chevron" size={14} style={{ color: "var(--lm-text-tertiary)", flex: "none" }} />
+    </RowShell>
+  );
+}
+
 export interface ActivityItemProps extends Omit<RowShellProps, "children"> {
   icon?: IconName;
   title: string;
@@ -250,10 +449,10 @@ export function ActivityItem({ icon = "sparkles", title, meta, ...props }: Activ
         <Icon name={icon} size={14} />
       </span>
       <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
-        <Text variant="smallMedium" color="primary" truncate>
+        <Text variant="label" color="primary" truncate>
           {title}
         </Text>
-        <Text variant="caption" color="tertiary" truncate>
+        <Text variant="small" color="tertiary" truncate>
           {meta}
         </Text>
       </div>
@@ -265,7 +464,13 @@ export interface PromptChipProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 
 /** PromptChip — Figma molecule: h32 pill, sparkles14 + 11/16 secondary
  * suggestion for the Copilot composer. */
-export function PromptChip({ className, style, type = "button", children, ...props }: PromptChipProps) {
+export function PromptChip({
+  className,
+  style,
+  type = "button",
+  children,
+  ...props
+}: PromptChipProps) {
   return (
     <button
       type={type}
@@ -344,7 +549,7 @@ export function EmptyState({
       >
         <Icon name={icon} size={22} />
       </span>
-      <Text variant="headingSm" color="primary">
+      <Text variant="heading" color="primary">
         {title}
       </Text>
       {body ? (
@@ -363,7 +568,13 @@ export interface ErrorStateProps extends Omit<EmptyStateProps, "icon" | "action"
 }
 
 /** ErrorState — empty state with danger icon + retry affordance. */
-export function ErrorState({ title, body, onRetry, retryLabel = "Try again", ...props }: ErrorStateProps) {
+export function ErrorState({
+  title,
+  body,
+  onRetry,
+  retryLabel = "Try again",
+  ...props
+}: ErrorStateProps) {
   return (
     <EmptyState
       icon="close"

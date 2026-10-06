@@ -1,14 +1,13 @@
 import React from "react";
-import { ScrollView, StyleSheet, View, type ScrollViewProps } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useNavigation } from "expo-router";
 import {
-  Avatar,
-  IconButton,
-  NIcon,
-  NText,
-  useTheme,
-} from "@finops/ui-native";
+  ScrollView,
+  StyleSheet,
+  View,
+  type ScrollViewProps,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { Avatar, IconButton, NIcon, NText, useTheme } from "@finops/ui-native";
 
 import { readAccessToken } from "../lib/auth";
 
@@ -19,7 +18,12 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
     <View
       style={[
         styles.logoTile,
-        { width: size, height: size, borderRadius: size * 0.32, backgroundColor: colors.accentDefault },
+        {
+          width: size,
+          height: size,
+          borderRadius: size * 0.32,
+          backgroundColor: colors.accentDefault,
+        },
       ]}
     >
       <NIcon name="book" size={size * 0.58} color={colors.textInverse} />
@@ -27,7 +31,9 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
   );
 }
 
-/** Figma mobile topbar — hamburger + LM mark + page name + avatar. */
+/** v2 mobile context bar — More-menu + LM mark + page name + avatar.
+ * The four destinations live in the bottom tab bar; this bar carries the
+ * secondary navigation entry (tools, workspace, settings). */
 export function TopBar({
   title,
   onAvatarPress,
@@ -37,11 +43,10 @@ export function TopBar({
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const navigation = useNavigation();
-  const openDrawer = () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (navigation as any).openDrawer?.();
-  };
+  const router = useRouter();
+  const canBack = router.canGoBack();
+  const openMore = () => router.push("/more" as never);
+  const openSettings = () => router.push("/settings" as never);
   return (
     <View
       style={[
@@ -53,13 +58,37 @@ export function TopBar({
         },
       ]}
     >
-      <IconButton icon="menu" variant="ghost" accessibilityLabel="Open navigation" onPress={openDrawer} />
+      {canBack ? (
+        <IconButton
+          icon="back"
+          variant="ghost"
+          accessibilityLabel="Back"
+          onPress={() => router.back()}
+        />
+      ) : (
+        <IconButton
+          icon="menu"
+          variant="ghost"
+          accessibilityLabel="Open more"
+          onPress={openMore}
+        />
+      )}
       <LogoMark size={24} />
-      <NText variant="headingSm" color={colors.textPrimary} style={{ flex: 1 }} numberOfLines={1}>
+      <NText
+        variant="headingSm"
+        color={colors.textPrimary}
+        style={{ flex: 1 }}
+        numberOfLines={1}
+      >
         {title}
       </NText>
+      <IconButton
+        icon="settings"
+        variant="ghost"
+        accessibilityLabel="Settings"
+        onPress={onAvatarPress ?? openSettings}
+      />
       <Avatar initials={readAccessToken() ? "LM" : "?"} size={30} />
-      {onAvatarPress ? <View style={styles.avatarHit} /> : null}
     </View>
   );
 }
@@ -86,14 +115,24 @@ export function ScreenShell({
       {scroll ? (
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={[styles.content, { paddingBottom: 28 + insets.bottom }]}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: 28 + insets.bottom },
+          ]}
           showsVerticalScrollIndicator={false}
           {...scrollProps}
         >
           {children}
         </ScrollView>
       ) : (
-        <View style={[styles.content, { flex: 1, paddingBottom: 12 + insets.bottom }]}>{children}</View>
+        <View
+          style={[
+            styles.content,
+            { flex: 1, paddingBottom: 12 + insets.bottom },
+          ]}
+        >
+          {children}
+        </View>
       )}
     </View>
   );

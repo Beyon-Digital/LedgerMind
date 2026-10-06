@@ -49,7 +49,7 @@ toolchain:
 | `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The legacy Next.js/urql `app/` + `components/` + `lib/` trees and their deps were deleted in the hard cutover (HC11-B) after their contract fixtures were ported onto `src/` — the `src/` + `packages/api-client` TanStack stack is the single client surface |
 | `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
 | `@finops/ui-native` | `packages/ui-native` | Node | Native counterpart of `@finops/ui` — same component contracts rendered with React Native + `react-native-svg` glyphs; consumed as raw TS source by `apps/mobile` |
-| `@finops/mobile` | `apps/mobile` | Node (Expo) | Expo SDK 57 + Expo Router; custom left **drawer** nav (no bottom tabs), SecureStore token storage, `expo/fetch` SSE for Copilot run events, same tenant-scoped TanStack Query keys as the web app |
+| `@finops/mobile` | `apps/mobile` | Node (Expo) | Expo SDK 57 + Expo Router; 4-tab bottom bar + custom left **drawer** for secondary entries (per `docs/ux-v2/design-map.json` compact spec), SecureStore token storage, `expo/fetch` SSE for Copilot run events, same tenant-scoped TanStack Query keys as the web app |
 | `@finops/config` | `packages/config` | Node | Shared eslint/prettier/tsconfig presets |
 
 - Package manager is **npm** (`packageManager: npm@10`). All deps are
