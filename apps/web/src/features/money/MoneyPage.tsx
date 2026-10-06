@@ -61,13 +61,17 @@ export function MoneyPage(): React.JSX.Element {
             marginTop: 14,
           }}
         >
-          <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/receipt")}>
+          <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/receipts/new")}>
             Record money received
           </Button>
           <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/payments")}>
             Prepare a payment
           </Button>
-          <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/upload")}>
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={() => navigate("/app/money/documents/new")}
+          >
             Add a document
           </Button>
           <Button variant="secondary" size="lg" onClick={() => navigate("/app/tools/reports")}>

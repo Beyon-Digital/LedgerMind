@@ -129,10 +129,10 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
                   }}
                 >
                   <div>
-                    <Text variant="smallMedium" color="primary">
+                    <Text variant="smallMedium" color="primary" as="p">
                       Due {shortDate(row.due_date)}
                     </Text>
-                    <Text variant="caption" color="tertiary">
+                    <Text variant="caption" color="tertiary" as="p">
                       {row.state}
                       {row.early_discount_percent
                         ? ` · ${row.early_discount_percent} early discount before ${shortDate(row.early_discount_before ?? "")}`

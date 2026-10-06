@@ -111,7 +111,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (billApproved) return <BillApprovedPage billId={decodeURIComponent(billApproved[1] ?? "")} />;
   const billDetail = path.match(/^\/app\/money\/bills\/([^/]+)$/);
   if (billDetail) return <BillReviewPage billId={decodeURIComponent(billDetail[1] ?? "")} />;
-  const documentDetail = path.match(/^\/app\/money\/documents\/([^/]+)$/);
+  const documentDetail = path.match(/^\/app\/money\/documents\/(?!new(?:\/|$))([^/]+)$/);
   if (documentDetail) {
     return <DocumentReviewPage evidenceId={decodeURIComponent(documentDetail[1] ?? "")} />;
   }

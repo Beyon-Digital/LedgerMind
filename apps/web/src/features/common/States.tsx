@@ -90,10 +90,10 @@ export function ErrorState({
     : { title: "Something went wrong", body: "Try again in a moment." };
   return (
     <Card role="alert">
-      <Text variant="heading" color="primary">
+      <Text variant="heading" color="primary" as="h2">
         {copy.title}
       </Text>
-      <Text variant="body" color="secondary" style={{ marginTop: 6 }}>
+      <Text variant="body" color="secondary" as="p" style={{ marginTop: 6 }}>
         {copy.body}
       </Text>
       {onRetry ? (
@@ -116,10 +116,10 @@ export function EmptyState({
 }): React.JSX.Element {
   return (
     <Card>
-      <Text variant="heading" color="primary">
+      <Text variant="heading" color="primary" as="h2">
         {title}
       </Text>
-      <Text variant="body" color="secondary" style={{ marginTop: 6 }}>
+      <Text variant="body" color="secondary" as="p" style={{ marginTop: 6 }}>
         {body}
       </Text>
       {action ? <div style={{ marginTop: 14 }}>{action}</div> : null}

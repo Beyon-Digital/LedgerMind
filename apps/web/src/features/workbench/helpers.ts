@@ -92,3 +92,22 @@ export function pick(...values: (string | null | undefined)[]): string {
   for (const v of values) if (v) return v;
   return "—";
 }
+
+/** Principal/target/requester refs come over the wire as
+ * `{id, kind, membership_id?}` objects (generated client types claim
+ * `string` — codegen drift). Render a compact "USER · 11111111" label;
+ * accept a bare string too so either wire shape works. */
+export interface WireRef {
+  id?: string | null;
+  kind?: string | null;
+  membership_id?: string | null;
+}
+
+export function refLabel(value: string | WireRef | null | undefined): string {
+  if (value == null) return "—";
+  if (typeof value === "string") return value;
+  const kind = value.kind ? titleCase(value.kind) : "";
+  const id = shortId(value.id ?? value.membership_id);
+  if (kind && id !== "—") return `${kind} · ${id}`;
+  return id !== "—" ? id : kind || "—";
+}

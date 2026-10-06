@@ -14,6 +14,7 @@ import {
   Workbench,
   fmtDate,
   fmtDateTime,
+  refLabel,
   shortId,
   statusTone,
   titleCase,
@@ -146,7 +147,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
             { label: "#", width: "40px", align: "right", render: (e) => String(e.ordinal) },
             { label: "Kind", width: "1fr", render: (e) => titleCase(e.effect_kind) },
             { label: "Key", width: "1.2fr", render: (e) => e.effect_key },
-            { label: "Target", width: "1.2fr", render: (e) => e.target },
+            { label: "Target", width: "1.2fr", render: (e) => refLabel(e.target) },
             {
               label: "Outcome",
               width: "100px",

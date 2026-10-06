@@ -9,6 +9,15 @@ import { financeV2, financeV2Api, unwrapV2Read } from "@finops/api-client";
 
 import type { JsonRecord, JsonValue } from "@finops/api-client";
 
+/** Principal/requester/target refs serialize as `{id, kind, membership_id?}`
+ * objects on the wire (generated types claim `string` — codegen drift).
+ * Display through `refLabel()` in workbench helpers. */
+export interface WireRef {
+  id?: string | null;
+  kind?: string | null;
+  membership_id?: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // Shared row shapes (mirrored from apps/core/src/api/v2/rows.rs — Monetary_
 // Strings stay strings; UUIDs render as strings)
@@ -84,7 +93,7 @@ export interface CommandEffectRow {
   ordinal: number;
   effect_kind: string;
   effect_key: string;
-  target: string;
+  target: string | WireRef;
   target_book_id: string | null;
   outcome: string;
   request_digest: string | null;
@@ -135,7 +144,7 @@ export interface ApprovalRow {
   approver_spec: JsonValue | null;
   expires_at: string | null;
   impact_preview: JsonValue | null;
-  requester: string;
+  requester: string | WireRef;
   requester_membership_id: string;
   requester_auth_version: number;
   request_channel: string | null;
@@ -181,8 +190,8 @@ export interface PolicyDecisionRow {
   book_id: string | null;
   command_id: string | null;
   command_type: string;
-  target: string;
-  principal: string;
+  target: string | WireRef;
+  principal: string | WireRef;
   principal_id: string;
   membership_id: string;
   channel: string;

@@ -55,25 +55,25 @@ export function HomePage(): React.JSX.Element {
             }}
           >
             <div>
-              <Text variant="small" color="secondary">
+              <Text variant="small" color="secondary" as="p">
                 Coming in
               </Text>
               <MoneyText amount={displayMoney(data?.receivables)} variant="strong" />
-              <Text variant="small" color="tertiary">
+              <Text variant="small" color="tertiary" as="p">
                 {data?.receivable_count ?? 0} open
               </Text>
             </div>
             <div>
-              <Text variant="small" color="secondary">
+              <Text variant="small" color="secondary" as="p">
                 Going out
               </Text>
               <MoneyText amount={displayMoney(data?.payables)} variant="strong" />
-              <Text variant="small" color="tertiary">
+              <Text variant="small" color="tertiary" as="p">
                 {data?.payable_count ?? 0} open
               </Text>
             </div>
             <div>
-              <Text variant="small" color="secondary">
+              <Text variant="small" color="secondary" as="p">
                 Net income
               </Text>
               <MoneyText amount={displayMoney(data?.net_income)} variant="strong" />
@@ -85,13 +85,21 @@ export function HomePage(): React.JSX.Element {
             Quick actions
           </Text>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14 }}>
-            <Button variant="primary" size="lg" onClick={() => navigate("/app/money/incoming/new")}>
+            <Button variant="primary" size="lg" onClick={() => navigate("/app/money/invoices/new")}>
               Create an invoice
             </Button>
-            <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/receipt")}>
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={() => navigate("/app/money/receipts/new")}
+            >
               Record money received
             </Button>
-            <Button variant="secondary" size="lg" onClick={() => navigate("/app/money/upload")}>
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={() => navigate("/app/money/documents/new")}
+            >
               Add a document
             </Button>
             <Button variant="ghost" size="lg" onClick={() => navigate("/app/ask")}>

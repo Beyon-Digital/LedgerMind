@@ -199,7 +199,12 @@ export function ProcurementPage(): React.JSX.Element {
       const requisitionId = [
         businessIds.requisition_id,
         resultObj.requisition_id,
-        ...(result.effects ?? []).map((e) => e.target),
+        ...(result.effects ?? []).map((e) => {
+          // `target` serializes as {id, kind} on the wire despite the
+          // generated `string | null` type — unwrap either shape.
+          const t = e.target as unknown;
+          return typeof t === "string" ? t : ((t as { id?: string } | null)?.id ?? null);
+        }),
       ].find((v): v is string => typeof v === "string" && isUuid(v));
       setReceiptInfo(
         requisitionId

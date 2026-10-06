@@ -22,7 +22,7 @@ const TYPE_META: Record<
     icon: "automation",
     href: "/app/tools/automations",
   },
-  document: { title: "Check an extracted document", icon: "document", href: "/app/money/upload" },
+  document: { title: "Check an extracted document", icon: "document", href: "/app/money/evidence" },
   invoice: { title: "Review an invoice", icon: "receipt", href: "/app/money/incoming" },
   bill: { title: "Approve a bill", icon: "receipt", href: "/app/money/outgoing" },
 };

@@ -61,10 +61,10 @@ export function ToolsPage(): React.JSX.Element {
                     <Icon name={tool.icon} size={18} />
                   </span>
                   <span style={{ minWidth: 0 }}>
-                    <Text variant="strong" color="primary">
+                    <Text variant="strong" color="primary" as="p">
                       {tool.label}
                     </Text>
-                    <Text variant="small" color="secondary">
+                    <Text variant="small" color="secondary" as="p">
                       {tool.blurb}
                     </Text>
                   </span>

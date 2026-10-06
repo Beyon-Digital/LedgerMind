@@ -17,6 +17,7 @@ import {
   Workbench,
   fmtDateTime,
   pick,
+  refLabel,
   shortId,
   statusTone,
   titleCase,
@@ -136,7 +137,7 @@ export function AuditPage(): React.JSX.Element {
           subtitle="Requested and decided command approvals."
           columns={[
             { label: "Operation", width: "1.6fr", render: (a) => a.operation },
-            { label: "Requester", width: "1fr", render: (a) => a.requester },
+            { label: "Requester", width: "1fr", render: (a) => refLabel(a.requester) },
             {
               label: "State",
               width: "100px",
@@ -237,8 +238,8 @@ export function AuditPage(): React.JSX.Element {
               width: "100px",
               render: (d) => <Badge tone={statusTone(d.outcome)}>{titleCase(d.outcome)}</Badge>,
             },
-            { label: "Principal", width: "1fr", render: (d) => d.principal },
-            { label: "Target", width: "1.4fr", render: (d) => d.target },
+            { label: "Principal", width: "1fr", render: (d) => refLabel(d.principal) },
+            { label: "Target", width: "1.4fr", render: (d) => refLabel(d.target) },
             { label: "Decided", width: "140px", render: (d) => fmtDateTime(d.created_at) },
           ]}
           rows={decisions.data?.items ?? []}
@@ -425,7 +426,7 @@ export function AuditPage(): React.JSX.Element {
                   { label: "#", width: "40px", align: "right", render: (e) => String(e.ordinal) },
                   { label: "Kind", width: "1fr", render: (e) => titleCase(e.effect_kind) },
                   { label: "Key", width: "1.4fr", render: (e) => e.effect_key },
-                  { label: "Target", width: "1.4fr", render: (e) => e.target },
+                  { label: "Target", width: "1.4fr", render: (e) => refLabel(e.target) },
                   {
                     label: "Outcome",
                     width: "100px",
