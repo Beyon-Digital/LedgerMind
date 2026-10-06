@@ -130,31 +130,36 @@ export function toSnapshot(args: {
     pendingAttachments,
   } = args;
 
-  const mapped: Message[] = messages.map((m) => {
-    const parts: AiuxPart[] = [
-      { type: "markdown", id: `${m.id}-md`, markdown: messageText(m.content) || "—" },
-    ];
-    if (m.role !== "user") {
-      contextRefsOf(m.context_refs).forEach((ref, i) => {
-        parts.push({
-          type: "citation",
-          id: `${m.id}-cite-${i}`,
-          citation: {
-            title: ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`,
-            source: ref.kind,
-            uri: ref.id,
-          },
+  // Persisted tool/phase rows carry non-text content — they live on the
+  // event stream, and rendering each as an empty "—" bubble reads as a
+  // ghost column on multi-tool runs.
+  const mapped: Message[] = messages
+    .filter((m) => messageText(m.content) !== "" || contextRefsOf(m.context_refs).length > 0)
+    .map((m) => {
+      const parts: AiuxPart[] = [
+        { type: "markdown", id: `${m.id}-md`, markdown: messageText(m.content) || "—" },
+      ];
+      if (m.role !== "user") {
+        contextRefsOf(m.context_refs).forEach((ref, i) => {
+          parts.push({
+            type: "citation",
+            id: `${m.id}-cite-${i}`,
+            citation: {
+              title: ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`,
+              source: ref.kind,
+              uri: ref.id,
+            },
+          });
         });
-      });
-    }
-    return {
-      id: m.id,
-      role: m.role === "user" ? "user" : "assistant",
-      status: "complete",
-      parts,
-      createdAt: m.created_at,
-    };
-  });
+      }
+      return {
+        id: m.id,
+        role: m.role === "user" ? "user" : "assistant",
+        status: "complete",
+        parts,
+        createdAt: m.created_at,
+      };
+    });
 
   // Live run: tools + streamed tokens ride one synthetic assistant message so
   // they render where they happened. Once the durable assistant message for

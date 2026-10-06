@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -402,6 +403,23 @@ export function CopilotScreen(): React.JSX.Element {
     !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
   // The durable assistant message lands via the conversation query — pull it
   // the moment the run settles instead of leaving the stream's last frame.
+  // Edge-to-edge Android does not shrink the window for the IME — pad the
+  // column by the real keyboard height ourselves. (RN's KeyboardAvoidingView
+  // mis-measures inside the native tab container: neither "height" nor
+  // "padding" lifted the composer on the emulator.)
+  const [kbHeight, setKbHeight] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const show = Keyboard.addListener("keyboardDidShow", (event) =>
+      setKbHeight(event.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKbHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
   useEffect(() => {
     if (!settled || !selectedId) return;
     const t = activeTenantId() ?? "default";
@@ -448,264 +466,273 @@ export function CopilotScreen(): React.JSX.Element {
           New
         </Button>
       </View>
-      {/* padding self-measures the view's own frame → pads by the real
-          keyboard overlap; "height" mis-measures inside the tab navigator
-          (its parent is shorter than the screen by top bar + tab bar). */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior="padding"
-        keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 52 : 0}
+        enabled={Platform.OS === "ios"}
+        keyboardVerticalOffset={insets.top + 52}
       >
-        <ScrollView
-          ref={feedRef}
-          style={{ flex: 1 }}
-          contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
-          showsVerticalScrollIndicator={false}
-          // Chat contract: the newest bubble/tool row/“Working…” indicator is
-          // always what you see — no dead air below the fold mid-run.
-          onContentSizeChange={() =>
-            feedRef.current?.scrollToEnd({ animated: true })
-          }
-        >
-          {!selectedId ? (
-            <EmptyState
-              icon="sparkles"
-              title="Ask LedgerMind anything"
-              body="Ask answers from your ledger, documents, and reports — every write waits for your approval."
-              action={
-                <Button
-                  size="sm"
-                  onPress={newChat}
-                  loading={createConversation.isPending}
-                >
-                  New conversation
-                </Button>
-              }
-            />
-          ) : null}
-          {selectedId &&
-          !conversation.isLoading &&
-          !conversation.error &&
-          messages.length === 0 &&
-          !liveRunId ? (
-            <EmptyState
-              icon="sparkles"
-              title="Nothing here yet"
-              body="Ask about your ledger, documents, and reports — every write waits for your approval."
-            />
-          ) : null}
-          {selectedId && conversation.isLoading ? <Spinner /> : null}
-          {selectedId && conversation.error ? (
-            <EmptyState
-              title="Conversation unavailable"
-              body={queryError(conversation.error)}
-            />
-          ) : null}
-          {messages.map((message) => {
-            const text = messageText(message.content);
-            const role = message.role === "user" ? "user" : "assistant";
-            const refs =
-              role === "assistant" ? contextRefsOf(message.context_refs) : [];
-            return (
-              <View key={message.id}>
-                {role === "assistant" && text ? (
-                  <CopilotMessage role={role}>
-                    <AssistantBody text={text} />
-                  </CopilotMessage>
-                ) : (
-                  <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
-                )}
-                {refs.length > 0 ? (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      flexWrap: "wrap",
-                      gap: 6,
-                      marginTop: 4,
-                    }}
-                  >
-                    {refs.map((ref) => (
-                      <View
-                        key={`${ref.kind}:${ref.id}`}
-                        style={{
-                          borderRadius: 999,
-                          paddingHorizontal: 10,
-                          paddingVertical: 3,
-                          backgroundColor: colors.surfaceSecondary,
-                          borderWidth: 1,
-                          borderColor: colors.borderDefault,
-                        }}
-                      >
-                        <NText variant="caption" color={colors.textSecondary}>
-                          {ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`}
-                        </NText>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            );
-          })}
-          {toolEvents.map((tool, i) => {
-            const done = tool.done || stream.terminal;
-            return (
-              <CopilotToolCard
-                key={`${liveRunId}-${i}`}
-                name={tool.name}
-                meta={tool.meta}
-                status={{
-                  label: done ? "Done" : "Running",
-                  tone: done ? "success" : "info",
-                }}
-              />
-            );
-          })}
-          {busy && streamText ? (
-            <CopilotMessage role="assistant">{`${streamText}▍`}</CopilotMessage>
-          ) : null}
-          {busy ? (
-            <View
-              style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
-            >
-              <NText
-                variant="caption"
-                color={colors.textTertiary}
-                style={{ flex: 1 }}
-              >
-                {mode === "act"
-                  ? "Working — a proposal may need your approval…"
-                  : "Working…"}
-              </NText>
-              {liveRunId ? (
-                <Pressable
-                  onPress={() => cancelRun.mutate()}
-                  disabled={cancelRun.isPending}
-                >
-                  <NText variant="smallMedium" color={colors.accentStrong}>
-                    {cancelRun.isPending ? "Cancelling…" : "Stop"}
-                  </NText>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-          {cancelled ? (
-            <CopilotMessage role="assistant">
-              Stopped before it changed anything — nothing was posted.
-            </CopilotMessage>
-          ) : null}
-          {run.data?.run?.status === "failed" ? (
-            <CopilotMessage role="assistant">
-              {`Ask couldn't finish this run — ${runErrorText(run.data.run.error)}`}
-            </CopilotMessage>
-          ) : null}
-          {stream.error ? (
-            <EmptyState
-              title="Live updates paused"
-              body="The event stream dropped; results still appear once the run settles."
-            />
-          ) : null}
-          {pendingProposal ? (
-            <CopilotApprovalCard
-              title="Proposed write"
-              detail="Ask staged a change. Review it — nothing posts until you approve."
-              approving={proposals.approve.isPending}
-              rejecting={proposals.reject.isPending}
-              onApprove={() => proposals.approve.mutate(pendingProposal)}
-              onReject={() => proposals.reject.mutate(pendingProposal)}
-            />
-          ) : null}
-        </ScrollView>
-        {sendError ? (
-          <NText variant="caption" color={colors.dangerDefault}>
-            {sendError}
-          </NText>
-        ) : null}
-        {attachments.length > 0 ? (
-          <View
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: 6,
-              marginBottom: 8,
-            }}
-          >
-            {attachments.map((a) => (
-              <Pressable
-                key={a.id}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${a.name}`}
-                onPress={() =>
-                  setAttachments((prev) => prev.filter((x) => x.id !== a.id))
-                }
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  borderRadius: 999,
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  backgroundColor: colors.surfaceSecondary,
-                  borderWidth: 1,
-                  borderColor: colors.borderDefault,
-                }}
-              >
-                <NText variant="caption" color={colors.textSecondary}>
-                  {a.name}
-                </NText>
-                <NText variant="caption" color={colors.textTertiary}>
-                  ×
-                </NText>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
         <View
-          accessibilityRole="radiogroup"
-          style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}
+          style={{
+            flex: 1,
+            paddingBottom: Platform.OS === "android" ? kbHeight : 0,
+          }}
         >
-          {RUN_MODES.map((m) => {
-            const active = mode === m.id;
-            return (
-              <Pressable
-                key={m.id}
-                onPress={() => setMode(m.id)}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: active }}
-                style={{
-                  borderRadius: 999,
-                  paddingHorizontal: 12,
-                  paddingVertical: 4,
-                  backgroundColor: active
-                    ? colors.accentDefault
-                    : colors.surfaceSecondary,
-                }}
+          <ScrollView
+            ref={feedRef}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
+            showsVerticalScrollIndicator={false}
+            // Chat contract: the newest bubble/tool row/“Working…” indicator is
+            // always what you see — no dead air below the fold mid-run.
+            onContentSizeChange={() =>
+              feedRef.current?.scrollToEnd({ animated: true })
+            }
+          >
+            {!selectedId ? (
+              <EmptyState
+                icon="sparkles"
+                title="Ask LedgerMind anything"
+                body="Ask answers from your ledger, documents, and reports — every write waits for your approval."
+                action={
+                  <Button
+                    size="sm"
+                    onPress={newChat}
+                    loading={createConversation.isPending}
+                  >
+                    New conversation
+                  </Button>
+                }
+              />
+            ) : null}
+            {selectedId &&
+            !conversation.isLoading &&
+            !conversation.error &&
+            messages.length === 0 &&
+            !liveRunId ? (
+              <EmptyState
+                icon="sparkles"
+                title="Nothing here yet"
+                body="Ask about your ledger, documents, and reports — every write waits for your approval."
+              />
+            ) : null}
+            {selectedId && conversation.isLoading ? <Spinner /> : null}
+            {selectedId && conversation.error ? (
+              <EmptyState
+                title="Conversation unavailable"
+                body={queryError(conversation.error)}
+              />
+            ) : null}
+            {messages.map((message) => {
+              const text = messageText(message.content);
+              const role = message.role === "user" ? "user" : "assistant";
+              const refs =
+                role === "assistant" ? contextRefsOf(message.context_refs) : [];
+              // Persisted tool/phase rows carry non-text content — nothing to
+              // render (they live on the event stream instead); an empty "—"
+              // bubble per row reads as a ghost column on multi-tool runs.
+              if (!text && refs.length === 0) return null;
+              return (
+                <View key={message.id}>
+                  {role === "assistant" && text ? (
+                    <CopilotMessage role={role}>
+                      <AssistantBody text={text} />
+                    </CopilotMessage>
+                  ) : (
+                    <CopilotMessage role={role}>{text || "—"}</CopilotMessage>
+                  )}
+                  {refs.length > 0 ? (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        flexWrap: "wrap",
+                        gap: 6,
+                        marginTop: 4,
+                      }}
+                    >
+                      {refs.map((ref) => (
+                        <View
+                          key={`${ref.kind}:${ref.id}`}
+                          style={{
+                            borderRadius: 999,
+                            paddingHorizontal: 10,
+                            paddingVertical: 3,
+                            backgroundColor: colors.surfaceSecondary,
+                            borderWidth: 1,
+                            borderColor: colors.borderDefault,
+                          }}
+                        >
+                          <NText variant="caption" color={colors.textSecondary}>
+                            {ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`}
+                          </NText>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+            {toolEvents.map((tool, i) => {
+              const done = tool.done || stream.terminal;
+              return (
+                <CopilotToolCard
+                  key={`${liveRunId}-${i}`}
+                  name={tool.name}
+                  meta={tool.meta}
+                  status={{
+                    label: done ? "Done" : "Running",
+                    tone: done ? "success" : "info",
+                  }}
+                />
+              );
+            })}
+            {busy && streamText ? (
+              <CopilotMessage role="assistant">{`${streamText}▍`}</CopilotMessage>
+            ) : null}
+            {busy ? (
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
               >
                 <NText
-                  variant="smallMedium"
-                  color={active ? colors.textInverse : colors.textSecondary}
+                  variant="caption"
+                  color={colors.textTertiary}
+                  style={{ flex: 1 }}
                 >
-                  {m.label}
+                  {mode === "act"
+                    ? "Working — a proposal may need your approval…"
+                    : "Working…"}
                 </NText>
-              </Pressable>
-            );
-          })}
+                {liveRunId ? (
+                  <Pressable
+                    onPress={() => cancelRun.mutate()}
+                    disabled={cancelRun.isPending}
+                  >
+                    <NText variant="smallMedium" color={colors.accentStrong}>
+                      {cancelRun.isPending ? "Cancelling…" : "Stop"}
+                    </NText>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+            {cancelled ? (
+              <CopilotMessage role="assistant">
+                Stopped before it changed anything — nothing was posted.
+              </CopilotMessage>
+            ) : null}
+            {run.data?.run?.status === "failed" ? (
+              <CopilotMessage role="assistant">
+                {`Ask couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+              </CopilotMessage>
+            ) : null}
+            {stream.error ? (
+              <EmptyState
+                title="Live updates paused"
+                body="The event stream dropped; results still appear once the run settles."
+              />
+            ) : null}
+            {pendingProposal ? (
+              <CopilotApprovalCard
+                title="Proposed write"
+                detail="Ask staged a change. Review it — nothing posts until you approve."
+                approving={proposals.approve.isPending}
+                rejecting={proposals.reject.isPending}
+                onApprove={() => proposals.approve.mutate(pendingProposal)}
+                onReject={() => proposals.reject.mutate(pendingProposal)}
+              />
+            ) : null}
+          </ScrollView>
+          {sendError ? (
+            <NText variant="caption" color={colors.dangerDefault}>
+              {sendError}
+            </NText>
+          ) : null}
+          {attachments.length > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 6,
+                marginBottom: 8,
+              }}
+            >
+              {attachments.map((a) => (
+                <Pressable
+                  key={a.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${a.name}`}
+                  onPress={() =>
+                    setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                  }
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    backgroundColor: colors.surfaceSecondary,
+                    borderWidth: 1,
+                    borderColor: colors.borderDefault,
+                  }}
+                >
+                  <NText variant="caption" color={colors.textSecondary}>
+                    {a.name}
+                  </NText>
+                  <NText variant="caption" color={colors.textTertiary}>
+                    ×
+                  </NText>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <View
+            accessibilityRole="radiogroup"
+            style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}
+          >
+            {RUN_MODES.map((m) => {
+              const active = mode === m.id;
+              return (
+                <Pressable
+                  key={m.id}
+                  onPress={() => setMode(m.id)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active }}
+                  style={{
+                    borderRadius: 999,
+                    paddingHorizontal: 12,
+                    paddingVertical: 4,
+                    backgroundColor: active
+                      ? colors.accentDefault
+                      : colors.surfaceSecondary,
+                  }}
+                >
+                  <NText
+                    variant="smallMedium"
+                    color={active ? colors.textInverse : colors.textSecondary}
+                  >
+                    {m.label}
+                  </NText>
+                </Pressable>
+              );
+            })}
+          </View>
+          <CopilotComposer
+            value={draft}
+            onChange={setDraft}
+            onSend={() => sendNow(draft)}
+            onAttach={() => void attach()}
+            attaching={attaching}
+            onPrompt={sendNow}
+            sending={send.isPending}
+            disabled={createConversation.isPending}
+            placeholder={
+              selectedId
+                ? "Ask LedgerMind…"
+                : "Ask anything — we'll start a conversation"
+            }
+            prompts={PROMPTS}
+          />
         </View>
-        <CopilotComposer
-          value={draft}
-          onChange={setDraft}
-          onSend={() => sendNow(draft)}
-          onAttach={() => void attach()}
-          attaching={attaching}
-          onPrompt={sendNow}
-          sending={send.isPending}
-          disabled={createConversation.isPending}
-          placeholder={
-            selectedId
-              ? "Ask LedgerMind…"
-              : "Ask anything — we'll start a conversation"
-          }
-          prompts={PROMPTS}
-        />
       </KeyboardAvoidingView>
       <Sheet
         open={pickerOpen}
