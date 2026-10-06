@@ -1,0 +1,2288 @@
+{
+ "schema": "ux2-coverage/1",
+ "design_version": "2.0.1",
+ "baseline_sha": "639aed9",
+ "integration_branch": "devin/ux2-integration",
+ "screens": [
+  {
+   "id": "screen.home",
+   "title": "Home",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:2",
+    "mobile": "16:2",
+    "tablet-portrait": "20:2",
+    "tablet-landscape": "20:1755",
+    "native-desktop": "20:3169",
+    "android": "20:4033",
+    "mobile-web": "20:4723"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "work-items": {
+     "status": "usable",
+     "contract": "workflow/list_work_items + get_work_item + workitem.claim/transition"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.tasks",
+   "title": "Tasks",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:231",
+    "mobile": "16:303",
+    "tablet-portrait": "20:293",
+    "tablet-landscape": "20:1962",
+    "native-desktop": "20:3347",
+    "android": "20:4198",
+    "mobile-web": "20:4870"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "work-items": {
+     "status": "usable",
+     "contract": "workflow/list_work_items + get_work_item + workitem.claim/transition"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.money",
+   "title": "Money",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "8:483",
+    "mobile": "16:583",
+    "tablet-portrait": "20:583",
+    "tablet-landscape": "20:2156",
+    "native-desktop": "20:3512",
+    "android": "20:4310",
+    "mobile-web": "20:4966"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "receivables": {
+     "status": "unclear",
+     "contract": "receivables"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.incoming",
+   "title": "Money coming in",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "8:660",
+    "mobile": "19:751"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "money-position": {
+     "status": "usable",
+     "contract": "reporting/money_snapshot + treasury/cash_positions"
+    },
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "receivables": {
+     "status": "unclear",
+     "contract": "receivables"
+    },
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.bill-review",
+   "title": "Review a bill",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "8:783",
+    "mobile": "16:814",
+    "tablet-portrait": "20:1055",
+    "tablet-landscape": "20:2500",
+    "native-desktop": "20:3798",
+    "android": "20:4565",
+    "mobile-web": "20:5189"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.invoice-new",
+   "title": "Create an invoice",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:809",
+    "mobile": "16:966"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.invoice-review",
+   "title": "Review invoice",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:961",
+    "mobile": "16:1086"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.invoice-issued",
+   "title": "Invoice issued",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1102",
+    "mobile": "19:969"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.invoice",
+   "title": "Invoice details",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1219",
+    "mobile": "19:1108"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.receipt",
+   "title": "Record money received",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1340",
+    "mobile": "19:1255"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.receipt-recorded",
+   "title": "Receipt recorded",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1469",
+    "mobile": "19:1393"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.invoice-part-paid",
+   "title": "Invoice part paid",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3a",
+   "figma": {
+    "desktop": "10:1567",
+    "mobile": "19:1517"
+   },
+   "dependencies": {
+    "invoice-lifecycle": {
+     "status": "usable",
+     "contract": "commercial.document.draft/issue + receivables.open_item.materialize + list_open_items"
+    },
+    "receipt-record": {
+     "status": "usable",
+     "contract": "payments.receipt.record + receivables.allocation.apply + receivables/get_open_item"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.bill-approved",
+   "title": "Bill approved, not paid",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "10:1663",
+    "mobile": "19:1661",
+    "tablet-portrait": "20:1227",
+    "tablet-landscape": "20:2666",
+    "native-desktop": "20:3935",
+    "android": "20:4644",
+    "mobile-web": "20:5270"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.bank",
+   "title": "Bank activity",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:1617",
+    "mobile": "19:1817"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.bank-match",
+   "title": "Match a bank transfer",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:1801",
+    "mobile": "19:2001"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.bank-matched",
+   "title": "Transfer matched",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "11:2009",
+    "mobile": "19:2155"
+   },
+   "dependencies": {
+    "bank-recon": {
+     "status": "usable",
+     "contract": "recon.session.open/candidates.generate/match.commit/match.confirm + reconciliation/fetch_*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.upload",
+   "title": "Add a document",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2178",
+    "mobile": "19:2279"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.document-review",
+   "title": "Check extracted details",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2348",
+    "mobile": "19:2412"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.duplicate",
+   "title": "Possible duplicate",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2542",
+    "mobile": "19:2550"
+   },
+   "dependencies": {
+    "bill-lifecycle": {
+     "status": "usable",
+     "contract": "payables.bill.register/submit/decide + list_bills + get_bill"
+    },
+    "duplicate-detection": {
+     "status": "usable",
+     "contract": "payables/list_duplicate_candidates + payables.bill.resolve_duplicate"
+    },
+    "document-capture": {
+     "status": "usable",
+     "contract": "v1 /api/v1/media* upload + extraction.record/review + evidence.register/link"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.evidence",
+   "title": "Follow the evidence",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "11:2721",
+    "mobile": "19:2701",
+    "tablet-portrait": "20:1565",
+    "tablet-landscape": "20:2979"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask",
+   "title": "Ask LedgerMind",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2356",
+    "mobile": "16:1232",
+    "tablet-portrait": "20:818",
+    "tablet-landscape": "20:2332",
+    "native-desktop": "20:3659",
+    "android": "20:4454",
+    "mobile-web": "20:5094"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-working",
+   "title": "Ask working",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2610",
+    "mobile": "19:2888"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-answer",
+   "title": "Answer with evidence",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:2808",
+    "mobile": "19:3079",
+    "tablet-landscape": "20:2793"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-proposal",
+   "title": "Review AI action",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3014",
+    "mobile": "19:3217"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-result",
+   "title": "Verified AI result",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3243",
+    "mobile": "19:3391"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-cancelled",
+   "title": "Ask cancelled",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3410",
+    "mobile": "19:3515"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.chat-history",
+   "title": "Chat history",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "12:3565",
+    "mobile": "19:3643"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-prepare",
+   "title": "Prepare a payment",
+   "role": "preparer",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:3735",
+    "mobile": "19:3805",
+    "tablet-portrait": "20:1369"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-approve",
+   "title": "Approve, then release",
+   "role": "approver",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:3960",
+    "mobile": "19:3974"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-release",
+   "title": "Payment release",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4196",
+    "mobile": "19:4143"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-sent",
+   "title": "Sent, awaiting bank",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4421",
+    "mobile": "19:4312"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.payment-settled",
+   "title": "Bank confirms payment",
+   "role": "releaser",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:4584",
+    "mobile": "19:4436"
+   },
+   "dependencies": {
+    "payment-prepare": {
+     "status": "usable",
+     "contract": "payments.prepare + workflow.approval.request/decide"
+    },
+    "payment-release": {
+     "status": "usable",
+     "contract": "payments.release + psp.dispatch.submit + settlements/get_payment"
+    },
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.offline",
+   "title": "Saved on this device",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:4747",
+    "mobile": "19:4560"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.conflict",
+   "title": "Details have changed",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:4911",
+    "mobile": "19:4685"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.unknown",
+   "title": "Checking payment outcome",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P4",
+   "figma": {
+    "desktop": "12:5075",
+    "mobile": "19:4810"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.unavailable",
+   "title": "Transfers not enabled",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "12:5239",
+    "mobile": "19:4935"
+   },
+   "dependencies": {
+    "outcome-recovery": {
+     "status": "usable",
+     "contract": "commands/read_receipt + outcome(outcomeByCommandId)"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.period-blocked",
+   "title": "This month is locked",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "12:5403",
+    "mobile": "19:5060"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.tools",
+   "title": "More tools",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4160",
+    "mobile": "19:5185"
+   },
+   "dependencies": {
+    "allowed-actions": {
+     "status": "usable",
+     "contract": "financeV2Api.capabilities() -> CapabilitiesReport"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.workspace",
+   "title": "Switch workspace",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4444",
+    "mobile": "19:5444"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.workspace-empty",
+   "title": "Workspace empty",
+   "role": "viewer",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4558",
+    "mobile": "19:5622"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    },
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.settings",
+   "title": "Settings and access",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4656",
+    "mobile": "19:5748"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ai-settings",
+   "title": "Ai settings",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:4863",
+    "mobile": "19:5944"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.memory-cleared",
+   "title": "Memory cleared",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "13:5054",
+    "mobile": "19:6143"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.sign-in",
+   "title": "Sign in",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5221",
+    "mobile": "19:6267"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.verify-code",
+   "title": "Verify code",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5324",
+    "mobile": "19:6316"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.onboarding",
+   "title": "Set up your business",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5425",
+    "mobile": "19:6361"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.welcome",
+   "title": "Your workspace is ready",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5551",
+    "mobile": "19:6433"
+   },
+   "dependencies": {
+    "identity-auth": {
+     "status": "usable",
+     "contract": "existing auth.ts + /dev/token dev-auth + provisionCompany"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.expense",
+   "title": "Submit an expense",
+   "role": "employee",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "13:5663",
+    "mobile": "19:6557"
+   },
+   "dependencies": {
+    "expense-claim": {
+     "status": "usable",
+     "contract": "expenses.claim.register/submit + expenses/* reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.expense-submitted",
+   "title": "Expense submitted",
+   "role": "employee",
+   "coverage": "linked-scenario",
+   "phase": "P3b",
+   "figma": {
+    "desktop": "13:5826",
+    "mobile": "19:6666"
+   },
+   "dependencies": {
+    "expense-claim": {
+     "status": "usable",
+     "contract": "expenses.claim.register/submit + expenses/* reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.close",
+   "title": "Close the month",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:5989",
+    "mobile": "19:6790"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.close-blocked",
+   "title": "Close needs attention",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6182",
+    "mobile": "19:6987"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.close-ready",
+   "title": "Close ready",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6339",
+    "mobile": "19:7128"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.close-confirm",
+   "title": "Close confirm",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6514",
+    "mobile": "19:7302"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.close-closed",
+   "title": "Close closed",
+   "role": "controller",
+   "coverage": "linked-scenario",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6701",
+    "mobile": "19:7472"
+   },
+   "dependencies": {
+    "close-flow": {
+     "status": "usable",
+     "contract": "close.run.open + close.readiness.evaluate + close.period.commit + close/list_checks"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.procurement",
+   "title": "Request a purchase",
+   "role": "preparer",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:6864",
+    "mobile": "19:7600"
+   },
+   "dependencies": {
+    "procurement": {
+     "status": "usable",
+     "contract": "procurement/* + match_tie_out"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.inventory",
+   "title": "Stock and costs",
+   "role": "operator",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7046",
+    "mobile": "19:7767"
+   },
+   "dependencies": {
+    "inventory": {
+     "status": "usable",
+     "contract": "inventory/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.projects",
+   "title": "Project profitability",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7228",
+    "mobile": "19:7934"
+   },
+   "dependencies": {
+    "projects": {
+     "status": "usable",
+     "contract": "projects/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.assets",
+   "title": "Assets and schedules",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7410",
+    "mobile": "19:8101"
+   },
+   "dependencies": {
+    "assets": {
+     "status": "usable",
+     "contract": "assets/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.tax",
+   "title": "Tax readiness",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7592",
+    "mobile": "19:8268"
+   },
+   "dependencies": {
+    "tax": {
+     "status": "unclear",
+     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs \u2014 verify"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.treasury",
+   "title": "Cash ahead",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7774",
+    "mobile": "19:8435"
+   },
+   "dependencies": {
+    "treasury": {
+     "status": "usable",
+     "contract": "treasury/* reads + commands"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.group",
+   "title": "Group reporting",
+   "role": "controller",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:7978",
+    "mobile": "19:8645"
+   },
+   "dependencies": {
+    "group": {
+     "status": "usable",
+     "contract": "consolidation/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.automations",
+   "title": "Review your automations",
+   "role": "owner",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8170",
+    "mobile": "19:8831"
+   },
+   "dependencies": {
+    "automations": {
+     "status": "usable",
+     "contract": "copilot/list_automations + agent.automation.* + copilot/get_automation"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.audit",
+   "title": "Auditor workspace",
+   "role": "auditor",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8362",
+    "mobile": "19:9017"
+   },
+   "dependencies": {
+    "audit": {
+     "status": "usable",
+     "contract": "commands/list_audit_for_command + evidence/list_* + controls/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.report",
+   "title": "Business report",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8554",
+    "mobile": "19:9203"
+   },
+   "dependencies": {
+    "reports": {
+     "status": "usable",
+     "contract": "reporting/{money_snapshot,ar_aging,ap_aging,customer_statement,vendor_statement,control_tie_out}"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.accounting",
+   "title": "Accounting",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8746",
+    "mobile": "19:9389"
+   },
+   "dependencies": {
+    "journal": {
+     "status": "usable",
+     "contract": "posting/get_journal + posting/journal_lines + books/* + temporal/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.inventory-item",
+   "title": "Inventory item",
+   "role": "operator",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:8938",
+    "mobile": "19:9575"
+   },
+   "dependencies": {
+    "inventory": {
+     "status": "usable",
+     "contract": "inventory/* commands + reads"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.journal",
+   "title": "Journal",
+   "role": "accountant",
+   "coverage": "representative-workbench-not-complete-module-crud",
+   "phase": "P5",
+   "figma": {
+    "desktop": "13:9102",
+    "mobile": "19:9722"
+   },
+   "dependencies": {
+    "journal": {
+     "status": "usable",
+     "contract": "posting/get_journal + posting/journal_lines + books/* + temporal/*"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.home-dark",
+   "title": "Home dark",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P2",
+   "figma": {
+    "desktop": "18:7121",
+    "mobile": "19:9887"
+   },
+   "dependencies": {
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  },
+  {
+   "id": "screen.ask-dark",
+   "title": "Ask dark",
+   "role": "owner",
+   "coverage": "linked-scenario",
+   "phase": "P3c",
+   "figma": {
+    "desktop": "18:7147",
+    "mobile": "19:10112"
+   },
+   "dependencies": {
+    "agent-runtime": {
+     "status": "usable",
+     "contract": "v1 copilot chat/sessions/suggest + subscribeRunEvents SSE + agent.memory.record"
+    },
+    "memory-preferences": {
+     "status": "usable",
+     "contract": "v1 /api/v1/preferences + agent.memory.record"
+    },
+    "workspace-context": {
+     "status": "usable",
+     "contract": "financeV2.reads.context.* (active_primary_book, get_entity_profile, get_book, get_fiscal_period) + entities()"
+    }
+   },
+   "implementation": {
+    "web_route": null,
+    "native_route": null,
+    "component": null,
+    "owner": null,
+    "status": "planned",
+    "tests": [],
+    "evidence": null
+   }
+  }
+ ]
+}
