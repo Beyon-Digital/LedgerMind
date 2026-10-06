@@ -1077,9 +1077,21 @@ export async function listTreasurySuggestions(
   return res.suggestions ?? [];
 }
 
-export async function listCashAccounts(options: CallOptions = {}): Promise<TreasuryAccountRow[]> {
+/** `treasury/list_cash_accounts` resolves the book ONLY from the
+ * `x-book-id` header — `book_id` query params are ignored (verified:
+ * 403 `book_required` without the header). Pass the scoped book here. */
+export async function listCashAccounts(
+  bookId: string | null | undefined,
+  options: CallOptions = {},
+): Promise<TreasuryAccountRow[]> {
   const res = unwrapV2Read<{ cash_accounts?: TreasuryAccountRow[] }>(
-    await financeV2.reads.readTreasuryListCashAccounts({}, options),
+    await financeV2.reads.readTreasuryListCashAccounts(
+      {},
+      {
+        ...options,
+        headers: { ...(bookId ? { "x-book-id": bookId } : {}), ...options.headers },
+      },
+    ),
   );
   return res.cash_accounts ?? [];
 }

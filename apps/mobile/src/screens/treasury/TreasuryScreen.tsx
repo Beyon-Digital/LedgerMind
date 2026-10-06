@@ -67,10 +67,10 @@ export function TreasuryScreen(): React.JSX.Element {
     queryFn: ({ signal }) => listTreasurySuggestions({}, { signal }),
   });
   const accounts = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts"],
+    queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts", bookId],
     staleTime: stale.accounts,
-    enabled: tab === "accounts",
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    enabled: tab === "accounts" && bookId != null,
+    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
   });
   const pos = positions.data;
 

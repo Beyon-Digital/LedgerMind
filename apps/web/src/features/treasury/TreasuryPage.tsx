@@ -80,10 +80,10 @@ export function TreasuryPage(): React.JSX.Element {
     queryFn: ({ signal }) => listScenarioEvaluations(20, { signal }),
   });
   const accounts = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts"],
+    queryKey: [...workspaceKeys.tenant(tenant), "treasury-accounts", scope.bookId],
     staleTime: stale.accounts,
-    enabled: tab === "accounts",
-    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    enabled: tab === "accounts" && scope.bookId != null,
+    queryFn: ({ signal }) => listCashAccounts(scope.bookId, { signal }),
   });
 
   const pos = positions.data;
