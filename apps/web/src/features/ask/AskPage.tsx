@@ -415,7 +415,7 @@ export function AskPage(): React.JSX.Element {
           <EmptyState
             icon="sparkles"
             title="Ask LedgerMind anything"
-            body="Copilot answers from your ledger, documents, and reports — every write waits for your approval."
+            body="Ask answers from your ledger, documents, and reports — every write waits for your approval."
             action={
               <Button size="sm" onClick={newChat} loading={createConversation.isPending}>
                 New conversation
@@ -486,7 +486,7 @@ export function AskPage(): React.JSX.Element {
         ) : null}
         {run.data?.run?.status === "failed" ? (
           <CopilotMessage role="assistant">
-            {`Copilot couldn't finish this run — ${runErrorText(run.data.run.error)}`}
+            {`Ask couldn't finish this run — ${runErrorText(run.data.run.error)}`}
           </CopilotMessage>
         ) : null}
         {stream.error ? (
@@ -498,7 +498,7 @@ export function AskPage(): React.JSX.Element {
         {pendingProposal ? (
           <CopilotApprovalCard
             title="Proposed write"
-            detail="Copilot staged a change. Review it — nothing posts until you approve."
+            detail="Ask staged a change. Review it — nothing posts until you approve."
             approving={proposals.approve.isPending}
             rejecting={proposals.reject.isPending}
             onApprove={() => proposals.approve.mutate(pendingProposal)}
