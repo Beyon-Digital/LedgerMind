@@ -2790,6 +2790,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "commercial",
+        "list_contacts",
+        "/api/v2/finance/reads/commercial/list_contacts",
+    ),
+    (
+        "commercial",
         "list_lines",
         "/api/v2/finance/reads/commercial/list_lines",
     ),
@@ -3638,6 +3643,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "reporting",
+        "balance_sheet",
+        "/api/v2/finance/reads/reporting/balance_sheet",
+    ),
+    (
+        "reporting",
         "control_tie_out",
         "/api/v2/finance/reads/reporting/control_tie_out",
     ),
@@ -3648,8 +3658,23 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "reporting",
+        "income_statement",
+        "/api/v2/finance/reads/reporting/income_statement",
+    ),
+    (
+        "reporting",
         "money_snapshot",
         "/api/v2/finance/reads/reporting/money_snapshot",
+    ),
+    (
+        "reporting",
+        "overview",
+        "/api/v2/finance/reads/reporting/overview",
+    ),
+    (
+        "reporting",
+        "trial_balance",
+        "/api/v2/finance/reads/reporting/trial_balance",
     ),
     (
         "reporting",

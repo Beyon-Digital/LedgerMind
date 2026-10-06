@@ -240,7 +240,7 @@ describe("request cancellation + error semantics", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const controller = new AbortController();
-    await accountingApi.accounts({ signal: controller.signal });
+    await accountingApi.tenants({ signal: controller.signal });
     expect(fetchMock).toHaveBeenCalledOnce();
     const passedSignal = (fetchMock.mock.calls[0]?.[1] as RequestInit).signal as AbortSignal;
     controller.abort();
@@ -264,7 +264,7 @@ describe("request cancellation + error semantics", () => {
     const key = workspaceKeys.accounts("tenant-a");
     void client.prefetchQuery({
       queryKey: key,
-      queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+      queryFn: ({ signal }) => accountingApi.tenants({ signal }),
     });
     selectWorkspace("tenant-b");
     await new Promise((r) => setTimeout(r, 10));
@@ -293,7 +293,7 @@ describe("request cancellation + error semantics", () => {
             new Response(JSON.stringify({ error: { message: `err ${status}` } }), { status }),
           ),
       );
-      const err = await accountingApi.accounts().catch((e: unknown) => e);
+      const err = await accountingApi.tenants().catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ApiError);
       expect((err as ApiError).kind).toBe(kind);
       expect((err as ApiError).status).toBe(status);
@@ -302,7 +302,7 @@ describe("request cancellation + error semantics", () => {
 
   it("a transport failure surfaces as ApiError 'network', not a raw reject", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
-    const err = await accountingApi.accounts().catch((e: unknown) => e);
+    const err = await accountingApi.tenants().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).kind).toBe("network");
     expect((err as ApiError).status).toBe(0);
@@ -313,7 +313,7 @@ describe("request cancellation + error semantics", () => {
       "fetch",
       vi.fn().mockRejectedValue(new DOMException("The user aborted a request.", "AbortError")),
     );
-    const err = await accountingApi.accounts().catch((e: unknown) => e);
+    const err = await accountingApi.tenants().catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(ApiError);
     expect((err as DOMException).name).toBe("AbortError");
   });

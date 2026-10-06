@@ -1081,7 +1081,7 @@ async fn v2_allocation_reclass_tie_out() {
             }),
         )
         .await;
-        assert_eq!(status, OK, "{kind}: {body}");
+        assert_eq!(status, axum::http::StatusCode::OK, "{kind}: {body}");
     }
 
     // Role map — the reclass legs resolve advance/control accounts by
@@ -1120,7 +1120,7 @@ async fn v2_allocation_reclass_tie_out() {
             }),
         )
         .await;
-        assert_eq!(status, OK, "{role}: {body}");
+        assert_eq!(status, axum::http::StatusCode::OK, "{role}: {body}");
     }
 
     // Customer + vendor parties.
@@ -1144,7 +1144,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let funding_account_id = bank_gl;
 
     // ============================ AR leg ==============================
@@ -1165,7 +1165,7 @@ async fn v2_allocation_reclass_tie_out() {
         json!({ "header_id": inv1 }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ar_item = body["receipt"]["result"]["open_item_id"]
         .as_str()
         .map(str::to_string)
@@ -1189,7 +1189,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
     // The defect: allocating the parked receipt through the lane-level
     // apply posted no money leg — AR control stayed 300 over expected 0.
@@ -1208,7 +1208,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ar_alloc = body["receipt"]["result"]["allocations"][0]["allocation_id"]
         .as_str()
         .map(str::to_string)
@@ -1242,7 +1242,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert!(
         body["receipt"]["result"]["journal_id"].is_string(),
         "reclass journal must post on payment-sourced reverse: {body}"
@@ -1257,7 +1257,7 @@ async fn v2_allocation_reclass_tie_out() {
         &format!("/api/v2/finance/reads/receivables/get_open_item?open_item_id={ar_item}"),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["data"]["item"]["open_amount"], "300.0000", "{body}");
     assert_eq!(body["data"]["item"]["lifecycle"], "OPEN", "{body}");
 
@@ -1285,7 +1285,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "bill draft: {body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "bill draft: {body}");
     let bill1 = body["receipt"]["result"]["header_id"]
         .as_str()
         .map(str::to_string)
@@ -1303,7 +1303,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let bill_id = body["receipt"]["result"]["bill"]["bill_id"]
         .as_str()
         .map(str::to_string)
@@ -1320,7 +1320,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
     // SoD: a second owner identity approves what the submitter filed.
     let approver = Uuid::new_v4();
@@ -1379,7 +1379,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
     let (status, body) = cmd(
         &fx,
@@ -1394,14 +1394,14 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
     let (status, body) = get(
         &fx,
         &format!("/api/v2/finance/reads/payables/get_open_item_by_header?origin_header_id={bill1}"),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ap_item = body["data"]["item"]["open_item_id"]
         .as_str()
         .or_else(|| body["data"]["open_item_id"].as_str())
@@ -1426,7 +1426,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
 
     let (status, body) = cmd(
         &fx,
@@ -1444,7 +1444,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ap_alloc = body["receipt"]["result"]["allocations"][0]["allocation_id"]
         .as_str()
         .map(str::to_string)
@@ -1473,7 +1473,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert!(
         body["receipt"]["result"]["journal_id"].is_string(),
         "reclass journal must post on payment-sourced reverse: {body}"
@@ -1504,7 +1504,7 @@ async fn v2_allocation_reclass_tie_out() {
         json!({ "header_id": inv2 }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let ar_item2 = body["receipt"]["result"]["open_item_id"]
         .as_str()
         .map(str::to_string)
@@ -1532,7 +1532,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "cn draft: {body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "cn draft: {body}");
     let cn = body["receipt"]["result"]["header_id"]
         .as_str()
         .map(str::to_string)
@@ -1543,7 +1543,7 @@ async fn v2_allocation_reclass_tie_out() {
         &format!("/api/v2/finance/reads/commercial/get_header?header_id={cn}"),
     )
     .await;
-    assert_eq!(status, OK, "cn header: {header}");
+    assert_eq!(status, axum::http::StatusCode::OK, "cn header: {header}");
     let cn_version = header["data"]["row_version"]
         .as_i64()
         .or_else(|| header["data"]["header"]["row_version"].as_i64())
@@ -1561,7 +1561,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "cn issue: {body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "cn issue: {body}");
 
     let (status, body) = cmd(
         &fx,
@@ -1573,7 +1573,7 @@ async fn v2_allocation_reclass_tie_out() {
         }),
     )
     .await;
-    assert_eq!(status, OK, "{body}");
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert!(
         body["receipt"]["result"]["journal_id"].is_null(),
         "no reclass may post for a document-sourced allocation: {body}"
@@ -1586,4 +1586,270 @@ async fn v2_allocation_reclass_tie_out() {
     let ar = tie_out_row(&tie, "AR");
     assert_eq!(ar["difference"].as_str().unwrap(), "0.0000", "{tie}");
     assert!(tie["clean"].as_bool().unwrap(), "{tie}");
+}
+
+// ---------------------------------------------------------------------------
+// HC11-C — the v1-era reporting computations remounted as canonical reads,
+// plus the commercial contact list the SPA's customers/vendors pages use.
+// ---------------------------------------------------------------------------
+
+/// Seed the legacy `contacts` table (it predates the canonical schema set —
+/// the template migration owns it, so the fixture creates it verbatim) plus
+/// one canonical party, then prove `reads/commercial/list_contacts` answers
+/// the UNION: unmapped legacy rows carry `party_id: null`, and after
+/// `commercial.contacts.import` the same rows re-list as editable parties.
+#[tokio::test]
+async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
+    let Some(fx) = fixture("v2contacts").await else {
+        return;
+    };
+
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        r#"CREATE TABLE IF NOT EXISTS {t} (
+            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            kind VARCHAR(8) NOT NULL CHECK (kind IN ('CUSTOMER', 'VENDOR')),
+            name VARCHAR(255) NOT NULL,
+            email VARCHAR(255),
+            phone VARCHAR(63),
+            notes TEXT NOT NULL DEFAULT '',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS contacts_kind_name ON {t}(kind, name, id);"#,
+        t = fx.tenant.table("contacts")
+    ))
+    .await
+    .expect("contacts DDL");
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {t} (kind, name, email, notes) VALUES \
+         ('CUSTOMER', 'Ada Supplies', 'ada@example.com', 'net 30'), \
+         ('VENDOR', 'Bob Foundry', NULL, 'cast parts')",
+        t = fx.tenant.table("contacts")
+    ))
+    .await
+    .expect("contacts seed");
+
+    // One canonical party via the command wire — joins the same list.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.party.create",
+        "hc11c-party-1",
+        json!({
+            "display_name": "Canonical Corp",
+            "party_kind": "ORGANIZATION",
+            "notes": "direct",
+            "roles": ["CUSTOMER"],
+            "addresses": [],
+            "channels": [{"channel_key": "email", "channel": "EMAIL",
+                          "channel_value": "hi@canonical.example", "is_primary": true}],
+            "tax_identities": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "SUCCEEDED", "{body}");
+
+    // Before import: the legacy CUSTOMER row lists unmapped.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    let items = body["data"]["items"].as_array().expect("items array");
+    let ada = items
+        .iter()
+        .find(|c| c["name"] == "Ada Supplies")
+        .expect("legacy customer row");
+    assert!(ada["party_id"].is_null(), "unmapped pre-import: {ada}");
+    assert_eq!(ada["kind"], "CUSTOMER");
+    let canon = items
+        .iter()
+        .find(|c| c["name"] == "Canonical Corp")
+        .expect("canonical party row");
+    assert!(canon["party_id"].is_string());
+    assert_eq!(canon["email"], "hi@canonical.example");
+    // Kind filter excludes the VENDOR row entirely.
+    assert!(
+        items.iter().all(|c| c["kind"] == "CUSTOMER"),
+        "kind filter: {items:?}"
+    );
+
+    // The import sweep claims the legacy rows into parties…
+    let (status, body) = cmd(
+        &fx,
+        "commercial.contacts.import",
+        "hc11c-import-1",
+        json!({"limit": 100}),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "SUCCEEDED", "{body}");
+
+    // …and they re-list mapped, editable via party.update.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let items = body["data"]["items"].as_array().expect("items array");
+    let ada = items
+        .iter()
+        .find(|c| c["name"] == "Ada Supplies")
+        .expect("mapped customer row");
+    assert!(ada["party_id"].is_string(), "mapped post-import: {ada}");
+    assert!(ada["row_version"].is_number());
+
+    // Deactivate flows through party.update — the canonical delete.
+    let pid = ada["party_id"].as_str().unwrap();
+    let (status, body) = cmd(
+        &fx,
+        "commercial.party.update",
+        "hc11c-deact-1",
+        json!({
+            "party_id": pid,
+            "expected_version": ada["row_version"].as_i64().unwrap(),
+            "status": "INACTIVE",
+            "open_roles": [], "close_roles": [],
+            "addresses": [], "channels": [], "tax_identities": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let items = body["data"]["items"].as_array().expect("items array");
+    let ada = items
+        .iter()
+        .find(|c| c["name"] == "Ada Supplies")
+        .expect("still listed");
+    assert_eq!(ada["is_active"], false, "deactivated: {ada}");
+
+    // Cursor paging: limit=1 emits a next_cursor that resumes after the
+    // first row — no overlap, no drop.
+    let (status, page1) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?limit=1").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{page1}");
+    assert_eq!(page1["data"]["items"].as_array().unwrap().len(), 1);
+    let cursor = page1["data"]["next_cursor"].as_str().expect("cursor");
+    let (status, page2) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/list_contacts?limit=1&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{page2}");
+    let first_id = page1["data"]["items"][0]["id"].as_str().unwrap();
+    let rest = page2["data"]["items"].as_array().unwrap();
+    assert!(rest.iter().all(|c| c["id"] != first_id), "no overlap");
+}
+
+/// The four statement/KPI reads: a real `journal.post` lands in every one —
+/// same wire envelope `{ok,data}`, same shapes the SPA's `types.ts` keeps.
+#[tokio::test]
+async fn v2_reporting_reads_answer_over_posted_journals() {
+    let Some(fx) = fixture("v2reporting").await else {
+        return;
+    };
+
+    // The reporting computations read the canonical lane only once the
+    // tenant's migration_state flips ACTIVE — the same cutover switch the
+    // rehearsal uses, applied inside this fixture's own schema.
+    let pool = fx.harness.pool_conn().await;
+    pool.execute_unprepared(&format!(
+        "UPDATE {} SET migration_state = 'ACTIVE'",
+        fx.tenant.table("legal_entity_profile")
+    ))
+    .await
+    .expect("activate canonical lane");
+
+    for (key, posting) in [
+        (
+            "hc11c-j1",
+            json!({
+                "idempotency_key": "hc11c-j1",
+                "accounting_date": "2026-06-15",
+                "description": "owner capital",
+                "lines": [
+                    {"account_number": "1000", "debit": "1200.0000", "credit": "0.0000"},
+                    {"account_number": "6000", "debit": "0.0000", "credit": "1200.0000"}
+                ]
+            }),
+        ),
+        (
+            "hc11c-j2",
+            json!({
+                "idempotency_key": "hc11c-j2",
+                "accounting_date": "2026-06-20",
+                "description": "first sale",
+                "lines": [
+                    {"account_number": "1200", "debit": "500.0000", "credit": "0.0000"},
+                    {"account_number": "4000", "debit": "0.0000", "credit": "500.0000"}
+                ]
+            }),
+        ),
+    ] {
+        let (status, body) = cmd(&fx, "journal.post", key, posting).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "SUCCEEDED", "{body}");
+    }
+
+    // overview — the KPI shape the SPA renders verbatim.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/overview").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    let data = &body["data"];
+    assert_eq!(data["total_assets"], "1700.0000", "{data}");
+    assert_eq!(data["receivables"], "500.0000", "{data}");
+    assert_eq!(data["net_income"], "500.0000", "{data}");
+    assert_eq!(data["money_in"], "1700.0000", "{data}");
+    assert_eq!(data["money_out"], "1700.0000", "{data}");
+    assert_eq!(data["chart"].as_array().expect("chart").len(), 10);
+    assert_eq!(
+        data["activity"].as_array().expect("activity").first().unwrap()["description"],
+        "first sale"
+    );
+
+    // trial_balance — every posted account, debits == credits.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/trial_balance").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["total_debits"], "1700.0000", "{data}");
+    assert_eq!(data["total_credits"], "1700.0000", "{data}");
+    assert_eq!(data["balanced"], true, "{data}");
+    let rows = data["rows"].as_array().expect("rows");
+    let cash = rows
+        .iter()
+        .find(|r| r["account_number"] == "1000")
+        .expect("account 1000 row");
+    assert_eq!(cash["account_name"], "Operating bank");
+    assert_eq!(cash["net_balance"], "1200.0000");
+
+    // income_statement — REVENUE/EXPENSE sections + net income.
+    let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/income_statement").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["revenue"]["total"], "500.0000", "{data}");
+    assert_eq!(data["expenses"]["total"], "0.0000", "{data}");
+    assert_eq!(data["net_income"], "500.0000", "{data}");
+
+    // balance_sheet — typed sections; liabilities_plus_equity excludes
+    // current-period income (the same semantics the v1 route served).
+    let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/balance_sheet").await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["assets"]["total"], "1700.0000", "{data}");
+    assert_eq!(data["equity"]["total"], "1200.0000", "{data}");
+    assert_eq!(data["liabilities_plus_equity"], "1200.0000", "{data}");
+
+    // Date-bound variant answers too — bounds filter `posted_at` (posting
+    // instant, same v1 semantics), so the window contains both journals.
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/reporting/trial_balance?start=2026-10-01&end=2026-10-31",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["total_debits"], "1700.0000", "{body}");
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/reporting/trial_balance?start=2026-06-16&end=2026-06-30",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["total_debits"], "0.0000", "{body}");
 }

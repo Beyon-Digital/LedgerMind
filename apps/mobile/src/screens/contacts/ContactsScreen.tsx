@@ -44,7 +44,7 @@ function ContactEditor({
   const save = useMutation({
     mutationFn: () =>
       editing
-        ? accountingApi.updateContact(editing.id, { name, email, phone, notes })
+        ? accountingApi.updateContact(editing, { name, email, phone, notes })
         : accountingApi.createContact({ kind, name, email, phone, notes }),
     onSuccess: () =>
       queryClient.invalidateQueries({
@@ -57,14 +57,22 @@ function ContactEditor({
       await save.mutateAsync();
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : `${singular} could not be saved.`);
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : `${singular} could not be saved.`,
+      );
     }
   };
 
   return (
     <Sheet
       open={state.open}
-      title={editing ? `Edit ${singular.toLowerCase()}` : `New ${singular.toLowerCase()}`}
+      title={
+        editing
+          ? `Edit ${singular.toLowerCase()}`
+          : `New ${singular.toLowerCase()}`
+      }
       subtitle={
         editing
           ? `Updates ${editing.name}'s ${singular.toLowerCase()} record.`
@@ -135,7 +143,10 @@ export function ContactsScreen({
   description: string;
 }): React.JSX.Element {
   const tenant = useActiveTenant();
-  const [editor, setEditor] = useState<EditorState>({ contact: null, open: false });
+  const [editor, setEditor] = useState<EditorState>({
+    contact: null,
+    open: false,
+  });
   const [search, setSearch] = useState("");
   const contacts = useQuery({
     queryKey: [...workspaceKeys.contacts(tenant), kind],
@@ -144,9 +155,11 @@ export function ContactsScreen({
   });
   const queryClient = useQueryClient();
   const deactivate = useMutation({
-    mutationFn: (id: string) => accountingApi.deactivateContact(id),
+    mutationFn: (contact: Contact) => accountingApi.deactivateContact(contact),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
+      queryClient.invalidateQueries({
+        queryKey: workspaceKeys.contacts(tenant),
+      }),
   });
 
   const rows = (contacts.data?.contacts ?? []).filter(
@@ -168,7 +181,11 @@ export function ContactsScreen({
         loading={contacts.isLoading}
         error={contacts.error ? { message: queryError(contacts.error) } : null}
         onRetry={() => void contacts.refetch()}
-        filter={{ search, onSearchChange: setSearch, searchPlaceholder: `Search ${plural.toLowerCase()}…` }}
+        filter={{
+          search,
+          onSearchChange: setSearch,
+          searchPlaceholder: `Search ${plural.toLowerCase()}…`,
+        }}
         empty={{
           title: `No ${plural.toLowerCase()} yet`,
           body: `Add your first ${plural.slice(0, -1).toLowerCase()} to keep their details beside the ledger.`,
@@ -186,10 +203,10 @@ export function ContactsScreen({
             }}
             onPress={() => setEditor({ contact, open: true })}
             trailingBottom={
-              contact.is_active ? (
+              contact.is_active && contact.party_id != null ? (
                 <NText
                   variant="caption"
-                  onPress={() => deactivate.mutate(contact.id)}
+                  onPress={() => deactivate.mutate(contact)}
                   style={{ color: "#b00020", marginTop: 4 }}
                 >
                   Deactivate
