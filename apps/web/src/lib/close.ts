@@ -253,7 +253,7 @@ export async function openCloseRun(
     definition_id: definitionId,
     fiscal_period_id: fiscalPeriodId,
   };
-  const key = commandIdempotencyKey(`close.run.open:${bookId}`, payload);
+  const key = commandIdempotencyKey("close.run.open", payload);
   const exec: ExecutionResult = await financeV2Api.commandWithRecovery(
     "close.run.open",
     payload,
@@ -297,8 +297,10 @@ export async function evaluateReadiness(
 }
 
 /** `close.period.commit` — content-keyed: retries replay the same decision,
- * never double-commit. A gate denial comes back as FORBIDDEN (403); the
- * caller re-evaluates to render the recorded blocker set. */
+ * never double-commit. Scopes stay SHORT: the server caps idempotency keys
+ * at 128 chars, and `scope-bookid-state` + the 64-char payload hash would
+ * overflow it. A gate denial comes back as FORBIDDEN (403); the caller
+ * re-evaluates to render the recorded blocker set. */
 export async function commitClosePeriod(
   bookId: string,
   runId: string,
@@ -312,7 +314,7 @@ export async function commitClosePeriod(
     expected_version: expectedVersion,
     waiver_note: null,
   };
-  const key = commandIdempotencyKey(`close.period.commit:${bookId}:${toState}`, payload);
+  const key = commandIdempotencyKey(`close.period.commit:${toState}`, payload);
   const exec = await financeV2Api.commandWithRecovery("close.period.commit", payload, key, {
     ...options,
     headers: { "x-book-id": bookId, ...options.headers },

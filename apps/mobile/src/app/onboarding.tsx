@@ -20,6 +20,7 @@ import {
 import { commandIdempotencyKey, financeV2Api } from "@finops/api-client";
 
 import { onAuthChange, readAccessToken } from "../lib/auth";
+import { selectWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
 
 const MONTHS = [
@@ -85,6 +86,9 @@ export default function OnboardingScreen(): React.JSX.Element {
         const op = await financeV2Api.provisioningOperation(operationId);
         if (cancelled) return;
         if (op.state === "ACTIVE") {
+          // The session's token context doesn't follow provisioning — bind
+          // the active workspace to the new tenant before landing on welcome.
+          if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
           router.replace("/welcome" as never);
           return;
         }
@@ -135,8 +139,12 @@ export default function OnboardingScreen(): React.JSX.Element {
         }),
       );
       setOperationId(op.id);
-      if (op.state === "ACTIVE") router.replace("/welcome" as never);
-      else setPhase("provisioning");
+      if (op.state === "ACTIVE") {
+        if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
+        router.replace("/welcome" as never);
+      } else {
+        setPhase("provisioning");
+      }
     } catch (e) {
       setPhase("failed");
       setError(

@@ -26,8 +26,10 @@ export interface WorkspacePreferences {
   business_type: string;
 }
 
-export interface PreferenceView {
-  preferences: WorkspacePreferences;
+/** Server wire is FLAT (`#[serde(flatten)]` on the Rust struct) —
+ * {base_currency,country,fiscal_year_start_month,business_type,version,
+ * updated_at}, not a nested `preferences` object. */
+export interface PreferenceView extends WorkspacePreferences {
   /** Optimistic-concurrency gate — PUT must echo it back. */
   version: number;
   updated_at: string;

@@ -30,6 +30,7 @@ import {
 } from "../lib/email-auth";
 import { Link, navigate } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
+import { selectWorkspace } from "../lib/active-workspace";
 
 export function SignInGate(): React.JSX.Element {
   const start = () => {
@@ -397,6 +398,9 @@ export function Onboarding(): React.JSX.Element {
         if (cancelled) return;
         if (op.state === "ACTIVE") {
           setPhase("done");
+          // The session's token context doesn't follow provisioning — bind
+          // the active workspace to the new tenant before landing on welcome.
+          if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
           navigate("/app/welcome");
           return;
         }
@@ -443,7 +447,10 @@ export function Onboarding(): React.JSX.Element {
       );
       setOperationId(op.id);
       setPhase(op.state === "ACTIVE" ? "done" : "provisioning");
-      if (op.state === "ACTIVE") navigate("/app/welcome");
+      if (op.state === "ACTIVE") {
+        if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
+        navigate("/app/welcome");
+      }
     } catch (requestError) {
       setPhase("failed");
       setError(

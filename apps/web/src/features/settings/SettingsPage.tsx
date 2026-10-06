@@ -142,10 +142,10 @@ function PreferencesCard(): React.JSX.Element {
     },
   });
 
-  const current = draft ?? prefs.data?.preferences ?? null;
+  const current = draft ?? prefs.data ?? null;
   const field = (patch: Partial<WorkspacePreferences>) => {
     if (!prefs.data) return;
-    setDraft({ ...(draft ?? prefs.data.preferences), ...patch });
+    setDraft({ ...(draft ?? prefs.data), ...patch });
   };
 
   return (
