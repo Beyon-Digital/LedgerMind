@@ -1,13 +1,12 @@
-//! `screen.assets` (expert-workbench) — "Assets and schedules": the v2
-//! `assets.*` reads are id-lookups only (`current_version?schedule_id`,
-//! `get_version?schedule_version_id`, `get_profile?profile_id`), so the
-//! surface inspects a depreciation schedule's live version and adapter
-//! profiles by id with honest empty states.
+//! `screen.assets` (expert-workbench) — "Assets and schedules": depreciation
+//! schedules and lease-adapter profiles discovered through
+//! `assets/list_schedules` + `assets/list_profiles`; picking a row opens the
+//! inspector (`current_version?schedule_id` / `get_profile?profile_id`).
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, CardShell, SearchField, Text } from "@finops/ui";
+import { Badge, CardShell } from "@finops/ui";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
@@ -22,14 +21,13 @@ import {
 import {
   getAssetProfile,
   getAssetScheduleCurrentVersion,
+  listAssetSchedules,
+  listLeaseProfiles,
+  type AssetProfileRow,
+  type AssetScheduleRow,
   type AssetScheduleVersionRow,
 } from "../../lib/workbench";
 import type { JsonRecord } from "@finops/api-client";
-
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v.trim());
-
-type LookupKind = "schedule" | "profile";
 
 function specLines(spec: AssetScheduleVersionRow["spec"]): Array<[string, string]> {
   if (spec == null || typeof spec !== "object" || Array.isArray(spec)) return [];
@@ -41,82 +39,132 @@ function specLines(spec: AssetScheduleVersionRow["spec"]): Array<[string, string
 
 export function AssetsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
-  const [kind, setKind] = useState<LookupKind>("schedule");
-  const [input, setInput] = useState("");
-  const [lookup, setLookup] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<{ kind: "schedule" | "profile"; id: string } | null>(null);
+  const [schedFilter, setSchedFilter] = useState("");
+  const [profFilter, setProfFilter] = useState("");
 
-  const schedule = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedule", lookup],
+  const schedules = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedules"],
     staleTime: stale.accounts,
-    enabled: kind === "schedule" && lookup != null,
-    queryFn: ({ signal }) => getAssetScheduleCurrentVersion(lookup as string, { signal }),
+    queryFn: ({ signal }) => listAssetSchedules({ signal }),
+  });
+  const profiles = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-profiles"],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listLeaseProfiles({ signal }),
+  });
+  const schedule = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedule", lookup?.id],
+    staleTime: stale.accounts,
+    enabled: lookup?.kind === "schedule",
+    queryFn: ({ signal }) => getAssetScheduleCurrentVersion(lookup!.id, { signal }),
   });
   const profile = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "asset-profile", lookup],
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-profile", lookup?.id],
     staleTime: stale.accounts,
-    enabled: kind === "profile" && lookup != null,
-    queryFn: ({ signal }) => getAssetProfile(lookup as string, { signal }),
+    enabled: lookup?.kind === "profile",
+    queryFn: ({ signal }) => getAssetProfile(lookup!.id, { signal }),
   });
 
-  const submit = (v: string) => {
-    const value = v.trim();
-    if (isUuid(value)) setLookup(value);
-  };
-  const active = kind === "schedule" ? schedule : profile;
+  const schedNeedle = schedFilter.trim().toLowerCase();
+  const schedRows = (schedules.data?.items ?? []).filter(
+    (r) =>
+      schedNeedle === "" ||
+      r.schedule_id.toLowerCase().includes(schedNeedle) ||
+      r.subject_kind.toLowerCase().includes(schedNeedle) ||
+      r.status.toLowerCase().includes(schedNeedle),
+  );
+  const profNeedle = profFilter.trim().toLowerCase();
+  const profRows = (profiles.data?.items ?? []).filter(
+    (r) =>
+      profNeedle === "" ||
+      r.profile_id.toLowerCase().includes(profNeedle) ||
+      r.code.toLowerCase().includes(profNeedle) ||
+      r.adapter.toLowerCase().includes(profNeedle) ||
+      r.status.toLowerCase().includes(profNeedle),
+  );
+
   const s = schedule.data;
   const pr = profile.data;
+  const activeError = lookup?.kind === "schedule" ? schedule.error : profile.error;
 
   return (
     <Workbench
       title="Assets & schedules"
-      subtitle="Depreciation schedules and adapter profiles — lookup by id (there is no list read yet)."
+      subtitle="Depreciation schedules and lease-adapter profiles — pick a row to inspect."
     >
-      <CardShell
-        title="Look up"
-        subtitle="Paste a schedule id to see its live version, or an adapter profile id."
-        aside={
-          <div style={{ display: "flex", gap: 8 }}>
-            {(["schedule", "profile"] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                className="fu-link"
-                onClick={() => {
-                  setKind(k);
-                  setLookup(null);
-                  setInput("");
-                }}
-                style={{ fontWeight: kind === k ? 600 : 400 }}
-              >
-                {k === "schedule" ? "Schedule" : "Profile"}
-              </button>
-            ))}
-          </div>
-        }
-      >
-        <div style={{ padding: "4px 16px 14px", maxWidth: 560 }}>
-          <SearchField
-            placeholder={kind === "schedule" ? "Schedule id (UUID)…" : "Profile id (UUID)…"}
-            value={input}
-            onChange={(e) => {
-              setInput(e.currentTarget.value);
-              submit(e.currentTarget.value);
-            }}
-          />
-        </div>
-      </CardShell>
+      <TableCard<AssetScheduleRow>
+        title="Schedules"
+        subtitle="Depreciation schedules on this entity — pick one for its live version."
+        columns={[
+          { label: "Schedule", width: "130px", render: (r) => shortId(r.schedule_id) },
+          { label: "Subject", width: "130px", render: (r) => titleCase(r.subject_kind) },
+          { label: "Subject id", width: "130px", render: (r) => shortId(r.subject_id) },
+          { label: "Source", width: "110px", render: (r) => titleCase(r.source_kind) },
+          {
+            label: "Status",
+            width: "90px",
+            render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
+          },
+          {
+            label: "Version",
+            width: "80px",
+            align: "right",
+            render: (r) => `v${r.current_version}`,
+          },
+        ]}
+        rows={schedRows}
+        getKey={(r) => r.schedule_id}
+        onRowClick={(r) => setLookup({ kind: "schedule", id: r.schedule_id })}
+        loading={schedules.isLoading}
+        error={schedules.error ? queryError(schedules.error) : null}
+        onRetry={() => void schedules.refetch()}
+        emptyTitle="No schedules"
+        emptyBody="No depreciation schedules are registered for this entity — setup commands create them."
+        filter={{
+          search: schedFilter,
+          onSearchChange: setSchedFilter,
+          searchPlaceholder: "Filter by id, subject or status…",
+        }}
+      />
 
-      {active.error ? (
-        <CardShell title="Lookup failed" subtitle={queryError(active.error)}>
+      <TableCard<AssetProfileRow>
+        title="Adapter profiles"
+        subtitle="Lease/valuation adapters — pick one to inspect its capabilities."
+        columns={[
+          { label: "Code", width: "130px", render: (r) => r.code },
+          { label: "Adapter", width: "1fr", render: (r) => titleCase(r.adapter) },
+          {
+            label: "Status",
+            width: "90px",
+            render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
+          },
+          { label: "Profile id", width: "110px", render: (r) => shortId(r.profile_id) },
+        ]}
+        rows={profRows}
+        getKey={(r) => r.profile_id}
+        onRowClick={(r) => setLookup({ kind: "profile", id: r.profile_id })}
+        loading={profiles.isLoading}
+        error={profiles.error ? queryError(profiles.error) : null}
+        onRetry={() => void profiles.refetch()}
+        emptyTitle="No adapter profiles"
+        emptyBody="No adapter profiles are registered for this entity."
+        filter={{
+          search: profFilter,
+          onSearchChange: setProfFilter,
+          searchPlaceholder: "Filter by code, adapter or id…",
+        }}
+      />
+
+      {activeError ? (
+        <CardShell title="Lookup failed" subtitle={queryError(activeError)}>
           <div style={{ padding: "4px 16px 14px" }}>
-            <Text variant="small" color="tertiary">
-              Check the id — `{lookup}` — or retry.
-            </Text>
+            <Badge tone="danger">{`Couldn't load ${lookup?.id ?? ""}`}</Badge>
           </div>
         </CardShell>
       ) : null}
 
-      {kind === "schedule" && s ? (
+      {lookup?.kind === "schedule" && s ? (
         <>
           <CardShell
             title={`Schedule ${shortId(s.schedule_id)}`}
@@ -149,7 +197,7 @@ export function AssetsPage(): React.JSX.Element {
         </>
       ) : null}
 
-      {kind === "profile" && pr ? (
+      {lookup?.kind === "profile" && pr ? (
         <CardShell
           title={`${pr.code} — ${titleCase(pr.adapter)}`}
           aside={<Badge tone={statusTone(pr.status)}>{titleCase(pr.status)}</Badge>}
@@ -168,17 +216,6 @@ export function AssetsPage(): React.JSX.Element {
               { label: "Version", value: String(pr.row_version) },
             ]}
           />
-        </CardShell>
-      ) : null}
-
-      {lookup == null && !active.isLoading ? (
-        <CardShell title="Nothing to show">
-          <div style={{ padding: "4px 16px 14px" }}>
-            <Text variant="body" color="secondary">
-              The v2 asset surface is id-lookup only for now — schedules and adapter profiles are
-              created by setup commands and linked from here.
-            </Text>
-          </div>
         </CardShell>
       ) : null}
     </Workbench>

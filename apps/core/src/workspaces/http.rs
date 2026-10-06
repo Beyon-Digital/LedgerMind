@@ -126,11 +126,6 @@ async fn tenant_context(
     // a missing database is a server configuration failure only after a
     // caller has presented credentials.
     let token = bearer(headers).map_err(auth_error)?;
-    let registry = state.registry.as_ref().ok_or_else(|| {
-        auth_error(AuthError::ServerMisconfiguration(
-            "auth data plane is not configured",
-        ))
-    })?;
     // Local mode: the session token IS the tenant context — no external
     // verifier or catalog membership lookup applies.
     if state.local.is_some() {
@@ -138,15 +133,12 @@ async fn tenant_context(
         return crate::local::resolve_local_context(&token, &secret)
             .map_err(|_| auth_error(AuthError::Unauthorized("invalid or expired token")));
     }
-    let verifier = state.auth_verifier.as_ref().ok_or_else(|| {
-        auth_error(AuthError::ServerMisconfiguration(
-            "canonical auth is required",
-        ))
-    })?;
-    let requested = headers
-        .get(auth::TENANT_CONTEXT_HEADER)
-        .and_then(|value| value.to_str().ok());
-    auth::resolve_external_tenant_context(verifier, registry, &token, requested)
+    // Dev-auth deployments have no external verifier — the canonical
+    // resolver falls back to local HS256 verification there (the same
+    // tokens /dev/token mints). Mirrors `api::tenant_context`'s
+    // canonical-then-local chain; previously this hard-required a verifier
+    // and every dev-auth request 500'd "canonical auth is required".
+    crate::api::tenant_context(state, headers)
         .await
         .map_err(auth_error)
 }

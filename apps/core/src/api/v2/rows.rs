@@ -2368,6 +2368,21 @@ impl RowJson for crate::finance::assets::types::ScheduleVersionRow {
     }
 }
 
+impl RowJson for crate::finance::assets::types::ScheduleRow {
+    fn into_json(self) -> Value {
+        json!({
+            "schedule_id": wire::uuid_json(&self.schedule_id),
+            "entity_id": wire::uuid_json(&self.entity_id),
+            "subject_kind": Value::String(self.subject_kind.as_str().to_string()),
+            "subject_id": wire::uuid_json(&self.subject_id),
+            "source_kind": Value::String(self.source_kind),
+            "status": Value::String(self.status.as_str().to_string()),
+            "current_version": Value::from(self.current_version),
+            "row_version": Value::from(self.row_version)
+        })
+    }
+}
+
 impl RowJson for crate::finance::assets::types::LeaseProfileRow {
     fn into_json(self) -> Value {
         json!({
@@ -2981,6 +2996,25 @@ impl RowJson for crate::finance::commercial::master_data::types::Party {
             "created_at": wire::dt_json(&self.created_at),
             "updated_at": wire::dt_json(&self.updated_at),
             "row_version": Value::from(self.row_version)
+        })
+    }
+}
+
+impl RowJson for crate::finance::consolidation::types::ConsGroup {
+    fn into_json(self) -> Value {
+        json!({
+            "cons_group_id": wire::uuid_json(&self.cons_group_id),
+            "entity_id": wire::uuid_json(&self.entity_id),
+            "code": Value::String(self.code),
+            "name": Value::String(self.name),
+            "reporting_currency": Value::String(self.reporting_currency),
+            "rate_version_id": match self.rate_version_id { Some(x) => wire::uuid_json(&x), None => Value::Null },
+            "rounding_account": match self.rounding_account { Some(x) => Value::String(x), None => Value::Null },
+            "status": Value::String(self.status.as_str().to_string()),
+            "next_group_seq": Value::from(self.next_group_seq),
+            "version": Value::from(self.version),
+            "created_by": wire::uuid_json(&self.created_by),
+            "created_command_id": wire::uuid_json(&self.created_command_id)
         })
     }
 }

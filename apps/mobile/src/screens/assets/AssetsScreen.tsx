@@ -1,12 +1,11 @@
 import React, { useState } from "react";
-import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
   CardShell,
+  DataCard,
   Kv,
+  ListRow,
   NText,
-  Segmented,
-  TextField,
   useTheme,
 } from "@finops/ui-native";
 
@@ -16,84 +15,113 @@ import {
   fmtDate,
   getAssetProfile,
   getAssetScheduleCurrentVersion,
+  listAssetSchedules,
+  listLeaseProfiles,
   shortId,
+  statusTone,
   titleCase,
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
 
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
-    v.trim(),
-  );
-
-type LookupKind = "schedule" | "profile";
-
-/** `screen.assets` — "Assets and schedules": v2 `assets.*` is id-lookup
- * only — a schedule's live version or an adapter profile by id. */
+/** `screen.assets` — "Assets and schedules": depreciation schedules and
+ * adapter profiles discovered through `assets/list_schedules` +
+ * `assets/list_profiles`; tapping a row inspects its live version. */
 export function AssetsScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
-  const [kind, setKind] = useState<LookupKind>("schedule");
-  const [input, setInput] = useState("");
-  const [lookup, setLookup] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<{
+    kind: "schedule" | "profile";
+    id: string;
+  } | null>(null);
 
-  const schedule = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedule", lookup],
+  const schedules = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedules"],
     staleTime: stale.accounts,
-    enabled: kind === "schedule" && lookup != null,
+    queryFn: ({ signal }) => listAssetSchedules({ signal }),
+  });
+  const profiles = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-profiles"],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listLeaseProfiles({ signal }),
+  });
+  const schedule = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-schedule", lookup?.id],
+    staleTime: stale.accounts,
+    enabled: lookup?.kind === "schedule",
     queryFn: ({ signal }) =>
-      getAssetScheduleCurrentVersion(lookup as string, { signal }),
+      getAssetScheduleCurrentVersion(lookup!.id, { signal }),
   });
   const profile = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "asset-profile", lookup],
+    queryKey: [...workspaceKeys.tenant(tenant), "asset-profile", lookup?.id],
     staleTime: stale.accounts,
-    enabled: kind === "profile" && lookup != null,
-    queryFn: ({ signal }) => getAssetProfile(lookup as string, { signal }),
+    enabled: lookup?.kind === "profile",
+    queryFn: ({ signal }) => getAssetProfile(lookup!.id, { signal }),
   });
-  const active = kind === "schedule" ? schedule : profile;
+  const activeError =
+    lookup?.kind === "schedule" ? schedule.error : profile.error;
   const s = schedule.data;
   const pr = profile.data;
 
   return (
     <ScreenShell title="Assets">
-      <Segmented<LookupKind>
-        value={kind}
-        onChange={(k) => {
-          setKind(k);
-          setLookup(null);
-          setInput("");
+      <DataCard
+        title="Schedules"
+        subtitle="Depreciation schedules — tap one for its live version."
+        loading={schedules.isLoading}
+        error={schedules.error ? { message: queryError(schedules.error) } : null}
+        onRetry={() => void schedules.refetch()}
+        empty={{
+          title: "No schedules",
+          body: "Setup commands create depreciation schedules.",
         }}
-        options={[
-          { value: "schedule", label: "Schedule" },
-          { value: "profile", label: "Profile" },
-        ]}
-      />
-      <CardShell
-        title="Look up"
-        subtitle="Paste a schedule or adapter profile id — there is no list read yet."
       >
-        <View>
-          <TextField
-            value={input}
-            onChangeText={(v) => {
-              setInput(v);
-              if (isUuid(v)) setLookup(v.trim());
+        {(schedules.data?.items ?? []).map((r) => (
+          <ListRow
+            key={r.schedule_id}
+            icon="calendar"
+            title={`Schedule ${shortId(r.schedule_id)}`}
+            subtitle={`${titleCase(r.subject_kind)} ${shortId(r.subject_id)} · v${r.current_version}`}
+            status={{
+              label: titleCase(r.status),
+              tone: statusTone(r.status),
             }}
-            placeholder={
-              kind === "schedule" ? "Schedule id (UUID)…" : "Profile id (UUID)…"
-            }
-            autoCapitalize="none"
+            onPress={() => setLookup({ kind: "schedule", id: r.schedule_id })}
           />
-        </View>
-      </CardShell>
-      {active.error ? (
-        <CardShell title="Lookup failed" subtitle={queryError(active.error)}>
+        ))}
+      </DataCard>
+      <DataCard
+        title="Adapter profiles"
+        subtitle="Lease/valuation adapters — tap one to inspect."
+        loading={profiles.isLoading}
+        error={profiles.error ? { message: queryError(profiles.error) } : null}
+        onRetry={() => void profiles.refetch()}
+        empty={{
+          title: "No adapter profiles",
+          body: "No adapter profiles are registered for this entity.",
+        }}
+      >
+        {(profiles.data?.items ?? []).map((r) => (
+          <ListRow
+            key={r.profile_id}
+            icon="settings"
+            title={`${r.code} — ${titleCase(r.adapter)}`}
+            subtitle={shortId(r.profile_id)}
+            status={{
+              label: titleCase(r.status),
+              tone: statusTone(r.status),
+            }}
+            onPress={() => setLookup({ kind: "profile", id: r.profile_id })}
+          />
+        ))}
+      </DataCard>
+      {activeError ? (
+        <CardShell title="Lookup failed" subtitle={queryError(activeError)}>
           <NText variant="small" color={colors.textTertiary}>
-            Check the id — `{lookup}` — or retry.
+            Check the selection — `{lookup?.id}` — or retry.
           </NText>
         </CardShell>
       ) : null}
-      {kind === "schedule" && s ? (
+      {lookup?.kind === "schedule" && s ? (
         <CardShell
           title={`Schedule ${shortId(s.schedule_id)}`}
           subtitle={`Version ${s.version} · effective ${fmtDate(s.effective_from)}`}
@@ -106,7 +134,7 @@ export function AssetsScreen(): React.JSX.Element {
           <Kv label="Approval" value={shortId(s.approval_id)} />
         </CardShell>
       ) : null}
-      {kind === "profile" && pr ? (
+      {lookup?.kind === "profile" && pr ? (
         <CardShell
           title={`${pr.code} — ${titleCase(pr.adapter)}`}
           subtitle={titleCase(pr.status)}
@@ -122,17 +150,6 @@ export function AssetsScreen(): React.JSX.Element {
                 : "—"
             }
           />
-        </CardShell>
-      ) : null}
-      {lookup == null && !active.isLoading ? (
-        <CardShell title="Nothing to show">
-          <NText
-            variant="small"
-            color={colors.textSecondary}
-          >
-            Asset schedules and adapter profiles are created by setup commands —
-            open one by id above.
-          </NText>
         </CardShell>
       ) : null}
     </ScreenShell>

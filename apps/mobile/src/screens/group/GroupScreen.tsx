@@ -1,12 +1,10 @@
 import React, { useState } from "react";
-import { View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
   CardShell,
   DataCard,
   Kv,
   ListRow,
-  TextField,
   useTheme,
   NText,
 } from "@finops/ui-native";
@@ -17,6 +15,7 @@ import {
   fmtDate,
   fmtDateTime,
   getConsolidationGroup,
+  listConsolidationGroups,
   listConsolidationRuns,
   listRunSources,
   pick,
@@ -26,21 +25,20 @@ import {
 } from "../../lib/workbench";
 import { ScreenShell } from "../../components/shell";
 
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
-    v.trim(),
-  );
-
-/** `screen.group` — "Group reporting": a consolidation group by id —
- * members, mappings, elimination rules, runs and member coverage. There
- * is no group-discovery read, so the surface takes a `cons_group_id`. */
+/** `screen.group` — "Group reporting": consolidation groups discovered
+ * through `consolidation/list_groups`; tapping one renders its members,
+ * mappings, elimination rules, runs and member coverage. */
 export function GroupScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
-  const [input, setInput] = useState("");
   const [groupId, setGroupId] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
 
+  const groups = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "cons-groups"],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listConsolidationGroups({ signal }),
+  });
   const group = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "cons-group", groupId],
     staleTime: stale.accounts,
@@ -65,25 +63,34 @@ export function GroupScreen(): React.JSX.Element {
 
   return (
     <ScreenShell title="Group reporting">
-      <CardShell
-        title="Consolidation group"
-        subtitle="No discovery read exists — paste a cons_group_id from an approval or admin link."
+      <DataCard
+        title="Consolidation groups"
+        subtitle="Pick a group to inspect its members and runs."
+        loading={groups.isLoading}
+        error={groups.error ? { message: queryError(groups.error) } : null}
+        onRetry={() => void groups.refetch()}
+        empty={{
+          title: "No consolidation groups",
+          body: "Groups are created by admins in the group admin flow.",
+        }}
       >
-        <View>
-          <TextField
-            value={input}
-            onChangeText={(v) => {
-              setInput(v);
-              if (isUuid(v)) {
-                setGroupId(v.trim());
-                setRunId(null);
-              }
+        {(groups.data?.items ?? []).map((row) => (
+          <ListRow
+            key={row.cons_group_id}
+            icon="users"
+            title={`${row.name} (${row.code})`}
+            subtitle={`${row.reporting_currency} · ${shortId(row.cons_group_id)}`}
+            status={{
+              label: titleCase(row.status),
+              tone: statusTone(row.status),
             }}
-            placeholder="Consolidation group id (UUID)…"
-            autoCapitalize="none"
+            onPress={() => {
+              setGroupId(row.cons_group_id);
+              setRunId(null);
+            }}
           />
-        </View>
-      </CardShell>
+        ))}
+      </DataCard>
       {group.error ? (
         <CardShell title="Lookup failed" subtitle={queryError(group.error)}>
           <NText variant="small" color={colors.textTertiary}>

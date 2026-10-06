@@ -1,8 +1,7 @@
 //! `screen.group` (expert-workbench) — "Group reporting": the
 //! consolidation group (members, account mappings, elimination rules) and
-//! its runs + run sources. There is NO group-discovery read — the
-//! surface takes a `cons_group_id` (from an IC operation, an approval, or
-//! an admin link) and renders the whole group honestly.
+//! its runs + run sources. Groups are discovered through
+//! `consolidation/list_groups`; picking a row renders the whole group.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -23,8 +22,10 @@ import {
 } from "../workbench/Workbench";
 import {
   getConsolidationGroup,
+  listConsolidationGroups,
   listConsolidationRuns,
   listRunSources,
+  type ConsolidationGroupSummary,
   type ConsolidationMappingRow,
   type ConsolidationMemberRow,
   type ConsolidationRuleRow,
@@ -32,15 +33,17 @@ import {
   type ConsolidationRunSourceRow,
 } from "../../lib/workbench";
 
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v.trim());
-
 export function GroupPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const [groupInput, setGroupInput] = useState("");
   const [groupId, setGroupId] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
 
+  const groups = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "cons-groups"],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listConsolidationGroups({ signal }),
+  });
   const group = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "cons-group", groupId],
     staleTime: stale.accounts,
@@ -60,30 +63,49 @@ export function GroupPage(): React.JSX.Element {
     queryFn: ({ signal }) => listRunSources(runId as string, { signal }),
   });
   const g = group.data;
+  const needle = groupInput.trim().toLowerCase();
+  const groupRows = (groups.data?.items ?? []).filter(
+    (row) =>
+      needle === "" ||
+      row.code.toLowerCase().includes(needle) ||
+      row.name.toLowerCase().includes(needle) ||
+      row.cons_group_id.toLowerCase().includes(needle),
+  );
 
   return (
     <Workbench
       title="Group reporting"
-      subtitle="Consolidation groups, runs and member coverage — consolidation ids come from the group admin flow."
+      subtitle="Consolidation groups, runs and member coverage — pick a group to inspect it."
     >
-      <TableCard
-        title="Consolidation group"
-        subtitle="Paste a consolidation group id to inspect members, mappings, rules and runs."
-        columns={[{ label: "", render: () => "" }]}
-        rows={[]}
-        getKey={(_, i) => i}
-        emptyTitle="No group selected"
-        emptyBody="There is no group-discovery read — pick up the id from an intercompany approval or the group admin."
+      <TableCard<ConsolidationGroupSummary>
+        title="Consolidation groups"
+        subtitle="Groups registered for this entity — pick one to inspect members, mappings, rules and runs."
+        columns={[
+          { label: "Code", width: "110px", render: (r) => r.code },
+          { label: "Name", width: "1.6fr", render: (r) => r.name },
+          { label: "Currency", width: "90px", render: (r) => r.reporting_currency },
+          {
+            label: "Status",
+            width: "90px",
+            render: (r) => <Badge tone={statusTone(r.status)}>{titleCase(r.status)}</Badge>,
+          },
+          { label: "Group id", width: "110px", render: (r) => shortId(r.cons_group_id) },
+        ]}
+        rows={groupRows}
+        getKey={(r) => r.cons_group_id}
+        onRowClick={(r) => {
+          setGroupId(r.cons_group_id);
+          setRunId(null);
+        }}
+        loading={groups.isLoading}
+        error={groups.error ? queryError(groups.error) : null}
+        onRetry={() => void groups.refetch()}
+        emptyTitle="No consolidation groups"
+        emptyBody="No consolidation groups are registered for this entity — they are created by admins in the group admin flow."
         filter={{
           search: groupInput,
-          onSearchChange: (v) => {
-            setGroupInput(v);
-            if (isUuid(v)) {
-              setGroupId(v.trim());
-              setRunId(null);
-            }
-          },
-          searchPlaceholder: "Consolidation group id (UUID)…",
+          onSearchChange: setGroupInput,
+          searchPlaceholder: "Filter by code, name or id…",
         }}
       />
       {g ? (
@@ -267,8 +289,8 @@ export function GroupPage(): React.JSX.Element {
         <CardShell title="About group reporting">
           <div style={{ padding: "4px 16px 14px" }}>
             <Text variant="body" color="secondary">
-              Consolidation groups are created by admins in the group admin flow. Paste a
-              `cons_group_id` above — approvals and intercompany surfaces link here.
+              Consolidation groups are created by admins in the group admin flow. Pick a group
+              above — approvals and intercompany surfaces link here.
             </Text>
           </div>
         </CardShell>

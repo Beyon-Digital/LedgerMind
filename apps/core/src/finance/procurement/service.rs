@@ -1313,6 +1313,29 @@ pub async fn get_requisition(
     .await
 }
 
+/// `procurement.requisition.list` — lifecycle-filtered keyset read so
+/// inspectors/pickers never require a pasted UUID.
+pub async fn list_requisitions(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    filter: rows::RequisitionFilter,
+) -> Result<(Vec<Requisition>, Option<String>), ProcurementError> {
+    require(ctx, capability::PARTY_READ)?;
+    let entity_id = ctx.entity_id();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let items = rows::list_requisitions(tx, &entity_id, &filter).await?;
+            let next = if items.len() as i64 == filter.limit.clamp(1, 200) {
+                items.last().map(|r| r.requisition_id.to_string())
+            } else {
+                None
+            };
+            Ok((items, next))
+        })
+    })
+    .await
+}
+
 #[derive(Debug)]
 pub struct PoDetail {
     pub po: PurchaseOrder,

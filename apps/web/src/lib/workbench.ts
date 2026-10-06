@@ -516,6 +516,21 @@ export interface ExtensionActivationRow {
   created_at: string;
 }
 
+/** `consolidation/list_groups` page row — the group record only (members,
+ * mappings and rules load via `getConsolidationGroup`). */
+export interface ConsolidationGroupSummary {
+  cons_group_id: string;
+  entity_id: string;
+  code: string;
+  name: string;
+  reporting_currency: string;
+  rate_version_id: string | null;
+  rounding_account: string | null;
+  status: string;
+  next_group_seq: number;
+  version: number;
+}
+
 export interface ConsolidationGroupRead {
   cons_group_id: string;
   code: string;
@@ -682,6 +697,19 @@ export interface WipEvaluationRow {
   recognizes_evaluation_id: string | null;
   created_command_id: string;
   created_at: string;
+}
+
+/** `assets/list_schedules` page row — the schedule record; its live version
+ * loads via `getAssetScheduleCurrentVersion`. */
+export interface AssetScheduleRow {
+  schedule_id: string;
+  entity_id: string;
+  subject_kind: string;
+  subject_id: string;
+  source_kind: string;
+  status: string;
+  current_version: number;
+  row_version: number;
 }
 
 export interface AssetScheduleVersionRow {
@@ -1158,6 +1186,13 @@ export async function listPackActivations(
 // Consolidation (group reporting)
 // ---------------------------------------------------------------------------
 
+export async function listConsolidationGroups(
+  options: CallOptions = {},
+): Promise<WirePage<ConsolidationGroupSummary>> {
+  const page = await financeV2Api.reads.listConsolidationGroups({}, options);
+  return { ...page, items: page.items as unknown as ConsolidationGroupSummary[] };
+}
+
 export async function getConsolidationGroup(
   consGroupId: string,
   options: CallOptions = {},
@@ -1236,6 +1271,20 @@ export async function getWipEvaluation(
   );
 }
 
+export async function listAssetSchedules(
+  options: CallOptions = {},
+): Promise<WirePage<AssetScheduleRow>> {
+  const page = await financeV2Api.reads.listAssetSchedules({}, options);
+  return { ...page, items: page.items as unknown as AssetScheduleRow[] };
+}
+
+export async function listLeaseProfiles(
+  options: CallOptions = {},
+): Promise<WirePage<AssetProfileRow>> {
+  const page = await financeV2Api.reads.listLeaseProfiles({}, options);
+  return { ...page, items: page.items as unknown as AssetProfileRow[] };
+}
+
 export async function getAssetScheduleCurrentVersion(
   scheduleId: string,
   options: CallOptions = {},
@@ -1252,6 +1301,13 @@ export async function getAssetProfile(
   return unwrapV2Read<AssetProfileRow>(
     await financeV2.reads.readAssetsGetProfile({ profile_id: profileId }, options),
   );
+}
+
+export async function listRequisitions(
+  options: CallOptions = {},
+): Promise<WirePage<ProcurementRequisitionRow>> {
+  const page = await financeV2Api.reads.listRequisitions({}, options);
+  return { ...page, items: page.items as unknown as ProcurementRequisitionRow[] };
 }
 
 export async function getRequisition(

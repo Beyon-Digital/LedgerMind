@@ -169,6 +169,36 @@ pub async fn update_group(tx: &DatabaseTransaction, g: &ConsGroup) -> Result<(),
     Ok(())
 }
 
+/// Status-filtered keyset read for pickers/inspectors — callers should
+/// never need a pasted UUID to discover a group.
+pub async fn list_groups(
+    tx: &DatabaseTransaction,
+    status: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> Result<Vec<ConsGroup>, ConsError> {
+    let mut sql = format!("SELECT {GROUP_COLS} FROM cons_groups WHERE true");
+    let mut params: Vec<sea_orm::Value> = Vec::new();
+    let mut i = 1;
+    if let Some(s) = status {
+        sql += &format!(" AND status = ${i}");
+        params.push(s.to_string().into());
+        i += 1;
+    }
+    if let Some(c) = cursor {
+        sql += &format!(" AND cons_group_id::text > ${i}");
+        params.push(c.to_string().into());
+        i += 1;
+    }
+    sql += &format!(" ORDER BY cons_group_id LIMIT ${i}");
+    params.push(limit.clamp(1, 200).into());
+    tx.query_all(ru::stmt(&sql, params))
+        .await?
+        .iter()
+        .map(group_from)
+        .collect()
+}
+
 /// Advance the group journal head by `n` under the row lock the caller
 /// already holds — returns the first assigned `group_seq`.
 pub async fn take_group_seqs(

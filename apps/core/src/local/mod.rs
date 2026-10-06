@@ -66,8 +66,13 @@ pub const LOCAL_AUTH_AUDIENCE_ENV: &str = "LEDGERMIND_AUTH_AUDIENCE";
 
 /// Every scope the REST perimeter gates on — the local session token carries
 /// the full set because the machine's owner is the tenant admin.
+///
+/// Also unions every capability the command-authority registry can gate on
+/// (`invoice:issue`, `bill:post`, `party:write`, `payment:*`, `period:*`, …)
+/// so the single-user environment can exercise the full command surface; the
+/// union is derived from the policy table so it cannot drift.
 pub fn local_scopes() -> Vec<String> {
-    [
+    let mut scopes: Vec<String> = [
         "ledger:read",
         "ledger:write",
         "tax:read",
@@ -81,7 +86,15 @@ pub fn local_scopes() -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    scopes.extend(
+        crate::finance::commands::authority::all_capabilities()
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    scopes.sort();
+    scopes.dedup();
+    scopes
 }
 
 /// Resolved local-runtime context carried on [`crate::AppState`].

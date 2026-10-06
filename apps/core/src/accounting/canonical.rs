@@ -1,8 +1,10 @@
 //! Canonical lane probe + read adapters for the accounting surface (HC03,
 //! reduced HC11).
 //!
-//! Once a tenant profile activates (`legal_entity_profile.migration_state =
-//! 'ACTIVE'`) the legacy projection surface is retired on that tenant: the
+//! Once a tenant profile is canonical-native (`legal_entity_profile
+//! .migration_state` = `'SEEDED'` on provisioned tenants, `'ACTIVE'` once the
+//! legacy-import pipeline finishes on migrated tenants) the legacy projection
+//! surface is retired on that tenant: the
 //! canonical runtime projects into book-scoped tables (`book_journals`,
 //! `book_journal_lines`, `book_heads`) and `chart_of_accounts` remains the
 //! canonical account master (the name predates Finance OS — the posting
@@ -52,12 +54,23 @@ impl LaneScope {
 
 /// Probe the tenant's lane inside an already tenant-scoped transaction.
 /// Single-entity tenant schemas carry at most one profile row.
+///
+/// `'SEEDED'` counts as canonical: the provisioning pipeline
+/// (`CONTEXT_SEEDED`) stamps freshly-provisioned tenants `SEEDED` and only
+/// the catalog status flips at `ACTIVATED` — `migration_state='ACTIVE'` is
+/// reached solely by the legacy-import pipeline (SEEDED → MAPPED →
+/// EXPANDED → VERIFIED → ACTIVE). SEEDED tenants write book-scoped journals
+/// from day one, so probing only `'ACTIVE'` reads the empty legacy lane and
+/// every report/grounding snapshot comes back $0 (the copilot "no data"
+/// bug). Mid-import states (MAPPED..VERIFIED) stay Legacy — their legacy
+/// projections remain the read truth until activation verifies the import.
 pub async fn scope(tx: &DatabaseTransaction) -> Result<LaneScope, sea_orm::DbErr> {
     let row = tx
         .query_one(Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT entity_id::text AS entity_id FROM legal_entity_profile \
-             WHERE migration_state = 'ACTIVE' ORDER BY entity_id LIMIT 1"
+             WHERE migration_state IN ('SEEDED', 'ACTIVE') \
+             ORDER BY entity_id LIMIT 1"
                 .to_string(),
         ))
         .await?;

@@ -539,6 +539,31 @@ async fn r_procurement_get_requisition(
     .await
 }
 
+async fn r_procurement_list_requisitions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read(state, headers, query, |r| {
+        Box::pin(async move {
+            let filter_v = crate::finance::procurement::rows::RequisitionFilter {
+                lifecycle: r.q_string("lifecycle")?,
+                limit: r.limit(wire::DEFAULT_PAGE_LIMIT)?,
+                cursor: r.cursor()?,
+            };
+            let (items, next) = crate::finance::procurement::service::list_requisitions(
+                r.registry, r.ctx, filter_v,
+            )
+            .await?;
+            Ok(wire::paged(
+                items.into_iter().map(RowJson::into_json).collect(),
+                next,
+            ))
+        })
+    })
+    .await
+}
+
 async fn r_procurement_get_po(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -731,6 +756,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/procurement/get_requisition",
             get(r_procurement_get_requisition),
+        )
+        .route(
+            "/api/v2/finance/reads/procurement/list_requisitions",
+            get(r_procurement_list_requisitions),
         )
         .route(
             "/api/v2/finance/reads/procurement/get_po",

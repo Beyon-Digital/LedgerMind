@@ -186,7 +186,9 @@ pub async fn list(
     let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
     if let Some(s) = state {
         params.push(s.as_str().into());
-        sql.push_str(&format!(" AND state = ${}", params.len()));
+        // state is the `approval_state` PG enum — a text param compares as
+        // "operator does not exist: approval_state = text" (surfaced 409).
+        sql.push_str(&format!(" AND state = ${}::approval_state", params.len()));
     }
     params.push(limit.clamp(1, 200).into());
     sql.push_str(&format!(
