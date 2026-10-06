@@ -137,6 +137,56 @@ button {
   align-items: start;
 }
 
+/* ── Expert workbenches (UX v2.0.1) ────────────────────────────────── */
+.lm-wb-scope {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lm-wb-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Dense table rows — the "spreadsheet" idiom of expert surfaces. */
+.lm-wb-tr {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  min-height: 36px;
+}
+
+.lm-wb-tr[role="button"]:hover {
+  background: var(--lm-surface-secondary);
+}
+
+.lm-wb-tr[role="button"]:focus-visible {
+  outline: 2px solid var(--lm-accent-default);
+  outline-offset: -2px;
+}
+
+.lm-wb-tr-head {
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* Fact grid — compact kv pairs for detail headers/manifests. */
+.lm-wb-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px 20px;
+  padding: 8px 12px 12px;
+}
+
+.lm-wb-fact {
+  min-width: 0;
+}
+
 .lm-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1,0 +1,143 @@
+import React, { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  CardShell,
+  DataCard,
+  Kv,
+  ListRow,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
+
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import {
+  fmtDate,
+  fmtDateTime,
+  getExtensionPack,
+  listExtensionPacks,
+  pick,
+  shortId,
+  statusTone,
+  titleCase,
+} from "../../lib/workbench";
+import { ScreenShell } from "../../components/shell";
+
+/** `screen.tax` — "Tax readiness": extension packs are the v2 tax
+ * surface (config_rows carry tax_rate/return_form/numbering/…). Lists
+ * packs; tapping one shows its config rows and activation events. */
+export function TaxScreen(): React.JSX.Element {
+  const { colors } = useTheme();
+  const tenant = useActiveTenant();
+  const [packKey, setPackKey] = useState<{
+    pack_id: string;
+    pack_version: string;
+  } | null>(null);
+
+  const packs = useQuery({
+    queryKey: workspaceKeys.tax(tenant),
+    staleTime: stale.taxPacks,
+    queryFn: ({ signal }) => listExtensionPacks({ signal }),
+  });
+  const pack = useQuery({
+    queryKey: [
+      ...workspaceKeys.tax(tenant),
+      "pack",
+      packKey?.pack_id,
+      packKey?.pack_version,
+    ],
+    staleTime: stale.taxPacks,
+    enabled: packKey != null,
+    queryFn: ({ signal }) =>
+      getExtensionPack(packKey!.pack_id, packKey!.pack_version, { signal }),
+  });
+  const detail = pack.data;
+
+  return (
+    <ScreenShell title="Tax">
+      <DataCard
+        title="Packs"
+        subtitle="Jurisdiction packs — tap one for rates and forms."
+        loading={packs.isLoading}
+        error={packs.error ? { message: queryError(packs.error) } : null}
+        onRetry={() => void packs.refetch()}
+        empty={{
+          title: "No packs installed",
+          body: "Tax packs are installed per entity — none are registered here yet.",
+        }}
+      >
+        {(packs.data?.items ?? []).map((p) => (
+          <ListRow
+            key={`${p.pack_id}-${p.pack_version}`}
+            icon="document"
+            title={`${p.display_name} ${p.pack_version}`}
+            subtitle={`${titleCase(p.kind)} · ${pick(p.jurisdiction)}`}
+            status={{ label: titleCase(p.state), tone: statusTone(p.state) }}
+            onPress={() =>
+              setPackKey({ pack_id: p.pack_id, pack_version: p.pack_version })
+            }
+          />
+        ))}
+      </DataCard>
+      {packKey ? (
+        <>
+          {detail ? (
+            <CardShell
+              title={`${detail.display_name} ${detail.pack_version}`}
+              subtitle={`${pick(detail.jurisdiction)} · compat ${detail.compat_min}–${detail.compat_max}`}
+            >
+              <Kv label="State" value={titleCase(detail.state)} />
+              <Kv label="Manifest" value={shortId(detail.manifest_hash)} />
+              <Kv label="Reviewed" value={fmtDateTime(detail.reviewed_at)} />
+              <Kv
+                label="Config rows"
+                value={String((detail.config_rows ?? []).length)}
+              />
+            </CardShell>
+          ) : null}
+          <DataCard
+            title="Config rows"
+            subtitle="Rates, forms, numbering, payment files, reporting maps."
+            loading={pack.isLoading}
+            error={pack.error ? { message: queryError(pack.error) } : null}
+            onRetry={() => void pack.refetch()}
+            empty={{
+              title: "No config rows",
+              body: "This pack has no config rows.",
+            }}
+          >
+            {(detail?.config_rows ?? []).map((r, i) => (
+              <ListRow
+                key={`${r.row_key}-${i}`}
+                icon="document"
+                title={r.row_key}
+                subtitle={`${titleCase(r.row_kind)} · ${pick(r.jurisdiction)} · ${fmtDate(r.effective_from)}${r.effective_to ? ` → ${fmtDate(r.effective_to)}` : ""}`}
+              />
+            ))}
+          </DataCard>
+          <DataCard
+            title="Activation events"
+            loading={pack.isLoading}
+            empty={{
+              title: "No activations",
+              body: "This pack has no activation events.",
+            }}
+          >
+            {(detail?.activations ?? []).map((a) => (
+              <ListRow
+                key={a.activation_id}
+                icon="shield"
+                title={titleCase(a.event)}
+                subtitle={`${pick(a.scope)} · ${fmtDateTime(a.created_at)}`}
+              />
+            ))}
+          </DataCard>
+          <NText variant="small" color={colors.textTertiary}>
+            No dedicated tax namespace in the v2 API — filings remain an honest
+            gap for this surface.
+          </NText>
+        </>
+      ) : null}
+    </ScreenShell>
+  );
+}
