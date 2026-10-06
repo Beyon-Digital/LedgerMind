@@ -1247,11 +1247,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (OutcomeRecoveryPage @ /app/recovery/unknown)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "polls commands/read_receipt until RECEIVED/AMBIGUOUS -> SUCCEEDED|FAILED|DENIED; never re-submits",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1307,11 +1307,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (PeriodBlockedPage @ /app/recovery/period-blocked)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "PERIOD_CLOSED (422) verbatim reason + close-checklist exit; routed via routeCommandError()",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }

@@ -9,6 +9,7 @@ import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
+import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
@@ -58,6 +59,11 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <AiSettingsPage />;
     case "/app/ask/memory-cleared":
       return <MemoryClearedPage />;
+    // ── Shared command-recovery surfaces (any command surface routes here) ──
+    case "/app/recovery/unknown":
+      return <OutcomeRecoveryPage />;
+    case "/app/recovery/period-blocked":
+      return <PeriodBlockedPage />;
     case "/app/tools":
       return <ToolsPage />;
     case "/app/workspace":
