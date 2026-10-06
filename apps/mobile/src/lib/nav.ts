@@ -50,6 +50,14 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     group: "money",
   },
   {
+    id: "payments",
+    label: "Payments",
+    icon: "money",
+    route: "/payments",
+    blurb: "Prepare, approve and release transfers",
+    group: "money",
+  },
+  {
     id: "accounting",
     label: "Accounting",
     icon: "book",

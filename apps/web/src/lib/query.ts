@@ -71,6 +71,34 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  /** Dependent-actions lane (payments prepare→approve→release→sent→settled).
+   * All book-scoped finance keys hang under `books` so ledger writes
+   * invalidate them wholesale. */
+  payments: (t: string = tenant(), bookId?: string) =>
+    [...workspaceKeys.books(t), bookId ?? "", "payments"] as const,
+  paymentIntent: (intentId: string, t: string = tenant(), bookId?: string) =>
+    [...workspaceKeys.payments(t, bookId), "intent", intentId] as const,
+  paymentRecord: (paymentId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "payments", "record", paymentId] as const,
+  paymentDispatch: (intentId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "payments", "dispatch", intentId] as const,
+  approvals: (state: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", state] as const,
+  approval: (approvalId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", "one", approvalId] as const,
+  /** Bank/recon — session, its lines, its matches, and bank lines. */
+  banking: (t: string = tenant()) => [...workspaceKeys.tenant(t), "banking"] as const,
+  reconSession: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "session", sessionId] as const,
+  reconLines: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.reconSession(sessionId, t), "lines"] as const,
+  reconMatches: (sessionId: string, state: string, t: string = tenant()) =>
+    [...workspaceKeys.reconSession(sessionId, t), "matches", state] as const,
+  reconMatch: (matchId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "match", matchId] as const,
+  bankLine: (bankLineId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "line", bankLineId] as const,
+  cashAccounts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "cash-accounts"] as const,
 };
 
 /** Domain stale times — per-domain policy, not one global magic value. */

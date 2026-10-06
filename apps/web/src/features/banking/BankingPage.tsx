@@ -20,6 +20,9 @@ import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
+import { BankSessionPanel } from "./BankSessionPanel";
+import { runV2Command, listCashAccounts } from "../payments/paymentsLib";
+import { Select, FormField } from "@finops/ui";
 
 const nameMatches = (account: Account, ...keywords: string[]): boolean =>
   keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
@@ -37,25 +40,93 @@ export function ImportModal({
     mutationFn: (file: File) => accountingApi.uploadMedia(file),
     onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
   });
-  const [state, setState] = useState<"idle" | "done" | "error">("idle");
+  const [state, setState] = useState<"idle" | "done" | "error" | "staged">("idle");
   const [message, setMessage] = useState("");
-  const pick = async (file: File | undefined) => {
-    if (!file) return;
+  const [file, setFile] = useState<File | null>(null);
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [parser, setParser] = useState("ofx:1");
+  const [stageError, setStageError] = useState<string | null>(null);
+
+  const cashAccounts = useQuery({
+    queryKey: workspaceKeys.cashAccounts(),
+    queryFn: ({ signal }) => listCashAccounts({ signal }),
+    staleTime: stale.accounts,
+    enabled: open,
+  });
+  const bankAccounts = (cashAccounts.data ?? []).filter((a) => a.bank_account_id);
+
+  // Real pipeline: banking.import.stage → parse → commit for OFX files that
+  // fit the inline-content cap (8 KiB). Larger files and CSVs that need a
+  // declared column mapping stay vault-only — honest, never silently parsed.
+  const stageMutation = useMutation({
+    mutationFn: async () => {
+      if (!file || !bankAccountId) throw new Error("Pick a bank account first.");
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const [parserName, parserVersion] = parser.split(":");
+      const ext = file.name.toLowerCase().endsWith(".qfx") ? "QFX" : "OFX";
+      const staged = await runV2Command(
+        "banking.import.stage",
+        {
+          bank_account_id: bankAccountId,
+          source_kind: ext,
+          source_name: file.name,
+          content: bytes,
+          parser_name: parserName ?? "ofx",
+          parser_version: Number(parserVersion),
+          mapping: {},
+        },
+        { back: "/app/money/bank" },
+      );
+      const importId =
+        typeof (staged.result as { import_id?: unknown }).import_id === "string"
+          ? (staged.result as { import_id: string }).import_id
+          : null;
+      if (!importId) throw new Error("Stage did not return an import id.");
+      await runV2Command(
+        "banking.import.parse",
+        { import_id: importId },
+        { back: "/app/money/bank" },
+      );
+      const committed = await runV2Command(
+        "banking.import.commit",
+        { import_id: importId },
+        { back: "/app/money/bank" },
+      );
+      return committed;
+    },
+    onSuccess: async () => {
+      setState("staged");
+      setMessage(`${file?.name ?? "File"} parsed and committed — open a matching session below.`);
+      setStageError(null);
+      await queryClient.invalidateQueries({ queryKey: workspaceKeys.banking() });
+    },
+    onError: (e) => {
+      setStageError(e instanceof Error ? e.message : "Import failed.");
+    },
+  });
+
+  const pick = async (picked: File | undefined) => {
+    if (!picked) return;
     setMessage("");
+    setFile(picked);
+    setStageError(null);
     try {
-      const object = await uploadMutation.mutateAsync(file);
+      const object = await uploadMutation.mutateAsync(picked);
       setState("done");
-      setMessage(object.original_filename ?? file.name);
+      setMessage(object.original_filename ?? picked.name);
     } catch (reason) {
       setState("error");
       setMessage(reason instanceof Error ? reason.message : "Upload failed.");
     }
   };
+
+  const canStage = !!file && !!bankAccountId && file.size <= 8 * 1024 && !stageMutation.isPending;
+
   return (
     <Modal
       open={open}
       title="Import a statement"
-      description="Files land in the document vault — nothing posts to the ledger."
+      description="Files land in the document vault — nothing posts to the ledger until a matching session commits them."
       onClose={onClose}
       footer={
         <Button variant="ghost" onClick={onClose}>
@@ -97,15 +168,76 @@ export function ImportModal({
           Browse files
         </Button>
       </Surface>
-      {state === "done" ? (
+      {state === "done" && file ? (
+        <div style={{ marginTop: 12 }}>
+          <Surface tone="secondary" radius="md" style={{ padding: 12 }}>
+            <Text variant="small" color="primary">
+              {message} is in the vault.{" "}
+              <Link href="/app/documents" onClick={onClose}>
+                <Text variant="small" color="accent">
+                  Open documents
+                </Text>
+              </Link>
+            </Text>
+          </Surface>
+          {file.size <= 8 * 1024 ? (
+            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+              <FormField label="Bank account">
+                <Select
+                  value={bankAccountId}
+                  onChange={(e) => setBankAccountId(e.target.value)}
+                  aria-label="Bank account"
+                >
+                  <option value="">Choose…</option>
+                  {bankAccounts.map((a) => (
+                    <option key={a.bank_account_id!} value={a.bank_account_id!}>
+                      {a.cash_key} · {a.currency}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              <FormField label="Parser" hint="Declared, never sniffed.">
+                <Select
+                  value={parser}
+                  onChange={(e) => setParser(e.target.value)}
+                  aria-label="Parser"
+                >
+                  <option value="ofx:1">OFX 1.x (SGML)</option>
+                  <option value="ofx:2">OFX 2.x (XML)</option>
+                </Select>
+              </FormField>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => stageMutation.mutate()}
+                disabled={!canStage}
+                loading={stageMutation.isPending}
+              >
+                Parse into bank lines
+              </Button>
+            </div>
+          ) : (
+            <Surface tone="secondary" radius="md" style={{ padding: 12, marginTop: 12 }}>
+              <Text variant="small" color="secondary">
+                This file is over the 8 KiB inline limit — it stays in the vault. Use an OFX/QFX
+                export under the limit, or a CSV with a declared column mapping (not yet wired in
+                this dialog).
+              </Text>
+            </Surface>
+          )}
+        </div>
+      ) : null}
+      {state === "staged" ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12, marginTop: 12 }}>
           <Text variant="small" color="primary">
-            {message} is in the vault.{" "}
-            <Link href="/app/documents" onClick={onClose}>
-              <Text variant="small" color="accent">
-                Open documents
-              </Text>
-            </Link>
+            {message}
+          </Text>
+        </Surface>
+      ) : null}
+      {stageError ? (
+        <Surface tone="secondary" radius="md" style={{ padding: 12, marginTop: 12 }} role="alert">
+          <Text variant="small" style={{ color: "var(--lm-danger-default)" }}>
+            {stageError}
           </Text>
         </Surface>
       ) : null}
@@ -242,18 +374,7 @@ export function BankingPage(): React.JSX.Element {
           </div>
         </CardShell>
       </div>
-      <DataCard
-        title="Transaction inbox"
-        subtitle="Imported bank lines appear here for matching once a statement is parsed."
-        loading={false}
-        error={null}
-        empty={{
-          title: "Nothing to match yet",
-          body: "Imported bank lines appear here for matching once a statement is parsed.",
-        }}
-      >
-        {[]}
-      </DataCard>
+      <BankSessionPanel />
       <ImportModal open={importOpen} onClose={() => setImportOpen(false)} />
     </div>
   );
