@@ -1919,13 +1919,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/procurement/ProcurementPage.tsx (/app/tools/procurement)",
+    "native_route": "apps/mobile:screens/procurement/ (/tools/procurement)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -1949,13 +1952,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/inventory/InventoryPage.tsx (/app/tools/inventory)",
+    "native_route": "apps/mobile:screens/inventory/ (/tools/inventory)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -1979,13 +1985,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/projects/ProjectsPage.tsx (/app/tools/projects)",
+    "native_route": "apps/mobile:screens/projects/ (/tools/projects)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2009,13 +2018,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/assets/AssetsPage.tsx (/app/tools/assets)",
+    "native_route": "apps/mobile:screens/assets/ (/tools/assets)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2039,13 +2051,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/tax/TaxPage.tsx (/app/tools/tax)",
+    "native_route": "apps/mobile:screens/tax/ (/tools/tax)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2069,13 +2084,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/treasury/TreasuryPage.tsx (/app/tools/treasury)",
+    "native_route": "apps/mobile:screens/treasury/ (/tools/treasury)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2099,13 +2117,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/group/GroupPage.tsx (/app/tools/group)",
+    "native_route": "apps/mobile:screens/group/ (/tools/group)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2129,13 +2150,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/automations/AutomationsPage.tsx (/app/tools/automations)",
+    "native_route": "apps/mobile:screens/automations/ (/tools/automations)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2159,13 +2183,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/audit/AuditPage.tsx (/app/tools/audit)",
+    "native_route": "apps/mobile:screens/audit/ (/tools/audit)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2189,13 +2216,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/reports/ReportsPage.tsx (/app/tools/reports)",
+    "native_route": "apps/mobile:screens/reports/ (/tools/reports)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2219,13 +2249,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/accounting/AccountsPage.tsx (/app/tools/accounting)",
+    "native_route": "apps/mobile:screens/accounts/ (/tools/accounting)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2249,13 +2282,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/inventory/InventoryItemPage.tsx (/app/tools/inventory/items/:id)",
+    "native_route": "apps/mobile:screens/inventory/ (/tools/inventory/items/:id)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {
@@ -2279,13 +2315,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/journal/JournalPage.tsx (/app/tools/journal)",
+    "native_route": "apps/mobile:screens/journal/ (/tools/journal)",
+    "component": "v2 reads via lib/workbench.ts",
+    "owner": "worker:devin-91f91a48006e400bb0ce26659f70d7d1",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #135 merged; web E2E on seeded tenant 11/13 verified + recordings/screenshots on PR"
    }
   },
   {

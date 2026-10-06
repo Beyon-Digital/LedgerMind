@@ -15,6 +15,10 @@ export function usePathname(): string {
   useEffect(() => {
     const update = () => setPath(currentPath());
     window.addEventListener("popstate", update);
+    // A child may pushState + dispatch popstate in its own (earlier)
+    // passive effect — e.g. a legacy-redirect landing — before this
+    // listener attaches. Re-read the path now so nothing is missed.
+    update();
     return () => window.removeEventListener("popstate", update);
   }, []);
   return path;

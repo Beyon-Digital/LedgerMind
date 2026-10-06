@@ -1,0 +1,115 @@
+import React from "react";
+import { useLocalSearchParams } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
+import { CardShell, DataCard, Kv, ListRow } from "@finops/ui-native";
+
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import {
+  fmtDateTime,
+  getInventoryItem,
+  listStockBalances,
+  listStockMovements,
+  money,
+  pick,
+  shortId,
+  titleCase,
+} from "../../lib/workbench";
+import { ScreenShell } from "../../components/shell";
+
+/** `screen.inventory-item` — one stock item: its accounts/policy facts,
+ * on-hand balances per warehouse, and the movement journal. */
+export function InventoryItemScreen(): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const itemId = typeof id === "string" ? id : "";
+
+  const item = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), "inv-item", itemId],
+    staleTime: stale.accounts,
+    enabled: itemId.length > 0,
+    queryFn: ({ signal }) => getInventoryItem(itemId, { signal }),
+  });
+  const balances = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), "inv-item-balances", itemId],
+    staleTime: stale.overview,
+    enabled: itemId.length > 0,
+    queryFn: ({ signal }) =>
+      listStockBalances({ item_id: itemId, limit: 50 }, { signal }),
+  });
+  const movements = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), "inv-item-movements", itemId],
+    staleTime: stale.overview,
+    enabled: itemId.length > 0,
+    queryFn: ({ signal }) =>
+      listStockMovements({ item_id: itemId, limit: 50 }, { signal }),
+  });
+  const it = item.data;
+
+  return (
+    <ScreenShell title="Item">
+      {it ? (
+        <CardShell title={it.name} subtitle={it.sku || shortId(it.item_id)}>
+          <Kv label="Item" value={it.item_id} />
+          <Kv label="Base UoM" value={pick(it.base_uom)} />
+          <Kv label="Stock policy" value={titleCase(it.stock_policy)} />
+          <Kv label="Lifecycle" value={titleCase(it.lifecycle)} />
+          <Kv label="Inventory acct" value={shortId(it.inventory_account_id)} />
+          <Kv label="COGS acct" value={shortId(it.cogs_account_id)} />
+          <Kv
+            label="Adjustment acct"
+            value={shortId(it.adjustment_account_id)}
+          />
+        </CardShell>
+      ) : null}
+      <DataCard
+        title="On hand"
+        subtitle="Balances per warehouse."
+        loading={item.isLoading || balances.isLoading}
+        error={
+          item.error || balances.error
+            ? { message: queryError(item.error ?? balances.error) }
+            : null
+        }
+        onRetry={() => {
+          void item.refetch();
+          void balances.refetch();
+        }}
+        empty={{ title: "No stock", body: "This item has no on-hand balance." }}
+      >
+        {(balances.data?.items ?? []).map((b) => (
+          <ListRow
+            key={`${b.warehouse_id}-${b.location_id ?? ""}`}
+            icon="package"
+            title={shortId(b.warehouse_id)}
+            subtitle={`reserved ${money(b.qty_reserved)} · ${pick(b.location_id)}`}
+            amount={b.qty_physical}
+            trailingBottom={<Kv label="Value" value={money(b.value)} />}
+          />
+        ))}
+      </DataCard>
+      <DataCard
+        title="Movement journal"
+        loading={movements.isLoading}
+        error={
+          movements.error ? { message: queryError(movements.error) } : null
+        }
+        onRetry={() => void movements.refetch()}
+        empty={{
+          title: "No movements",
+          body: "Stock movements for this item appear here.",
+        }}
+      >
+        {(movements.data?.items ?? []).map((m) => (
+          <ListRow
+            key={m.movement_id}
+            icon="package"
+            title={titleCase(m.kind)}
+            subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
+            amount={m.qty_delta}
+          />
+        ))}
+      </DataCard>
+    </ScreenShell>
+  );
+}
