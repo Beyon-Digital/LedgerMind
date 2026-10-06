@@ -243,7 +243,7 @@ export function AskPage(): React.JSX.Element {
     <>
       {narrow ? null : (
         <Text variant="headingSm" color="primary" style={{ padding: "2px 4px 6px" }}>
-          Copilot
+          Ask
         </Text>
       )}
       <Button size="sm" icon="plus" onClick={newChat} loading={createConversation.isPending}>
