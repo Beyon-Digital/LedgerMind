@@ -692,7 +692,9 @@ export const postBill = (
       expected_version: spec.expected_version,
     },
     key,
-    options,
+    // Bound approvals pin the book via `x-book-id` (RequestSelection) —
+    // the payload's book_id alone doesn't carry the posting scope.
+    { ...options, headers: { "x-book-id": spec.book_id, ...options.headers } },
   );
 
 export const cancelBill = (
