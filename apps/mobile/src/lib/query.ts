@@ -104,6 +104,43 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  /** Payments + approvals — book-scoped where the wire needs a book; the
+   * `books` root means ledger writes invalidate them wholesale. */
+  payments: (t: string = tenant()) =>
+    [...workspaceKeys.books(t), "payments"] as const,
+  paymentIntent: (intentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "intent", intentId] as const,
+  paymentRecord: (paymentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "record", paymentId] as const,
+  paymentDispatch: (intentId: string, t: string = tenant()) =>
+    [...workspaceKeys.payments(t), "dispatch", intentId] as const,
+  approvals: (state: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", state] as const,
+  approval: (approvalId: string, t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "approvals", "id", approvalId] as const,
+  /** Bank recon — session-scoped reads for the bank-match lane. */
+  banking: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "banking"] as const,
+  reconSession: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "recon-session", sessionId] as const,
+  reconLines: (sessionId: string, t: string = tenant()) =>
+    [...workspaceKeys.reconSession(sessionId, t), "lines"] as const,
+  reconMatches: (
+    sessionId: string,
+    state: string | null,
+    t: string = tenant(),
+  ) =>
+    [
+      ...workspaceKeys.reconSession(sessionId, t),
+      "matches",
+      state ?? "open",
+    ] as const,
+  reconMatch: (matchId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "recon-match", matchId] as const,
+  bankLine: (bankLineId: string, t: string = tenant()) =>
+    [...workspaceKeys.banking(t), "bank-line", bankLineId] as const,
+  cashAccounts: (t: string = tenant()) =>
+    [...workspaceKeys.books(t), "cash-accounts"] as const,
 };
 
 /** Domain stale times — per-domain policy, not one global magic value. */

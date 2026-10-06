@@ -550,13 +550,15 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/bank (BankingPage + BankSessionPanel; session id in ?session=)",
+    "native_route": "apps/mobile:/banking/session (BankSessionScreen)",
+    "component": "recon.session.open form + dashboard; OFX\u22648KiB stage\u2192parse\u2192commit in import modal; vault-only otherwise",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest bankingLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
    }
   },
   {
@@ -580,13 +582,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/bank/match?match=|session=&line= (BankMatchPage)",
+    "native_route": "apps/mobile:/banking/match?match=|session=&line= (BankMatchScreen)",
+    "component": "confirm\u2192commit / reject w/ reason; per-line park/ignore dispositions; covering matches via left allocations",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest bankingLib.test.ts",
+     "jest payments.test.ts"
+    ],
+    "evidence": "verified: live-e2e fix verified + types/lint/unit"
    }
   },
   {
@@ -610,13 +615,13 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:/app/money/bank/matched?match= (BankMatchedPage)",
+    "native_route": "apps/mobile:/banking/matched?match= (BankMatchedScreen)",
+    "component": "committed match evidence; produced vs linked payment rendered honestly",
+    "owner": "payments-lane",
+    "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: types/lint/unit (no live backend run)"
    }
   },
   {
@@ -906,13 +911,13 @@
     }
    },
    "implementation": {
-    "web_route": "apps/web:features/ask/AskPage.tsx",
-    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
-    "component": "CopilotApprovalCard",
-    "owner": "integration-owner",
+    "web_route": "apps/web:/app/ask/proposal?run= (AskProposalPage)",
+    "native_route": "apps/mobile:/ask/proposal?run= (AskProposalScreen)",
+    "component": "run-event stream \u2192 pending proposal; approve/reject via copilotApi.proposals/{id}/* only \u2014 never auto-executes",
+    "owner": "payments-lane",
     "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
    }
   },
   {
@@ -940,13 +945,13 @@
     }
    },
    "implementation": {
-    "web_route": "apps/web:features/ask/AskPage.tsx",
-    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
-    "component": "CopilotMessage/tool cards",
-    "owner": "integration-owner",
+    "web_route": "apps/web:/app/ask/result?run= (AskResultPage)",
+    "native_route": "apps/mobile:/ask/result?run= (AskResultScreen)",
+    "component": "verified terminal status from durable run row + stream",
+    "owner": "payments-lane",
     "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
    }
   },
   {
@@ -974,13 +979,13 @@
     }
    },
    "implementation": {
-    "web_route": "apps/web:features/ask/AskPage.tsx (cancelled copy)",
-    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (cancelled copy)",
-    "component": "CopilotMessage",
-    "owner": "integration-owner",
+    "web_route": "apps/web:/app/ask/cancelled?run= (AskCancelledPage)",
+    "native_route": "apps/mobile:/ask/cancelled?run= (AskCancelledScreen)",
+    "component": "cancelled-before-effect; nothing-written honest empty state",
+    "owner": "payments-lane",
     "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: live-e2e states (web) + types/lint/unit"
    }
   },
   {
@@ -1047,13 +1052,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/payments/prepare (PreparePaymentPage; deep-links ?party=&open_item=)",
+    "native_route": "apps/mobile:/payments/prepare (PreparePaymentScreen)",
+    "component": "vendor \u2192 open items \u2192 funding account \u2192 value date \u2192 connector; payments.prepare flat payload + x-book-id; beneficiary-set guard; verbatim errors",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts",
+     "jest payments.test.ts"
+    ],
+    "evidence": "verified: types/lint/unit (no live backend run)"
    }
   },
   {
@@ -1085,13 +1093,15 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/payments/approve?intent=&approval= (ApprovePaymentPage + PaymentApprovalQueue)",
+    "native_route": "apps/mobile:/payments/approve?intent= (ApprovePaymentScreen) + /payments queue",
+    "component": "decision scaffold, approve/reject w/ verbatim reason; self-approval surfaces server FORBIDDEN; queue off workflow/list_approvals",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
    }
   },
   {
@@ -1123,13 +1133,15 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/payments/release?intent= (ReleasePaymentPage)",
+    "native_route": "apps/mobile:/payments/release?intent= (ReleasePaymentScreen)",
+    "component": "approved-gate; accounting_date optional; RELEASE_DISABLED honest work-item state, never fake success",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
    }
   },
   {
@@ -1161,13 +1173,15 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:/app/money/payments/sent?intent= (PaymentSentPage)",
+    "native_route": "apps/mobile:/payments/sent?intent= (PaymentSentScreen)",
+    "component": "polls get_intent until released then get_dispatch_by_intent until SETTLED|FAILED; provider_ref verbatim",
+    "owner": "payments-lane",
+    "status": "implemented",
+    "tests": [
+     "vitest paymentsLib.test.ts"
+    ],
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
    }
   },
   {
@@ -1199,13 +1213,13 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:/app/money/payments/settled?intent=|payment= (PaymentSettledPage)",
+    "native_route": "apps/mobile:/payments/settled?intent= (PaymentSettledScreen)",
+    "component": "payment record + dispatch + payables/list_allocations_for_settlement",
+    "owner": "payments-lane",
+    "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: live-e2e (web) + types/lint/unit"
    }
   },
   {
@@ -1295,7 +1309,8 @@
     "owner": "integration-owner",
     "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: reused (integration-owner implementation; lane routes to it via routeCommandError)",
+    "verified": "reused"
    }
   },
   {
@@ -1355,7 +1370,8 @@
     "owner": "integration-owner",
     "status": "implemented",
     "tests": [],
-    "evidence": null
+    "evidence": "verified: reused (integration-owner implementation; lane routes to it via routeCommandError)",
+    "verified": "reused"
    }
   },
   {

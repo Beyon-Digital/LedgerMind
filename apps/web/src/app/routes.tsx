@@ -9,7 +9,16 @@ import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
+import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
+import { BankMatchPage } from "../features/banking/BankMatchPage";
+import { BankMatchedPage } from "../features/banking/BankMatchedPage";
 import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
+import { ApprovePaymentPage } from "../features/payments/ApprovePage";
+import { PaymentsPage } from "../features/payments/PaymentsPage";
+import { PreparePaymentPage } from "../features/payments/PreparePage";
+import { ReleasePaymentPage } from "../features/payments/ReleasePage";
+import { PaymentSentPage } from "../features/payments/SentPage";
+import { PaymentSettledPage } from "../features/payments/SettledPage";
 import { IncomingPage } from "../features/money-in/IncomingPage";
 import { InvoiceDetailPage } from "../features/money-in/InvoiceDetailPage";
 import { InvoiceIssuedPage } from "../features/money-in/InvoiceIssuedPage";
@@ -27,7 +36,6 @@ import { DocumentReviewPage } from "../features/money-out/DocumentReviewPage";
 import { DuplicatePage } from "../features/money-out/DuplicatePage";
 import { EvidenceDetailPage } from "../features/money-out/EvidenceDetailPage";
 import { EvidencePage } from "../features/money-out/EvidencePage";
-import { PaymentsPlaceholderPage } from "../features/money-out/PaymentsPlaceholderPage";
 import { UploadPage } from "../features/money-out/UploadPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
@@ -117,6 +125,13 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <AiSettingsPage />;
     case "/app/ask/memory-cleared":
       return <MemoryClearedPage />;
+    // ── Ask proposals — staged writes waiting on a decision ──
+    case "/app/ask/proposal":
+      return <AskProposalPage />;
+    case "/app/ask/result":
+      return <AskResultPage />;
+    case "/app/ask/cancelled":
+      return <AskCancelledPage />;
     // ── Shared command-recovery surfaces (any command surface routes here) ──
     case "/app/recovery/unknown":
       return <OutcomeRecoveryPage />;
@@ -140,12 +155,28 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <UploadPage />;
     case "/app/money/evidence":
       return <EvidencePage />;
-    case "/app/money/payments":
-      return <PaymentsPlaceholderPage />;
     case "/app/tools/expense":
       return <ExpensePage />;
     case "/app/money/bank":
       return <BankingPage />;
+    case "/app/money/bank/match":
+      return <BankMatchPage />;
+    case "/app/money/bank/matched":
+      return <BankMatchedPage />;
+    // ── Payments — prepare → approve → release → sent → settled ──
+    case "/app/money/payments":
+    case "/app/money/payments/queue":
+      return <PaymentsPage />;
+    case "/app/money/payments/prepare":
+      return <PreparePaymentPage />;
+    case "/app/money/payments/approve":
+      return <ApprovePaymentPage />;
+    case "/app/money/payments/release":
+      return <ReleasePaymentPage />;
+    case "/app/money/payments/sent":
+      return <PaymentSentPage />;
+    case "/app/money/payments/settled":
+      return <PaymentSettledPage />;
     // ── Expert tools — mounted real surfaces today ──
     case "/app/tools/accounting":
       return <AccountsPage />;
@@ -179,12 +210,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       );
     // ── Expert tools landing in Phase 4/5 — typed placeholder, no dead end ──
     case "/app/tools/payments":
-      return (
-        <ToolPlaceholder
-          title="Payments"
-          body="Prepare, approve and release transfers — landing with the payments lane. Nothing you record elsewhere is affected."
-        />
-      );
+      return <PaymentsPage />;
     case "/app/tools/expenses":
       return (
         <ToolPlaceholder

@@ -22,7 +22,9 @@ import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 
 const nameMatches = (account: Account, ...keywords: string[]): boolean =>
-  keywords.some((keyword) => account.account_name.toLowerCase().includes(keyword));
+  keywords.some((keyword) =>
+    account.account_name.toLowerCase().includes(keyword),
+  );
 
 export function BankingScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -49,13 +51,15 @@ export function BankingScreen(): React.JSX.Element {
       if (!picked) return null;
       return uploadDocument(picked);
     },
-    onSuccess: () => invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
+    onSuccess: () =>
+      invalidateMediaWrites(queryClient, activeTenantId() ?? "default"),
   });
   const upload = async () => {
     setNotice("");
     try {
       const result = await importMutation.mutateAsync();
-      if (result) setNotice(`${result.original_filename ?? "File"} is in the vault.`);
+      if (result)
+        setNotice(`${result.original_filename ?? "File"} is in the vault.`);
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Upload failed.");
     }
@@ -90,7 +94,11 @@ export function BankingScreen(): React.JSX.Element {
         />
         <MetricCard
           label="Last imported"
-          value={stats.data?.latest_created_at ? shortDate(stats.data.latest_created_at) : "—"}
+          value={
+            stats.data?.latest_created_at
+              ? shortDate(stats.data.latest_created_at)
+              : "—"
+          }
           footer="Media vault"
           loading={loading}
           style={styles.metric}
@@ -121,7 +129,9 @@ export function BankingScreen(): React.JSX.Element {
             }}
             amount={account.balance}
             onPress={() =>
-              router.push(`/accounting/accounts/${account.account_number}` as never)
+              router.push(
+                `/accounting/accounts/${account.account_number}` as never,
+              )
             }
           />
         ))}
@@ -140,7 +150,11 @@ export function BankingScreen(): React.JSX.Element {
             Choose a file
           </Button>
           {notice ? (
-            <NText variant="small" color={colors.textSecondary} style={{ textAlign: "center" }}>
+            <NText
+              variant="small"
+              color={colors.textSecondary}
+              style={{ textAlign: "center" }}
+            >
               {notice}
             </NText>
           ) : null}
@@ -148,13 +162,19 @@ export function BankingScreen(): React.JSX.Element {
       </CardShell>
       <DataCard
         title="Transaction inbox"
-        subtitle="Imported bank lines appear here for matching once a statement is parsed."
+        subtitle="Open a matching session to reconcile a statement window."
         empty={{
-          title: "Nothing to match yet",
-          body: "Imported bank lines appear here for matching once a statement is parsed.",
+          title: "No open session",
+          body: "Imported bank lines appear in a matching session once a statement is parsed.",
         }}
       >
-        {[]}
+        <Button
+          variant="secondary"
+          icon="bank"
+          onPress={() => router.push("/banking/session" as never)}
+        >
+          Start a matching session
+        </Button>
       </DataCard>
     </ScreenShell>
   );
