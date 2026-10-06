@@ -37,8 +37,16 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     id: "outgoing",
     label: "Money going out",
     icon: "money",
-    route: "/purchases/bills",
+    route: "/money/bills",
     blurb: "Bills and expenses",
+    group: "money",
+  },
+  {
+    id: "expenses",
+    label: "Expenses",
+    icon: "money",
+    route: "/tools/expense",
+    blurb: "Submit and track claims",
     group: "money",
   },
   {
@@ -77,7 +85,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     id: "documents",
     label: "Documents",
     icon: "document",
-    route: "/documents",
+    route: "/money/evidence",
     blurb: "Source vault and extraction review",
     group: "records",
   },
@@ -147,6 +155,7 @@ export function activeDestination(pathname: string): string {
   if (
     pathname.startsWith("/sales") ||
     pathname.startsWith("/purchases") ||
+    pathname.startsWith("/tools") ||
     pathname === "/banking"
   )
     return "money";

@@ -28,11 +28,11 @@ describe("mobile nav (v2 IA)", () => {
     expect(routes).toContain("/accounting/accounts");
     expect(routes).toContain("/inventory");
     expect(routes).toContain("/reports");
-    expect(routes).toContain("/documents");
+    expect(routes).toContain("/money/evidence");
     expect(routes).toContain("/automations");
     expect(routes).toContain("/money/incoming");
     expect(routes).toContain("/sales/customers");
-    expect(routes).toContain("/purchases/bills");
+    expect(routes).toContain("/money/bills");
     expect(routes).toContain("/purchases/vendors");
     expect(routes).toContain("/messages");
     // Secondary navigation
