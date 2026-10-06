@@ -71,7 +71,7 @@ pub fn docker_probe() -> bool {
 /// Panics when the engine is missing without an explicit opt-out — the
 /// mandated failure mode for mandatory financial integration jobs.
 pub async fn require_docker(test_name: &str) -> DockerGate {
-    let skip_env_set = std::env::var("SKIP_DOCKER_TESTS").is_ok();
+    let skip_env_set = crate::common::docker_tests_disabled();
     match gate_decision(docker_probe(), skip_env_set) {
         GateDecision::Run => DockerGate::Ready,
         GateDecision::Skip => {

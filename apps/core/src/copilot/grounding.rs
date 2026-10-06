@@ -178,13 +178,31 @@ pub async fn build_grounding(
             Box::pin(async move {
                 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
+                // Activated tenants ground on the canonical projections —
+                // the retired cache table/column never feeds an advisory
+                // snapshot (same rule as the perimeter reads).
+                let lane = crate::accounting::canonical::scope(tx)
+                    .await
+                    .map_err(db::routing::db_err)?;
+                let balance_col = match lane {
+                    crate::accounting::canonical::LaneScope::Legacy => {
+                        "current_balance".to_string()
+                    }
+                    _ => crate::accounting::canonical::balance_expr(
+                        lane.canonical_book(),
+                        "chart_of_accounts",
+                    ),
+                };
+
                 let account_rows = tx
                     .query_all(Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT id::text AS id, account_number, account_name, account_type, \
-                     current_balance::text AS current_balance, is_active \
-                     FROM chart_of_accounts \
-                     ORDER BY account_number ASC, id ASC LIMIT $1",
+                        format!(
+                            "SELECT id::text AS id, account_number, account_name, account_type, \
+                             {balance_col}::text AS current_balance, is_active \
+                             FROM chart_of_accounts \
+                             ORDER BY account_number ASC, id ASC LIMIT $1"
+                        ),
                         [(options.max_accounts as i64).into()],
                     ))
                     .await
@@ -218,15 +236,30 @@ pub async fn build_grounding(
                     });
                 }
 
+                let (entries_from, journal_col, desc_col) = match lane {
+                    crate::accounting::canonical::LaneScope::Legacy => (
+                        "projected_ledger_entries e".to_string(),
+                        "e.journal_entry_id",
+                        "e.description",
+                    ),
+                    _ => (
+                        crate::accounting::canonical::ledger_from(lane.canonical_book()),
+                        "e.journal_id",
+                        "j.description",
+                    ),
+                };
                 let entry_rows = tx
                     .query_all(Statement::from_sql_and_values(
                         DbBackend::Postgres,
-                        "SELECT id::text AS id, account_id::text AS account_id, \
-                     journal_entry_id::text AS journal_entry_id, \
-                     debit_amount::text AS debit_amount, \
-                     credit_amount::text AS credit_amount, description, posted_at \
-                     FROM projected_ledger_entries \
-                     ORDER BY posted_at DESC, id ASC LIMIT $1",
+                        format!(
+                            "SELECT e.id::text AS id, e.account_id::text AS account_id, \
+                             {journal_col}::text AS journal_entry_id, \
+                             e.debit_amount::text AS debit_amount, \
+                             e.credit_amount::text AS credit_amount, \
+                             {desc_col} AS description, e.posted_at \
+                             FROM {entries_from} \
+                             ORDER BY e.posted_at DESC, e.id ASC LIMIT $1"
+                        ),
                         [(options.max_ledger_entries as i64).into()],
                     ))
                     .await

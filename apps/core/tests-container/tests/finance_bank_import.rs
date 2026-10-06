@@ -27,6 +27,9 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod media {
+    pub use core_lib::media::*;
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
@@ -117,7 +120,7 @@ use types::{
 };
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 // ---------------------------------------------------------------------------
@@ -474,7 +477,7 @@ async fn stage(
     key: &str,
     spec: ImportStageSpec,
 ) -> Result<Execution, error::BankingError> {
-    service::stage_import(&fx.harness.registry, &fx.entity_ctx, key, spec).await
+    service::stage_import(&fx.harness.registry, &fx.entity_ctx, key, spec, None, None).await
 }
 
 async fn parse(fx: &Fx, key: &str, import_id: Uuid) -> Result<Execution, error::BankingError> {
@@ -604,8 +607,15 @@ async fn banking_commands_require_bank_import_capability() {
     assert_eq!(err_code(&exec), "FORBIDDEN", "{exec:?}");
 
     let spec = stage_spec(Uuid::new_v4(), csv_statement(), "cap.csv");
-    let exec =
-        service::stage_import(&fx.harness.registry, &fx.auditor_ctx, "cap-stage", spec).await;
+    let exec = service::stage_import(
+        &fx.harness.registry,
+        &fx.auditor_ctx,
+        "cap-stage",
+        spec,
+        None,
+        None,
+    )
+    .await;
     assert_eq!(err_code(&exec), "FORBIDDEN", "{exec:?}");
 
     let runs = service::run_imports_once(
@@ -1082,7 +1092,7 @@ async fn concurrent_imports_of_same_source_linearize() {
         let key = format!("race-stage-{i}");
         handles.push(tokio::spawn(async move {
             g.wait().await;
-            service::stage_import(&registry, &ctx, &key, spec).await
+            service::stage_import(&registry, &ctx, &key, spec, None, None).await
         }));
     }
     let mut import_ids = Vec::new();

@@ -9,14 +9,13 @@
 //! PRIMARY legs are P07 journals: they run through
 //! [`posting::bridge::run`](crate::finance::posting::bridge::run) under a
 //! synthetic `journal.post` invocation (the pattern
-//! `commercial::documents::posting::commit_journal` uses), so the legacy
-//! projection (`chart_of_accounts`, `projected_ledger_entries`,
-//! `tax_postings`) applies exactly as a direct `journal.post` does.
+//! `commercial::documents::posting::commit_journal` uses), so a PRIMARY
+//! leg lands `book_journals`/`book_journal_lines` rows exactly as a direct
+//! `journal.post` does.
 //!
 //! SECONDARY legs commit their ledger event under
 //! `SECONDARY_BOOK_JOURNAL_ENTRY` — the event lands in `events` (the
-//! accounting truth, replayable) but is not a type the legacy projector
-//! recognizes, so it never touches the legacy read surface. The leg then
+//! accounting truth, replayable) as its own command type. The leg then
 //! writes `book_journals` / `book_journal_lines` / `book_heads` rows
 //! through the shared P07 row helpers — each book's journal balances
 //! independently in its own currency.
@@ -536,6 +535,19 @@ pub async fn run_secondary_leg(
     let description = leg.description;
     let fiscal_period_id = leg.fiscal_period_id;
     let accounts = leg.accounts;
+    // LM-PAR-03 — a SECONDARY leg can only ever target a secondary book:
+    // the mirror invariant of the posting bridge's primary-only fence, so
+    // neither direction can contaminate the other plan's projections.
+    let book = context::get_book(tx, plan.book_id)
+        .await?
+        .ok_or_else(|| BooksError::not_found("books", plan.book_id))?;
+    if book.kind != context::BookKind::Secondary {
+        return Err(BooksError::new(
+            context::error::FORBIDDEN,
+            "book_kind_mismatch:primary_not_secondary",
+            "secondary legs only run on secondary books",
+        ));
+    }
     // The versioned leg payload — the event-store truth for this book's
     // journal (transaction + functional amounts, so replay can rebuild the
     // book without re-resolving rates).

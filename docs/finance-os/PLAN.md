@@ -1,4 +1,10 @@
-# LedgerMind — Finance OS Backend Upgrade Plan
+# LedgerMind — Finance OS Backend Upgrade Plan (SUPERSEDED)
+
+> **Superseded 2026-10-05 by `hard-cutover/HANDOFF.md` + ADR-0010 (hard
+> cutover to one canonical finance runtime).** Retained as the historical
+> record of the earlier implementation wave — the dual-runtime compatibility
+> strategy it describes is no longer the direction. Current state lives in
+> `hard-cutover/tasks.json`.
 
 Canonical planning area for expanding `apps/core` into a full Finance OS
 backend. This file is the executive plan; normative behavior lives in the

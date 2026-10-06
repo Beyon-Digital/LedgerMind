@@ -1,0 +1,89 @@
+diff --git a/apps/core/migrations/tenant_template/src/lib.rs b/apps/core/migrations/tenant_template/src/lib.rs
+index fc25a09..70d4f92 100644
+--- a/apps/core/migrations/tenant_template/src/lib.rs
++++ b/apps/core/migrations/tenant_template/src/lib.rs
+@@ -59,6 +59,7 @@ mod m20261004_000147_create_finance_assets;
+ mod m20261004_000149_create_finance_close;
+ mod m20261004_000150_create_finance_simulation;
+ mod m20261004_000151_create_finance_agent_enterprise;
++mod m20261005_000152_create_worker_heartbeats;
+ 
+ use m20260824_000101_create_tenant_template_tables::Migration as M20260824_000101;
+ use m20260824_000102_enforce_events_append_only::Migration as M20260824_000102;
+@@ -123,6 +124,7 @@ impl MigratorTrait for Migrator {
+             Box::new(m20261004_000149_create_finance_close::Migration),
+             Box::new(m20261004_000150_create_finance_simulation::Migration),
+             Box::new(m20261004_000151_create_finance_agent_enterprise::Migration),
++            Box::new(m20261005_000152_create_worker_heartbeats::Migration),
+         ]
+     }
+ }
+diff --git a/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.rs b/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.rs
+new file mode 100644
+index 0000000..572a0cc
+--- /dev/null
++++ b/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.rs
+@@ -0,0 +1,35 @@
++//! HC05 — `worker_heartbeats` tenant table: the worker fleet's
++//! liveness/schema-epoch surface. Byte-identical to the appended block in
++//! `apps/core/src/finance/jobs/migrations/tenant.sql` — fully idempotent
++//! (`IF NOT EXISTS` everywhere), so the revision is safe to replay over
++//! schemas that already applied the module DDL directly.
++
++use sea_orm_migration::prelude::*;
++
++#[derive(DeriveMigrationName)]
++pub struct Migration;
++
++#[async_trait::async_trait]
++impl MigrationTrait for Migration {
++    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
++        manager
++            .get_connection()
++            .execute_unprepared(include_str!(
++                "m20261005_000152_create_worker_heartbeats.sql"
++            ))
++            .await?;
++        Ok(())
++    }
++
++    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
++        manager
++            .get_connection()
++            .execute_unprepared(
++                r#"
++DROP TABLE IF EXISTS worker_heartbeats;
++"#,
++            )
++            .await?;
++        Ok(())
++    }
++}
+diff --git a/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.sql b/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.sql
+new file mode 100644
+index 0000000..1e5330d
+--- /dev/null
++++ b/apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.sql
+@@ -0,0 +1,22 @@
++-- HC05 — worker fleet heartbeats. One row per (worker, tenant) written
++-- through the same tenant-scoped route the claims use, so a fresh beat
++-- attests reachability AND substrate compatibility (the write fails when
++-- the DDL is absent/drifted); readiness = a recent RUNNING beat at the
++-- expected `substrate_epoch`. HTTP health alone is not finance
++-- readiness.
++CREATE TABLE IF NOT EXISTS worker_heartbeats (
++    worker_id       VARCHAR(128) NOT NULL,
++    tenant_id       UUID NOT NULL,
++    -- The jobs-substrate contract epoch the writer was built against
++    -- (jobs::host::WORKER_SCHEMA_EPOCH).
++    substrate_epoch INT NOT NULL,
++    state           VARCHAR(16) NOT NULL,   -- RUNNING|DRAINING|STOPPED
++    started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    last_beat_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++    pass_count      BIGINT NOT NULL DEFAULT 0,
++    diag            JSONB NOT NULL DEFAULT '{}'::jsonb,
++    PRIMARY KEY (worker_id, tenant_id)
++);
++
++CREATE INDEX IF NOT EXISTS idx_worker_heartbeats_tenant
++    ON worker_heartbeats (tenant_id, last_beat_at);

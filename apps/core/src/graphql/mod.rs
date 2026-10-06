@@ -14,7 +14,7 @@ mod tests;
 pub mod types;
 
 pub use async_graphql::{EmptySubscription, Schema};
-pub use guards::{PerimeterGuard, REQUIRED_SCOPES};
+pub use guards::PerimeterGuard;
 
 use crate::auth::TenantContext;
 use crate::copilot;
@@ -24,9 +24,6 @@ use crate::errors::PersistenceError;
 use crate::ledger;
 use crate::render;
 use async_graphql::{Context, ErrorExtensions, Object, Result, ID};
-use rust_decimal::Decimal;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
-use std::str::FromStr;
 
 /// Request-scoped perimeter data injected per operation.
 ///
@@ -45,152 +42,6 @@ pub struct RootQuery;
 
 #[Object(name = "RootQuery")]
 impl RootQuery {
-    #[graphql(guard = "PerimeterGuard::new(&[\"ledger:read\"], Some(tenant_id.clone()))")]
-    // tenant_id feeds the guard expression path
-    #[allow(unused_variables)]
-    async fn get_account_balances(
-        &self,
-        ctx: &Context<'_>,
-        tenant_id: async_graphql::ID,
-    ) -> Result<Vec<types::AccountBalance>> {
-        let registry = required_registry(ctx)?;
-        let tenant = required_tenant(ctx)?;
-        let target = db::routing::resolve_target(registry.as_ref(), &tenant)
-            .await
-            .map_err(persistence_error)?;
-        let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
-            Box::pin(async move {
-                let rows = tx
-                    .query_all(Statement::from_string(
-                        DbBackend::Postgres,
-                        "SELECT id::text AS id, account_number, account_name, \
-                         current_balance::text AS current_balance \
-                         FROM chart_of_accounts"
-                            .to_string(),
-                    ))
-                    .await
-                    .map_err(pe_storage)?;
-                let mut out = Vec::with_capacity(rows.len());
-                for row in rows {
-                    out.push(types::AccountBalance {
-                        account_id: ID(row.try_get::<String>("", "id").map_err(pe_storage)?),
-                        account_number: row
-                            .try_get::<String>("", "account_number")
-                            .map_err(pe_storage)?,
-                        account_name: row
-                            .try_get::<String>("", "account_name")
-                            .map_err(pe_storage)?,
-                        // Exact-decimal passthrough: text -> Decimal -> 4-dp string.
-                        balance: render::format_money(
-                            &Decimal::from_str(
-                                &row.try_get::<String>("", "current_balance")
-                                    .map_err(pe_storage)?,
-                            )
-                            .map_err(pe_decimal)?,
-                        ),
-                    });
-                }
-                Ok(out) // empty table => empty list, never an error (Req 7.1)
-            })
-        })
-        .await;
-        result.map_err(persistence_error)
-    }
-
-    #[graphql(guard = "PerimeterGuard::new(&[\"ledger:read\"], Some(tenant_id.clone()))")]
-    // tenant_id feeds the guard expression path
-    #[allow(unused_variables)]
-    async fn get_transaction_ledger(
-        &self,
-        ctx: &Context<'_>,
-        tenant_id: async_graphql::ID,
-        limit: i32,
-        offset: i32,
-    ) -> Result<types::LedgerResult> {
-        // Validation runs BEFORE any connection is opened or any read is
-        // performed (Requirement 7.2) — this ordering is golden-pinned.
-        if limit < 0 {
-            return Err(validation_error("limit", limit));
-        }
-        if offset < 0 {
-            return Err(validation_error("offset", offset));
-        }
-        let registry = required_registry(ctx)?;
-        let tenant = required_tenant(ctx)?;
-        let target = db::routing::resolve_target(registry.as_ref(), &tenant)
-            .await
-            .map_err(persistence_error)?;
-        let result = db::with_tenant_connection(registry.as_ref(), target, |tx| {
-            Box::pin(async move {
-                let count_row = tx
-                    .query_one(Statement::from_string(
-                        DbBackend::Postgres,
-                        "SELECT count(*)::text AS n FROM projected_ledger_entries".to_string(),
-                    ))
-                    .await
-                    .map_err(pe_storage)?
-                    .ok_or_else(|| PersistenceError::Storage("count row missing".into()))?;
-                let total_count: i64 = count_row
-                    .try_get::<String>("", "n")
-                    .map_err(pe_storage)?
-                    .parse()
-                    .unwrap_or(0);
-
-                let rows = tx
-                    .query_all(Statement::from_sql_and_values(
-                        DbBackend::Postgres,
-                        "SELECT id::text AS id, posted_at, description, \
-                         debit_amount::text AS debit_amount, \
-                         credit_amount::text AS credit_amount \
-                         FROM projected_ledger_entries \
-                         ORDER BY posted_at ASC, id ASC LIMIT $1 OFFSET $2",
-                        [i64::from(limit).into(), i64::from(offset).into()],
-                    ))
-                    .await
-                    .map_err(pe_storage)?;
-
-                let entries = rows
-                    .iter()
-                    .map(|row| {
-                        Ok::<types::LedgerEntry, PersistenceError>(types::LedgerEntry {
-                            id: ID(row.try_get::<String>("", "id").map_err(pe_storage)?),
-                            posted_at: render::format_utc_isoformat(
-                                row.try_get::<chrono::DateTime<chrono::Utc>>("", "posted_at")
-                                    .map_err(pe_storage)?,
-                            ),
-                            description: row
-                                .try_get::<Option<String>>("", "description")
-                                .map_err(pe_storage)?
-                                .unwrap_or_default(),
-                            debits: render::format_money(
-                                &Decimal::from_str(
-                                    &row.try_get::<String>("", "debit_amount")
-                                        .map_err(pe_storage)?,
-                                )
-                                .map_err(pe_decimal)?,
-                            ),
-                            credits: render::format_money(
-                                &Decimal::from_str(
-                                    &row.try_get::<String>("", "credit_amount")
-                                        .map_err(pe_storage)?,
-                                )
-                                .map_err(pe_decimal)?,
-                            ),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, PersistenceError>>()?;
-
-                // offset >= total_count => empty page, accurate count (Req 7.3).
-                Ok(types::LedgerResult {
-                    total_count: i32::try_from(total_count).unwrap_or(i32::MAX),
-                    entries,
-                })
-            })
-        })
-        .await;
-        result.map_err(persistence_error)
-    }
-
     #[graphql(guard = "PerimeterGuard::new(&[\"ledger:read\"], Some(tenant_id.clone()))")]
     // tenant_id feeds the guard expression path
     #[allow(unused_variables)]
@@ -309,49 +160,6 @@ pub struct RootMutation;
 
 #[Object(name = "RootMutation")]
 impl RootMutation {
-    #[graphql(guard = "PerimeterGuard::new(&[\"ledger:write\"], Some(tenant_id.clone()))")]
-    // tenant_id feeds the guard expression path
-    #[allow(unused_variables)]
-    async fn book_manual_journal_entry(
-        &self,
-        ctx: &Context<'_>,
-        tenant_id: async_graphql::ID,
-        input: types::JournalEntryInput,
-    ) -> Result<types::TransactionStatus> {
-        // Serialize VERBATIM: line amounts stay the client-supplied strings —
-        // no float parsing anywhere on this boundary (Requirement 8.1).
-        let payload = serde_json::json!({
-            "description": input.description,
-            "value_date": input.value_date,
-            "lines": input.lines.iter().map(|l| serde_json::json!({
-                "account_number": l.account_number,
-                "debit_amount": l.debit_amount,
-                "credit_amount": l.credit_amount,
-            })).collect::<Vec<_>>(),
-        })
-        .to_string();
-
-        let user_id = required_tenant(ctx)?.user_id;
-        let cmd = ledger::CommitCommand {
-            user_id,
-            command_type: BOOK_JOURNAL_ENTRY_COMMAND.to_string(),
-            aggregate_id: uuid::Uuid::new_v4(),
-            expected_version: 0,
-            raw_json_payload: payload,
-            execution_id: None,
-        };
-        let outcome = commit_command(ctx, cmd).await;
-        Ok(types::TransactionStatus {
-            success: outcome.success,
-            aggregate_version: outcome.dynamic_version,
-            error_details: if outcome.tracking_error.is_empty() {
-                None
-            } else {
-                Some(outcome.tracking_error)
-            },
-        })
-    }
-
     #[graphql(guard = "PerimeterGuard::new(&[\"invoice:approve\"], Some(tenant_id.clone()))")]
     // tenant_id feeds the guard expression path
     #[allow(unused_variables)]
@@ -371,10 +179,11 @@ impl RootMutation {
         })
         .to_string();
 
-        let user_id = required_tenant(ctx)?.user_id;
+        let tenant = required_tenant(ctx)?;
+        let user_id = tenant.user_id.clone();
         let cmd = ledger::CommitCommand {
             user_id,
-            command_type: RECONCILIATION_OVERRIDE_COMMAND.to_string(),
+            command_type: ledger::projections::RECONCILIATION_OVERRIDE.to_string(),
             aggregate_id: input.bank_transaction_id,
             expected_version: 0,
             raw_json_payload: payload,
@@ -547,11 +356,6 @@ impl RootMutation {
     }
 }
 
-/// Domain command names carried into `events.command_type`/`event_type`
-/// (reference contract, Requirement 4.1 of the perimeter spec).
-pub const BOOK_JOURNAL_ENTRY_COMMAND: &str = "BOOK_JOURNAL_ENTRY";
-pub const RECONCILIATION_OVERRIDE_COMMAND: &str = "RECONCILIATION_OVERRIDE";
-
 /// Route one command through the native handler inside a tenant-scoped
 /// transaction. Mirrors the reference resilience contract: downstream failure
 /// NEVER raises out of the resolver — it degrades to a failure outcome.
@@ -668,16 +472,6 @@ fn reconciliation_status_from_gate(
     }
 }
 
-/// `BAD_USER_INPUT` validation error with the verbatim reference message:
-/// `"{field} must be non-negative, got {value}"` (Requirement 5.2).
-fn validation_error(field: &str, value: i32) -> async_graphql::Error {
-    async_graphql::Error::new(format!("{field} must be non-negative, got {value}")).extend_with(
-        |_, extensions| {
-            extensions.set("code", "BAD_USER_INPUT");
-        },
-    )
-}
-
 /// Build the perimeter schema. SDL is pinned by `tests::sdl_matches_golden`.
 pub fn build_schema() -> Schema<RootQuery, RootMutation, EmptySubscription> {
     Schema::build(RootQuery, RootMutation, EmptySubscription).finish()
@@ -718,8 +512,4 @@ fn internal_error() -> async_graphql::Error {
 
 fn pe_storage(e: sea_orm::DbErr) -> PersistenceError {
     PersistenceError::Storage(e.to_string())
-}
-
-fn pe_decimal(e: rust_decimal::Error) -> PersistenceError {
-    PersistenceError::Storage(format!("decimal decode: {e}"))
 }

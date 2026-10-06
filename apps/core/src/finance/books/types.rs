@@ -40,11 +40,14 @@ pub mod command {
 }
 
 /// `events.event_type` for secondary-book journals — recorded in the event
-/// store (the accounting truth, ADR-03) but deliberately NOT one of the
-/// types `ledger::projections` projects, so a secondary journal never
-/// touches `chart_of_accounts.current_balance`, `projected_ledger_entries`,
-/// or `tax_postings` (the legacy read surface stays PRIMARY-only).
-pub const SECONDARY_BOOK_JOURNAL_ENTRY: &str = "SECONDARY_BOOK_JOURNAL_ENTRY";
+/// store (the accounting truth, ADR-03) under its own dispatch-registered
+/// command type. The retired projection surface
+/// (`chart_of_accounts.current_balance`, `projected_ledger_entries`,
+/// `tax_postings`) was PRIMARY-only — nothing writes it post-cutover.
+/// Alias of the dispatch registry's canonical constant — single definition
+/// lives in `ledger::projections` (HC03).
+pub const SECONDARY_BOOK_JOURNAL_ENTRY: &str =
+    crate::ledger::projections::SECONDARY_BOOK_JOURNAL_ENTRY;
 
 /// Effect kinds this lane records on its receipts (the ledger event and
 /// book journal kinds reuse the P07 vocabulary — same row types).

@@ -83,7 +83,7 @@ use controls::service;
 use controls::types::*;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const EVAL_NOW: &str = "2026-10-05T00:00:00Z";

@@ -33,11 +33,13 @@
 //! `apps/core/src/finance/mod.rs` (see
 //! `docs/finance-os/proposals/P08/registration.md`).
 
+pub mod compose;
 pub mod ddl;
 pub mod dead;
 pub mod digest;
 pub mod effects;
 pub mod error;
+pub mod host;
 pub mod inbox;
 pub mod outbox;
 pub mod queue;
@@ -46,9 +48,16 @@ pub mod worker;
 
 mod rowutil;
 
+pub use compose::{standard_host, standard_inbox, standard_jobs};
 pub use dead::{list_open, resolve as resolve_dead_letter, NewDeadLetter};
 pub use effects::{NewExternalEffect, ReconcileAction};
 pub use error::JobsError;
+pub use host::{
+    discover_scopes, probe_schema, readiness, record_beat, tenant_scopes, BeatRow, EntityScope,
+    HostConfig, HostPass, HostStatus, HostSummary, LaneReport, PerEntityLane, Readiness,
+    SchemaProbe, ShutdownToken, TenantPass, TenantScope, TenantTotals, WorkerBeat, WorkerHandle,
+    WorkerHost, WORKER_SCHEMA_EPOCH,
+};
 pub use inbox::NewInboxMessage;
 pub use outbox::NewOutboxEvent;
 pub use queue::NewJob;
@@ -58,6 +67,9 @@ pub use types::{
     JobRow, JobState, Lease, RecordOutcome, RunReport,
 };
 pub use worker::{
-    drain_outbox_once, drive_effects_once, process_inbox_once, run_jobs_once, EffectAdapter,
-    EffectOutcome, InboxHandler, JobHandler, OutboxAdapter, Registry,
+    auth_failure, drain_outbox_once, drive_effects_once, drive_effects_scoped_once,
+    process_inbox_dispatch_once, process_inbox_once, run_jobs_dispatch_once, run_jobs_once,
+    CtxInbox, CtxJob, DisabledEffectAdapter, DispatchScope, EffectAdapter, EffectDispatcher,
+    EffectOutcome, InboxBook, InboxHandler, InboxHandlerFactory, JobBook, JobHandler,
+    JobHandlerFactory, OutboxAdapter, Registry, StaticInbox, StaticJob, VersionedOutboxAdapter,
 };

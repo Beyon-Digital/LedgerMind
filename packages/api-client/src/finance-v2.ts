@@ -1,0 +1,356 @@
+//! Hand-written layer of the typed finance-v2 client (HC04): meta surface
+//! (capabilities, command-outcome recovery, identity provisioning), the
+//! canonical core read models, and the disconnect-safe command helper.
+//!
+//! `financeV2.commandWithRecovery` encodes the cutover rule "the UI must not
+//! generate a new idempotency key just because the first response timed out":
+//! on a transport failure it first re-posts with the SAME key (the kernel
+//! replays the recorded receipt when the command actually committed) and, if
+//! the transport still fails, resolves the recorded outcome through
+//! `GET /outcomes/{operation}/{key}` — never by minting a fresh key.
+
+import { ApiError } from "./errors";
+import { requestJson } from "./http";
+import type { CallOptions } from "./http";
+import { financeV2 } from "./finance-v2.generated";
+import type {
+  ExecutionResult,
+  JsonRecord,
+  JsonValue,
+  MoneyString,
+  OutcomeLookup,
+  Paged,
+  UuidString,
+} from "./finance-v2.generated";
+
+export { financeV2 };
+export * from "./finance-v2.generated";
+
+export interface ProvisioningOperation {
+  id: UuidString;
+  operation: string;
+  requester_identity: UuidString;
+  idempotency_key: string;
+  request_digest: string;
+  state: string;
+  completed_steps: string[];
+  result_organization_id: UuidString | null;
+  result_entity_id: UuidString | null;
+  result_tenant_id: UuidString | null;
+  failure_code: string | null;
+  failure_detail: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ProvisionCompanyInput {
+  organization: { kind: "new"; name: string } | { kind: "existing"; organization_id: UuidString };
+  entity_display_name: string;
+  preferences: {
+    base_currency: string;
+    country: string;
+    fiscal_year_start_month: number;
+    business_type: string;
+  };
+  accounting_timezone: string;
+  country_pack_version?: string | null;
+}
+
+export interface IdentityEntity {
+  entity_id: UuidString;
+  organization_id: UuidString;
+  tenant_id: UuidString;
+  display_name: string;
+  status: string;
+  provisioning_operation_id: UuidString | null;
+  config_version: number;
+  version: number;
+}
+
+export interface BookRead {
+  id: UuidString;
+  entity_id: UuidString;
+  code: string;
+  name: string;
+  kind: string;
+  lifecycle: string;
+  version: number;
+  created_at: string;
+}
+
+export interface FiscalYearRead {
+  id: UuidString;
+  book_id: UuidString;
+  code: string;
+  start_date: string;
+  end_date: string;
+  version: number;
+  created_at: string;
+}
+
+export interface FiscalPeriodRead {
+  id: UuidString;
+  fiscal_year_id: UuidString;
+  year_code: string;
+  book_id: UuidString;
+  seq: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+  state: string;
+  version: number;
+  created_at: string;
+}
+
+export interface AccountRead {
+  id: UuidString;
+  account_number: string;
+  account_name: string;
+  account_type: string;
+  /** Committed canonical balance — NUMERIC(28,4) rendered as a string. */
+  balance: string;
+  is_active: boolean;
+}
+
+export interface JournalRead {
+  id: UuidString;
+  book_id: UuidString;
+  entity_id: UuidString;
+  fiscal_period_id: UuidString;
+  head_seq: number;
+  accounting_date: string;
+  description: string;
+  created_at: string;
+}
+
+export interface WatermarkRead {
+  book_id: UuidString;
+  head: number;
+  last_journal_id: UuidString | null;
+}
+
+interface Watermarked<T> extends Paged<T> {
+  watermark?: { head: number; last_journal_id: UuidString | null } | null;
+}
+
+function q(params: Record<string, string | number | undefined>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined) p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+/** `/reads/*` responses are enveloped `{ok:true,data:…}` by `wrap_read`
+ * (wire.rs) — commands/outcomes/meta are NOT. Unwrap the data field;
+ * tolerant of bare payloads so a future unwrapped read cannot break the
+ * client. */
+export function unwrapV2Read<T>(v: unknown): T {
+  if (v !== null && typeof v === "object" && (v as { ok?: unknown }).ok === true) {
+    return (v as { data: T }).data;
+  }
+  return v as T;
+}
+
+/** Meta + identity + canonical core reads. Command/read domain dispatch lives
+ * on `financeV2.commands` / `financeV2.reads` (generated). */
+/** journal.post — the only claim-minting op: the server mints the claim for
+ * the posting payload (LM-PAR-02); the client supplies idempotency_key. */
+export interface JournalPostLine {
+  account_number: string;
+  debit: MoneyString;
+  credit: MoneyString;
+  currency?: string | null;
+  dimension_set_id?: UuidString | null;
+  tax?: JsonValue | null;
+}
+export interface JournalPostInput {
+  idempotency_key?: string;
+  book_id?: UuidString | null;
+  accounting_date: string;
+  description: string;
+  lines: JournalPostLine[];
+  source_refs?: { kind: string; id: string; version?: string | null }[];
+  correlation_id?: string | null;
+  causation_id?: string | null;
+}
+
+export const financeV2Api = {
+  /** POST /commands/journal.post — claim-minted server-side. */
+  journalPost: (input: JournalPostInput, idempotencyKey: string, options: CallOptions = {}) =>
+    requestJson<ExecutionResult>("/api/v2/finance/commands/journal.post", {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }),
+    }, options),
+
+  // ---- meta ----
+  capabilities: (options: CallOptions = {}) =>
+    requestJson<JsonValue>("/api/v2/finance/capabilities", {}, options),
+
+  /** Command-result recovery for disconnects: resolves the recorded receipt +
+   * effects for (operation, idempotency_key). `found:false` means the kernel
+   * never recorded a committed outcome for that key. */
+  outcome: (operation: string, idempotencyKey: string, options: CallOptions = {}) =>
+    requestJson<OutcomeLookup>(
+      `/api/v2/finance/outcomes/${encodeURIComponent(operation)}/${encodeURIComponent(idempotencyKey)}`,
+      {},
+      options,
+    ),
+  outcomeByCommandId: (commandId: string, options: CallOptions = {}) =>
+    requestJson<OutcomeLookup>(
+      `/api/v2/finance/outcomes/by-id/${encodeURIComponent(commandId)}`,
+      {},
+      options,
+    ),
+
+  // ---- identity / provisioning (catalog-level) ----
+  createOrganization: (name: string, idempotencyKey: string, options: CallOptions = {}) =>
+    requestJson<ProvisioningOperation>("/api/v2/finance/identity/organizations", {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: { name } }),
+    }, options),
+  provisionCompany: (
+    input: ProvisionCompanyInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ProvisioningOperation>("/api/v2/finance/identity/provision-company", {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }),
+    }, options),
+  provisioningOperation: (operationId: string, options: CallOptions = {}) =>
+    requestJson<ProvisioningOperation>(
+      `/api/v2/finance/identity/provisioning/${encodeURIComponent(operationId)}`,
+      {},
+      options,
+    ),
+  resumeProvisioning: (operationId: string, options: CallOptions = {}) =>
+    requestJson<ProvisioningOperation>(
+      `/api/v2/finance/identity/provisioning/${encodeURIComponent(operationId)}/resume`,
+      { method: "POST", body: "{}" },
+      options,
+    ),
+  entities: (options: CallOptions = {}) =>
+    requestJson<{ items: IdentityEntity[] }>("/api/v2/finance/identity/entities", {}, options),
+  entity: (options: CallOptions = {}) =>
+    requestJson<IdentityEntity>("/api/v2/finance/identity/entity", {}, options),
+
+  // ---- canonical core read models (committed state + watermark) ----
+  // Every /reads/* handler responds via `wrap_read` → `{ok:true,data:…}`.
+  reads: {
+    books: async (options: CallOptions = {}) =>
+      unwrapV2Read<{ items: BookRead[] }>(
+        await requestJson<JsonValue>("/api/v2/finance/reads/core/books", {}, options),
+      ),
+    book: async (bookId: string, options: CallOptions = {}) =>
+      unwrapV2Read<BookRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/book${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
+      ),
+    fiscalYears: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<{ items: FiscalYearRead[] }>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/fiscal_years${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
+      ),
+    fiscalPeriods: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<{ items: FiscalPeriodRead[] }>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/fiscal_periods${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
+      ),
+    accounts: async (
+      params: { book_id?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Watermarked<AccountRead>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/accounts${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    account: async (
+      accountId: string,
+      params: { book_id?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      // Server contract is `?id=` (r_account → q_uuid_req("id")).
+      unwrapV2Read<AccountRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/account${q({ ...params, id: accountId })}`,
+          {},
+          options,
+        ),
+      ),
+    journals: async (
+      params: { book_id?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Watermarked<JournalRead>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/journals${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    bookHead: async (bookId: string | undefined, options: CallOptions = {}) =>
+      unwrapV2Read<WatermarkRead>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/core/book_head${q({ book_id: bookId })}`,
+          {},
+          options,
+        ),
+      ),
+  },
+
+  /** POST a command. `idempotencyKey` is caller-owned: identical key + payload
+   * replays the recorded receipt server-side. */
+  command: (
+    operation: string,
+    payload: JsonRecord,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(`/api/v2/finance/commands/${operation}`, {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey, payload }),
+    }, options),
+
+  /** Disconnect-safe command execution. On a transport failure it re-posts
+   * with the SAME key once (the kernel replays the committed receipt on
+   * replay) and then resolves the recorded outcome — a UI never rotates the
+   * key merely because a response timed out. */
+  commandWithRecovery: async (
+    operation: string,
+    payload: JsonRecord,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ): Promise<ExecutionResult & { recovered?: boolean }> => {
+    try {
+      return await financeV2Api.command(operation, payload, idempotencyKey, options);
+    } catch (e) {
+      const retryable = e instanceof ApiError && (e.status === 0 || e.status >= 500);
+      if (!retryable) throw e;
+      // Same-key retry: a committed command replays its receipt, an
+      // uncommitted one executes — either way the economic effect happens once.
+      try {
+        return await financeV2Api.command(operation, payload, idempotencyKey, options);
+      } catch {
+        const outcome = await financeV2Api.outcome(operation, idempotencyKey, options);
+        if (outcome.found && outcome.receipt && outcome.effects) {
+          return { receipt: outcome.receipt, effects: outcome.effects, recovered: true };
+        }
+        throw e;
+      }
+    }
+  },
+};

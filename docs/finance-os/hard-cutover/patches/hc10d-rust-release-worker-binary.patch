@@ -1,0 +1,83 @@
+diff --git a/.github/workflows/rust-release.yml b/.github/workflows/rust-release.yml
+index 59b80a8..b713ed1 100644
+--- a/.github/workflows/rust-release.yml
++++ b/.github/workflows/rust-release.yml
+@@ -107,21 +107,26 @@ jobs:
+           --min-executed 100 --max-ignored 0 --timeout-seconds 2400
+           -- cargo test --locked
+ 
+-      - name: Build Linux release binary
++      - name: Build Linux release binaries
+         working-directory: apps/core
+-        run: cargo build --release --locked --bin core --target "${LINUX_TARGET}"
++        run: >-
++          cargo build --release --locked
++          --bin core --bin core-worker
++          --target "${LINUX_TARGET}"
+ 
+-      - name: Stage Linux release artifact
++      - name: Stage Linux release artifacts
+         shell: bash
+         run: |
+           set -euo pipefail
+           mkdir -p dist
+-          install -m 0755 \
+-            "target/${LINUX_TARGET}/release/core" \
+-            dist/core
+-          strip --strip-unneeded dist/core
+-          file dist/core
+-          sha256sum dist/core
++          for bin in core core-worker; do
++            install -m 0755 \
++              "target/${LINUX_TARGET}/release/${bin}" \
++              "dist/${bin}"
++            strip --strip-unneeded "dist/${bin}"
++            file "dist/${bin}"
++          done
++          sha256sum dist/core dist/core-worker
+ 
+       - name: Save main Rust dependency and target cache
+         if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+@@ -134,11 +139,13 @@ jobs:
+             ${{ github.workspace }}/target
+           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+ 
+-      - name: Upload Linux release artifact
++      - name: Upload Linux release artifacts
+         uses: actions/upload-artifact@v4
+         with:
+           name: core-linux-amd64-${{ github.sha }}
+-          path: dist/core
++          path: |
++            dist/core
++            dist/core-worker
+           if-no-files-found: error
+           retention-days: 14
+ 
+@@ -268,17 +275,19 @@ jobs:
+         shell: bash
+         run: |
+           set -euo pipefail
+-          test -f apps/core/bin/linux-amd64/core
+-          chmod 0755 apps/core/bin/linux-amd64/core
+-          test -x apps/core/bin/linux-amd64/core
++          for bin in core core-worker; do
++            test -f "apps/core/bin/linux-amd64/${bin}"
++            chmod 0755 "apps/core/bin/linux-amd64/${bin}"
++            test -x "apps/core/bin/linux-amd64/${bin}"
++          done
+           git config user.name 'github-actions[bot]'
+           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+           git config commit.gpgsign false
+-          git add --force -- apps/core/bin/linux-amd64/core
++          git add --force -- apps/core/bin/linux-amd64/core apps/core/bin/linux-amd64/core-worker
+           git status --short --untracked-files=all
+-          git diff --cached --stat -- apps/core/bin/linux-amd64/core
+-          if git diff --cached --quiet -- apps/core/bin/linux-amd64/core; then
+-            echo 'Linux release binary is already current'
++          git diff --cached --stat -- apps/core/bin/linux-amd64/
++          if git diff --cached --quiet -- apps/core/bin/linux-amd64/; then
++            echo 'Linux release binaries are already current'
+             exit 0
+           fi
+           git commit --no-verify -m 'chore(core): update Linux release binary [skip ci]'

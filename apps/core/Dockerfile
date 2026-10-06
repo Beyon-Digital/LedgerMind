@@ -12,12 +12,16 @@ ENV CARGO_BUILD_JOBS=1
 RUN --mount=type=cache,id=ledgermind-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=ledgermind-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=ledgermind-core-target,target=/target,sharing=locked \
-    cargo build --release --bin core --jobs "${CARGO_BUILD_JOBS}" \
-    && cp /target/release/core /build/core
+    cargo build --release --bin core --bin core-worker --jobs "${CARGO_BUILD_JOBS}" \
+    && cp /target/release/core /build/core \
+    && cp /target/release/core-worker /build/core-worker
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/core /usr/local/bin/core
+# The supervised finance worker (HC05 claims dispatcher) ships in the same
+# image — the compose `worker` service re-points the entrypoint at it.
+COPY --from=build /build/core-worker /usr/local/bin/core-worker
 # NOTE: apps/core/.cargo/config.toml redirects target-dir outside the crate,
 # so the release binary lands in /target even though CARGO_HOME workdir is /build.
 EXPOSE 8000

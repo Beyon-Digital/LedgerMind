@@ -7,7 +7,6 @@ pub mod accounting;
 pub mod api;
 pub mod auth;
 pub mod config;
-pub mod contacts;
 pub mod copilot;
 pub mod db;
 pub mod errors;
@@ -78,6 +77,17 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         // Raw-body media uploads carry the filename in this custom header —
         // it must be CORS-allowed or browsers block the POST at preflight.
         axum::http::HeaderName::from_static("x-filename"),
+        // SSE reconnects send Last-Event-ID (sse.ts); non-safelisted header,
+        // so without this entry every resume dies at preflight.
+        axum::http::HeaderName::from_static("last-event-id"),
+        // POST /auth/workspaces requires the Idempotency-Key header
+        // (workspaces::http::create_workspace).
+        axum::http::HeaderName::from_static("idempotency-key"),
+        // v2 command scope: journal.post clients bind the book via the
+        // x-book-id header (RequestSelection) — without it Chrome kills the
+        // write at preflight. x-entity-id is the other scope header; no
+        // client sends it today so it is deliberately not allowed yet.
+        axum::http::HeaderName::from_static("x-book-id"),
     ];
     let list = origins
         .split(',')
@@ -90,6 +100,8 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
+            // PUT /api/v1/preferences (workspace settings writes).
+            axum::http::Method::PUT,
             axum::http::Method::PATCH,
             axum::http::Method::DELETE,
             axum::http::Method::OPTIONS,
@@ -385,7 +397,8 @@ fn app_router_inner(
         .route("/auth/tenants", get(canonical_tenants_handler))
         .merge(workspaces::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
-        .merge(api::api_router(media_max_bytes));
+        .merge(api::api_router(media_max_bytes))
+        .merge(api::v2::v2_router());
     if local.is_some() {
         router = router
             .merge(local::http::router())

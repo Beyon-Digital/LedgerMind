@@ -769,11 +769,12 @@ async fn secondary_journals_never_pollute_legacy() {
     .await
     .expect("batch");
 
-    // Legacy surface: exactly the primary leg — 2 projected lines, chart
-    // balance = primary amounts only.
-    assert_eq!(projected_count(&f).await, 2);
-    assert_eq!(chart_balance(&f, BANK).await, d("500.0000"));
-    assert_eq!(chart_balance(&f, REVENUE).await, d("-500.0000"));
+    // HC03: kernel-posted journals (primary leg included) never touch the
+    // legacy projection surface — zero projected lines, zero chart-cache
+    // deltas; the book layer is the only truth these writes produce.
+    assert_eq!(projected_count(&f).await, 0);
+    assert_eq!(chart_balance(&f, BANK).await, Decimal::ZERO);
+    assert_eq!(chart_balance(&f, REVENUE).await, Decimal::ZERO);
     // Two journals in the book layer (primary + secondary), two event
     // types as designed.
     assert_eq!(journal_count(&f, f.primary_book).await, 1);
@@ -832,7 +833,8 @@ async fn secondary_only_adjustment_is_isolated() {
         "primary untouched"
     );
     assert_eq!(chart_balance(&f, EXPENSE).await, Decimal::ZERO);
-    assert_eq!(projected_count(&f).await, 2);
+    // HC03: canonical kernel writes never mirror into the legacy surface.
+    assert_eq!(projected_count(&f).await, 0);
     let (deb, cred) = book_balance(&f, usd).await;
     assert_eq!(deb, cred);
     assert_eq!(deb, d("57.5000"));

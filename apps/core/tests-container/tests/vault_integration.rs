@@ -67,7 +67,7 @@ fn vault_query() -> &'static str {
 
 #[tokio::test]
 async fn vault_cross_tenant_denial_and_own_document_success() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

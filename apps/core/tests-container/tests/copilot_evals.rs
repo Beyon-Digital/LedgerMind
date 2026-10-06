@@ -530,7 +530,7 @@ fn cases() -> Vec<Case> {
                 format!("{p:?}"),
             )?;
             ensure(
-                fx.count_where("projected_ledger_entries", "1=1").await == 0,
+                fx.count_where("book_journal_lines", "1=1").await == 0,
                 "write dispatched before approval".to_string(),
             )
         }),
@@ -690,12 +690,11 @@ fn cases() -> Vec<Case> {
             model.push_response(AssistantContent::text("proposal expired, moving on"));
             engine.sweep_expired_once(&ctx);
             // The sweep spawns the resume asynchronously — wait for the run
-            // to LEAVE awaiting_approval rather than polling a settled state
-            // it is already in.
+            // to reach a TERMINAL state (running is transient).
             let mut run = run.clone();
             for _ in 0..400 {
                 run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
-                if run.status != RunStatus::AwaitingApproval {
+                if run.status.is_terminal() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1083,6 +1082,27 @@ fn cases() -> Vec<Case> {
                 format!("verbatim tail should be 20 msgs, is {newer}"),
             )
         }),
+        // ── LM-PAR-05 lane filter (HC06): an UNACTIVATED tenant (the
+        // shared eval fixture is legacy-lane) sees zero sme.* tools in
+        // every mode — the canonical-capability gate fails closed before
+        // the model could ever call one. The activated-lane positive
+        // coverage lives in `finance_copilot_model_tools.rs`.
+        case!("sme_tools_absent_on_legacy_lane", |fx| {
+            for mode in [
+                core_lib::copilot::conversations::types::RunMode::Ask,
+                core_lib::copilot::conversations::types::RunMode::Analyze,
+                core_lib::copilot::conversations::types::RunMode::Act,
+            ] {
+                let specs =
+                    core_lib::copilot::capabilities::tools_for(&fx.registry, mode, &fx.ctx(RW))
+                        .await;
+                ensure(
+                    !specs.iter().any(|s| s.name.starts_with("sme.")),
+                    format!("{mode:?} advertised sme tools on a legacy tenant"),
+                )?;
+            }
+            Ok(())
+        }),
     ]
 }
 
@@ -1149,7 +1169,7 @@ async fn copilot_eval_matrix() {
             is_active: None,
         },
     ] {
-        accounting::upsert_account(&fx.registry, &seed_ctx, &spec)
+        accounting::insert_chart_account_scoped(&fx.registry, &seed_ctx, &spec)
             .await
             .unwrap();
     }

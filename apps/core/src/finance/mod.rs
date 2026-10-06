@@ -1,6 +1,7 @@
 //! Finance OS domain modules — the controller wires `pub mod finance;` in
 //! `lib.rs` (see `docs/finance-os/proposals/P04/registration.md`).
 
+pub mod accounts;
 pub mod assets;
 pub mod authorization;
 pub mod banking;
@@ -34,4 +35,5 @@ pub mod settlements;
 pub mod simulation;
 pub mod temporal;
 pub mod treasury;
+pub mod v2reads;
 pub mod workflow;

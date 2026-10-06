@@ -48,6 +48,9 @@ jobs:
   build:
     name: Check and build core (${{ github.event_name }})
     runs-on: ubuntu-22.04
+    # HC01: finite job timeout — a wedged build/test job fails instead of
+    # holding the pipeline open until the 6h runner default.
+    timeout-minutes: 60
     permissions:
       contents: read
 
@@ -86,29 +89,44 @@ jobs:
           restore-keys: |
             ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
 
+      - name: Check formatting
+        working-directory: apps/core
+        run: cargo fmt --check
+
       - name: Run clippy
         working-directory: apps/core
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Run core tests
+      # HC01: counts, not just exit code — a green run with zero executed
+      # tests is BLOCKED, never PASS. The wrapper parses `test result:`
+      # totals and fails on executed=0 / failures / ignored on evidence runs.
+      - name: Run core tests (counted)
         working-directory: apps/core
-        run: cargo test --locked
+        run: >-
+          python3 ../../scripts/run-suite-counted.py
+          --min-executed 100 --max-ignored 0 --timeout-seconds 2400
+          -- cargo test --locked
 
-      - name: Build Linux release binary
+      - name: Build Linux release binaries
         working-directory: apps/core
-        run: cargo build --release --locked --bin core --target "${LINUX_TARGET}"
+        run: >-
+          cargo build --release --locked
+          --bin core --bin core-worker
+          --target "${LINUX_TARGET}"
 
-      - name: Stage Linux release artifact
+      - name: Stage Linux release artifacts
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          install -m 0755 \
-            "target/${LINUX_TARGET}/release/core" \
-            dist/core
-          strip --strip-unneeded dist/core
-          file dist/core
-          sha256sum dist/core
+          for bin in core core-worker; do
+            install -m 0755 \
+              "target/${LINUX_TARGET}/release/${bin}" \
+              "dist/${bin}"
+            strip --strip-unneeded "dist/${bin}"
+            file "dist/${bin}"
+          done
+          sha256sum dist/core dist/core-worker
 
       - name: Save main Rust dependency and target cache
         if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
@@ -121,22 +139,106 @@ jobs:
             ${{ github.workspace }}/target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
-      - name: Upload Linux release artifact
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: core-linux-amd64-${{ github.sha }}
-          path: dist/core
+          path: |
+            dist/core
+            dist/core-worker
           if-no-files-found: error
           retention-days: 14
 
+  # HC01: real-PostgreSQL verification is a REQUIRED gate, not advisory.
+  # The container suite executes the mounted-server, worker-recovery, and
+  # schema/replay proofs; run-suite-counted fails the job when the required
+  # proofs skip or Docker is unavailable (SKIP_DOCKER_TESTS is never set
+  # here, and infrastructure_gate.ci_evidence_forbids_skip_opt_out asserts
+  # that relationship inside the suite itself).
+  container-tests:
+    name: Real-PostgreSQL integration suite
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out LedgerMind
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+
+      - name: Free runner disk for the container suite
+        shell: bash
+        # The counted suite spawns ~66 postgres testcontainers sequentially;
+        # each writes WAL/temp into the Docker overlay while the restored
+        # target cache already consumes multiple GB. Reclaim the bundled
+        # toolchains the suite never uses (~20GB) so postgres cannot hit
+        # ENOSPC mid-suite (observed: pg_wal/xlogtemp + copydir failures).
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+            "$AGENT_TOOLSDIRECTORY" || true
+          docker system prune -af --volumes || true
+          df -h /
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: x86_64-unknown-linux-gnu
+          components: rustfmt, clippy
+
+      - name: Restore Rust dependency and target cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}/target
+          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Assert evidence environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${SKIP_DOCKER_TESTS:-}" ]]; then
+            echo 'FINANCE-GATE-BLOCKED SKIP_DOCKER_TESTS is set in CI — the required DB proofs would skip'
+            exit 1
+          fi
+          docker info >/dev/null
+
+      - name: Run clippy on container suite
+        working-directory: apps/core
+        run: cargo clippy --locked --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run real-PostgreSQL suite (counted, fail-closed)
+        working-directory: apps/core
+        run: >-
+          python3 ../../scripts/run-suite-counted.py
+          --min-executed 500 --max-ignored 0 --timeout-seconds 5400
+          -- cargo test --locked --manifest-path tests-container/Cargo.toml
+
   publish:
     name: Publish Linux binary to main
-    needs: build
+    # HC01: the committed Linux artifact publishes only when BOTH the default
+    # suite and the real-DB container suite accepted the same source SHA —
+    # every publication workflow depends on the same accepted source.
+    needs: [build, container-tests]
     if: >-
       needs.build.result == 'success' &&
+      needs.container-tests.result == 'success' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     permissions:
       contents: write
 
@@ -173,17 +275,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f apps/core/bin/linux-amd64/core
-          chmod 0755 apps/core/bin/linux-amd64/core
-          test -x apps/core/bin/linux-amd64/core
+          for bin in core core-worker; do
+            test -f "apps/core/bin/linux-amd64/${bin}"
+            chmod 0755 "apps/core/bin/linux-amd64/${bin}"
+            test -x "apps/core/bin/linux-amd64/${bin}"
+          done
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config commit.gpgsign false
-          git add --force -- apps/core/bin/linux-amd64/core
+          git add --force -- apps/core/bin/linux-amd64/core apps/core/bin/linux-amd64/core-worker
           git status --short --untracked-files=all
-          git diff --cached --stat -- apps/core/bin/linux-amd64/core
-          if git diff --cached --quiet -- apps/core/bin/linux-amd64/core; then
-            echo 'Linux release binary is already current'
+          git diff --cached --stat -- apps/core/bin/linux-amd64/
+          if git diff --cached --quiet -- apps/core/bin/linux-amd64/; then
+            echo 'Linux release binaries are already current'
             exit 0
           fi
           git commit --no-verify -m 'chore(core): update Linux release binary [skip ci]'

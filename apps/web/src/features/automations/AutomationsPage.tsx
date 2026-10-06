@@ -6,18 +6,21 @@ import {
   PageHeader,
   RecordRow,
 } from "@finops/ui";
-import { accountingApi } from "../../lib/accounting-api";
+import { listAutomations } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 
-/** AutomationsPage — live automation rules the Copilot has staged. */
+/** AutomationsPage — live automation rules the Copilot has staged.
+ * v2: `copilot/list_automations` (audit:read) — rows carry the registered
+ * automation's schedule/approval mode/state/next due instead of the v1
+ * engine-delegate shape. */
 export function AutomationsPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const automations = useQuery({
     queryKey: workspaceKeys.automations(tenant),
     staleTime: stale.feed,
-    queryFn: ({ signal }) => accountingApi.automations({ signal }),
+    queryFn: ({ signal }) => listAutomations({ signal }),
   });
   return (
     <div className="lm-page">
@@ -43,11 +46,14 @@ export function AutomationsPage(): React.JSX.Element {
       >
         {(automations.data ?? []).map((automation, index) => (
           <RecordRow
-            key={automation.id ?? index}
+            key={automation.automation_id ?? index}
             icon="automation"
             title={automation.name}
-            subtitle={`${automation.required_scope ? `Scope · ${automation.required_scope}` : "Read-only automation"}${automation.created_at ? ` · Created ${shortDate(automation.created_at)}` : ""}`}
-            status={{ label: "Configured", tone: "success" }}
+            subtitle={`${automation.schedule_kind} · ${automation.approval_mode}${automation.next_due_at ? ` · Next ${shortDate(automation.next_due_at)}` : ""}`}
+            status={{
+              label: automation.state,
+              tone: automation.state === "active" ? "success" : "neutral",
+            }}
           />
         ))}
       </DataCard>

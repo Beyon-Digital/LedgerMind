@@ -14,6 +14,7 @@ import {
 } from "@finops/ui-native";
 
 import { accountingApi } from "../../lib/api";
+import { listBookAccounts, postJournalEntry, usePrimaryBook } from "../../lib/finance";
 import { activeTenantId } from "../../lib/workspace";
 import { invalidateLedgerWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -122,10 +123,12 @@ interface EntryLine {
 
 function JournalEntrySheet({
   open,
+  bookId,
   onClose,
   onSaved,
 }: {
   open: boolean;
+  bookId: string;
   onClose: () => void;
   onSaved: () => void;
 }): React.JSX.Element {
@@ -139,8 +142,14 @@ function JournalEntrySheet({
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
   const post = useMutation({
-    mutationFn: (spec: Parameters<typeof accountingApi.postJournalEntry>[0]) =>
-      accountingApi.postJournalEntry(spec),
+    // journal.post through the v2 command path — the idempotency key is
+    // derived from the canonical payload, so a retry of THIS entry always
+    // replays the receipt instead of double-posting.
+    mutationFn: (spec: {
+      description: string;
+      accounting_date: string;
+      lines: { account_number: string; debit: string; credit: string }[];
+    }) => postJournalEntry(activeTenantId() ?? "default", bookId, spec),
     onSuccess: () => invalidateLedgerWrites(queryClient, activeTenantId() ?? "default"),
   });
   const updateLine = (index: number, patch: Partial<EntryLine>) =>
@@ -152,13 +161,13 @@ function JournalEntrySheet({
     try {
       await post.mutateAsync({
         description: description.trim(),
-        value_date: valueDate,
+        accounting_date: valueDate,
         lines: lines
           .filter((line) => line.account.trim())
           .map((line) => ({
             account_number: line.account.trim(),
-            debit_amount: line.debit.trim() || "0.0000",
-            credit_amount: line.credit.trim() || "0.0000",
+            debit: line.debit.trim() || "0.0000",
+            credit: line.credit.trim() || "0.0000",
           })),
       });
       onSaved();
@@ -256,12 +265,16 @@ export function AccountsScreen(): React.JSX.Element {
   const [accountOpen, setAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const accounts = useQuery({
-    queryKey: workspaceKeys.accounts(tenant),
+    // Book-scoped key — a different book's chart can never satisfy this query.
+    queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
-  const rows = (accounts.data?.accounts ?? []).filter(
+  const rows = (accounts.data ?? []).filter(
     (a) =>
       !search ||
       a.account_name.toLowerCase().includes(search.toLowerCase()) ||
@@ -274,14 +287,22 @@ export function AccountsScreen(): React.JSX.Element {
         <Button variant="secondary" onPress={() => setAccountOpen(true)} style={{ flex: 1 }}>
           New account
         </Button>
-        <Button onPress={() => setEntryOpen(true)} style={{ flex: 1 }}>
+        <Button
+          disabled={book.isLoading || bookId == null}
+          onPress={() => setEntryOpen(true)}
+          style={{ flex: 1 }}
+        >
           Journal entry
         </Button>
       </View>
       <DataCard
         title="Chart of accounts"
-        loading={accounts.isLoading}
-        error={accounts.error ? { message: queryError(accounts.error) } : null}
+        loading={book.isLoading || accounts.isLoading}
+        error={
+          book.error || accounts.error
+            ? { message: queryError(book.error ?? accounts.error) }
+            : null
+        }
         onRetry={() => void accounts.refetch()}
         filter={{ search, onSearchChange: setSearch, searchPlaceholder: "Search accounts…" }}
         empty={{
@@ -312,7 +333,8 @@ export function AccountsScreen(): React.JSX.Element {
         onSaved={() => void accounts.refetch()}
       />
       <JournalEntrySheet
-        open={entryOpen}
+        open={entryOpen && bookId != null}
+        bookId={bookId ?? ""}
         onClose={() => setEntryOpen(false)}
         onSaved={() => void accounts.refetch()}
       />

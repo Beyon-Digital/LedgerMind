@@ -14,6 +14,7 @@ import {
 } from "@finops/ui-native";
 
 import { accountingApi, type Account } from "../../lib/api";
+import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { pickDocument, uploadDocument } from "../../lib/documents";
 import { activeTenantId } from "../../lib/workspace";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
@@ -29,10 +30,13 @@ export function BankingScreen(): React.JSX.Element {
   const queryClient = useQueryClient();
   const tenant = useActiveTenant();
   const [notice, setNotice] = useState("");
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const accounts = useQuery({
-    queryKey: workspaceKeys.accounts(tenant),
+    queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
   const stats = useQuery({
     queryKey: workspaceKeys.mediaStats(tenant),
@@ -57,12 +61,13 @@ export function BankingScreen(): React.JSX.Element {
     }
   };
 
-  const loading = accounts.isLoading || stats.isLoading;
+  const loading = book.isLoading || accounts.isLoading || stats.isLoading;
   const error =
+    (book.error && queryError(book.error)) ||
     (accounts.error && queryError(accounts.error)) ||
     (stats.error && queryError(stats.error)) ||
     "";
-  const cash = (accounts.data?.accounts ?? []).filter((account) =>
+  const cash = (accounts.data ?? []).filter((account) =>
     nameMatches(account, "cash", "bank", "checking", "operating"),
   );
 

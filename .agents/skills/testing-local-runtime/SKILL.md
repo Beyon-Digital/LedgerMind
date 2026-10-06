@@ -25,7 +25,7 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
 ## Useful API checks (shell)
 
 - `GET /api/v1/local/status` → mode/port/data_dir/tenant/cloud.connected/ocr.models_bundled/media_root (bearer-gated — it leaks paths).
-- Seed an account: `POST /api/v1/accounts` `{"account_number":"1000","account_name":"Cash","account_type":"asset"}` → makes `/app/accounting/accounts` show a live row + drillable detail/ledger view.
+- Seed an account: `POST /api/v2/finance/commands/core.accounts.upsert` `{"idempotency_key":"<key>","payload":{"account_number":"1000","account_name":"Cash","account_type":"ASSET","is_active":true}}` → makes `/app/accounting/accounts` show a live row + drillable detail/ledger view.
 - Cloud connect without an IdP: `POST /api/v1/local/cloud/connect` `{"token":"any","base_url":"https://example.invalid","model":"m"}` → `{"connected":true,"lm_bound":true}` (dsir validates lazily on first call). Disconnect via the card's button or `POST /api/v1/local/cloud/disconnect` → clears `cloud-session.json` + unbinds LM live.
 - Media: `POST /api/v1/media` (raw bytes + `x-filename` + `content-type` headers) → `{"object":{id,...}}`; `GET /api/v1/media`; `GET /api/v1/media/{id}/download` round-trips bytes. Note: a 0-byte body still registers an object (extract then 415s).
 - OCR: `POST /api/v1/media/{id}/extract` → 503 code `OCR_MODELS_UNAVAILABLE` with remediation hint when `models_bundled=false`; 415 `UNSUPPORTED_MEDIA_TYPE` for non-images. Decode is checked before models.
@@ -36,9 +36,32 @@ The app under test is the SPA served by `ledgermind-local` — the same bundle t
 ## Gotchas
 
 - Upload affordances are REAL since a85e841: Documents "Upload document" and Banking "Import statement → Browse files" both open native file pickers and POST via `accountingApi.uploadMedia` (raw body + `x-filename`); uploads list in the vault and download via blob/anchor. ImportModal uploads land in the same media vault ("nothing posts to the ledger").
-- Wire-format traps in the SPA↔API contract (verify against live curl, not just the UI): `GET /api/v1/ledger/{n}` returns `{rows: [{id, journal_entry_id, posted_at, debit_amount, credit_amount, running_balance}]}` — NOT `lines` with `value_date`/`entry_id`; `GET /api/v1/reports/balance-sheet` returns `{assets:{rows,total}, liabilities, equity, balanced}` — no `total_assets` key. If the SPA reads `lines`/`total_assets`, posting history, Overview activity, cash chart, and the Total assets stat silently render empty/`—` (swallowed by `.catch(() => [])`).
+- Wire-format traps in the SPA↔API contract (verify against live curl, not just the UI): the legacy `/api/v1/*` financial routes (ledger/reports/accounts/journal-entries/tax) are DELETED post-HC11 — the SPA now reads via the `/api/v2/finance/reads/*` surface through `@finops/api-client`; paged reads answer `{data:{items, next_cursor}}`, entity reads `{data:{item}}`. If the SPA reads a wrong key, posting history, Overview activity, cash chart, and stat cards silently render empty/`—` (swallowed by `.catch(() => [])`).
 - Copilot composer: Enter inserts a newline — click the ↑ send button.
 - Node isn't on the non-interactive shell PATH — use `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"` then `../../node_modules/.bin/vite build` from `apps/web` (vite is hoisted to repo-root node_modules).
 - `/tmp` fixtures may vanish between sessions — regenerate test files before uploading (`--data-binary @missing` silently uploads 0 bytes). GTK file dialog: `Ctrl+L` then type the absolute path, Enter.
 - Stale-data nit observed: after an ImportModal upload, the Banking page stat cards don't re-render until the route reloads (useLiveData has no modal-close reload).
 - Verify the served JS bundle hash changes after `vite build` — `--web-dir` serves whatever is in `apps/web/dist`, stale builds hide frontend fixes.
+
+## Ownership / crash-recovery checks (post HC10-H)
+
+- `pg-owner.json` at the data-dir root is the ownership marker `{pid, claimed_at}` — written before the engine starts, deleted on clean shutdown. `server.json` `{port,pid,origin}` is written once serving and also removed on SIGTERM. While serving, `pg-owner.json` must name the LIVE server pid.
+- Second concurrent instance on the same data dir: `ledgermind-local --data-dir <same> --port 0` must exit code 1 within ~30ms with `another local runtime (pid N) already owns this data dir`.
+- kill -9 recovery test: `kill -9 <server pid>` leaves the postmaster orphaned — verify `pgrep -f "postgres.*<data-dir>"` still alive AND `pg/data/postmaster.pid` exists BEFORE relaunching (otherwise the reap path isn't exercised). Relaunch ONCE: must serve first attempt (pre-fix needed two launches). Grep boot log (strip ANSI: `sed -e 's/\x1b\[[0-9;]*m//g'`) for `orphaned postmaster still holds the data-dir lock — stopping it (fast shutdown)` and `created=false`.
+- SIGKILL postmaster + server variant: `kill -9` both pids leaves a stale `postmaster.pid` naming a dead pid → next boot logs `removing stale postmaster.pid (dead pid)` and serves first attempt.
+- Data-intact check across restarts: mint a session, post a journal via `POST /api/v2/finance/commands/journal.post` (e.g. 2500.0000 debit EXPENSE / credit ASSET — accounts must be upserted first via `core.accounts.upsert`), then `GET /api/v2/finance/reads/core/journals?book_id=<id>` (id from `reads/core/books` `items[0].id`) must still list the journal after each relaunch; the pre-kill token still validates (local-signing-secret persists). `scripts/local-plane-rehearsal.sh` has the exact calls post-HC11.
+- SIGTERM cleanliness: `local shutdown signal received`, worker log `local finance worker stopped passes=N tenants_served=M`, process exits, `server.json` + `pg-owner.json` both removed, postmaster child stopped (pgrep empty).
+
+## Worker membership fan-out (F-1) checks
+
+- The `local-worker` service principal gets `DATA_ENTRY` `entity_memberships` on EVERY ACTIVE entity — at boot and via a 2s sync loop while serving. Verify directly: `PGPASSWORD=<pg-credentials.json password> psql -h 127.0.0.1 -p <pg port> -U postgres -d global_catalog -c "SELECT entity_id, role FROM global_catalog.entity_memberships WHERE service_principal_id IS NOT NULL"` — schema-qualify tables (`global_catalog.` prefix) or you get "relation does not exist".
+- PG port comes from the boot log line `starting embedded postgres ... port=NNNNN` (ANSI-strip first).
+- Behavioral proof: `POST /api/v2/finance/identity/provision-company` → ACTIVE, then `banking.account.open` + `banking.import.stage` on the new tenant → `get_import` reaches COMMITTED within seconds WITHOUT restart. A second-tenant JWT is minted by signing HS256 claims with `<data>/local-signing-secret` (tenant_mappings including the new tenant + `tenant_<id-no-dashes>` schema) — see `scripts/local-plane-rehearsal.sh` `mint_token()`.
+
+## Gotchas learned this session
+
+- `nohup <bin> ... & echo $!` gives the bash WRAPPER pid, not the binary pid — the real server pid is the second process (~+1..+80). Always read pid from `server.json` (`pid_is_ledgermind` uses /proc/comm).
+- `pgrep -f pattern` matches the calling bash's own command line — filter `| grep -v bash` or check /proc directly.
+- `apps/web/dist` may be absent in a fresh checkout — build via `export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"` then `../../node_modules/.bin/vite build` from `apps/web` (~2s, hoisted vite).
+- Fresh-data-dir PG binary seed when repo1.maven.org 429s: `mkdir -p <data>/pg/install && cp -a <any-existing-data>/pg/install/18.6.0 <data>/pg/install/` — skips the download entirely.
+- psql is installed at /usr/bin/psql — embedded cluster auth is user `postgres`, password in `<data>/pg-credentials.json`.

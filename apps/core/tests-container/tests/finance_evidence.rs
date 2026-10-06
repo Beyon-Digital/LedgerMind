@@ -98,7 +98,7 @@ use finance_harness::barriers::RaceGate;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 type HandlerFut<'c> =
@@ -369,7 +369,7 @@ fn link_input(evidence: Uuid, kind: LinkKind, target_kind: TargetKind, target: U
 /// Commit one trivial command through the real UoW; returns its command_id
 /// for use as a link/resolve target.
 async fn journal_receipt(fx: &Fx, key: &str) -> Uuid {
-    let env = core_lib::finance::commands::CommandEnvelope {
+    let mut env = core_lib::finance::commands::CommandEnvelope {
         command_type: "journal.post".into(),
         contract_version: 1,
         idempotency_key: key.into(),
@@ -385,6 +385,19 @@ async fn journal_receipt(fx: &Fx, key: &str) -> Uuid {
         claim_id: None,
         posting: None,
     };
+    // LM-PAR-02: `journal.post` is claim-required — mint the binding the
+    // envelope's payload digest commits to.
+    let digest = env.payload_digest();
+    let mut binding =
+        core_lib::finance::authorization::ClaimBinding::new("journal.post", digest.clone());
+    binding.book_id = Some(fx.book_id);
+    binding.command_id = Some(env.command_id(&fx.owner_ctx.tenant_id(), &digest));
+    env.claim_id = Some(
+        core_lib::finance::authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     let out = uow::execute(&fx.harness.registry, &fx.owner_ctx, env, noop_handler())
         .await
         .expect("receipt uow");

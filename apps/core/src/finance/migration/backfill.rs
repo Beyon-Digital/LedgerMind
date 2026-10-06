@@ -60,13 +60,15 @@ pub struct BatchOutcome {
 }
 
 /// One classified event — the disposition plus the material a MAPPED
-/// projection needs (already resolved inside the same tx).
-struct Classification {
-    disposition: Disposition,
-    journal_id: Option<Uuid>,
+/// projection needs (already resolved inside the same tx). `pub(crate)`
+/// so preflight's dry-run reads the identical decisions the batch will
+/// later commit — one transform, not two.
+pub(crate) struct Classification {
+    pub disposition: Disposition,
+    pub journal_id: Option<Uuid>,
     /// Safe detail persisted on `migration_event_map.detail` —
     /// machine tokens only, never copied business text.
-    detail: serde_json::Value,
+    pub detail: serde_json::Value,
     /// Present only when disposition == MAPPED.
     projection: Option<ResolvedJournal>,
 }
@@ -155,10 +157,13 @@ async fn claim_classification(
 
 /// Resolve one retained event into a disposition. Pure reads — all
 /// writes happen under `claim_classification` so the claim and the
-/// projection stay atomic.
-async fn classify(
+/// projection stay atomic. `book_id: None` is the preflight dry-run
+/// form (pre-expand): period binding is deferred, every other check
+/// (value_date, lines, account resolution, amount shape) still runs
+/// verbatim.
+pub(crate) async fn classify(
     tx: &DatabaseTransaction,
-    book_id: Uuid,
+    book_id: Option<Uuid>,
     event: &SourceEventRow,
 ) -> Result<Classification, MigrationError> {
     let journal_id = digest::journal_identity(&event.event_id);
@@ -220,7 +225,7 @@ fn account_missing(number: &str) -> Classification {
 /// fabricates detail a header-only row does not carry.
 async fn classify_journal(
     tx: &DatabaseTransaction,
-    book_id: Uuid,
+    book_id: Option<Uuid>,
     event: &SourceEventRow,
     journal_id: Uuid,
 ) -> Result<Classification, MigrationError> {
@@ -232,8 +237,14 @@ async fn classify_journal(
         Ok(d) => d,
         Err(_) => return Ok(needs_review("value_date_invalid")),
     };
-    let Some(period_id) = expand::covering_period(tx, book_id, &accounting_date).await? else {
-        return Ok(needs_review("no_covering_period"));
+    let period_id = match book_id {
+        Some(book_id) => match expand::covering_period(tx, book_id, &accounting_date).await? {
+            Some(p) => p,
+            None => return Ok(needs_review("no_covering_period")),
+        },
+        // Dry-run before book expansion: the period bind is deferred to
+        // the real batch; the journal keeps its deterministic identity.
+        None => Uuid::nil(),
     };
     let Some(lines) = event.data.get("lines").and_then(|v| v.as_array()) else {
         // Header-only journal rows — §18.2: never fabricate the detail.
@@ -494,6 +505,10 @@ pub async fn run_batch(
             )));
         }
     }
+    // The replay lane is the one lawful writer under a QUIESCED fence —
+    // the bypass is transaction-local (set_config is_local=true) so it
+    // dies with this UoW and can never leak into a live session.
+    super::fence::set_replay_bypass(tx).await?;
     let book_id = op
         .book_id
         .ok_or_else(|| MigrationError::dependency("operation_book_unset"))?;
@@ -511,7 +526,7 @@ pub async fn run_batch(
     let mut review = 0i64;
     for event in &events {
         scanned += 1;
-        let classification = classify(tx, book_id, event).await?;
+        let classification = classify(tx, Some(book_id), event).await?;
         let won = claim_classification(
             tx,
             op.operation_id,

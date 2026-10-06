@@ -16,6 +16,7 @@ import {
 } from "@finops/ui";
 import { accountingApi, type Account } from "../../lib/accounting-api";
 import { activeTenantId } from "../../lib/active-workspace";
+import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateMediaWrites, stale, workspaceKeys } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { useActiveTenant, queryError, shortDate } from "../../lib/ui-hooks";
@@ -125,10 +126,13 @@ export function ImportModal({
 export function BankingPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const [importOpen, setImportOpen] = useState(false);
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const accounts = useQuery({
-    queryKey: workspaceKeys.accounts(tenant),
+    queryKey: workspaceKeys.accounts(tenant, bookId ?? "none"),
     staleTime: stale.accounts,
-    queryFn: ({ signal }) => accountingApi.accounts({ signal }),
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
   // One aggregate stats call — never a full vault materialization.
   const stats = useQuery({
@@ -136,10 +140,13 @@ export function BankingPage(): React.JSX.Element {
     staleTime: stale.media,
     queryFn: ({ signal }) => accountingApi.mediaStats({ signal }),
   });
-  const loading = accounts.isLoading || stats.isLoading;
+  const loading = book.isLoading || accounts.isLoading || stats.isLoading;
   const error =
-    (accounts.error && queryError(accounts.error)) || (stats.error && queryError(stats.error)) || "";
-  const cash = (accounts.data?.accounts ?? []).filter((account) =>
+    (book.error && queryError(book.error)) ||
+    (accounts.error && queryError(accounts.error)) ||
+    (stats.error && queryError(stats.error)) ||
+    "";
+  const cash = (accounts.data ?? []).filter((account) =>
     nameMatches(account, "cash", "bank", "checking", "operating"),
   );
   return (

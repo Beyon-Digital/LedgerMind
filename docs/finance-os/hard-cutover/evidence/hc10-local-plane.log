@@ -1,0 +1,107 @@
+=== HC10-F local/embedded plane rehearsal — raw run log ===
+box: Linux devin-box 6.8.0-1061-aws #64~22.04.1-Ubuntu SMP Thu Jul 16 14:38:59 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+binary: target/debug/ledgermind-local (--features local)
+data-dir: /tmp/hc10f/data  tenant-pool db: tenant_pool
+
+----- boot attempt 1 (fails: entity_memberships_user_id_fkey — no users row for LOCAL_USER_ID) -----
+2026-10-05T12:29:38.373742Z  INFO core_lib::local::embedded: local bootstrap complete tenant=fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad schema=tenant_bootstrap_seed created=true
+2026-10-05T12:29:38.373819Z  INFO core_lib::local::embedded: local copilot LM binding resolved lm_bound=false
+2026-10-05T12:29:38.390324Z  INFO sqlx::postgres::notice: column "organization_id" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:29:38.390374Z  INFO sqlx::postgres::notice: column "legal_details" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:29:38.391593Z  WARN core_lib::finance::identity::mapping: identity map: tenant profile seed failed for fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad: DEPENDENCY_UNAVAILABLE: legacy tenant has no preferences row
+ledgermind-local failed: data plane: worker admin membership: Execution Error: error returned from database: insert or update on table "entity_memberships" violates foreign key constraint "entity_memberships_user_id_fkey"
+
+----- boot attempt 2 (fails: worker SP register FORBIDDEN entity is not active — no workspace_preferences on seed) -----
+2026-10-05T12:33:26.230036Z  INFO core_lib::local::embedded: local bootstrap complete tenant=fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad schema=tenant_bootstrap_seed created=false
+2026-10-05T12:33:26.230114Z  INFO core_lib::local::embedded: local copilot LM binding resolved lm_bound=false
+2026-10-05T12:33:26.246488Z  INFO sqlx::postgres::notice: column "organization_id" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:33:26.246530Z  INFO sqlx::postgres::notice: column "legal_details" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:33:26.247628Z  WARN core_lib::finance::identity::mapping: identity map: tenant profile seed failed for fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad: DEPENDENCY_UNAVAILABLE: legacy tenant has no preferences row
+ledgermind-local failed: data plane: worker sp register: FORBIDDEN: entity is not active
+
+----- boot 3 — first successful boot (all 3 patch hunks applied) -----
+2026-10-05T12:39:38.040322Z  INFO core_lib::local::embedded: starting embedded postgres data_dir=/tmp/hc10f/data port=42279
+2026-10-05T12:39:38.221192Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.221262Z  INFO sea_orm_migration::migrator: Applying all pending migrations
+2026-10-05T12:39:38.221421Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.221556Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.221715Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.223292Z  INFO sea_orm_migration::migrator: No pending migrations
+2026-10-05T12:39:38.232065Z  INFO sqlx::postgres::notice: schema "tenant_bootstrap_seed" already exists, skipping
+2026-10-05T12:39:38.238437Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.238521Z  INFO sea_orm_migration::migrator: Applying all pending migrations
+2026-10-05T12:39:38.238709Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.238844Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.238990Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:39:38.240691Z  INFO sea_orm_migration::migrator: No pending migrations
+2026-10-05T12:39:38.241908Z  INFO core_lib::local::embedded: local bootstrap complete tenant=fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad schema=tenant_bootstrap_seed created=false
+2026-10-05T12:39:38.241979Z  INFO core_lib::local::embedded: local copilot LM binding resolved lm_bound=false
+2026-10-05T12:39:38.268295Z  INFO sqlx::postgres::notice: column "organization_id" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:39:38.268353Z  INFO sqlx::postgres::notice: column "legal_details" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:39:38.297996Z  INFO core_lib::local::embedded: local finance worker principal bound worker_principal=d72e86e0-107b-4497-90f2-502bf91a2c84
+2026-10-05T12:39:38.332380Z  INFO core_lib::local::embedded: local ledgermind serving origin=http://127.0.0.1:46447
+2026-10-05T12:40:23.434837Z  INFO sea_orm_migration::migrator: Applying all pending migrations
+2026-10-05T12:40:23.435127Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:40:23.435508Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:40:23.435716Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:40:23.436558Z  INFO sea_orm_migration::migrator: Applying migration 'm20260824_000101_create_tenant_template_tables'
+2026-10-05T12:40:23.436877Z  INFO sqlx::postgres::notice: extension "uuid-ossp" already exists, skipping
+2026-10-05T12:40:23.444820Z  INFO sea_orm_migration::migrator: Migration 'm20260824_000101_create_tenant_template_tables' has been applied
+2026-10-05T12:40:23.445705Z  INFO sea_orm_migration::migrator: Applying migration 'm20260824_000102_enforce_events_append_only'
+2026-10-05T12:40:23.446986Z  INFO sea_orm_migration::migrator: Migration 'm20260824_000102_enforce_events_append_only' has been applied
+2026-10-05T12:40:23.447427Z  INFO sea_orm_migration::migrator: Applying migration 'm20260824_000103_create_tenant_documents'
+2026-10-05T12:40:23.448899Z  INFO sea_orm_migration::migrator: Migration 'm20260824_000103_create_tenant_documents' has been applied
+2026-10-05T12:40:23.449253Z  INFO sea_orm_migration::migrator: Applying migration 'm20260824_000104_create_ai_tables'
+2026-10-05T12:40:23.458161Z  INFO sea_orm_migration::migrator: Migration 'm20260824_000104_create_ai_tables' has been applied
+2026-10-05T12:40:23.458654Z  INFO sea_orm_migration::migrator: Applying migration 'm20260919_000105_create_finance_tables'
+2026-10-05T12:40:23.464160Z  INFO sea_orm_migration::migrator: Migration 'm20260919_000105_create_finance_tables' has been applied
+2026-10-05T12:40:23.464589Z  INFO sea_orm_migration::migrator: Applying migration 'm20260921_000106_preferences'
+2026-10-05T12:40:23.466998Z  INFO sea_orm_migration::migrator: Migration 'm20260921_000106_preferences' has been applied
+2026-10-05T12:40:23.467396Z  INFO sea_orm_migration::migrator: Applying migration 'm20260922_000107_commercial_documents'
+2026-10-05T12:40:23.472490Z  INFO sea_orm_migration::migrator: Migration 'm20260922_000107_commercial_documents' has been applied
+2026-10-05T12:40:23.472810Z  INFO sea_orm_migration::migrator: Applying migration 'm20260927_000108_tax_registrations'
+2026-10-05T12:40:23.476118Z  INFO sea_orm_migration::migrator: Migration 'm20260927_000108_tax_registrations' has been applied
+2026-10-05T12:40:23.476429Z  INFO sea_orm_migration::migrator: Applying migration 'm20260928_000109_tax_code_windows'
+2026-10-05T12:40:23.476874Z  INFO sea_orm_migration::migrator: Migration 'm20260928_000109_tax_code_windows' has been applied
+2026-10-05T12:40:23.477060Z  INFO sea_orm_migration::migrator: Applying migration 'm20260929_000110_perf_indexes'
+2026-10-05T12:40:23.478362Z  INFO sea_orm_migration::migrator: Migration 'm20260929_000110_perf_indexes' has been applied
+2026-10-05T12:40:23.478569Z  INFO sea_orm_migration::migrator: Applying migration 'm20260929_000111_ai_run_tables'
+2026-10-05T12:40:23.489923Z  INFO sea_orm_migration::migrator: Migration 'm20260929_000111_ai_run_tables' has been applied
+2026-10-05T12:40:23.490287Z  INFO sea_orm_migration::migrator: Applying migration 'm20260929_000112_account_ledger_index'
+2026-10-05T12:40:23.490759Z  INFO sea_orm_migration::migrator: Migration 'm20260929_000112_account_ledger_index' has been applied
+2026-10-05T12:40:23.490960Z  INFO sea_orm_migration::migrator: Applying migration 'm20260929_000113_ai_execution_receipts'
+
+----- boot4 tail: worker bound + serving -----
+2026-10-05T12:40:24.150087Z  INFO sqlx::postgres::notice: trigger "agent_eval_runs_guard" for relation "agent_eval_runs" does not exist, skipping
+2026-10-05T12:40:24.150128Z  INFO sea_orm_migration::migrator: Migration 'm20261004_000151_create_finance_agent_enterprise' has been applied
+2026-10-05T12:40:24.150471Z  INFO sea_orm_migration::migrator: Applying migration 'm20261005_000152_create_worker_heartbeats'
+2026-10-05T12:40:24.152104Z  INFO sea_orm_migration::migrator: Migration 'm20261005_000152_create_worker_heartbeats' has been applied
+2026-10-05T12:40:24.152375Z  INFO sea_orm_migration::migrator: Applying migration 'm20261005_000153_posting_line_keyset_indexes'
+2026-10-05T12:40:24.153085Z  INFO sea_orm_migration::migrator: Migration 'm20261005_000153_posting_line_keyset_indexes' has been applied
+2026-10-05T12:40:24.165038Z  INFO sqlx::postgres::notice: column "organization_id" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:40:24.165088Z  INFO sqlx::postgres::notice: column "legal_details" of relation "legal_entity_profile" already exists, skipping
+
+----- kill -9 restart: attempt 1 fails (orphaned postmaster lock) -----
+2026-10-05T12:45:54.647170Z  INFO core_lib::local::embedded: starting embedded postgres data_dir=/tmp/hc10f/data port=35767
+ledgermind-local failed: embedded postgres: start failed: Command error: stdout=waiting for server to start.... stopped waiting
+; stderr=pg_ctl: another server might be running; trying to start server anyway
+pg_ctl: could not start server
+Examine the log output.
+
+
+----- pg start.log: orphan shutdown triggered by probe -----
+2026-10-05 12:39:38.072 UTC [20334] LOG:  database system was shut down at 2026-10-05 12:33:26 UTC
+2026-10-05 12:45:54.658 UTC [22704] FATAL:  lock file "postmaster.pid" already exists
+2026-10-05 12:45:54.755 UTC [20328] LOG:  received fast shutdown request
+2026-10-05 12:45:54.771 UTC [20328] LOG:  database system is shut down
+2026-10-05 12:46:24.999 UTC [22875] LOG:  database system was shut down at 2026-10-05 12:45:54 UTC
+
+----- boot5 (restart attempt 2) — created=false, worker re-bound -----
+2026-10-05T12:46:25.177601Z  INFO sqlx::postgres::notice: relation "seaql_migrations" already exists, skipping
+2026-10-05T12:46:25.179645Z  INFO sea_orm_migration::migrator: No pending migrations
+2026-10-05T12:46:25.180969Z  INFO core_lib::local::embedded: local bootstrap complete tenant=fc8bc404-a3ff-4cdb-bd19-1a752fe3fdad schema=tenant_bootstrap_seed created=false
+2026-10-05T12:46:25.181035Z  INFO core_lib::local::embedded: local copilot LM binding resolved lm_bound=false
+2026-10-05T12:46:25.209488Z  INFO sqlx::postgres::notice: column "organization_id" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:46:25.209531Z  INFO sqlx::postgres::notice: column "legal_details" of relation "legal_entity_profile" already exists, skipping
+2026-10-05T12:46:25.225162Z  INFO core_lib::local::embedded: local finance worker principal bound worker_principal=d72e86e0-107b-4497-90f2-502bf91a2c84
+2026-10-05T12:46:25.259276Z  INFO core_lib::local::embedded: local ledgermind serving origin=http://127.0.0.1:38163

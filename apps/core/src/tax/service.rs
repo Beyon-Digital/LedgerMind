@@ -1,14 +1,16 @@
 //! Taxation engine — tax-code management, tax computation, taxed journal
-//! posting, and the tax report over `tax_postings`.
+//! expansion, and the tax report over `tax_postings`/canonical
+//! `tax_snapshot` lines.
 //!
-//! Write path: a taxed journal entry is expanded into ordinary
-//! [`JournalLineSpec`]s — the base line plus one line per tax component —
-//! then committed through [`crate::accounting::post_journal_entry`], so the
-//! same `ledger::commit` transaction stores the event, projects ledger
-//! lines, and writes `tax_postings` audit rows (Req 4.2). The engine itself
-//! only ever touches `tax_codes` directly (configuration, not ledger state).
+//! Write path: the copilot `post_taxed_entry` tool expands a taxed entry
+//! into ordinary [`JournalLineSpec`]s here (`expand_taxed_entry`), then
+//! forwards the plain journal through `command_gate` into the canonical
+//! posting boundary — the per-line `tax` object is stored verbatim as
+//! `tax_snapshot` on `book_journal_lines` (the canonical tax attribution).
+//! The engine itself only ever touches `tax_codes` directly
+//! (configuration, not ledger state).
 
-use crate::accounting::{post_journal_entry, JournalEntrySpec, JournalLineSpec};
+use crate::accounting::{JournalEntrySpec, JournalLineSpec};
 use crate::auth::TenantContext;
 use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
@@ -17,7 +19,6 @@ use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComputation, TaxDirection, TaxM
 use rust_decimal::Decimal;
 use sea_orm::{DbBackend, Statement};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 #[derive(Debug)]
 pub enum TaxError {
@@ -553,32 +554,6 @@ pub fn expand_taxed_entry(
     })
 }
 
-/// Validate, expand, and commit a taxed journal entry through the ledger.
-/// Referenced tax codes are resolved once (deduplicated) before expansion.
-pub async fn post_taxed_entry(
-    registry: &DbRegistry,
-    ctx: &TenantContext,
-    spec: &TaxedEntrySpec,
-) -> Result<crate::ledger::CommitOutcome, TaxError> {
-    let mut codes: HashMap<String, TaxCode> = HashMap::new();
-    for l in &spec.lines {
-        if let Some(name) = &l.tax_code {
-            if !codes.contains_key(name) {
-                codes.insert(name.clone(), get_tax_code(registry, ctx, name).await?);
-            }
-        }
-    }
-    let journal = expand_taxed_entry(spec, &|name| {
-        codes
-            .get(name)
-            .cloned()
-            .ok_or_else(|| TaxError::NotFound(format!("tax code '{name}' not found")))
-    })?;
-    post_journal_entry(registry, ctx, &journal)
-        .await
-        .map_err(TaxError::Accounting)
-}
-
 /// Tax report over `tax_postings` — per code: taxable base, collected,
 /// paid, and net liability within `[start, end]` (YYYY-MM-DD or RFC3339).
 pub async fn tax_report(
@@ -610,6 +585,35 @@ pub async fn tax_report(
 
     let rows = scoped(registry, ctx, move |tx| {
         Box::pin(async move {
+            // HC03: on an activated tenant `tax_postings` is never written —
+            // the canonical runtime stores the same wire tax object verbatim
+            // as `tax_snapshot` on each book_journal_line. Decode it back into
+            // the tax_postings row shape (code, direction, base, per-line
+            // seq, registration) so the report's grouping/aggregates are
+            // byte-identical across lanes. No fallback: an activated tenant
+            // reads only its primary book.
+            let lane = crate::accounting::canonical::scope(tx)
+                .await
+                .map_err(db_err)?;
+            let tax_source = match lane {
+                crate::accounting::canonical::LaneScope::Legacy => {
+                    "tax_postings".to_string()
+                }
+                _ => format!(
+                    "(SELECT tax_snapshot->>'code' AS tax_code, \
+                            journal_id AS journal_entry_id, \
+                            COALESCE((tax_snapshot->>'line_seq')::int, 0) AS taxed_line_seq, \
+                            (tax_snapshot->>'base_amount')::numeric AS base_amount, \
+                            CASE WHEN debit_amount <> 0 THEN debit_amount \
+                                 ELSE credit_amount END AS tax_amount, \
+                            tax_snapshot->>'direction' AS direction, \
+                            NULLIF(tax_snapshot->>'registration_id', '')::uuid AS registration_id, \
+                            posted_at \
+                     FROM book_journal_lines \
+                     WHERE book_id = '{}' AND tax_snapshot IS NOT NULL) tax_postings",
+                    lane.canonical_book()
+                ),
+            };
             // Each taxed input line posts one row per component carrying the
             // same base — group by the line identity first so the base counts
             // once per (entry, line), then aggregate per code.
@@ -625,7 +629,7 @@ pub async fn tax_report(
                               MAX(base_amount) AS base, \
                               COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'OUTPUT'), 0) AS collected, \
                               COALESCE(SUM(tax_amount) FILTER (WHERE direction = 'INPUT'), 0) AS paid \
-                       FROM tax_postings \
+                       FROM {tax_source} \
                        WHERE TRUE {clause} \
                        GROUP BY tax_code, journal_entry_id, taxed_line_seq \
                      ) per_line \

@@ -329,7 +329,10 @@ impl RunnerEngine {
         }
 
         let mut chat = build_chat(registry, ctx, &conversation, &run).await?;
-        let specs = capabilities::tools_for(run.mode, ctx);
+        // LM-PAR-05: capability-gated advertised set — `sme.*` tools only
+        // reach the model when this context canonically resolves and holds
+        // their declared capabilities.
+        let specs = capabilities::tools_for(registry, run.mode, ctx).await;
         let adapters: Vec<Arc<dyn rig::tool::ToolDyn>> = specs
             .iter()
             .map(|s| Arc::new(SpecTool { spec: s.clone() }) as Arc<dyn rig::tool::ToolDyn>)

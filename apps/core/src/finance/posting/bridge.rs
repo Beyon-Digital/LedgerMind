@@ -15,16 +15,18 @@
 //! 5. `record_first_posting` — the currency-immutability gate engages
 //!    atomically with the first posting;
 //! 6. `ledger::command::commit` — the single native write path; its event
-//!    append + legacy projections run inside THIS transaction;
+//!    append runs inside THIS transaction (append-only — no runtime
+//!    projector survives the legacy-lane deletion);
 //! 7. book-aware rows (`book_journals`, `book_journal_lines`) + the
 //!    transactional `book_heads` watermark;
 //! 8. `HandlerOutcome` carrying effects that name the produced rows.
 
 use std::collections::HashMap;
 
-use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
+use sea_orm::{DatabaseTransaction, Statement};
 use uuid::Uuid;
 
+use crate::db::observe;
 use crate::finance::commands::digest;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{BusinessId, HandlerOutcome, NewEffect, OutcomeKind};
@@ -75,6 +77,13 @@ pub async fn run(
     if book.entity_id != inv.context.entity_id() {
         return Err(PostingError::forbidden("book_scope_mismatch").into());
     }
+    // LM-PAR-03 — PRIMARY/SECONDARY plans stay distinct: the generic
+    // posting bridge only ever writes primary-book journals. A secondary
+    // book here is rejected outright, never contaminated into primary
+    // projections; secondary legs enter through `books::legs` instead.
+    if book.kind != context::BookKind::Primary {
+        return Err(PostingError::forbidden("book_kind_mismatch:secondary_not_postable").into());
+    }
     if book.lifecycle != context::BookLifecycle::Active {
         return Err(PostingError::retryable(format!(
             "book_not_active:{}",
@@ -102,16 +111,16 @@ pub async fn run(
     verify_dimension_sets(tx, inv.context.entity_id(), &plan).await?;
 
     // 5. Business-aggregate locks, in the documented sorted order *before*
-    //    the ledger call — the projection upserts inside `commit` lock
-    //    account rows in payload order, so without pre-locking, two lanes
-    //    holding different account rows could deadlock each other (lane A
-    //    holds acct-X waiting on the head row; lane B holds the head row
-    //    waiting on the FK-check share-lock of acct-X). The entity profile
-    //    sorts ahead of accounts — and EVERY lane locks it here: the
-    //    `book_journals.entity_id` FK check runs `FOR KEY SHARE` after the
-    //    head advance, so a lane that skipped this lock could hold the head
-    //    while a stamping lane holds the profile `FOR UPDATE` — each then
-    //    waits on the other's row.
+    //    the journal writes — the `book_journal_lines` inserts below take
+    //    FK share-locks on account rows in plan order, so without
+    //    pre-locking, two lanes holding different account rows could
+    //    deadlock each other (lane A holds acct-X waiting on the head row;
+    //    lane B holds the head row waiting on the FK-check share-lock of
+    //    acct-X). The entity profile sorts ahead of accounts — and EVERY
+    //    lane locks it here: the `book_journals.entity_id` FK check runs
+    //    `FOR KEY SHARE` after the head advance, so a lane that skipped
+    //    this lock could hold the head while a stamping lane holds the
+    //    profile `FOR UPDATE` — each then waits on the other's row.
     if profile.first_posted_at.is_none() {
         context::record_first_posting(tx, inv.context.entity_id()).await?;
     } else {
@@ -129,7 +138,7 @@ pub async fn run(
             command_type: ledger::projections::BOOK_JOURNAL_ENTRY.to_string(),
             aggregate_id: journal_id,
             expected_version: 0,
-            raw_json_payload: legacy_payload(&plan, &accounts).to_string(),
+            raw_json_payload: event_payload(&plan, &accounts).to_string(),
             execution_id: Some(event_effect_id),
         },
     )
@@ -166,10 +175,11 @@ pub async fn run(
         },
     )
     .await?;
-    for line in &plan.lines {
-        rows::insert_journal_line(
-            tx,
-            &journal_line(
+    let journal_lines: Vec<BookJournalLine> = plan
+        .lines
+        .iter()
+        .map(|line| {
+            journal_line(
                 &plan,
                 line,
                 &inv.command_id,
@@ -177,10 +187,10 @@ pub async fn run(
                 book_id,
                 event_id,
                 &accounts,
-            ),
-        )
-        .await?;
-    }
+            )
+        })
+        .collect();
+    rows::insert_journal_lines(tx, &journal_lines).await?;
 
     // 8. Outcome — effects name the produced rows; the receipt stores the
     //    journal identity + commit-ordered number verbatim.
@@ -265,35 +275,40 @@ fn evaluate_covering(
 
 /// Every line's account must exist and be active (`is_active`) — the §6.6
 /// "existing active allowed account" rule. Returns number → (id, name, type)
-/// so the bridged payload carries the same hints the direct path does.
+/// so the event payload carries the account hints history expects.
 async fn resolve_accounts(
     tx: &DatabaseTransaction,
     plan: &PostingPlan,
 ) -> Result<HashMap<String, (Uuid, String, String)>, PostingError> {
-    let mut accounts = HashMap::with_capacity(plan.lines.len());
+    // One bounded fetch for the plan's distinct account numbers — the
+    // semantic walk below still iterates plan order so the first
+    // not_found / account_inactive error is byte-identical to the
+    // per-line loop it replaces.
+    let mut numbers: Vec<String> = Vec::with_capacity(plan.lines.len());
     for line in &plan.lines {
-        if accounts.contains_key(&line.account_number) {
-            continue;
+        if !numbers.contains(&line.account_number) {
+            numbers.push(line.account_number.clone());
         }
-        let row = tx
-            .query_one(Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "SELECT id::text, is_active, account_name, account_type \
-                 FROM chart_of_accounts WHERE account_number = $1",
-                [line.account_number.clone().into()],
-            ))
-            .await?;
-        let row =
-            row.ok_or_else(|| PostingError::not_found("chart_of_accounts", &line.account_number))?;
-        let active: bool = row
-            .try_get("", "is_active")
+    }
+    if numbers.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id::text, account_number, is_active, account_name, account_type \
+             FROM chart_of_accounts WHERE account_number = ANY($1::varchar[])",
+            [numbers.into()],
+        ),
+    )
+    .await?;
+    let mut fetched: HashMap<String, (Uuid, String, String, bool)> =
+        HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let number: String = row
+            .try_get("", "account_number")
             .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
-        if !active {
-            return Err(PostingError::forbidden(format!(
-                "account_inactive:{}",
-                line.account_number
-            )));
-        }
         let id = Uuid::parse_str(
             &row.try_get::<String>("", "id")
                 .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?,
@@ -305,16 +320,34 @@ async fn resolve_accounts(
         let ty: String = row
             .try_get("", "account_type")
             .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
-        accounts.insert(line.account_number.clone(), (id, name, ty));
+        let active: bool = row
+            .try_get("", "is_active")
+            .map_err(|e| PostingError::retryable(format!("account_decode:{e}")))?;
+        fetched.insert(number, (id, name, ty, active));
+    }
+    let mut accounts = HashMap::with_capacity(plan.lines.len());
+    for line in &plan.lines {
+        if accounts.contains_key(&line.account_number) {
+            continue;
+        }
+        let (id, name, ty, active) = fetched
+            .get(&line.account_number)
+            .ok_or_else(|| PostingError::not_found("chart_of_accounts", &line.account_number))?;
+        if !*active {
+            return Err(PostingError::forbidden(format!(
+                "account_inactive:{}",
+                line.account_number
+            )));
+        }
+        accounts.insert(line.account_number.clone(), (*id, name.clone(), ty.clone()));
     }
     Ok(accounts)
 }
 
 /// `FOR UPDATE` on every account the posting touches, in sorted `id` order —
 /// the "sorted business aggregates" tier of the lock contract. Taken before
-/// `ledger::command::commit` so the projection upserts (payload order) never
-/// acquire rows out of order, and so the line inserts' FK share-locks after
-/// the head advance find rows already exclusively held by this transaction.
+/// the journal writes so the line inserts' FK share-locks after the head
+/// advance find rows already exclusively held by this transaction.
 async fn lock_accounts_sorted(
     tx: &DatabaseTransaction,
     accounts: &HashMap<String, (Uuid, String, String)>,
@@ -324,12 +357,15 @@ async fn lock_accounts_sorted(
     if ids.is_empty() {
         return Ok(());
     }
-    tx.execute(Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        "SELECT id FROM chart_of_accounts WHERE id = ANY($1::uuid[]) \
-         ORDER BY id FOR UPDATE",
-        [ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into()],
-    ))
+    observe::execute(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id FROM chart_of_accounts WHERE id = ANY($1::uuid[]) \
+             ORDER BY id FOR UPDATE",
+            [ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into()],
+        ),
+    )
     .await?;
     Ok(())
 }
@@ -340,17 +376,45 @@ async fn verify_dimension_sets(
     entity_id: Uuid,
     plan: &PostingPlan,
 ) -> Result<(), PostingError> {
+    // One bounded fetch for the plan's distinct dimension sets, then the
+    // same plan-order walk the per-line version ran — the first missing
+    // set still raises `dimension_sets` not_found on the same line.
+    let mut ids: Vec<Uuid> = Vec::new();
     for line in &plan.lines {
         if let Some(set_id) = line.dimension_set_id {
-            let row = tx
-                .query_one(Statement::from_sql_and_values(
-                    sea_orm::DatabaseBackend::Postgres,
-                    "SELECT id::text FROM dimension_sets \
-                     WHERE id = $1::uuid AND entity_id = $2::uuid",
-                    [set_id.to_string().into(), entity_id.to_string().into()],
-                ))
-                .await?;
-            if row.is_none() {
+            if !ids.contains(&set_id) {
+                ids.push(set_id);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id::text FROM dimension_sets \
+             WHERE id = ANY($1::uuid[]) AND entity_id = $2::uuid",
+            [
+                ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().into(),
+                entity_id.to_string().into(),
+            ],
+        ),
+    )
+    .await?;
+    let mut found = std::collections::HashSet::with_capacity(rows.len());
+    for row in &rows {
+        let id = Uuid::parse_str(
+            &row.try_get::<String>("", "id")
+                .map_err(|e| PostingError::retryable(format!("dimension_set_decode:{e}")))?,
+        )
+        .map_err(|_| PostingError::retryable("dimension_set_id_decode"))?;
+        found.insert(id);
+    }
+    for line in &plan.lines {
+        if let Some(set_id) = line.dimension_set_id {
+            if !found.contains(&set_id) {
                 return Err(PostingError::not_found("dimension_sets", set_id));
             }
         }
@@ -358,10 +422,11 @@ async fn verify_dimension_sets(
     Ok(())
 }
 
-/// The native `BOOK_JOURNAL_ENTRY` payload — the canonical shape
-/// `apply_journal_entry` consumes (shared with the REST `journal_payload`
-/// shape so bridged and direct commits produce identical projections).
-fn legacy_payload(
+/// The `BOOK_JOURNAL_ENTRY` event payload recorded verbatim into
+/// `events.raw_json_payload` — the immutable history row. No runtime
+/// projector consumes it post-cutover; the migration tool's decoders read
+/// this same shape when replaying legacy events.
+fn event_payload(
     plan: &PostingPlan,
     accounts: &HashMap<String, (Uuid, String, String)>,
 ) -> serde_json::Value {

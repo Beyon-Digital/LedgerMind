@@ -66,7 +66,7 @@ use finance_harness::barriers::RaceGate;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";
@@ -311,6 +311,25 @@ fn posting_input(fx: &OpsFixture<'_>, key: &str) -> JournalPosting {
         causation_id: None,
         claim_id: None,
     }
+}
+
+/// `posting_input` with a minted P05 claim bound to the envelope's
+/// payload digest — LM-PAR-02 makes `journal.post` claim-required.
+async fn claimed_posting_input(
+    fx: &OpsFixture<'_>,
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    key: &str,
+) -> JournalPosting {
+    let mut input = posting_input(fx, key);
+    let binding = input.claim_binding(ctx, input.book_id.unwrap_or(fx.book_id));
+    input.claim_id = Some(
+        authorization::mint_claim(registry, ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
+    input
 }
 
 async fn enqueue_job(fx: &OpsFixture<'_>, job: &queue::NewJob) -> Uuid {
@@ -569,7 +588,7 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
     let Execution::Committed { receipt, .. } = service::post_journal(
         &h.registry,
         &fx.owner_ctx,
-        posting_input(&fx, "r01-restore-post"),
+        claimed_posting_input(&fx, &h.registry, &fx.owner_ctx, "r01-restore-post").await,
     )
     .await
     .expect("post commits") else {
@@ -689,9 +708,13 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
     // replays the recorded outcome byte-for-byte — never re-executes.
     let Execution::Replay {
         receipt: replayed, ..
-    } = service::post_journal(&registry_b, &ctx_b, posting_input(&fx, "r01-restore-post"))
-        .await
-        .expect("replay resolves")
+    } = service::post_journal(
+        &registry_b,
+        &ctx_b,
+        claimed_posting_input(&fx, &registry_b, &ctx_b, "r01-restore-post").await,
+    )
+    .await
+    .expect("replay resolves")
     else {
         panic!("a restored idempotency key must replay, not re-execute")
     };
@@ -705,7 +728,7 @@ async fn restore_rehearsal_recovers_every_table_and_the_tenant_stays_usable() {
     let Execution::Committed { .. } = service::post_journal(
         &registry_b,
         &ctx_b,
-        posting_input(&fx, "r01-restore-accept"),
+        claimed_posting_input(&fx, &registry_b, &ctx_b, "r01-restore-accept").await,
     )
     .await
     .expect("fresh post commits on restored tenant") else {
@@ -1003,7 +1026,7 @@ async fn bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials() {
     let Execution::Committed { receipt, .. } = service::post_journal(
         &h.registry,
         &fx.owner_ctx,
-        posting_input(&fx, "r01-mock-post"),
+        claimed_posting_input(&fx, &h.registry, &fx.owner_ctx, "r01-mock-post").await,
     )
     .await
     .expect("post commits under mock provider") else {
@@ -1014,7 +1037,7 @@ async fn bookkeeping_runs_with_mock_provider_and_no_paid_ai_credentials() {
     let Execution::Replay { .. } = service::post_journal(
         &h.registry,
         &fx.owner_ctx,
-        posting_input(&fx, "r01-mock-post"),
+        claimed_posting_input(&fx, &h.registry, &fx.owner_ctx, "r01-mock-post").await,
     )
     .await
     .expect("idempotent replay under mock provider") else {

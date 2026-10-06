@@ -1,0 +1,161 @@
+diff --git a/apps/core/src/local/embedded.rs b/apps/core/src/local/embedded.rs
+index 5563d5c..7964f20 100644
+--- a/apps/core/src/local/embedded.rs
++++ b/apps/core/src/local/embedded.rs
+@@ -66,6 +66,10 @@ pub struct LocalOptions {
+ pub struct LocalRuntime {
+     pub ctx: Arc<LocalContext>,
+     pub registry: Arc<DbRegistry>,
++    /// HC05 — the `local-worker` service principal the supervised finance
++    /// worker mints claims under (registered at boot, durable across
++    /// restarts).
++    pub worker_principal: uuid::Uuid,
+     pg: postgresql_embedded::PostgreSQL,
+ }
+ 
+@@ -290,6 +294,20 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
+     };
+     tracing::info!(lm_bound, "local copilot LM binding resolved");
+ 
++    // HC05 — bind the embedded worker's authority BEFORE serving: the
++    // `local-worker` service principal is found-or-registered against the
++    // seed tenant's legal entity, so restarts reuse one row instead of
++    // accumulating principals. Failure here is boot failure — a runtime
++    // without worker authority would leave its queues inert.
++    let worker_principal = match local_worker_principal(&registry, boot.tenant_id).await {
++        Ok(p) => p,
++        Err(e) => {
++            let _ = pg.stop().await;
++            return Err(e);
++        }
++    };
++    tracing::info!(%worker_principal, "local finance worker principal bound");
++
+     let web_dir = resolve_web_dir(&data_dir, options.web_dir.clone());
+     let ctx = Arc::new(LocalContext {
+         data_dir: data_dir.clone(),
+@@ -306,7 +324,75 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
+         issuer: super::LOCAL_ISSUER.to_string(),
+         media_root,
+     });
+-    Ok(LocalRuntime { ctx, registry, pg })
++    Ok(LocalRuntime {
++        ctx,
++        registry,
++        worker_principal,
++        pg,
++    })
++}
++
++/// HC05 — the embedded worker's authority. The fixed local user is
++/// upserted as the entity admin (the seed keeps no `entity_memberships`
++/// rows by default), then the `local-worker` service principal is
++/// found-or-registered by `(entity_id, display_name)` — durable across
++/// boots, same `credential_ref` scheme the hosted fleet uses.
++async fn local_worker_principal(
++    registry: &DbRegistry,
++    tenant_id: uuid::Uuid,
++) -> Result<uuid::Uuid, LocalError> {
++    let mapped = crate::finance::identity::map_existing_tenant(registry, tenant_id)
++        .await
++        .map_err(|e| LocalError::Db(format!("worker entity map: {e}")))?;
++    let actor = uuid::Uuid::parse_str(super::LOCAL_USER_ID)
++        .map_err(|e| LocalError::Config(format!("local user id: {e}")))?;
++    registry
++        .catalog
++        .execute(sea_orm::Statement::from_sql_and_values(
++            sea_orm::DbBackend::Postgres,
++            "INSERT INTO global_catalog.entity_memberships \
++             (entity_id,user_id,role,granted_scopes) \
++             SELECT $1,$2,'COMPANY_OWNER'::global_catalog.user_role,$3 \
++             WHERE NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships \
++                               WHERE entity_id=$1 AND user_id=$2)",
++            vec![
++                mapped.entity_id.into(),
++                actor.into(),
++                super::local_scopes().into(),
++            ],
++        ))
++        .await
++        .map_err(|e| LocalError::Db(format!("worker admin membership: {e}")))?;
++    if let Some(row) = registry
++        .catalog
++        .query_one(sea_orm::Statement::from_sql_and_values(
++            sea_orm::DbBackend::Postgres,
++            "SELECT id::text AS id FROM global_catalog.service_principals \
++             WHERE entity_id=$1 AND display_name='local-worker' AND status='ACTIVE' \
++             ORDER BY created_at LIMIT 1",
++            vec![mapped.entity_id.into()],
++        ))
++        .await
++        .map_err(|e| LocalError::Db(format!("worker sp lookup: {e}")))?
++    {
++        let raw: String = row
++            .try_get("", "id")
++            .map_err(|e| LocalError::Db(format!("worker sp decode: {e}")))?;
++        return uuid::Uuid::parse_str(&raw)
++            .map_err(|e| LocalError::Db(format!("worker sp uuid: {e}")));
++    }
++    let sp = crate::finance::identity::register_service_principal(
++        registry,
++        actor,
++        mapped.entity_id,
++        "local-worker",
++        &super::local_scopes(),
++        "local://embedded-worker",
++        None,
++    )
++    .await
++    .map_err(|e| LocalError::Db(format!("worker sp register: {e}")))?;
++    Ok(sp.id)
+ }
+ 
+ /// Write `<data>/server.json` — the discovery file the `ledgermind-mcp`
+@@ -356,10 +442,47 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
+     write_server_file(&ctx.data_dir, port, std::process::id())?;
+     tracing::info!(origin = %format!("http://127.0.0.1:{port}"), "local ledgermind serving");
+ 
++    // HC05 — the embedded runtime runs its own supervised finance worker:
++    // local queues are never inert. Same `jobs::standard_host`
++    // composition as the hosted `core-worker` fleet; one process means
++    // claim-worker identity can equal the host id.
++    let worker_id = format!("local-worker-{}", std::process::id());
++    let worker = crate::finance::jobs::standard_host(
++        Arc::clone(&runtime.registry),
++        crate::finance::jobs::host::HostConfig {
++            worker_id: worker_id.clone(),
++            principal: runtime.worker_principal,
++            poll_ms: 2_000,
++            claim: crate::finance::jobs::ClaimSpec {
++                worker: worker_id,
++                limit: 8,
++                lease_ms: 30_000,
++                max_inflight: 8,
++            },
++            heartbeat_ms: 1_000,
++            tenant_refresh_ms: 60_000,
++            tenant_allowlist: None,
++            schema_epoch: crate::finance::jobs::host::WORKER_SCHEMA_EPOCH,
++        },
++        &[],
++    )
++    .spawn();
++
+     let serve_result = axum::serve(listener, app)
+         .with_graceful_shutdown(shutdown_signal())
+         .await;
+     clear_server_file(&ctx.data_dir);
++    // Draining order: flip the token (stop claiming), let the in-flight
++    // row finalize (join), THEN stop the engine — never the reverse.
++    worker.shutdown();
++    match worker.join().await {
++        Ok(summary) => tracing::info!(
++            passes = summary.passes,
++            tenants_served = summary.tenants_served,
++            "local finance worker stopped"
++        ),
++        Err(e) => tracing::warn!("local finance worker join: {e}"),
++    }
+     if let Err(e) = serve_result {
+         let _ = runtime.shutdown().await;
+         return Err(LocalError::Config(format!("server error: {e}")));

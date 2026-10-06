@@ -15,6 +15,7 @@
 //! the adapter per `docs/finance-os/proposals/P06/registration.md`.
 
 pub mod audit;
+pub mod authority;
 pub mod ddl;
 pub mod digest;
 pub mod effects;

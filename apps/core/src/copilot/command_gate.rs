@@ -17,7 +17,10 @@
 //! 3. Delegates to `ledger::commit` inside the tenant-scoped transaction —
 //!    the same native CQRS path the perimeter resolvers use, so monetary
 //!    payload fields cross verbatim as Monetary_Strings (no float ever
-//!    serializes into the event payload).
+//!    serializes into the event payload). Journal actions forward to
+//!    `finance::copilot::act_gate` unconditionally (HC11/RM-07): the Act
+//!    gate itself returns an honest `tenant_not_activated` denial on a
+//!    non-migrated tenant — no legacy write path remains.
 
 use sea_orm::{ConnectionTrait, Statement};
 use serde_json::Value;
@@ -28,6 +31,7 @@ use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::{self, DbRegistry};
+use crate::finance::copilot::act_gate::{self, ActVerdict};
 use crate::ledger;
 
 /// The required operation scope per copilot-initiated command action; deny by
@@ -48,15 +52,14 @@ pub fn required_scope(action: &str) -> Option<&'static str> {
         .map(|(_, scope)| *scope)
 }
 
-/// The domain command each action commits natively (the unified core's single
-/// event vocabulary — the gRPC-era `BookManualJournalEntry` label retired with
-/// the stub that never wrote events).
-fn command_type_for(action: &str) -> Option<&'static str> {
+/// The domain command a marker action commits natively (the unified
+/// core's single event vocabulary — the gRPC-era `BookManualJournalEntry`
+/// label retired with the stub that never wrote events). Journal actions
+/// no longer map to an event type — they forward to the canonical Act
+/// gate, which posts `journal.post` commands.
+fn marker_command_type(action: &str) -> Option<&'static str> {
     match action {
-        "bookManualJournalEntry" | "postTaxedEntry" => {
-            Some(crate::graphql::BOOK_JOURNAL_ENTRY_COMMAND)
-        }
-        "overrideAiReconciliation" => Some(crate::graphql::RECONCILIATION_OVERRIDE_COMMAND),
+        "overrideAiReconciliation" => Some(crate::ledger::projections::RECONCILIATION_OVERRIDE),
         _ => None,
     }
 }
@@ -92,13 +95,43 @@ impl GateOutcome {
 pub struct GateResult {
     /// True iff the action was forwarded to the native commit path.
     pub submitted: bool,
-    /// True iff denied because the required scope was absent from ctx.scopes
-    /// (nothing audited, nothing forwarded).
+    /// True iff refused without writing: either the required scope was
+    /// absent from ctx.scopes (nothing audited, nothing forwarded) or the
+    /// canonical authority fence denied the dispatch (audited, forwarded,
+    /// refused).
     pub authorization_denied: bool,
     /// Forwarding outcome when submitted.
     pub status: Option<GateOutcome>,
     /// Id of the COMMAND_SUBMITTED audit record written before forwarding.
     pub audit_id: Option<Uuid>,
+}
+
+/// What `forward` produced — a legacy/canonical commit outcome plus the two
+/// verdict flags `CommitOutcome` cannot express: a canonical *denial* (the
+/// authority fence refused; nothing was written) and a canonical *pending*
+/// verdict (committed-but-unverifiable — never a retryable failure).
+struct ForwardOutcome {
+    commit: ledger::CommitOutcome,
+    denied: bool,
+    ambiguous: bool,
+}
+
+impl ForwardOutcome {
+    fn from_commit(commit: ledger::CommitOutcome) -> Self {
+        Self {
+            commit,
+            denied: false,
+            ambiguous: false,
+        }
+    }
+
+    fn from_act(result: act_gate::ActGateResult) -> Self {
+        Self {
+            denied: result.verdict == ActVerdict::Denied,
+            ambiguous: result.verdict == ActVerdict::Ambiguous,
+            commit: result.to_commit_outcome(),
+        }
+    }
 }
 
 impl GateResult {
@@ -195,8 +228,17 @@ pub async fn submit(
     let outcome = forward(registry, ctx, action, execution_id).await?;
     Ok(GateResult {
         submitted: true,
-        authorization_denied: false,
-        status: Some(GateOutcome::from_commit(outcome)),
+        // A canonical-fence refusal is still `authorization_denied` to the
+        // caller: the dispatch was refused without writing, the honest
+        // verdict the durable settlement records.
+        authorization_denied: outcome.denied,
+        // Ambiguous (committed-but-unverified) carries no status verdict —
+        // the envelope's `submitted`-only shape surfaces `Ambiguous`.
+        status: if outcome.ambiguous {
+            None
+        } else {
+            Some(GateOutcome::from_commit(outcome.commit))
+        },
         audit_id: audit.id,
     })
 }
@@ -206,8 +248,30 @@ async fn forward(
     ctx: &TenantContext,
     action: ScopeGatedAction,
     execution_id: Option<Uuid>,
-) -> Result<ledger::CommitOutcome, CopilotStoreError> {
-    let Some(command_type) = command_type_for(&action.name) else {
+) -> Result<ForwardOutcome, CopilotStoreError> {
+    // HC11/RM-07: journal actions ALWAYS dispatch through the shared Act
+    // gate — the TRUE copilot channel (`resolve_mcp`, MCP-class claims)
+    // onto `journal_intent → bound approval → decide → journal.post`. The
+    // Act gate itself answers `tenant_not_activated` on an unmigrated
+    // tenant; no legacy ledger write survives here. The execution id
+    // anchors every command's idempotency key so a retried dispatch
+    // replays recorded receipts instead of re-staging — the same
+    // guarantee the `idx_events_execution_id` dedupe provides.
+    let tool = match action.name.as_str() {
+        "bookManualJournalEntry" => Some("submit_journal_entry"),
+        // `postTaxedEntry` dispatches the already-expanded journal payload
+        // (per-line `tax` objects passthrough) under the taxed-entry
+        // tool's own authority (`tax:write`).
+        "postTaxedEntry" => Some("post_taxed_entry"),
+        _ => None,
+    };
+    if let Some(tool) = tool {
+        return act_gate::submit_journal(registry, ctx, tool, &action.payload, execution_id)
+            .await
+            .map(ForwardOutcome::from_act)
+            .map_err(CopilotStoreError::Persistence);
+    }
+    let Some(command_type) = marker_command_type(&action.name) else {
         return Err(CopilotStoreError::Persistence(
             crate::errors::PersistenceError::Storage(format!(
                 "Unknown scope-gated action: {:?}",
@@ -237,7 +301,7 @@ async fn forward(
     })
     .await;
     match result {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => Ok(ForwardOutcome::from_commit(outcome)),
         Err(e) => {
             // A concurrent same-execution dispatch may have committed while
             // this transaction aborted on `idx_events_execution_id` — the
@@ -247,16 +311,18 @@ async fn forward(
                 if let Ok(Some(version)) =
                     committed_execution_version(registry, ctx, execution_id).await
                 {
-                    return Ok(ledger::CommitOutcome::deduplicated(version));
+                    return Ok(ForwardOutcome::from_commit(
+                        ledger::CommitOutcome::deduplicated(version),
+                    ));
                 }
             }
             // Degrade-don't-raise parity with the perimeter resolvers:
             // downstream failures become a failure OUTCOME, never a raised
             // error.
-            Ok(ledger::CommitOutcome::failure(
+            Ok(ForwardOutcome::from_commit(ledger::CommitOutcome::failure(
                 ledger::EXECUTION_CODE_VALIDATION_ERROR,
                 e.to_string(),
-            ))
+            )))
         }
     }
 }

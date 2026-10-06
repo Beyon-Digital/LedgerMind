@@ -119,7 +119,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use uuid::Uuid;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";
@@ -483,40 +483,46 @@ async fn post(
     cr: &str,
     amount: &str,
 ) -> Uuid {
-    let exec = posting::service::post_journal(
-        &c.harness.registry,
-        ctx,
-        JournalPosting {
-            idempotency_key: key.to_string(),
-            book_id: Some(book),
-            accounting_date: date(POST_DATE),
-            description: desc.to_string(),
-            lines: vec![
-                PostingLine {
-                    account_number: dr.to_string(),
-                    debit: amount.to_string(),
-                    credit: "0".to_string(),
-                    currency: None,
-                    dimension_set_id: None,
-                    tax: None,
-                },
-                PostingLine {
-                    account_number: cr.to_string(),
-                    debit: "0".to_string(),
-                    credit: amount.to_string(),
-                    currency: None,
-                    dimension_set_id: None,
-                    tax: None,
-                },
-            ],
-            source_refs: vec![],
-            correlation_id: None,
-            causation_id: None,
-            claim_id: None,
-        },
-    )
-    .await
-    .expect("post_journal commits");
+    let mut input = JournalPosting {
+        idempotency_key: key.to_string(),
+        book_id: Some(book),
+        accounting_date: date(POST_DATE),
+        description: desc.to_string(),
+        lines: vec![
+            PostingLine {
+                account_number: dr.to_string(),
+                debit: amount.to_string(),
+                credit: "0".to_string(),
+                currency: None,
+                dimension_set_id: None,
+                tax: None,
+            },
+            PostingLine {
+                account_number: cr.to_string(),
+                debit: "0".to_string(),
+                credit: amount.to_string(),
+                currency: None,
+                dimension_set_id: None,
+                tax: None,
+            },
+        ],
+        source_refs: vec![],
+        correlation_id: None,
+        causation_id: None,
+        claim_id: None,
+    };
+    // LM-PAR-02: `journal.post` is claim-required — mint the binding the
+    // envelope will carry for this context's book.
+    let binding = input.claim_binding(ctx, book);
+    input.claim_id = Some(
+        authorization::mint_claim(&c.harness.registry, ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
+    let exec = posting::service::post_journal(&c.harness.registry, ctx, input)
+        .await
+        .expect("post_journal commits");
     match exec {
         Execution::Committed { receipt, .. } => {
             let result = receipt.result.expect("post result");

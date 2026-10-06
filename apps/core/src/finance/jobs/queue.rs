@@ -176,6 +176,62 @@ pub async fn claim(tx: &DatabaseTransaction, spec: &ClaimSpec) -> Result<Vec<Job
     Ok(out)
 }
 
+/// Claim eligible jobs restricted to `handlers` — the supervised host's
+/// dispatch allowlist (HC05). Same lease/fencing/inflight discipline as
+/// [`claim`]; the handler-name restriction keeps the host from ever
+/// stealing rows owned by self-driving lanes (e.g. `banking.import.process`
+/// claims its own names). An empty allowlist claims nothing — never run an
+/// unfiltered claim when the fleet has no registered handlers.
+pub async fn claim_for_handlers(
+    tx: &DatabaseTransaction,
+    spec: &ClaimSpec,
+    handlers: &[String],
+) -> Result<Vec<JobRow>, JobsError> {
+    check_claim(spec)?;
+    if handlers.is_empty() {
+        return Ok(vec![]);
+    }
+    let live = live_leases(tx).await?;
+    let budget = (spec.max_inflight - live).clamp(0, spec.limit);
+    if budget == 0 {
+        return Ok(vec![]);
+    }
+    let rows = tx
+        .query_all(rowutil::stmt(
+            "WITH c AS (\
+               SELECT job_id FROM jobs \
+               WHERE handler = ANY($4::text[]) \
+                 AND ((state = 'QUEUED' AND due_at <= NOW() AND NOT cancel_requested) \
+                  OR (state = 'LEASED' AND lease_expiry <= NOW())) \
+               ORDER BY due_at, job_id \
+               FOR UPDATE SKIP LOCKED LIMIT $1) \
+             UPDATE jobs j SET \
+               state = 'LEASED', lease_owner = $2, \
+               lease_expiry = NOW() + ($3 || 'ms')::interval, \
+               fencing = j.fencing + 1, updated_at = NOW() \
+             FROM c WHERE j.job_id = c.job_id \
+             RETURNING j.job_id::text AS job_id",
+            vec![
+                budget.into(),
+                spec.worker.clone().into(),
+                spec.lease_ms.to_string().into(),
+                handlers.to_vec().into(),
+            ],
+        ))
+        .await
+        .map_err(JobsError::storage)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = req_uuid(opt_str(row, "job_id")?, "job_id")?;
+        out.push(
+            get(tx, id)
+                .await?
+                .ok_or_else(|| JobsError::dependency("claimed_job_vanished"))?,
+        );
+    }
+    Ok(out)
+}
+
 async fn live_leases(tx: &DatabaseTransaction) -> Result<i64, JobsError> {
     let row = tx
         .query_one(rowutil::stmt(

@@ -1,103 +1,78 @@
 {
   "graphql": [
     {
-      "name": "balances_no_token",
-      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "name": "suggestions_no_token",
+      "query": "query Suggestions($tenantId: ID!) {\n  copilotSuggestions(tenantId: $tenantId) {\n    id\n    suggestionType\n  }\n}",
       "variables": {
         "tenantId": "tenant-a"
       },
       "bearer": null
     },
     {
-      "name": "balances_tenant_mismatch",
-      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "name": "suggestions_tenant_mismatch",
+      "query": "query Suggestions($tenantId: ID!) {\n  copilotSuggestions(tenantId: $tenantId) {\n    id\n    suggestionType\n  }\n}",
       "variables": {
         "tenantId": "tenant-b"
       },
       "bearer": "{{TOKEN_FULL_ACCESS}}"
     },
     {
-      "name": "balances_no_scopes",
-      "query": "query GetAccountBalances($tenantId: ID!) {\n  getAccountBalances(tenantId: $tenantId) {\n    accountId\n    accountNumber\n    accountName\n    balance\n  }\n}",
+      "name": "document_url_no_scopes",
+      "query": "query DocumentUrl($tenantId: ID!, $documentId: ID!) {\n  getPrivateDocumentUrl(tenantId: $tenantId, documentId: $documentId) {\n    documentId\n  }\n}",
       "variables": {
-        "tenantId": "tenant-a"
+        "tenantId": "tenant-a",
+        "documentId": "doc-1"
       },
       "bearer": "{{TOKEN_NO_SCOPES}}"
     },
     {
-      "name": "ledger_no_token",
-      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "name": "document_url_no_token",
+      "query": "query DocumentUrl($tenantId: ID!, $documentId: ID!) {\n  getPrivateDocumentUrl(tenantId: $tenantId, documentId: $documentId) {\n    documentId\n  }\n}",
       "variables": {
         "tenantId": "tenant-a",
-        "limit": -1,
-        "offset": 0
+        "documentId": "doc-1"
       },
       "bearer": null
     },
     {
-      "name": "ledger_negative_limit",
-      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "name": "session_bad_uuid",
+      "query": "query ChatSession($tenantId: ID!, $sessionId: UUID!) {\n  copilotChatSession(tenantId: $tenantId, sessionId: $sessionId) {\n    id\n  }\n}",
       "variables": {
         "tenantId": "tenant-a",
-        "limit": -1,
-        "offset": 0
+        "sessionId": "not-a-uuid"
       },
       "bearer": "{{TOKEN_FULL_ACCESS}}"
     },
     {
-      "name": "ledger_negative_offset",
-      "query": "query GetTransactionLedger($tenantId: ID!, $limit: Int!, $offset: Int!) {\n  getTransactionLedger(tenantId: $tenantId, limit: $limit, offset: $offset) {\n    totalCount\n    entries { id }\n  }\n}",
+      "name": "automations_no_token",
+      "query": "query Automations($tenantId: ID!) {\n  copilotAutomations(tenantId: $tenantId) {\n    id\n  }\n}",
       "variables": {
-        "tenantId": "tenant-a",
-        "limit": 10,
-        "offset": -5
+        "tenantId": "tenant-a"
       },
-      "bearer": "{{TOKEN_FULL_ACCESS}}"
+      "bearer": null
     },
     {
-      "name": "journal_no_token",
-      "query": "mutation Book($tenantId: ID!, $input: JournalEntryInput!) {\n  bookManualJournalEntry(tenantId: $tenantId, input: $input) {\n    success\n    aggregateVersion\n    errorDetails\n  }\n}",
+      "name": "override_no_token",
+      "query": "mutation Override($tenantId: ID!, $input: ReconciliationOverrideInput!) {\n  overrideAiReconciliation(tenantId: $tenantId, input: $input) {\n    success\n  }\n}",
       "variables": {
         "tenantId": "tenant-a",
         "input": {
-          "description": "Golden capture entry",
-          "valueDate": "2026-01-20",
-          "lines": [
-            {
-              "accountNumber": "1000",
-              "debitAmount": "1200.0000",
-              "creditAmount": "0.0000"
-            },
-            {
-              "accountNumber": "2000",
-              "debitAmount": "0.0000",
-              "creditAmount": "1200.0000"
-            }
-          ]
+          "bankTransactionId": "11111111-1111-1111-1111-111111111111",
+          "matchedSystemEntityId": "22222222-2222-2222-2222-222222222222",
+          "overrideReason": "capture"
         }
       },
       "bearer": null
     },
     {
-      "name": "journal_scope_denied",
-      "query": "mutation Book($tenantId: ID!, $input: JournalEntryInput!) {\n  bookManualJournalEntry(tenantId: $tenantId, input: $input) {\n    success\n    aggregateVersion\n    errorDetails\n  }\n}",
+      "name": "override_scope_denied",
+      "query": "mutation Override($tenantId: ID!, $input: ReconciliationOverrideInput!) {\n  overrideAiReconciliation(tenantId: $tenantId, input: $input) {\n    success\n  }\n}",
       "variables": {
         "tenantId": "tenant-a",
         "input": {
-          "description": "Golden capture entry",
-          "valueDate": "2026-01-20",
-          "lines": [
-            {
-              "accountNumber": "1000",
-              "debitAmount": "1200.0000",
-              "creditAmount": "0.0000"
-            },
-            {
-              "accountNumber": "2000",
-              "debitAmount": "0.0000",
-              "creditAmount": "1200.0000"
-            }
-          ]
+          "bankTransactionId": "11111111-1111-1111-1111-111111111111",
+          "matchedSystemEntityId": "22222222-2222-2222-2222-222222222222",
+          "overrideReason": "capture"
         }
       },
       "bearer": "{{TOKEN_NO_SCOPES}}"

@@ -229,6 +229,66 @@ pub async fn claim(
     Ok(out)
 }
 
+/// Claim APPROVED effects restricted to `connectors` — the supervised
+/// host's connector allowlist (HC05). Lanes that drive effects inside
+/// their own command transactions (e.g. `psp:*` dispatch) stay
+/// lane-owned: the host never claims a connector it cannot dispatch, so
+/// an unregistered or deliberately disabled provider's rows remain
+/// truthfully APPROVED rather than being stolen and force-failed.
+/// An empty allowlist claims nothing.
+pub async fn claim_for_connectors(
+    tx: &DatabaseTransaction,
+    spec: &ClaimSpec,
+    connectors: &[String],
+) -> Result<Vec<ExternalEffectRow>, JobsError> {
+    check_claim(spec)?;
+    if connectors.is_empty() {
+        return Ok(vec![]);
+    }
+    reclaim_expired(tx).await?;
+
+    let live = live_leases(tx).await?;
+    let budget = (spec.max_inflight - live).clamp(0, spec.limit);
+    if budget == 0 {
+        return Ok(vec![]);
+    }
+    let rows = tx
+        .query_all(rowutil::stmt(
+            "WITH c AS (\
+               SELECT effect_id FROM external_effects \
+               WHERE state = 'APPROVED' AND due_at <= NOW() \
+                 AND NOT cancellation_requested \
+                 AND connector = ANY($4::text[]) \
+               ORDER BY due_at, effect_id \
+               FOR UPDATE SKIP LOCKED LIMIT $1) \
+             UPDATE external_effects e SET \
+               state = 'CLAIMED', lease_owner = $2, \
+               lease_expiry = NOW() + ($3 || 'ms')::interval, \
+               fencing = e.fencing + 1, last_attempt_at = NOW(), \
+               last_checked_at = NOW(), updated_at = NOW() \
+             FROM c WHERE e.effect_id = c.effect_id \
+             RETURNING e.effect_id::text AS effect_id",
+            vec![
+                budget.into(),
+                spec.worker.clone().into(),
+                spec.lease_ms.to_string().into(),
+                connectors.to_vec().into(),
+            ],
+        ))
+        .await
+        .map_err(JobsError::storage)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id = req_uuid(opt_str(row, "effect_id")?, "effect_id")?;
+        out.push(
+            get(tx, id)
+                .await?
+                .ok_or_else(|| JobsError::dependency("claimed_effect_vanished"))?,
+        );
+    }
+    Ok(out)
+}
+
 /// Expired CLAIMED/SUBMITTED leases: idempotent → re-queue under the same
 /// identity; non-idempotent → park. Returns the parked effect ids.
 async fn reclaim_expired(tx: &DatabaseTransaction) -> Result<Vec<Uuid>, JobsError> {

@@ -93,7 +93,7 @@ use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 use posting::plan::{JournalPosting, PostingLine};
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";
@@ -371,6 +371,16 @@ fn standard_input(fx: &Fx<'_>, key: &str) -> JournalPosting {
 }
 
 async fn post(fx: &Fx<'_>, input: JournalPosting) -> Result<Execution, CommandError> {
+    let mut input = input;
+    // LM-PAR-02: `journal.post` is claim-required — mint the binding the
+    // envelope will carry, then attach the claim to the input.
+    let binding = input.claim_binding(&fx.owner_ctx, input.book_id.unwrap_or(fx.book_id));
+    input.claim_id = Some(
+        authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     posting::service::post_journal(&fx.harness.registry, &fx.owner_ctx, input).await
 }
 
@@ -1493,6 +1503,15 @@ async fn posting_racing_close_serializes() {
                 causation_id: None,
                 claim_id: None,
             };
+            // LM-PAR-02: claim bound to this posting's exact payload.
+            let mut input = input;
+            let binding = input.claim_binding(&ctx2, book2);
+            input.claim_id = Some(
+                authorization::mint_claim(&registry2, &ctx2, &binding)
+                    .await
+                    .expect("claim mints")
+                    .id,
+            );
             posting::service::post_journal(&registry2, &ctx2, input).await
         });
 
@@ -1583,6 +1602,15 @@ async fn posting_racing_close_serializes() {
                 causation_id: None,
                 claim_id: None,
             };
+            // LM-PAR-02: claim bound to this posting's exact payload.
+            let mut input = input;
+            let binding = input.claim_binding(&ctx2, book2);
+            input.claim_id = Some(
+                authorization::mint_claim(&registry2, &ctx2, &binding)
+                    .await
+                    .expect("claim mints")
+                    .id,
+            );
             posting::service::post_journal(&registry2, &ctx2, input).await
         });
         assert!(

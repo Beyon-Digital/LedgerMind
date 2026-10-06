@@ -1,0 +1,128 @@
+   Compiling core v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core)
+   Compiling tenant-template-migration v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core/migrations/tenant_template)
+   Compiling core-container-tests v0.1.0 (/home/ubuntu/repos/LedgerMind/apps/core/tests-container)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 10s
+warning: the following packages contain code that will be rejected by a future version of Rust: dsir v0.1.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/perf_posting.rs (../../target/debug/deps/perf_posting-23893ef1e3554d0b)
+
+running 3 tests
+test canonical_reads_measured ... env: PostgreSQL 11.22 on x86_64-pc-linux-musl, compiled by gcc (Alpine 13.2.1_git20231014) 13.2.1 20231014, 64-bit | kernel statements counted via db::observe (bridge/rows only; UoW+auth+commit statements are a fixed per-command set outside the count)
+  seeded book_journal_lines=30000 over 520 accounts
+  trial_balance big: 2 stmts, 63 db_ms, 520 account rows
+  trial_balance empty-tenant: 2 stmts, 9 db_ms, 520 rows (isolation)
+  account_ledger_page 1100: 3 stmts, 5 db_ms, 10 rows
+  account_ledger_page 1100: 3 stmts, 3 db_ms, 10 rows
+  account_ledger_page 1100: 3 stmts, 1 db_ms, 10 rows
+  account_ledger_page 1100: 3 stmts, 3 db_ms, 10 rows
+  account_ledger_page 1100: 3 stmts, 1 db_ms, 10 rows
+  account_ledger_page 1100: 3 stmts, 1 db_ms, 8 rows
+  ledger_page stmt counts over pages: [1, 1, 1, 1]
+  overview @30000 rows: 4 stmts, 55 db_ms
+── EXPLAIN account_activity (trial-balance aggregate, correlated balance_expr)
+   Sort  (cost=94420.39..94421.69 rows=520 width=141) (actual time=54.953..54.976 rows=520 loops=1)
+     Sort Key: a.account_number, a.id
+     Sort Method: quicksort  Memory: 98kB
+     Buffers: shared hit=18983
+     ->  HashAggregate  (cost=1234.10..94396.93 rows=520 width=141) (actual time=24.156..52.371 rows=520 loops=1)
+           Group Key: a.id
+           Buffers: shared hit=18983
+           ->  Hash Right Join  (cost=16.70..1084.10 rows=30000 width=49) (actual time=0.166..17.138 rows=30000 loops=1)
+                 Hash Cond: (e.account_id = a.id)
+                 Buffers: shared hit=618
+                 ->  Seq Scan on book_journal_lines e  (cost=0.00..988.00 rows=30000 width=20) (actual time=0.002..4.926 rows=30000 loops=1)
+                       Filter: (book_id = 'c9aede6e-46fc-4b74-bfd4-40054a6d8f40'::uuid)
+                       Buffers: shared hit=613
+                 ->  Hash  (cost=10.20..10.20 rows=520 width=45) (actual time=0.151..0.152 rows=520 loops=1)
+                       Buckets: 1024  Batches: 1  Memory Usage: 48kB
+                       Buffers: shared hit=5
+                       ->  Seq Scan on chart_of_accounts a  (cost=0.00..10.20 rows=520 width=45) (actual time=0.004..0.051 rows=520 loops=1)
+                             Filter: is_active
+                             Buffers: shared hit=5
+           SubPlan 1
+             ->  Aggregate  (cost=179.12..179.13 rows=1 width=32) (actual time=0.053..0.053 rows=1 loops=520)
+                   Buffers: shared hit=18365
+                   ->  Bitmap Heap Scan on book_journal_lines l  (cost=4.74..178.83 rows=58 width=8) (actual time=0.006..0.029 rows=58 loops=520)
+                         Recheck Cond: (account_id = a.id)
+                         Filter: (book_id = 'c9aede6e-46fc-4b74-bfd4-40054a6d8f40'::uuid)
+                         Heap Blocks: exact=17126
+                         Buffers: shared hit=18365
+                         ->  Bitmap Index Scan on idx_book_journal_lines_account  (cost=0.00..4.72 rows=58 width=0) (actual time=0.004..0.004 rows=58 loops=520)
+                               Index Cond: (account_id = a.id)
+                               Buffers: shared hit=1239
+   Planning Time: 0.467 ms
+   Execution Time: 58.067 ms
+── EXPLAIN account_ledger_page window (account filter + posted_at,id order + journal join)
+   Limit  (cost=195.59..195.72 rows=50 width=168) (actual time=0.265..0.270 rows=50 loops=1)
+     Buffers: shared hit=46
+     ->  Sort  (cost=195.59..195.74 rows=58 width=168) (actual time=0.264..0.267 rows=50 loops=1)
+           Sort Key: e.posted_at DESC, e.id DESC
+           Sort Method: quicksort  Memory: 40kB
+           Buffers: shared hit=46
+           ->  Hash Join  (cost=18.49..193.89 rows=58 width=168) (actual time=0.126..0.225 rows=58 loops=1)
+                 Hash Cond: (e.journal_id = j.id)
+                 Buffers: shared hit=40
+                 ->  Bitmap Heap Scan on book_journal_lines e  (cost=4.74..178.83 rows=58 width=48) (actual time=0.025..0.088 rows=58 loops=1)
+                       Recheck Cond: (account_id = 'f2210839-0bf7-4481-b358-ab23c053b475'::uuid)
+                       Filter: (book_id = 'c9aede6e-46fc-4b74-bfd4-40054a6d8f40'::uuid)
+                       Heap Blocks: exact=31
+                       Buffers: shared hit=33
+                       ->  Bitmap Index Scan on idx_book_journal_lines_account  (cost=0.00..4.72 rows=58 width=0) (actual time=0.018..0.019 rows=58 loops=1)
+                             Index Cond: (account_id = 'f2210839-0bf7-4481-b358-ab23c053b475'::uuid)
+                             Buffers: shared hit=2
+                 ->  Hash  (cost=10.00..10.00 rows=300 width=32) (actual time=0.090..0.091 rows=300 loops=1)
+                       Buckets: 1024  Batches: 1  Memory Usage: 27kB
+                       Buffers: shared hit=7
+                       ->  Seq Scan on book_journals j  (cost=0.00..10.00 rows=300 width=32) (actual time=0.003..0.036 rows=300 loops=1)
+                             Buffers: shared hit=7
+   Planning Time: 0.556 ms
+   Execution Time: 0.336 ms
+── EXPLAIN ledger_page tenant keyset (whole-book lines + journal join)
+   Limit  (cost=3272.58..3273.83 rows=500 width=186) (actual time=41.115..41.179 rows=500 loops=1)
+     Buffers: shared hit=625
+     ->  Sort  (cost=3272.58..3347.58 rows=30000 width=186) (actual time=41.113..41.146 rows=500 loops=1)
+           Sort Key: e.posted_at DESC, e.id DESC
+           Sort Method: top-N heapsort  Memory: 250kB
+           Buffers: shared hit=625
+           ->  Hash Join  (cost=30.45..1777.71 rows=30000 width=186) (actual time=0.237..26.326 rows=30000 loops=1)
+                 Hash Cond: (e.account_id = a.id)
+                 Buffers: shared hit=625
+                 ->  Hash Join  (cost=13.75..1081.61 rows=30000 width=80) (actual time=0.093..9.499 rows=30000 loops=1)
+                       Hash Cond: (e.journal_id = j.id)
+                       Buffers: shared hit=620
+                       ->  Seq Scan on book_journal_lines e  (cost=0.00..988.00 rows=30000 width=64) (actual time=0.002..4.271 rows=30000 loops=1)
+                             Filter: (book_id = 'c9aede6e-46fc-4b74-bfd4-40054a6d8f40'::uuid)
+                             Buffers: shared hit=613
+                       ->  Hash  (cost=10.00..10.00 rows=300 width=32) (actual time=0.082..0.083 rows=300 loops=1)
+                             Buckets: 1024  Batches: 1  Memory Usage: 27kB
+                             Buffers: shared hit=7
+                             ->  Seq Scan on book_journals j  (cost=0.00..10.00 rows=300 width=32) (actual time=0.002..0.029 rows=300 loops=1)
+                                   Buffers: shared hit=7
+                 ->  Hash  (cost=10.20..10.20 rows=520 width=34) (actual time=0.132..0.133 rows=520 loops=1)
+                       Buckets: 1024  Batches: 1  Memory Usage: 42kB
+                       Buffers: shared hit=5
+                       ->  Seq Scan on chart_of_accounts a  (cost=0.00..10.20 rows=520 width=34) (actual time=0.003..0.041 rows=520 loops=1)
+                             Buffers: shared hit=5
+   Planning Time: 0.376 ms
+   Execution Time: 41.366 ms
+── EXPLAIN bulk account resolve (ANY array)
+   Seq Scan on chart_of_accounts  (cost=0.00..12.17 rows=3 width=53) (actual time=0.008..0.055 rows=3 loops=1)
+     Filter: ((account_number)::text = ANY ('{1000,1001,1002}'::text[]))
+     Rows Removed by Filter: 517
+     Buffers: shared hit=5
+   Planning Time: 0.164 ms
+   Execution Time: 0.062 ms
+ok
+test contention_invariants ... env: PostgreSQL 11.22 on x86_64-pc-linux-musl, compiled by gcc (Alpine 13.2.1_git20231014) 13.2.1 20231014, 64-bit | kernel statements counted via db::observe (bridge/rows only; UoW+auth+commit statements are a fixed per-command set outside the count)
+  race: 6 lanes x 30 lines; walls [164, 108, 122, 72, 51, 128] ms; lock-waiter samples=24 max_waiters=5
+ok
+test measured_bulk_queries ... env: PostgreSQL 11.22 on x86_64-pc-linux-musl, compiled by gcc (Alpine 13.2.1_git20231014) 13.2.1 20231014, 64-bit | kernel statements counted via db::observe (bridge/rows only; UoW+auth+commit statements are a fixed per-command set outside the count)
+  post    s2: lines=  2 accounts=  2 dims=false -> 6 stmts, 4 db_ms, 23 wall_ms
+  post  s100: lines=100 accounts=100 dims=false -> 6 stmts, 10 db_ms, 32 wall_ms
+  post s100r: lines=100 accounts=  2 dims=false -> 6 stmts, 6 db_ms, 17 wall_ms
+  post s100d: lines=100 accounts=100 dims=true -> 7 stmts, 10 db_ms, 22 wall_ms
+  post  s500: lines=500 accounts=500 dims=false -> 6 stmts, 83 db_ms, 128 wall_ms
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.47s
+

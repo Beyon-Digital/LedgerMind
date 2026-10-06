@@ -14,17 +14,20 @@
 //!    passed through **verbatim** (snake_case keys, string amounts — never
 //!    float-parsed, Requirement 8.1); `unique_aggregate_version` is the
 //!    concurrency backstop under racing writers.
-//! 4. Apply projections for known commands in the SAME transaction
-//!    (Requirement 8.5); any projection error rolls everything back.
+//! 4. Registered command types are append-only here (HC11): the canonical
+//!    UoW handler writes book rows in the same transaction — the event is
+//!    lineage — and markers are recorded-by-design. The [`dispatch`]
+//!    registry still rejects unmapped command types BEFORE the insert
+//!    instead of reporting success for recorded-but-unhandled work.
 //!
 //! Failure never propagates as an error return from `commit` — every failure
 //! mode degrades to [`CommitOutcome`] with `success=false` and non-empty
 //! `tracking_error`, mirroring the reference client's resilience contract
 //! (Requirements 8.4, 12 of the reference spec).
 
-use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
+use super::dispatch;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 
 /// Valid inclusive range for `expected_version` (Requirement 8.3) — mirrors
@@ -125,6 +128,17 @@ pub async fn commit(
         return Ok(outcome);
     }
 
+    // Step 1.5 — dispatch gate (HC03). Only registered command types may
+    // append. Rejection happens before dedupe/head reads and the event
+    // insert: unknown work can no longer be recorded while reporting
+    // success.
+    if !dispatch::registered(&cmd.command_type) {
+        return Ok(CommitOutcome::failure(
+            EXECUTION_CODE_VALIDATION_ERROR,
+            format!("unmapped_command_type:{}", cmd.command_type),
+        ));
+    }
+
     // Execution-identity dedupe: a retried AI dispatch carries the same
     // `execution_id`; if its event already exists inside this schema, the
     // prior commit is the answer — no second effect can be appended.
@@ -180,11 +194,16 @@ pub async fn commit(
     let mut metadata = serde_json::json!({
         "user_id": cmd.user_id,
         "command_type": cmd.command_type,
+        // Every runtime append is canonical post-cutover — the migration
+        // fence (`migration_fences`) requires this marker on post-RETIRED
+        // inserts, and replay decoders read it to distinguish
+        // canonical-written history from migrated legacy rows.
+        "runtime": "canonical",
     });
     if let Some(execution_id) = cmd.execution_id {
         metadata["execution_id"] = serde_json::json!(execution_id.to_string());
     }
-    let inserted = match tx
+    match tx
         .query_one(Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
             "INSERT INTO events \
@@ -195,16 +214,14 @@ pub async fn commit(
                 cmd.aggregate_id.to_string().into(),
                 new_version.into(),
                 cmd.command_type.clone().into(),
-                serde_json::from_str::<JsonValue>(&cmd.raw_json_payload)
-                    .unwrap_or(JsonValue::Null)
-                    .into(),
+                cmd.raw_json_payload.clone().into(),
                 metadata.into(),
             ],
         ))
         .await
     {
         Ok(row) => {
-            row.ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?
+            row.ok_or_else(|| sea_orm::DbErr::RecordNotFound("inserted event missing".into()))?;
         }
         // A concurrent commit on this stream won the same version between
         // the head read and this insert — translate the uniqueness failure
@@ -229,25 +246,6 @@ pub async fn commit(
         }
         Err(e) => return Err(e),
     };
-    // `events.event_id` (UUID) is the domain identity referenced by
-    // projections; the BIGSERIAL `id` is storage-internal.
-    let event_id: String = inserted.try_get("", "event_id")?;
-
-    // Step 4 — projections in the SAME transaction (Req 8.5). Unknown command
-    // types are recorded-but-unprojected (event store is the source of truth).
-    if cmd.command_type == super::projections::BOOK_JOURNAL_ENTRY {
-        super::projections::apply_journal_entry(
-            tx,
-            &event_id,
-            &cmd.aggregate_id.to_string(),
-            &cmd.raw_json_payload,
-        )
-        .await?;
-    } else if cmd.command_type == super::projections::ACCOUNT_UPSERT {
-        super::projections::apply_account_upsert(tx, &cmd.aggregate_id, &cmd.raw_json_payload)
-            .await?;
-    }
-
     Ok(OutcomeBuilder::committed_i64(new_version))
 }
 

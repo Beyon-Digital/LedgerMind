@@ -1,12 +1,5 @@
-# Next.js
-/.next/
-/out/
-
-# Production build
-/build
-
-# Generated types
-next-env.d.ts
+# Vite production build
+/dist
 
 # Test / tooling caches
 /coverage

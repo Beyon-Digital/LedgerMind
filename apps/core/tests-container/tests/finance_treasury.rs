@@ -80,7 +80,7 @@ use treasury::service;
 use treasury::types::*;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const BANK_ACCOUNT: &str = "1000";

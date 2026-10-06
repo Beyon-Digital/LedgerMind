@@ -46,7 +46,7 @@ toolchain:
 | Package | Path | Toolchain | Notes |
 |---|---|---|---|
 | `@finops/core` | `apps/core` | Rust/cargo | axum + SeaORM + async-graphql + dsir 0.1.1; replaces former `apps/api` (FastAPI) + `apps/ledger` (gRPC stub) |
-| `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The `app/` + `components/` + `lib/` trees are RETAINED legacy Next.js/urql code kept deliberately: their suites (`vitest` on `{app,components,lib}/**`) still prove money/ledger/tax contract fixtures — don't delete them or their deps (`next`, `urql`, `graphql`, `decimal.js`, `@tanstack/react-table`) until the fixtures are ported; they are not in the Vite build graph |
+| `@finops/web` | `apps/web` | Node | Vite + React + @tanstack/react-query (`src/`); REST perimeter client (`src/lib/accounting-api.ts`), tenant-scoped query keys (`src/lib/query.ts`). The legacy Next.js/urql `app/` + `components/` + `lib/` trees and their deps were deleted in the hard cutover (HC11-B) after their contract fixtures were ported onto `src/` — the `src/` + `packages/api-client` TanStack stack is the single client surface |
 | `@finops/ui` | `packages/ui` | Node | Consumed as raw TS source (`main: ./src/index.ts`); no emit step; `build` is `tsc --noEmit` |
 | `@finops/ui-native` | `packages/ui-native` | Node | Native counterpart of `@finops/ui` — same component contracts rendered with React Native + `react-native-svg` glyphs; consumed as raw TS source by `apps/mobile` |
 | `@finops/mobile` | `apps/mobile` | Node (Expo) | Expo SDK 57 + Expo Router; custom left **drawer** nav (no bottom tabs), SecureStore token storage, `expo/fetch` SSE for Copilot run events, same tenant-scoped TanStack Query keys as the web app |
@@ -77,12 +77,15 @@ toolchain:
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Importing `core_lib` needs none of these; starting the binary does.
 
-- REST perimeter `/api/v1/*` (additive — the GraphQL contract stays frozen):
-  `/api/v1/accounts`, `/api/v1/journal-entries`,
-  `/api/v1/reports/{trial-balance,income-statement,balance-sheet}`,
-  `/api/v1/ledger/{number}`, `/api/v1/tax/{codes,codes/{code},compute,post,report}`,
-  `/api/v1/copilot/*` (engine delegates: chat/sessions/suggest/suggestions/
-  reconciliations/automations, plus tools + tools/invoke), `/api/v1/media*`.
+- REST perimeter post-HC11: financial routes are the canonical
+  `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads
+  `/api/v2/finance/reads/*`, meta `/api/v2/finance/{capabilities,outcomes}`).
+  Retained non-financial v1 surface: `/api/v1/copilot/*` (engine delegates:
+  chat/sessions/suggest/suggestions/reconciliations/automations, plus tools +
+  tools/invoke), `/api/v1/media*`, `/api/v1/preferences` (workspace settings
+  GET/PUT), `/api/v1/local/*` (local binary only), `/health`. The legacy
+  financial `/api/v1/*` routes (accounts/journal-entries/reports/ledger/tax/
+  contacts/overview) were deleted in HC11 — do not re-add them.
   Unlike `/graphql`
   these return real 401/403s; scope gates: `ledger:read|write`,
   `tax:read|write`, `media:read|write`, plus `copilot:write` on the mutating
@@ -90,8 +93,8 @@ toolchain:
   read delegates stay tenant-membership-gated like the GraphQL guards).
   Copilot tool invocations audit
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
-  `command_gate` (action `postTaxedEntry` → `BOOK_JOURNAL_ENTRY`, scope
-  `tax:write`).
+  `command_gate`, which forwards journal actions to `act_gate::submit_journal`
+  (canonical-only since HC11).
 - Build/test/clippy (ALWAYS with `CARGO_INCREMENTAL=0`):
 
   ```bash
@@ -102,8 +105,11 @@ toolchain:
   CARGO_INCREMENTAL=0 cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings
   ```
 
-- The container suite uses testcontainers-rs and skips cleanly without Docker
-  (a bare green run may have silently skipped DB-backed proofs).
+- The container suite uses testcontainers-rs. Since HC01 the docker probe is
+  **fail-closed**: `SKIP_DOCKER_TESTS=1/true/yes/on` opts out, anything else
+  (incl. `=0`) runs the real-DB tests and hard-fails without Docker. A bare
+  green run no longer silently skips DB-backed proofs — use
+  `scripts/run-suite-counted.py` for the counted gate.
 - `tests-container/tests/copilot_evals.rs` is the deterministic copilot eval
   matrix (scripted `dsir::TestCompletionModel`, one shared fixture, spawned
   cases print a PASS/FAIL report) — extend `cases()` when adding tools or
@@ -178,5 +184,5 @@ checkboxes and append dated Progress Log entries as you implement.
 
 ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
 JS/TS package. Frontend follows the Stripe-like design tokens in
-`docs/ui-spec.md` / `apps/web/tailwind.config.ts` (tabular numerals for
+`docs/ui-spec.md` / `packages/design-tokens` (tabular numerals for
 financial figures, semantic colors reserved for status).

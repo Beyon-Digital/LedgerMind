@@ -132,3 +132,88 @@ pub fn projection_stream_digest(entries: &[(i64, Uuid, Uuid)]) -> String {
     }
     acc
 }
+
+/// The `migration_preflight_reports.report_id` for a preflight run.
+pub fn preflight_report_identity(operation_id: &Uuid, seq: i64) -> Uuid {
+    digest::effect_identity(operation_id, &format!("preflight-report:{seq}"))
+}
+
+/// The `migration_recovery_sets.set_id` for a backup manifest.
+pub fn recovery_set_identity(operation_id: &Uuid, seq: i64) -> Uuid {
+    digest::effect_identity(operation_id, &format!("recovery-set:{seq}"))
+}
+
+/// The `migration_approvals.approval_row_id` for an approve run.
+pub fn approval_identity(operation_id: &Uuid, seq: i64) -> Uuid {
+    digest::effect_identity(operation_id, &format!("cutover-approval:{seq}"))
+}
+
+/// The `migration_external_reports.report_id` for an external scan.
+pub fn external_report_identity(operation_id: &Uuid, seq: i64) -> Uuid {
+    digest::effect_identity(operation_id, &format!("external-report:{seq}"))
+}
+
+/// The `migration_postcheck_reports.report_id` for a postcheck run.
+pub fn postcheck_report_identity(operation_id: &Uuid, seq: i64) -> Uuid {
+    digest::effect_identity(operation_id, &format!("postcheck-report:{seq}"))
+}
+
+/// The `migration_quiesced_work.work_id` for one checkpointed job — the
+/// (job, epoch) pair re-derives identically on a retried quiesce.
+pub fn quiesced_work_identity(job_id: &Uuid, fence_epoch: i64) -> Uuid {
+    digest::effect_identity(job_id, &format!("quiesced-work:{fence_epoch}"))
+}
+
+/// Dedupe key for the summary work item an external scan raises when
+/// parked provider effects remain unresolved (one per op + fence window).
+pub fn external_work_item_key(operation_id: &Uuid, fence_epoch: i64) -> String {
+    format!("migration-external:{operation_id}:{fence_epoch}")
+}
+
+/// The cutover-approval binding (§7.6): everything the operator signed
+/// off on, hashed together — source watermark + stream digest, the PASS
+/// parity report, the applied schema head, the build identity, and the
+/// operation/book coordinates. `migration.activate` re-derives it from
+/// live state; a byte of drift → FAILED.
+#[allow(clippy::too_many_arguments)]
+pub fn cutover_intent_digest(
+    entity_id: &Uuid,
+    operation_id: &Uuid,
+    book_id: Option<&Uuid>,
+    source_high_water: i64,
+    source_digest: &str,
+    parity_report_id: &Uuid,
+    schema_head: &str,
+    build_id: &str,
+) -> String {
+    digest::sha256_hex(&format!(
+        "ledgermind/finance/migration/cutover-intent/v2\0\
+         {entity_id}\0{operation_id}\0{}\0{source_high_water}\0{source_digest}\0\
+         {parity_report_id}\0{schema_head}\0{build_id}",
+        book_id
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "-".to_string())
+    ))
+}
+
+/// The digest a `migration.approve` approval binds — the canonical
+/// payload digest of the approve command material evaluated with
+/// `approval_id = None`. Same derivation rule as
+/// `activation_intent_digest`: requester and consumer compute identically.
+pub fn approve_intent_digest(
+    entity_id: &Uuid,
+    operation_id: &Uuid,
+    book_id: Option<&Uuid>,
+) -> String {
+    digest::payload_digest(&digest::PayloadView {
+        command_type: super::APPROVE_OPERATION,
+        contract_version: 1,
+        entity_id,
+        book_id,
+        target: None,
+        source_refs: &serde_json::json!([]),
+        approval_id: None,
+        policy_revision: None,
+        payload: &serde_json::json!({"operation_id": operation_id.to_string()}),
+    })
+}

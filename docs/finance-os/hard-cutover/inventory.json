@@ -1,0 +1,1369 @@
+{
+  "manifest": "finance-os-hard-cutover.inventory",
+  "version": 1,
+  "source_sha": "829c832ec91ce6e9218abc8a5f44f5612eef3c71",
+  "branch": "finance-os-hard-cutover/integration",
+  "generated_at": "2026-10-04T21:06Z",
+  "generated_by": "devin-577fe082680240ec8e35e09865eb8c22",
+  "notes": [
+    "Inventoried at entrypoint granularity: every financial write/read path reachable by a caller, every transport route/field/tool/job, every shipped client caller.",
+    "Maturity vocabulary: ACTIVE_LEGACY (publicly reachable today on the legacy path), CANONICAL_UNMOUNTED (accepted canonical code with no public mount), CANONICAL_MOUNTED, SHARED (used by both paths), NONFINANCIAL.",
+    "LM-PAR-xx tags cross-reference REVIEW.md findings."
+  ],
+  "write_paths": [
+    {
+      "id": "W1",
+      "name": "REST journal posting",
+      "caller_path": "POST /api/v1/journal-entries -> api::journal::post_journal_entry -> accounting::service::post_journal_entry -> accounting::service::commit -> ledger::command::commit",
+      "writer_tables": [
+        "events",
+        "chart_of_accounts (upsert + current_balance accumulation)",
+        "projected_ledger_entries",
+        "tax_postings"
+      ],
+      "authorization": "HTTP scope gate ledger:write only; no ResolvedExecutionContext, no claim_id, no period guard, no book binding",
+      "command_type": "BOOK_JOURNAL_ENTRY",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": [
+        "LM-PAR-01",
+        "LM-PAR-02"
+      ]
+    },
+    {
+      "id": "W2",
+      "name": "GraphQL manual journal mutation",
+      "caller_path": "RootMutation.book_manual_journal_entry -> graphql::commit_command -> ledger::command::commit",
+      "writer_tables": [
+        "events",
+        "chart_of_accounts",
+        "projected_ledger_entries",
+        "tax_postings"
+      ],
+      "authorization": "PerimeterGuard ledger:write; no claim/period/book checks",
+      "command_type": "BOOK_JOURNAL_ENTRY",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": [
+        "LM-PAR-01",
+        "LM-PAR-02"
+      ]
+    },
+    {
+      "id": "W3",
+      "name": "Copilot command gate",
+      "caller_path": "POST /api/v1/copilot/tools/invoke (submit_journal_entry, post_taxed_entry) + MCP tools/call -> copilot::tools::invoke -> copilot::command_gate::submit -> ledger::command::commit",
+      "writer_tables": [
+        "events",
+        "chart_of_accounts",
+        "projected_ledger_entries",
+        "tax_postings"
+      ],
+      "authorization": "tool required_scope + TOOL_INVOKED audit; then raw ledger::commit with no claim/period/book",
+      "command_type": "BOOK_JOURNAL_ENTRY",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": [
+        "LM-PAR-01",
+        "LM-PAR-02",
+        "LM-PAR-05"
+      ]
+    },
+    {
+      "id": "W4",
+      "name": "Tax posting",
+      "caller_path": "POST /api/v1/tax/post -> tax::service::post_taxed_entry -> accounting::post_journal_entry -> ledger::command::commit",
+      "writer_tables": [
+        "events",
+        "chart_of_accounts",
+        "projected_ledger_entries",
+        "tax_postings"
+      ],
+      "authorization": "scope tax:write; no claim/period/book",
+      "command_type": "BOOK_JOURNAL_ENTRY",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": [
+        "LM-PAR-01",
+        "LM-PAR-02"
+      ]
+    },
+    {
+      "id": "W5",
+      "name": "Account upsert",
+      "caller_path": "POST /api/v1/accounts -> accounting::service::upsert_account -> ledger::command::commit (ACCOUNT_UPSERT) -> apply_account_upsert",
+      "writer_tables": [
+        "events",
+        "chart_of_accounts"
+      ],
+      "authorization": "scope ledger:write; no claim/book/period",
+      "command_type": "ACCOUNT_UPSERT",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": [
+        "LM-PAR-01"
+      ]
+    },
+    {
+      "id": "W6",
+      "name": "Canonical journal posting (dual-writes through legacy machinery)",
+      "caller_path": "finance::posting::service::post_journal -> commands::uow::execute -> posting::bridge::run -> ledger::command::commit + insert_journal + insert_journal_line",
+      "writer_tables": [
+        "command_receipts",
+        "audit_log",
+        "events",
+        "chart_of_accounts",
+        "projected_ledger_entries",
+        "tax_postings (legacy set)",
+        "book_journals",
+        "book_journal_lines",
+        "posting_idem_claims"
+      ],
+      "authorization": "ResolvedExecutionContext + verify_execution_binding + verify_book_scope; period FOR SHARE guard; claim accepted ONLY when envelope.claim_id.is_some() (optional); no journal:post capability requirement on the path",
+      "command_type": "journal.post (receipt) wrapping BOOK_JOURNAL_ENTRY (event) regardless of book kind",
+      "maturity": "CANONICAL_UNMOUNTED (no public route) and COUPLED to legacy projections",
+      "findings": [
+        "LM-PAR-01",
+        "LM-PAR-02",
+        "LM-PAR-03"
+      ]
+    },
+    {
+      "id": "W7",
+      "name": "Secondary book legs",
+      "caller_path": "finance::books::legs (book leg runner) -> ledger::command::commit(SECONDARY_BOOK_JOURNAL_ENTRY) -> event recorded but UNPROJECTED by legacy projectors",
+      "writer_tables": [
+        "events",
+        "book_journals",
+        "book_journal_lines"
+      ],
+      "authorization": "same UoW machinery as W6",
+      "command_type": "SECONDARY_BOOK_JOURNAL_ENTRY",
+      "maturity": "CANONICAL_UNMOUNTED",
+      "findings": [
+        "LM-PAR-03"
+      ]
+    },
+    {
+      "id": "W8",
+      "name": "Reconciliation override (GraphQL)",
+      "caller_path": "RootMutation.override_ai_reconciliation -> graphql::commit_command -> ledger::command::commit",
+      "writer_tables": [
+        "events"
+      ],
+      "authorization": "PerimeterGuard invoice:approve; recorded event has no projection (recorded-but-unprojected)",
+      "command_type": "RECONCILIATION_OVERRIDE",
+      "maturity": "ACTIVE_LEGACY",
+      "findings": []
+    }
+  ],
+  "read_paths": [
+    {
+      "id": "R1",
+      "name": "REST accounting reads",
+      "caller_path": "GET /api/v1/{accounts,accounts/{n},ledger,ledger/{n},ledger/{n}/page,overview,reports/*} -> accounting::service::{list_accounts,get_account,ledger_page,account_ledger_page,overview,general_ledger} + reports::{trial_balance,income_statement,balance_sheet}",
+      "reader_of": [
+        "chart_of_accounts.current_balance",
+        "projected_ledger_entries",
+        "events"
+      ],
+      "authorization": "ledger:read scope",
+      "maturity": "ACTIVE_LEGACY"
+    },
+    {
+      "id": "R2",
+      "name": "GraphQL ledger reads",
+      "caller_path": "RootQuery.get_account_balances / get_transaction_ledger",
+      "reader_of": [
+        "chart_of_accounts.current_balance",
+        "projected_ledger_entries"
+      ],
+      "authorization": "PerimeterGuard ledger:read",
+      "maturity": "ACTIVE_LEGACY"
+    },
+    {
+      "id": "R3",
+      "name": "Tax report",
+      "caller_path": "GET /api/v1/tax/report -> tax::service::tax_report",
+      "reader_of": [
+        "tax_postings"
+      ],
+      "authorization": "tax:read",
+      "maturity": "ACTIVE_LEGACY"
+    },
+    {
+      "id": "R4",
+      "name": "Copilot grounding/read tools",
+      "caller_path": "copilot::engine + grounding + tools (list_accounts,get_account,trial_balance,income_statement,balance_sheet,general_ledger) -> accounting::service reads",
+      "reader_of": [
+        "chart_of_accounts",
+        "projected_ledger_entries",
+        "events"
+      ],
+      "authorization": "tool required_scope (ledger:read) + mode filter",
+      "maturity": "ACTIVE_LEGACY"
+    },
+    {
+      "id": "R5",
+      "name": "Canonical book-journal reads",
+      "caller_path": "finance::{books,reporting,receivables,payables,treasury,temporal,close,...} read services over canonical tables",
+      "reader_of": [
+        "book_journals",
+        "book_journal_lines",
+        "per-domain canonical tables"
+      ],
+      "authorization": "ResolvedExecutionContext",
+      "maturity": "CANONICAL_UNMOUNTED"
+    },
+    {
+      "id": "R6",
+      "name": "SME reports + previews",
+      "caller_path": "finance::copilot::sme::invoke + finance::copilot::sme reports (cash_movement, ar_aging, ap_aging, statements, open_items, previews)",
+      "reader_of": [
+        "canonical AR/AP/open-item/reconciliation tables + book_journals"
+      ],
+      "authorization": "ResolvedExecutionContext via sme_dispatch; NOT advertised in capabilities()",
+      "maturity": "CANONICAL_UNMOUNTED (dispatch exists via tools::dispatch sme.* branch; registry omits them)",
+      "findings": [
+        "LM-PAR-05"
+      ]
+    }
+  ],
+  "canonical_domains": {
+    "posting": {
+      "module": "finance/posting",
+      "ops": [
+        "journal.post"
+      ],
+      "service": "service.rs::post_journal",
+      "mount": "CANONICAL_UNMOUNTED (internal callers only: revenue/legs/books/simulation)"
+    },
+    "commands": {
+      "module": "finance/commands",
+      "ops": [],
+      "service": "uow::execute (envelope/claim/receipt/audit/effects kernel)",
+      "mount": "KERNEL"
+    },
+    "authorization": {
+      "module": "finance/authorization",
+      "ops": [],
+      "service": "resolve::resolve_context + verify_execution_binding (catalog-only authority, membership->capabilities)",
+      "mount": "KERNEL"
+    },
+    "context": {
+      "module": "finance/context",
+      "ops": [],
+      "service": "books/periods/calendars/dimensions + Money/AccountingDate exact types",
+      "mount": "KERNEL"
+    },
+    "identity": {
+      "module": "finance/identity",
+      "ops": [
+        "create_organization",
+        "provision_company"
+      ],
+      "service": "entity/org/provisioning + compat mirrors",
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "books": {
+      "module": "finance/books",
+      "ops": [
+        "books.adjustment.post",
+        "books.batch.post",
+        "books.initialize",
+        "books.leg.secondary",
+        "books.map.activate",
+        "books.map.create",
+        "books.secondary.create"
+      ],
+      "service": "legs.rs PRIMARY via bridge + SECONDARY_BOOK_JOURNAL_ENTRY",
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "migration": {
+      "module": "finance/migration",
+      "ops": [
+        "migration.open",
+        "migration.expand",
+        "migration.backfill.batch",
+        "migration.verify",
+        "migration.activate",
+        "migration.rollback",
+        "migration.resume"
+      ],
+      "service": "open->expand->backfill->verify->activate state machine; activate requires PASS parity + P10 approval bound to intent digest; jobs-driven batch backfill",
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "jobs": {
+      "module": "finance/jobs",
+      "ops": [],
+      "service": "queue/outbox/inbox/effects/dead-letter + worker passes",
+      "mount": "KERNEL (no host)"
+    },
+    "evidence": {
+      "module": "finance/evidence",
+      "ops": [
+        "evidence.register",
+        "evidence.append_version",
+        "evidence.link",
+        "evidence.verify_link",
+        "evidence.set_hold",
+        "evidence.redact",
+        "extraction.record",
+        "extraction.review"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "workflow": {
+      "module": "finance/workflow",
+      "ops": [
+        "workflow.policy.upsert_set",
+        "workflow.policy.activate",
+        "workflow.policy.evaluate",
+        "workflow.approval.request",
+        "workflow.approval.decide",
+        "workflow.approval.revoke",
+        "workflow.approvals.expire_overdue",
+        "workflow.workitem.create",
+        "workflow.workitem.claim",
+        "workflow.workitem.claim_next",
+        "workflow.workitem.transition",
+        "workflow.workitems.sync_dead_letters",
+        "workflow.dead_letter.resolve",
+        "workflow.preview.create",
+        "workflow.previews.expire_overdue",
+        "workflow.execute"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "commercial": {
+      "module": "finance/commercial",
+      "ops": [
+        "commercial.party.create",
+        "commercial.party.update",
+        "commercial.account_role.map",
+        "commercial.contact.map",
+        "commercial.contacts.import",
+        "commercial.catalog.upsert",
+        "commercial.terms.upsert",
+        "commercial.beneficiary.register",
+        "commercial.beneficiary.revise",
+        "commercial.document_series.upsert",
+        "commercial.document.draft",
+        "commercial.document.update",
+        "commercial.document.issue",
+        "commercial.document.fulfill",
+        "commercial.document.correct",
+        "commercial.document.cancel_replace",
+        "commercial.document.void",
+        "commercial.document.discard",
+        "party.duplicate_suspect",
+        "payment.reapproval_required"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "receivables": {
+      "module": "finance/receivables",
+      "ops": [
+        "receivables.quote.convert",
+        "receivables.open_item.materialize",
+        "receivables.open_item.dispute",
+        "receivables.open_item.resolve_dispute",
+        "receivables.open_item.promise",
+        "receivables.open_item.write_off",
+        "receivables.open_item.close",
+        "receivables.allocation.apply",
+        "receivables.allocation.reverse"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "payables": {
+      "module": "finance/payables",
+      "ops": [
+        "payables.bill.register",
+        "payables.bill.submit",
+        "payables.bill.decide",
+        "payables.bill.post",
+        "payables.bill.cancel",
+        "payables.bill.resolve_duplicate",
+        "payables.open_item.materialize",
+        "payables.open_item.hold",
+        "payables.open_item.release_hold",
+        "payables.open_item.write_off",
+        "payables.open_item.close",
+        "payables.allocation.apply",
+        "payables.allocation.reverse"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "settlements": {
+      "module": "finance/settlements",
+      "ops": [
+        "payments.prepare",
+        "payments.approve",
+        "payments.release",
+        "payments.payment.record",
+        "payments.receipt.record",
+        "payments.refund.record",
+        "payments.chargeback.record",
+        "payments.unapplied.apply",
+        "payments.allocation.reverse",
+        "corrections.payment.correct",
+        "corrections.payment.reverse",
+        "corrections.refund.apply",
+        "corrections.credit.apply",
+        "corrections.credit.unwind"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "banking": {
+      "module": "finance/banking",
+      "ops": [
+        "banking.import.process"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "reconciliation": {
+      "module": "finance/reconciliation",
+      "ops": [
+        "bank.statement_line",
+        "recon.session.open",
+        "recon.session.close",
+        "recon.candidates.generate",
+        "recon.match.commit",
+        "recon.match.confirm",
+        "recon.match.reject",
+        "recon.match.reverse",
+        "recon.line.park",
+        "recon.line.ignore",
+        "recon.adjustment.record"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "integrations": {
+      "module": "finance/integrations",
+      "ops": [
+        "document_delivery.deliver",
+        "document_delivery.delivered",
+        "document_delivery.dispatch",
+        "document_delivery.requeue",
+        "psp.connection.open",
+        "psp.connection.request_activation",
+        "psp.connection.activate",
+        "psp.dispatch.submit",
+        "psp.dispatch.attest",
+        "psp.dispatch.reconcile",
+        "psp.settlement.land",
+        "psp.settlement.pull",
+        "psp.webhook",
+        "psp.webhook.receive"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "reporting": {
+      "module": "finance/reporting",
+      "ops": [],
+      "service": "canonical read models over book_journals + subledger (aging/statements/tie-out)",
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "expenses": {
+      "module": "finance/expenses",
+      "ops": [
+        "expenses.policy.upsert",
+        "expenses.policy.activate",
+        "expenses.claim.register",
+        "expenses.claim.submit",
+        "expenses.claim.decide",
+        "expenses.claim.post",
+        "expenses.claim.sync",
+        "expenses.claim.cancel",
+        "expenses.claim.void",
+        "expenses.claim.resolve_duplicate",
+        "expenses.card.clear"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "procurement": {
+      "module": "finance/procurement",
+      "ops": [
+        "procurement.budget.create",
+        "procurement.budget.close",
+        "procurement.requisition.create",
+        "procurement.requisition.submit",
+        "procurement.requisition.decide",
+        "procurement.requisition.convert",
+        "procurement.requisition.cancel",
+        "procurement.requisition.retry_reserve",
+        "procurement.po.create",
+        "procurement.po.submit",
+        "procurement.po.decide",
+        "procurement.po.cancel",
+        "procurement.po.mark_billed",
+        "procurement.po.mark_paid",
+        "procurement.po.retry_commit",
+        "procurement.receipt.record",
+        "procurement.receipt.decide_tolerance",
+        "procurement.match.policy.set",
+        "procurement.match.receive",
+        "procurement.match.apply",
+        "procurement.match.decide",
+        "procurement.match_tolerance"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "inventory": {
+      "module": "finance/inventory",
+      "ops": [
+        "inventory.item.create",
+        "inventory.item.update",
+        "inventory.warehouse.create",
+        "inventory.location.create",
+        "inventory.costing_policy.set",
+        "inventory.receipt",
+        "inventory.issue",
+        "inventory.adjust",
+        "inventory.reserve",
+        "inventory.reservation.release",
+        "inventory.transfer.dispatch",
+        "inventory.transfer.receive",
+        "inventory.transfer.cancel",
+        "inventory.source_document.register"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "projects": {
+      "module": "finance/projects",
+      "ops": [
+        "projects.project.create",
+        "projects.project.transition",
+        "projects.budget.create",
+        "projects.budget.close",
+        "projects.cost_center.create",
+        "projects.milestone.create",
+        "projects.milestone.transition",
+        "projects.cost.create",
+        "projects.cost.transition",
+        "projects.time.create",
+        "projects.time.price",
+        "projects.time.transition",
+        "projects.entry.mark_billed",
+        "projects.commitment.create",
+        "projects.commitment.submit",
+        "projects.commitment.commit",
+        "projects.commitment.consume",
+        "projects.commitment.release",
+        "projects.commitment.cancel",
+        "projects.rate_profile.create",
+        "projects.rate_profile.retire",
+        "projects.rate_version.create",
+        "projects.rate_version.transition",
+        "projects.driver.create",
+        "projects.driver.retire",
+        "projects.wip_policy.create",
+        "projects.wip_policy.retire",
+        "projects.wip.evaluate",
+        "projects.wip.recognize",
+        "projects.wip.recognize.request",
+        "projects.recurring.create",
+        "projects.recurring.add_version",
+        "projects.recurring.transition",
+        "projects.recurring.renew",
+        "projects.recurring.cancel",
+        "projects.recurring.scan",
+        "projects.recurring.generate",
+        "projects.recurring.repair",
+        "projects.recurring.usage",
+        "projects.allocation.run",
+        "projects.pnl",
+        "projects.pnl.worker"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "fx": {
+      "module": "finance/fx",
+      "ops": [
+        "fx.rates.publish",
+        "fx.rates.manual",
+        "fx.receipt.record",
+        "fx.payment.record",
+        "fx.unapplied.apply",
+        "fx.allocation.reverse",
+        "fx.revaluation.run",
+        "fx.revaluation.reverse"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "assets": {
+      "module": "finance/assets",
+      "ops": [
+        "assets.asset.register",
+        "assets.asset.capitalize",
+        "assets.asset.impair",
+        "assets.asset.dispose",
+        "assets.schedule.revise",
+        "assets.occurrence.post",
+        "assets.occurrence.post_due",
+        "assets.lease.profile.create",
+        "assets.lease.profile.enable",
+        "assets.lease.activate",
+        "assets.lease.register",
+        "assets.deferral.register",
+        "assets.deferral.settle"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "revenue": {
+      "module": "finance/revenue",
+      "ops": [
+        "revenue.contract.create",
+        "revenue.contract.modify",
+        "revenue.contract.activate",
+        "revenue.contract.cancel",
+        "revenue.contract.complete",
+        "revenue.contract.position",
+        "revenue.billing.execute",
+        "revenue.recognition.execute",
+        "revenue.credit.issue",
+        "revenue.schedule.scan"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "intercompany": {
+      "module": "finance/intercompany",
+      "ops": [
+        "intercompany.operation.prepare",
+        "intercompany.operation.commit",
+        "intercompany.operation.compensation_required",
+        "intercompany.operation.compensate",
+        "intercompany.operation.reconcile",
+        "intercompany.counterpart.accept",
+        "intercompany.counterpart.reject",
+        "ic.intent.v1",
+        "ic.committed.v1",
+        "ic.compensated.v1",
+        "ic.reconciled.v1",
+        "ic.rejected.v1"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "consolidation": {
+      "module": "finance/consolidation",
+      "ops": [
+        "consolidation.group.create",
+        "consolidation.group.activate",
+        "consolidation.group.archive",
+        "consolidation.member.add",
+        "consolidation.member.remove",
+        "consolidation.member.update",
+        "consolidation.mapping.put",
+        "consolidation.mapping.retire",
+        "consolidation.elimination_rule.create",
+        "consolidation.elimination_rule.review",
+        "consolidation.elimination_rule.retire",
+        "consolidation.run.execute"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "close": {
+      "module": "finance/close",
+      "ops": [
+        "close.definition.create",
+        "close.definition.revise",
+        "close.definition.activate",
+        "close.definition.retire",
+        "close.run.open",
+        "close.readiness.evaluate",
+        "close.period.commit",
+        "close.period.reopen",
+        "close.signoff.record",
+        "close.evidence.attach"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "controls": {
+      "module": "finance/controls",
+      "ops": [
+        "controls.seed",
+        "controls.definitions.register",
+        "controls.evaluate",
+        "controls.alerts.acknowledge"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "treasury": {
+      "module": "finance/treasury",
+      "ops": [
+        "treasury.cash_accounts.declare",
+        "treasury.assumptions.register",
+        "treasury.assumptions.withdraw",
+        "treasury.forecast.run",
+        "treasury.scenario.evaluate",
+        "treasury.suggestions.propose",
+        "treasury.suggestions.apply"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "temporal": {
+      "module": "finance/temporal",
+      "ops": [
+        "temporal.snapshot.capture",
+        "temporal.journal_lines",
+        "temporal.account_activity"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "simulation": {
+      "module": "finance/simulation",
+      "ops": [
+        "simulation.scenario.open",
+        "simulation.scenario.run",
+        "simulation.scenario.apply",
+        "simulation.scenario.post",
+        "app.simulation_run"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "extensions": {
+      "module": "finance/extensions",
+      "ops": [
+        "extensions.packs.register",
+        "extensions.packs.activate",
+        "extensions.packs.suspend",
+        "extensions.config.append",
+        "extensions.config.review"
+      ],
+      "mount": "CANONICAL_UNMOUNTED"
+    },
+    "copilot_finance": {
+      "module": "finance/copilot",
+      "ops": [
+        "agent.automation.register",
+        "agent.automation.activate",
+        "agent.automation.suspend",
+        "agent.automation.disable",
+        "agent.automation.cancel",
+        "agent.automation.run",
+        "agent.automation.import",
+        "agent.eval.dataset.register",
+        "agent.eval.run",
+        "agent.eval.run.queue",
+        "agent.memory.record",
+        "agent.ar_specialist",
+        "agent.ap_specialist",
+        "agent.close_assistant",
+        "agent.controller_reviewer"
+      ],
+      "mount": "CANONICAL_UNMOUNTED + sme read/preview tools (hidden from registry)"
+    }
+  },
+  "http_routes": [
+    {
+      "route": "GET /health",
+      "handler": "health",
+      "auth": "none",
+      "writes": false,
+      "maturity": "KEEP",
+      "notes": "unauthenticated liveness"
+    },
+    {
+      "route": "POST /dev/token",
+      "handler": "main::dev_token",
+      "auth": "CORE_DEV_AUTH=1 and no AUTH_SERVICE_ISSUER_URL",
+      "writes": false,
+      "maturity": "KEEP (dev-only)"
+    },
+    {
+      "route": "GET /auth/tenants",
+      "handler": "auth tenants",
+      "auth": "bearer",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "POST /auth/workspaces",
+      "handler": "workspaces::create_workspace",
+      "auth": "bearer",
+      "writes": false,
+      "maturity": "KEEP (nonfinancial)"
+    },
+    {
+      "route": "GET /auth/workspaces/{id}",
+      "handler": "workspaces::workspace_status",
+      "auth": "bearer",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "POST /auth/invitations/{token}/accept",
+      "handler": "workspaces::accept_invitation",
+      "auth": "bearer",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "GET+PUT /api/v1/preferences",
+      "handler": "workspaces::preferences",
+      "auth": "bearer",
+      "writes": true,
+      "maturity": "KEEP (nonfinancial)"
+    },
+    {
+      "route": "GET /api/v1/accounts",
+      "handler": "accounting::list_accounts",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "chart_of_accounts",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (read over canonical account master; drop current_balance semantics)"
+    },
+    {
+      "route": "POST /api/v1/accounts",
+      "handler": "accounting::upsert_account",
+      "auth": "ledger:write",
+      "writes": true,
+      "writer": "W5",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/accounts/{number}",
+      "handler": "accounting::get_account",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "chart_of_accounts",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET+POST /api/v1/contacts",
+      "handler": "contacts",
+      "auth": "ledger:*",
+      "writes": true,
+      "maturity": "ACTIVE_LEGACY -> REPLACE (commercial.party/contact ops)"
+    },
+    {
+      "route": "POST /api/v1/journal-entries",
+      "handler": "api::journal::post_journal_entry",
+      "auth": "ledger:write",
+      "writes": true,
+      "writer": "W1",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (/api/v2/finance journal.post)"
+    },
+    {
+      "route": "GET /api/v1/reports/trial-balance",
+      "handler": "accounting::reports::trial_balance",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "projected_ledger_entries+events",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (finance::reporting over book_journals)"
+    },
+    {
+      "route": "GET /api/v1/reports/income-statement",
+      "handler": "accounting::reports::income_statement",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "projected_ledger_entries",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/reports/balance-sheet",
+      "handler": "accounting::reports::balance_sheet",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "projected_ledger_entries",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/ledger/{number}",
+      "handler": "accounting::general_ledger",
+      "auth": "ledger:read",
+      "writes": false,
+      "reads": "projected_ledger_entries",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/ledger/{number}/page",
+      "handler": "accounting::account_ledger_page",
+      "auth": "ledger:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/ledger",
+      "handler": "accounting::ledger_page",
+      "auth": "ledger:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/overview",
+      "handler": "accounting::overview",
+      "auth": "ledger:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/tax/codes",
+      "handler": "tax::list_tax_codes",
+      "auth": "tax:read",
+      "writes": false,
+      "reads": "tax_codes",
+      "maturity": "ACTIVE_LEGACY -> evaluate (tax domain has no canonical finance module; keep or fold into commercial)"
+    },
+    {
+      "route": "POST /api/v1/tax/codes + GET /api/v1/tax/codes/{code} + deactivate",
+      "handler": "tax::service",
+      "auth": "tax:write|read",
+      "writes": true,
+      "tables": [
+        "tax_codes"
+      ],
+      "maturity": "ACTIVE_LEGACY -> evaluate"
+    },
+    {
+      "route": "POST /api/v1/tax/compute",
+      "handler": "tax::compute_tax",
+      "auth": "tax:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> evaluate"
+    },
+    {
+      "route": "POST /api/v1/tax/post",
+      "handler": "tax::post_taxed_entry",
+      "auth": "tax:write",
+      "writes": true,
+      "writer": "W4",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "route": "GET /api/v1/tax/report",
+      "handler": "tax::tax_report",
+      "auth": "tax:read",
+      "writes": false,
+      "reads": "tax_postings",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (needs canonical tax attribution)"
+    },
+    {
+      "route": "GET /api/v1/tax/packs",
+      "handler": "tax::list_tax_packs",
+      "auth": "tax:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> evaluate (extensions.packs ops overlap)"
+    },
+    {
+      "route": "GET /api/v1/tax/resolve",
+      "handler": "tax::resolve_tax",
+      "auth": "tax:read",
+      "writes": false,
+      "maturity": "ACTIVE_LEGACY -> evaluate"
+    },
+    {
+      "route": "GET+POST /api/v1/tax/registrations + upgrade",
+      "handler": "tax::registrations",
+      "auth": "tax:*",
+      "writes": true,
+      "tables": [
+        "tax_registrations"
+      ],
+      "maturity": "ACTIVE_LEGACY -> evaluate"
+    },
+    {
+      "route": "POST /api/v1/copilot/chat",
+      "handler": "copilot::chat",
+      "auth": "copilot:write",
+      "writes": true,
+      "maturity": "KEEP (nonfinancial delegate; audit/scope stay)"
+    },
+    {
+      "route": "GET /api/v1/copilot/sessions/{id}",
+      "handler": "copilot::session",
+      "auth": "membership",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "POST /api/v1/copilot/suggest",
+      "handler": "copilot::suggest",
+      "auth": "copilot:write",
+      "writes": true,
+      "maturity": "KEEP (suggestion records, no ledger write)"
+    },
+    {
+      "route": "GET /api/v1/copilot/suggestions + accept",
+      "handler": "copilot::suggestions/accept",
+      "auth": "copilot:write",
+      "writes": true,
+      "writer": "via command_gate W3",
+      "maturity": "REPLACE the post-accept dispatch (financial effects must route through canonical UoW); keep suggestion plumbing"
+    },
+    {
+      "route": "GET+POST /api/v1/copilot/reconciliations + decide",
+      "handler": "copilot::reconciliations",
+      "auth": "copilot:write",
+      "writes": true,
+      "maturity": "REPLACE dispatch (recon.* canonical ops)"
+    },
+    {
+      "route": "GET+POST+DELETE /api/v1/copilot/automations",
+      "handler": "copilot::automations",
+      "auth": "copilot:write",
+      "writes": true,
+      "maturity": "KEEP + REPLACE execution path (agent.* ops)"
+    },
+    {
+      "route": "GET /api/v1/copilot/tools + POST /tools/invoke",
+      "handler": "copilot::tools::{list_tools,invoke}",
+      "auth": "per-tool required_scope",
+      "writes": true,
+      "writer": "W3 for mutations",
+      "maturity": "REPLACE dispatch layer; KEEP scope-gated audited envelope"
+    },
+    {
+      "route": "GET /api/v1/copilot/conversations + /{id}",
+      "handler": "copilot::conversations",
+      "auth": "membership",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "POST /api/v1/copilot/runs + GET /runs/{id} + /events + /cancel",
+      "handler": "copilot::runs",
+      "auth": "copilot:write/membership",
+      "writes": true,
+      "maturity": "KEEP (durable run/transcript/cancel substrate)"
+    },
+    {
+      "route": "GET /api/v1/copilot/models + /capabilities",
+      "handler": "copilot::models/capabilities",
+      "auth": "membership",
+      "writes": false,
+      "maturity": "REPLACE capabilities() registry content (LM-PAR-05)"
+    },
+    {
+      "route": "GET /api/v1/media* (list,stats,upload-url,{id},download,extract)",
+      "handler": "media::*",
+      "auth": "media:*",
+      "writes": true,
+      "maturity": "KEEP (nonfinancial)"
+    },
+    {
+      "route": "GET+POST /api/v1/local/session|status|cloud/* + GET /runtime-config.json + POST /mcp",
+      "handler": "local::http",
+      "auth": "loopback/dev",
+      "writes": true,
+      "maturity": "KEEP + MCP inherits tool-dispatch changes"
+    },
+    {
+      "route": "WS /ws/chat",
+      "handler": "ws",
+      "auth": "bearer",
+      "writes": false,
+      "maturity": "KEEP"
+    },
+    {
+      "route": "POST /graphql",
+      "handler": "graphql schema",
+      "auth": "PerimeterGuard (errors in envelope)",
+      "writes": true,
+      "maturity": "financial fields REPLACE; copilot/media fields KEEP"
+    }
+  ],
+  "graphql_fields": [
+    {
+      "field": "RootQuery.get_account_balances",
+      "guard": "ledger:read",
+      "reads": "chart_of_accounts.current_balance",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "field": "RootQuery.get_transaction_ledger",
+      "guard": "ledger:read",
+      "reads": "projected_ledger_entries",
+      "maturity": "ACTIVE_LEGACY -> REPLACE"
+    },
+    {
+      "field": "RootQuery.get_private_document_url",
+      "guard": "media scope",
+      "maturity": "KEEP"
+    },
+    {
+      "field": "RootQuery.copilot_suggestions / copilot_chat_session / copilot_automations",
+      "guard": "membership",
+      "maturity": "KEEP"
+    },
+    {
+      "field": "RootMutation.book_manual_journal_entry",
+      "guard": "ledger:write",
+      "writer": "W2",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (contract: frozen golden SDL \u2014 cutover needs a breaking-change decision or deprecation path)"
+    },
+    {
+      "field": "RootMutation.override_ai_reconciliation",
+      "guard": "invoice:approve",
+      "writer": "W8",
+      "maturity": "ACTIVE_LEGACY -> REPLACE (recon.* ops)"
+    },
+    {
+      "field": "RootMutation.copilot_* (suggest, accept_suggestion, propose/accept/reject_reconciliation, chat, create_automation)",
+      "guard": "membership/copilot",
+      "maturity": "KEEP + REPLACE post-accept dispatch"
+    }
+  ],
+  "mcp_surface": [
+    {
+      "entry": "POST /mcp (local::http::mcp_http)",
+      "transport": "streamable-HTTP single-shot",
+      "dispatch": "mcp::dispatch -> copilot::tools::invoke",
+      "maturity": "KEEP transport; REPLACE tool dispatch"
+    },
+    {
+      "entry": "ledgermind-mcp stdio binary (feature local)",
+      "modes": [
+        "proxy to running server /mcp",
+        "standalone via local::boot"
+      ],
+      "maturity": "KEEP; REPLACE tool dispatch"
+    }
+  ],
+  "copilot_tools_registered": [
+    {
+      "name": "list_accounts",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting reads",
+      "maturity": "REPLACE (canonical account master)"
+    },
+    {
+      "name": "get_account",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting reads",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "submit_journal_entry",
+      "scope": "ledger:write",
+      "effect": "Mutation",
+      "dispatch": "command_gate -> ledger::commit",
+      "maturity": "REPLACE (journal.post UoW with claim)"
+    },
+    {
+      "name": "post_taxed_entry",
+      "scope": "tax:write",
+      "effect": "Mutation",
+      "dispatch": "command_gate -> ledger::commit",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "trial_balance",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting::reports",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "income_statement",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting::reports",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "balance_sheet",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting::reports",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "general_ledger",
+      "scope": "ledger:read",
+      "effect": "ReadOnly",
+      "dispatch": "accounting::service",
+      "maturity": "REPLACE"
+    },
+    {
+      "name": "list_tax_codes|get_tax_code|compute_tax|tax_report|list_tax_packs|list_tax_registrations|resolve_tax",
+      "scope": "tax:read",
+      "effect": "ReadOnly",
+      "dispatch": "tax::service",
+      "maturity": "evaluate"
+    },
+    {
+      "name": "create_tax_code|deactivate_tax_code|enable_tax_pack",
+      "scope": "tax:write",
+      "effect": "Mutation",
+      "dispatch": "tax::service",
+      "maturity": "evaluate"
+    },
+    {
+      "name": "list_media|get_media|extract_document_text|upload_url|delete_media",
+      "scope": "media:*",
+      "effect": "mixed",
+      "dispatch": "media::*",
+      "maturity": "KEEP"
+    }
+  ],
+  "copilot_tools_hidden": {
+    "note": "14 sme.* tools implemented at finance/copilot/sme/mod.rs and dispatched by tools::dispatch `sme.*` branch, but EXCLUDED from copilot::capabilities::capabilities() model-visible registry (LM-PAR-05). Read/Preview effects only.",
+    "names": [
+      "sme.cash_movement",
+      "sme.ar_aging",
+      "sme.ap_aging",
+      "sme.customer_statement",
+      "sme.vendor_statement",
+      "sme.unmatched_bank_items",
+      "sme.open_items",
+      "sme.document_status",
+      "sme.bill_status",
+      "sme.payment_status",
+      "sme.preview_record_payment",
+      "sme.preview_record_receipt",
+      "sme.preview_confirm_match",
+      "sme.preview_correct_document"
+    ],
+    "maturity": "REPLACE registry to advertise; dispatch stays canonical"
+  },
+  "worker_host": {
+    "present": false,
+    "evidence": "main.rs: Settings -> DbRegistry -> db::bootstrap -> lm::bind -> app_router_with -> serve. No job/inbox/outbox/effect loops are started anywhere in binary code paths.",
+    "available_passes": "finance::jobs::worker::{run_jobs_once,process_inbox_once,drain_outbox_once,drive_effects_once} + queue::{enqueue,claim,heartbeat,complete,fail,request_cancel} + dead-letter handling + fenced leases \u2014 all CANONICAL_UNMOUNTED",
+    "producers": [
+      "migration::activate::resume + backfill (migration.backfill.batch)",
+      "revenue::jobs (revenue.schedule.scan, revenue.billing/recognition.execute)",
+      "projects::recurring (projects.recurring.scan/generate) + projects.pnl.worker",
+      "copilot::enterprise::schedules (agent.automation.run queue)",
+      "banking::imports (banking.import.process)",
+      "commercial::documents::ddl (document_delivery.deliver/.dispatch)",
+      "integrations::document_delivery::intents",
+      "integrations::payments::{dispatch,webhooks} (psp.* outbox effects)",
+      "expenses::claims (expenses.claim.sync)",
+      "close, intercompany::transport (ic.* inbox messages)",
+      "workflow (workflow.approvals.expire_overdue, previews.expire_overdue, workitems.sync_dead_letters)"
+    ],
+    "finding": "LM-PAR-06"
+  },
+  "tables": {
+    "shared_canonical_keep": [
+      "events (append-only event store; canonical + legacy share it)",
+      "chart_of_accounts (account MASTER \u2014 keep; current_balance column is a legacy projection accumulator on the master row)",
+      "command_receipts",
+      "audit_log",
+      "execution_audit",
+      "book_journals",
+      "book_journal_lines",
+      "posting_idem_claims",
+      "jobs",
+      "job_leases",
+      "outbox_events",
+      "inbox_messages",
+      "external_effects",
+      "dead_letters",
+      "evidence_objects",
+      "evidence_links",
+      "evidence_versions",
+      "workflow_* (policies, approvals, work_items, previews, dead letters)",
+      "migration_operations + migration_* tables",
+      "legal_entity_profile",
+      "books",
+      "fiscal_calendars/periods",
+      "dimension_sets",
+      "all per-domain canonical tables under migrations 000114-000151"
+    ],
+    "legacy_projection_retire": [
+      "projected_ledger_entries (legacy per-line projection; readers must re-point to book_journals)",
+      "chart_of_accounts.current_balance (accumulator maintained only by apply_journal_entry; becomes unread once readers migrate)",
+      "tax_postings (legacy tax attribution projection; canonical equivalent needed before DELETE)"
+    ],
+    "nonfinancial_keep": [
+      "media_objects",
+      "tax_codes",
+      "tax_registrations",
+      "bridge_messages",
+      "contacts/documents tables",
+      "copilot_* tables (conversations, runs, suggestions, automations)",
+      "tenant preferences"
+    ],
+    "catalog_keep": [
+      "global_catalog.tenants",
+      "entity_memberships",
+      "service_principals",
+      "legal_entity_directory",
+      "authorization_claims"
+    ]
+  },
+  "clients": [
+    {
+      "client": "apps/web Vite SPA (src/features/**)",
+      "calls": "lib/accounting-api.ts -> /api/v1/* (accounts, journal-entries, ledger, reports, overview, contacts, tax)",
+      "plus": "lib/copilot-api.ts + copilot-events.ts (SSE runs/events + last-event-id)",
+      "maturity": "MIGRATE to /api/v2/finance + TanStack"
+    },
+    {
+      "client": "apps/mobile Expo",
+      "calls": "src/lib/api.ts + copilot-api.ts + documents.ts -> /api/v1/*",
+      "maturity": "MIGRATE (preserve EAS ownership, SDK-57)"
+    },
+    {
+      "client": "packages/api-client",
+      "calls": "accounting.ts/copilot.ts/sse.ts/http.ts \u2014 the shared REST client web+mobile should converge on",
+      "maturity": "EXTEND for v2"
+    },
+    {
+      "client": "apps/web retained Next.js trees (app/(dashboard)/*, components/{journal-entry-form,reconciliation-override-form,document-viewer,bridge-panel,dm-panel})",
+      "calls": "GraphQL bookManualJournalEntry + overrideAiReconciliation + queries via urql (fixture-contract code, not in Vite build)",
+      "maturity": "ARCHIVE then DELETE once fixtures ported (AGENTS.md retention clause expires at port)"
+    },
+    {
+      "client": "apps/desktop Tauri (src-tauri)",
+      "calls": "local embedded runtime -> same REST surface + /mcp",
+      "maturity": "MIGRATE with local runtime"
+    },
+    {
+      "client": "ledgermind-mcp stdio + POST /mcp",
+      "calls": "copilot tool registry",
+      "maturity": "MIGRATE via tool dispatch replacement"
+    }
+  ],
+  "binaries_and_features": [
+    {
+      "bin": "core",
+      "desc": "HTTP server (REST+GraphQL+WS+MCP)",
+      "maturity": "KEEP + ADD worker host"
+    },
+    {
+      "bin": "ledgermind-local (feature local)",
+      "desc": "embedded desktop runtime",
+      "maturity": "KEEP + finance v2 mount + local worker lifecycle"
+    },
+    {
+      "bin": "ledgermind-mcp (feature local)",
+      "desc": "stdio MCP",
+      "maturity": "KEEP"
+    },
+    {
+      "features": "local, local-bundled, ocr",
+      "maturity": "KEEP"
+    }
+  ],
+  "cross_cutting": [
+    {
+      "id": "X1",
+      "item": "cors_layer()",
+      "current": "allows AUTHORIZATION, CONTENT_TYPE, x-tenant-id, x-filename; methods GET/POST/PATCH/DELETE/OPTIONS",
+      "gap": "no last-event-id, no idempotency-key, no PUT",
+      "finding": "LM-PAR-07"
+    },
+    {
+      "id": "X2",
+      "item": "CI rust-release.yml",
+      "current": "clippy --locked --all-targets + cargo test --locked (apps/core) + release build",
+      "gap": "never runs tests-container; a green release proves nothing real-DB",
+      "finding": "LM-PAR-08"
+    },
+    {
+      "id": "X3",
+      "item": "tests-container skip semantics",
+      "current": "testcontainers skip-clean without Docker; SKIP_DOCKER_TESTS presence-based",
+      "gap": "green run can be a fully skipped run",
+      "finding": "LM-PAR-08 (fail-closed gate needed)"
+    },
+    {
+      "id": "X4",
+      "item": "TASKS.md vs progress.json ledger drift",
+      "finding": "LM-PAR-10",
+      "note": "tasks.json (this program) is sole mutable ledger now"
+    }
+  ]
+}

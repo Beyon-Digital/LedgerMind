@@ -55,7 +55,7 @@ use core_lib::workspaces::OWNER_SCOPES;
 use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 
 pub fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 const POST_DATE: &str = "2026-06-15";
@@ -911,6 +911,8 @@ async fn stage_and_drive(
             parser_version: 1,
             mapping: csv_mapping(),
         },
+        None,
+        None,
     )
     .await
     .expect("stage import");

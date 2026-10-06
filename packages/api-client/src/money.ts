@@ -1,3 +1,10 @@
+/** True iff `value` is a well-formed Monetary_String under the scale-4 codec
+ * (optional sign, digits, optional fractional part) — the same acceptance
+ * rule `scaledMoney` applies before truncation. */
+export function isMoneyString(value: string | undefined | null): boolean {
+  return /^-?\d+(\.\d+)?$/.test((value ?? "").trim());
+}
+
 /** Parse a Monetary_String into a fixed-point bigint (scale 4) without float drift. */
 export function scaledMoney(value: string | undefined | null): bigint {
   const trimmed = (value ?? "").trim();

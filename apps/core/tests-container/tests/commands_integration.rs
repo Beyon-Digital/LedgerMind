@@ -1,6 +1,7 @@
 //! Command-path integration (task 5.x) — native commit semantics against a
-//! live container: optimistic concurrency, verbatim payloads, same-transaction
-//! projections, resilient degradation, append-only preservation.
+//! live container: optimistic concurrency, verbatim payloads, append-only
+//! commit (HC11 — no projector inside the transaction), resilient
+//! degradation, append-only preservation.
 
 mod common;
 
@@ -54,7 +55,7 @@ async fn post(router: &axum::Router, body: Value, token: &str) -> Value {
 
 #[tokio::test]
 async fn native_commit_end_to_end() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -92,43 +93,47 @@ async fn native_commit_end_to_end() {
     assert!(provisioned.success);
 
     let router = core_lib::app_router_with(Some(registry.clone()));
-    let token = mint(&tenant_a.to_string(), "tenant_cmds_a", &["ledger:write"]);
 
-    // --- E2E: bookManualJournalEntry through GraphQL ------------------------
+    // --- E2E: overrideAiReconciliation through GraphQL ----------------------
+    // The only copilot-era mutation that still commits through `ledger::commit`
+    // — a marker event, verbatim payload, canonical provenance tag.
+    let token_approve = mint(&tenant_a.to_string(), "tenant_cmds_a", &["invoice:approve"]);
+    let bank_tx = Uuid::new_v4();
+    let matched = Uuid::new_v4();
     let out = post(
         &router,
         serde_json::json!({
-            "query": "mutation($t: ID!, $input: JournalEntryInput!) { \
-              bookManualJournalEntry(tenantId: $t, input: $input) { \
-                success aggregateVersion errorDetails } }",
+            "query": "mutation($t: ID!, $input: ReconciliationOverrideInput!) { \
+              overrideAiReconciliation(tenantId: $t, input: $input) { success reconciledAt } }",
             "variables": {
                 "t": tenant_a,
                 "input": {
-                    "description": "E2E entry",
-                    "valueDate": "2026-01-20",
-                    "lines": [
-                        {"accountNumber":"1000","debitAmount":"1200.0000","creditAmount":"0.0000"},
-                        {"accountNumber":"2000","debitAmount":"0.0000","creditAmount":"1200.0000"}
-                    ]
+                    "bankTransactionId": bank_tx,
+                    "matchedSystemEntityId": matched,
+                    "overrideReason": "operator confirmed match"
                 }
             }
         }),
-        &token,
+        &token_approve,
     )
     .await;
     assert!(out["errors"].is_null(), "{out}");
-    let status = &out["data"]["bookManualJournalEntry"];
-    assert_eq!(status["success"], true, "{out}");
-    assert_eq!(status["aggregateVersion"], 1);
-    assert!(status["errorDetails"].is_null());
+    let rec = &out["data"]["overrideAiReconciliation"];
+    assert_eq!(rec["success"], true, "{out}");
+    assert!(rec["reconciledAt"].as_str().unwrap().contains("+00:00"));
 
-    // Event appended exactly once at version 1 with verbatim snake_case data.
+    // Event appended exactly once at version 1 with the verbatim payload and
+    // the canonical provenance tag (the retired fence requires it).
     let pool_conn = registry.dedicated_tenant_pool_connection().await.unwrap();
     let ev = ConnectionTrait::query_one(
         &pool_conn,
         Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
-            "SELECT version::text AS v, event_type, data->'lines'->0->>'debit_amount' AS d0 FROM \"tenant_cmds_a\".events"
+            "SELECT version::text AS v, event_type, \
+                    data->>'bank_transaction_id' AS btx, \
+                    data->>'override_reason' AS reason, \
+                    metadata->>'runtime' AS rt \
+             FROM \"tenant_cmds_a\".events"
                 .to_string(),
         ),
     )
@@ -138,47 +143,48 @@ async fn native_commit_end_to_end() {
     assert_eq!(ev.try_get::<String>("", "v").unwrap(), "1");
     assert_eq!(
         ev.try_get::<String>("", "event_type").unwrap(),
-        "BOOK_JOURNAL_ENTRY"
+        "RECONCILIATION_OVERRIDE"
     );
     assert_eq!(
-        ev.try_get::<String>("", "d0").unwrap(),
-        "1200.0000",
-        "amount must ride verbatim"
+        ev.try_get::<String>("", "btx").unwrap(),
+        bank_tx.to_string(),
+        "payload must ride verbatim"
     );
+    assert_eq!(
+        ev.try_get::<String>("", "reason").unwrap(),
+        "operator confirmed match"
+    );
+    assert_eq!(ev.try_get::<String>("", "rt").unwrap(), "canonical");
 
-    // Projections applied in-tx: balances + one entry per line.
-    let bal = ConnectionTrait::query_all(
-        &pool_conn,
-        Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT account_number, current_balance::text AS b FROM \"tenant_cmds_a\".chart_of_accounts ORDER BY account_number"
-                .to_string(),
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(bal.len(), 2);
-    assert_eq!(bal[0].try_get::<String>("", "b").unwrap(), "1200.0000");
-    assert_eq!(bal[1].try_get::<String>("", "b").unwrap(), "-1200.0000");
-
-    let entries = ConnectionTrait::query_one(
-        &pool_conn,
-        Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT count(*)::text AS n FROM \"tenant_cmds_a\".projected_ledger_entries"
-                .to_string(),
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(entries.try_get::<String>("", "n").unwrap(), "2");
+    // HC11/RM-04/RM-05: the legacy projection surface stays empty — no
+    // projected rows, no auto-seeded chart accounts, no balance cache.
+    for (table, label) in [
+        ("projected_ledger_entries", "frozen projection"),
+        ("chart_of_accounts", "no auto chart upsert"),
+        ("tax_postings", "frozen tax table"),
+    ] {
+        let n = ConnectionTrait::query_one(
+            &pool_conn,
+            Statement::from_string(
+                sea_orm::DatabaseBackend::Postgres,
+                format!("SELECT count(*)::text AS n FROM \"tenant_cmds_a\".{table}"),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            n.try_get::<String>("", "n").unwrap(),
+            "0",
+            "{label}: {table} must stay empty"
+        );
+    }
 
     // --- Optimistic concurrency (Property 10/12): direct handler calls ------
     let agg = Uuid::new_v4();
     let cmd_ok = core_lib::ledger::CommitCommand {
         user_id: "user-cmds".into(),
-        command_type: "LEDGER_SEED".into(),
+        command_type: "RECONCILIATION_OVERRIDE".into(),
         aggregate_id: agg,
         expected_version: 0,
         execution_id: None,
@@ -211,7 +217,7 @@ async fn native_commit_end_to_end() {
     // Stale expected_version ⇒ conflict, version unmoved (stored head is 1).
     let cmd_conflict = core_lib::ledger::CommitCommand {
         user_id: "user-cmds".into(),
-        command_type: "LEDGER_SEED".into(),
+        command_type: "RECONCILIATION_OVERRIDE".into(),
         aggregate_id: agg,
         expected_version: 0,
         execution_id: None,
@@ -230,15 +236,18 @@ async fn native_commit_end_to_end() {
     assert!(outcome2.tracking_error.contains("version conflict"));
     assert_eq!(outcome2.dynamic_version, 0);
 
-    // --- Atomicity (Property 11): projection failure rolls back the append --
+    // --- Atomicity (Property 11, append-only semantics): a malformed payload
+    // fails the jsonb INSERT inside the transaction ⇒ whole unit rolls back.
+    // Any well-formed payload commits verbatim — decode moved to the
+    // migration tool.
     let bad_agg = Uuid::new_v4();
     let cmd_bad = core_lib::ledger::CommitCommand {
         user_id: "user-cmds".into(),
-        command_type: "BOOK_JOURNAL_ENTRY".into(),
+        command_type: "RECONCILIATION_OVERRIDE".into(),
         aggregate_id: bad_agg,
         expected_version: 0,
         execution_id: None,
-        raw_json_payload: r#"{"description":"bad","value_date":"2026-01-20","lines":[{"account_number":"BAD","debit_amount":"NOT_A_NUMBER","credit_amount":"0"}]}"#.into(),
+        raw_json_payload: "not json".into(),
     };
     let result = core_lib::db::with_tenant_connection(&registry, target, |tx| {
         Box::pin(async move {
@@ -250,10 +259,10 @@ async fn native_commit_end_to_end() {
         })
     })
     .await;
-    // The numeric cast fails inside the transaction ⇒ whole unit rolls back.
+    // The jsonb cast fails inside the transaction ⇒ whole unit rolls back.
     match &result {
-        Err(_) => {} // transaction rolled back with the projection error
-        Ok(Ok(outcome)) => assert!(!outcome.success, "bad payload must not commit"),
+        Err(_) => {} // transaction rolled back with the append error
+        Ok(Ok(outcome)) => assert!(!outcome.success, "malformed payload must not commit"),
         Ok(Err(_)) => {} // commit surfaced the storage error
     }
 
@@ -270,32 +279,8 @@ async fn native_commit_end_to_end() {
     assert_eq!(
         rolled_back.try_get::<String>("", "n").unwrap(),
         "0",
-        "projection failure must roll back the event append (Req 8.5)"
+        "append failure must roll back the unit (Req 8.5)"
     );
-
-    // --- overrideAiReconciliation records without AI matching ---------------
-    let token_approve = mint(&tenant_a.to_string(), "tenant_cmds_a", &["invoice:approve"]);
-    let out = post(
-        &router,
-        serde_json::json!({
-            "query": "mutation($t: ID!, $input: ReconciliationOverrideInput!) { \
-              overrideAiReconciliation(tenantId: $t, input: $input) { success reconciledAt } }",
-            "variables": {
-                "t": tenant_a,
-                "input": {
-                    "bankTransactionId": Uuid::new_v4(),
-                    "matchedSystemEntityId": Uuid::new_v4(),
-                    "overrideReason": "operator confirmed match"
-                }
-            }
-        }),
-        &token_approve,
-    )
-    .await;
-    assert!(out["errors"].is_null(), "{out}");
-    let rec = &out["data"]["overrideAiReconciliation"];
-    assert_eq!(rec["success"], true);
-    assert!(rec["reconciledAt"].as_str().unwrap().contains("+00:00"));
 
     // Pools close when the Arc drops at test end; explicit disposal would
     // require unwrapping the shared handle.

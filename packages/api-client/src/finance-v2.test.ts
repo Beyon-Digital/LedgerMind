@@ -1,0 +1,152 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { configureClientEnvironment, resetClientEnvironment } from "./env";
+import { ApiError } from "./errors";
+import { financeV2Api, financeV2 } from "./finance-v2";
+
+const BASE = "http://test.local";
+
+function wire(fetchImpl: (typeof fetch) | undefined) {
+  configureClientEnvironment({
+    apiBaseUrl: BASE,
+    getAccessToken: () => "t",
+    getTenantId: () => "tenant-1",
+    fetchImpl,
+  });
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+const RECEIPT = {
+  command_id: "11111111-1111-4111-8111-111111111111",
+  operation: "journal.post",
+  contract_version: 1,
+  idempotency_key: "k-1",
+  payload_digest: "d",
+  principal_kind: "USER",
+  principal_id: "22222222-2222-4222-8222-222222222222",
+  membership_id: null,
+  entity_id: "33333333-3333-4333-8333-333333333333",
+  book_id: null,
+  claim_id: "44444444-4444-4444-8444-444444444444",
+  channel: "rest",
+  state: "COMMITTED",
+  result: null,
+  error_code: null,
+  error_reason: null,
+  business_ids: {},
+  correlation_id: null,
+  causation_id: null,
+  created_at: "2026-10-05T00:00:00+00:00",
+  completed_at: "2026-10-05T00:00:01+00:00",
+};
+
+const EXECUTION = { receipt: RECEIPT, effects: [] };
+
+afterEach(resetClientEnvironment);
+
+describe("finance-v2 typed client", () => {
+  it("posts the envelope verbatim: caller-owned idempotency key + payload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, EXECUTION));
+    wire(fetchMock as unknown as typeof fetch);
+
+    const input = {
+      accounting_date: "2026-10-05",
+      description: "d",
+      lines: [{ account_number: "1000", debit: "10.0000", credit: "0.0000" }],
+    };
+    const res = await financeV2Api.journalPost(input as never, "idem-42");
+
+    expect(res.receipt.operation).toBe("journal.post");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${BASE}/api/v2/finance/commands/journal.post`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({
+      idempotency_key: "idem-42",
+      payload: input,
+    });
+  });
+
+  it("covers the mounted command surface mechanically (one method per op)", () => {
+    // 294 mounted generated ops + the journal.post claim-mint handler.
+    expect(Object.keys(financeV2.commands).length).toBe(294);
+    expect(typeof financeV2Api.journalPost).toBe("function");
+    expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
+  });
+
+  it("reads encode query params deterministically", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(jsonResponse(200, { items: [], next_cursor: null })));
+    wire(fetchMock as unknown as typeof fetch);
+
+    await financeV2.reads.readCloseListDefinitions({ book_id: "b1" });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`${BASE}/api/v2/finance/reads/close/list_definitions?book_id=b1`);
+  });
+
+  it("commandWithRecovery retries with the SAME key, then resolves the recorded outcome", async () => {
+    const fetchMock = vi
+      .fn()
+      // first attempt: transport failure
+      .mockRejectedValueOnce(new ApiError(0, "network", "timeout"))
+      // same-key replay: transport failure again
+      .mockRejectedValueOnce(new ApiError(0, "network", "timeout"))
+      // outcome lookup: the command had in fact committed
+      .mockResolvedValueOnce(
+        jsonResponse(200, { found: true, status: "committed", receipt: RECEIPT, effects: [] }),
+      );
+    wire(fetchMock as unknown as typeof fetch);
+
+    const res = await financeV2Api.commandWithRecovery("journal.post", {}, "key-stable");
+    expect(res.recovered).toBe(true);
+    expect(res.receipt.command_id).toBe(RECEIPT.command_id);
+
+    const calls = fetchMock.mock.calls as [string, RequestInit][];
+    expect(calls).toHaveLength(3);
+    for (const [url, init] of calls.slice(0, 2)) {
+      expect(url).toBe(`${BASE}/api/v2/finance/commands/journal.post`);
+      expect(JSON.parse(init.body as string).idempotency_key).toBe("key-stable");
+    }
+    expect(calls[2]?.[0]).toBe(
+      `${BASE}/api/v2/finance/outcomes/journal.post/key-stable`,
+    );
+  });
+
+  it("commandWithRecovery rethrows when no outcome was recorded", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(0, "network", "reset"))
+      .mockRejectedValueOnce(new ApiError(0, "network", "reset"))
+      .mockResolvedValueOnce(jsonResponse(200, { found: false, status: "unknown_or_ambiguous" }));
+    wire(fetchMock as unknown as typeof fetch);
+
+    await expect(
+      financeV2Api.commandWithRecovery("journal.post", {}, "k-x"),
+    ).rejects.toThrow(ApiError);
+  });
+
+  it("outcome + capabilities + provisioning paths are stable", async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(200, {})));
+    wire(fetchMock as unknown as typeof fetch);
+
+    await financeV2Api.outcome("ar.apply_payment", "k");
+    await financeV2Api.outcomeByCommandId("cmd-1");
+    await financeV2Api.capabilities();
+    await financeV2Api.entities();
+    await financeV2Api.reads.bookHead("b-1");
+    const urls = (fetchMock.mock.calls as [string, RequestInit][]).map(([u]) => u);
+    expect(urls).toEqual([
+      `${BASE}/api/v2/finance/outcomes/ar.apply_payment/k`,
+      `${BASE}/api/v2/finance/outcomes/by-id/cmd-1`,
+      `${BASE}/api/v2/finance/capabilities`,
+      `${BASE}/api/v2/finance/identity/entities`,
+      `${BASE}/api/v2/finance/reads/core/book_head?book_id=b-1`,
+    ]);
+  });
+});

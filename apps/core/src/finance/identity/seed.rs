@@ -25,10 +25,14 @@ pub struct EntityProfileSeed<'a> {
 
 /// Idempotent: every statement tolerates a prior partial run (ON CONFLICT /
 /// IF NOT EXISTS), which is what makes a failed operation replayable.
+/// `tenant_id` is the catalog tenant whose account streams the chart seeds
+/// join — kept separate from `entity_id` since the binding is 1:1 but the
+/// identities are distinct columns.
 pub async fn seed_tenant_context(
     tx: &DatabaseTransaction,
     profile: &EntityProfileSeed<'_>,
     preferences: &Preferences,
+    tenant_id: Uuid,
 ) -> Result<(), IdentityError> {
     tx.execute(sql(
         "INSERT INTO legal_entity_profile \
@@ -45,26 +49,11 @@ pub async fn seed_tenant_context(
     ))
     .await?;
     tx.execute(sql("INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) VALUES ($1,$2,$3,$4) ON CONFLICT (singleton) DO NOTHING", vec![preferences.base_currency.clone().into(), preferences.country.clone().into(), preferences.fiscal_year_start_month.into(), preferences.business_type.clone().into()])).await?;
-    let mut accounts = vec![
-        ("1000", "Cash", "ASSET"),
-        ("1100", "Accounts receivable", "ASSET"),
-        ("1200", "Bank", "ASSET"),
-        ("1400", "Recoverable tax", "ASSET"),
-        ("2000", "Accounts payable", "LIABILITY"),
-        ("2100", "Tax payable", "LIABILITY"),
-        ("3000", "Owner equity", "EQUITY"),
-        ("4000", "Sales revenue", "REVENUE"),
-        ("6000", "Operating expenses", "EXPENSE"),
-    ];
-    if preferences.business_type == "retail" {
-        accounts.extend([
-            ("1300", "Inventory", "ASSET"),
-            ("5000", "Cost of goods sold", "EXPENSE"),
-            ("6100", "Inventory adjustment", "EXPENSE"),
-        ]);
-    }
-    for (number, name, kind) in accounts {
-        tx.execute(sql("INSERT INTO chart_of_accounts (id,account_number,account_name,account_type,current_balance) VALUES ($1,$2,$3,$4,0.0000) ON CONFLICT (account_number) DO NOTHING", vec![Uuid::new_v4().into(), number.into(), name.into(), kind.into()])).await?;
-    }
+    // Seed the starter chart as direct `chart_of_accounts` inserts — the
+    // deterministic account identity is unchanged, and a re-provision is
+    // idempotent on `account_number` (canonical `core.accounts.upsert`
+    // owns every subsequent account write).
+    crate::accounting::seed_starter_chart(tx, &tenant_id.to_string(), &preferences.business_type)
+        .await?;
     Ok(())
 }

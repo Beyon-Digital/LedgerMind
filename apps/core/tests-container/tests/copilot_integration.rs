@@ -214,7 +214,7 @@ fn garbage_script() -> Vec<String> {
 
 #[tokio::test]
 async fn gate_routes_acceptance_and_denies_wrong_scope() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -307,7 +307,7 @@ async fn gate_routes_acceptance_and_denies_wrong_scope() {
 
 #[tokio::test]
 async fn advisory_output_leaves_ledger_tables_byte_identical() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -391,7 +391,7 @@ async fn advisory_output_leaves_ledger_tables_byte_identical() {
 
 #[tokio::test]
 async fn malformed_model_output_persists_nothing() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

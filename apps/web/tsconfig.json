@@ -4,14 +4,13 @@
     "baseUrl": ".",
     "paths": {
       "@/*": [
-        "./*"
+        "./src/*"
       ]
     },
     "plugins": [],
     "allowJs": true
   },
   "include": [
-    "next-env.d.ts",
     "src/**/*"
   ],
   "exclude": [

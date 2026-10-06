@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Devin <devin@cognition.ai>
+Date: Mon, 5 Oct 2026 03:00:00 +0000
+Subject: [PATCH] books: expose next_action() accessor on BooksError
+
+HC04's typed REST envelope returns code/reason/next_action for every
+domain rejection. BooksError stores next_action as a private field but
+never exposes it, so the v2 adapter falls back to a fixed
+"retry_or_escalate" token. This adds the same accessor every other
+domain error already has.
+---
+ apps/core/src/finance/books/error.rs | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/apps/core/src/finance/books/error.rs b/apps/core/src/finance/books/error.rs
+index 0000000..0000000 100644
+--- a/apps/core/src/finance/books/error.rs
++++ b/apps/core/src/finance/books/error.rs
+@@ -46,6 +46,10 @@ impl BooksError {
+         &self.reason
+     }
+ 
++    pub fn next_action(&self) -> &'static str {
++        self.next_action
++    }
++
+     /// Denied by authority, kind, or scope (a non-SECONDARY book in a
+     /// secondary-only path, a cross-entity book, a capability miss).
+     pub fn forbidden(reason: impl Into<String>) -> Self {
+-- 
+2.39.0
+

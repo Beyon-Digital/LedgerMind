@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: HC06 lane <devin>
+Subject: hc06: schema_diff fold-in list — splice worker_heartbeats
+
+`3f3cd77` (HC04/05/08/09 integration) registered tenant_template migration
+m20261005_000152_create_worker_heartbeats but did not extend the
+documented fold-in literal in tests/schema_diff.rs — schema_diff fails on
+the integration base (1/640). Sorted splice between "work_items" and
+"workspace_preferences". Shared path — controller applies on merge.
+---
+ apps/core/tests-container/tests/schema_diff.rs | 1 +
+ 1 file changed, 1 insertion(+)
+diff --git a/apps/core/tests-container/tests/schema_diff.rs b/apps/core/tests-container/tests/schema_diff.rs
+index 125685d..018ed75 100644
+--- a/apps/core/tests-container/tests/schema_diff.rs
++++ b/apps/core/tests-container/tests/schema_diff.rs
+@@ -401,6 +401,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
+             "treasury_suggestions",
+             "units_of_measure",
+             "work_items",
++            "worker_heartbeats",
+             "workspace_preferences",
+         ]
+     );

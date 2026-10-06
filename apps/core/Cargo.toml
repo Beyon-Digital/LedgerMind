@@ -25,6 +25,11 @@ name = "ledgermind-mcp"
 path = "src/bin/ledgermind_mcp.rs"
 required-features = ["local"]
 
+# HC05 — supervised finance worker fleet member (env-only, like `core`).
+[[bin]]
+name = "core-worker"
+path = "src/bin/core_worker.rs"
+
 [features]
 default = []
 # Local/desktop runtime: embedded PostgreSQL, platform data dirs, SPA static

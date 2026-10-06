@@ -65,6 +65,43 @@ services:
       # Host 8101 -> container 8000 (host 8000 collides with other tooling).
       - "8101:8000"
 
+  # The supervised finance worker (HC05): the `core-worker` binary ships in
+  # the same image, so the service only re-points the entrypoint. It polls
+  # jobs/inbox/effects rows FOR UPDATE SKIP LOCKED across every provisioned
+  # tenant. Same database envs as `core`; FINANCE_WORKER_PRINCIPAL_ID must
+  # name a global_catalog.service_principals row
+  # (identity::register_service_principal) or the unit fails config load.
+  # Modes: supervised loop (default), `--once`, `--check-readiness`.
+  worker:
+    build:
+      context: ./apps/core
+      dockerfile: Dockerfile
+    entrypoint: ["/usr/local/bin/core-worker"]
+    depends_on:
+      - core
+    environment:
+      GLOBAL_CATALOG_HOST: host.docker.internal
+      GLOBAL_CATALOG_PORT: "5432"
+      GLOBAL_CATALOG_DB: global_catalog
+      GLOBAL_CATALOG_USER: postgres
+      GLOBAL_CATALOG_PASSWORD: postgres
+      TENANT_POOL_HOST: host.docker.internal
+      TENANT_POOL_PORT: "5432"
+      TENANT_POOL_DB: tenant_pool
+      TENANT_POOL_USER: postgres
+      TENANT_POOL_PASSWORD: postgres
+      # Required — the service_principals row this worker claims jobs as.
+      # Empty => the unit exits at boot naming this variable.
+      FINANCE_WORKER_PRINCIPAL_ID: ${FINANCE_WORKER_PRINCIPAL_ID:-}
+      FINANCE_WORKER_ID: core-worker-1
+      # Operational knobs live in config.rs WorkerSettings (defaults are
+      # production-safe): FINANCE_WORKER_{POLL_MS,CLAIM_LIMIT,LEASE_MS,
+      # MAX_INFLIGHT,HEARTBEAT_MS,TENANT_REFRESH_MS,TENANTS,
+      # DISABLED_CONNECTORS,READY_MAX_AGE_MS}.
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   web:
     image: node:22-alpine
     working_dir: /app
@@ -79,8 +116,6 @@ services:
       # Browser-facing URLs: the dashboard JS runs in the HOST browser, so it
       # must use the published host port, not the compose-internal name.
       VITE_API_URL: http://localhost:8101
-      VITE_GRAPHQL_URL: http://localhost:8101/graphql
-      VITE_WS_URL: ws://localhost:8101/ws/chat
       # Canonical local (legacy) auth client, from the auth service's dev
       # bootstrap manifest: public PKCE client `py-mono-control-plane-local`
       # with audience http://127.0.0.1:8001/control-plane/v1. The sign-in gate

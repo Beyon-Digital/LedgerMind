@@ -12,10 +12,12 @@
 //! * The engine stops on graceful shutdown; `--local` and the desktop shell
 //!   both route through [`run_server`].
 
+use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::json;
 
 use crate::config::{DbTarget, Settings};
@@ -66,13 +68,24 @@ pub struct LocalOptions {
 pub struct LocalRuntime {
     pub ctx: Arc<LocalContext>,
     pub registry: Arc<DbRegistry>,
+    /// HC05 — the `local-worker` service principal the supervised finance
+    /// worker mints claims under (registered at boot, durable across
+    /// restarts).
+    pub worker_principal: uuid::Uuid,
     pg: postgresql_embedded::PostgreSQL,
+    /// The data-dir ownership marker this process claimed at boot —
+    /// released after the engine stops.
+    owner_marker: PathBuf,
 }
 
 impl LocalRuntime {
-    /// Graceful stop — the embedded engine writes its final checkpoint.
+    /// Graceful stop — the embedded engine writes its final checkpoint, then
+    /// the data-dir ownership marker is released so the next boot may claim
+    /// it. Ordering matters: the marker must outlive the postmaster so a
+    /// racing boot sees a live owner instead of an "orphan" mid-shutdown.
     pub async fn shutdown(self) {
         let _ = self.pg.stop().await;
+        let _ = std::fs::remove_file(&self.owner_marker);
     }
 
     /// HTTP origin this server is reachable at.
@@ -119,6 +132,343 @@ fn resolve_web_dir(data_dir: &Path, explicit: Option<PathBuf>) -> Option<PathBuf
     candidates
         .into_iter()
         .find(|dir| dir.join("index.html").is_file())
+}
+
+// ---------------------------------------------------------------------------
+// Data-dir ownership + orphan reaping (HC10-H, finding F-2)
+//
+// `kill -9` (or any crash) strands the embedded postmaster: it keeps running
+// with `pg/data/postmaster.pid` held, so the next boot's `pg_ctl start`
+// refuses and only the SECOND attempt boots. Before `setup()` this boot:
+//
+//  1. claims the data dir via a `pg-owner.json` pid marker (a second live
+//     runtime — `ledgermind-local`, desktop sidecar, or a standalone
+//     `ledgermind-mcp`, which never writes `server.json` — is refused rather
+//     than allowed to kill a sibling's engine);
+//  2. classifies `postmaster.pid`: dead/reused pid → the stale lockfile is
+//     removed; live postmaster with no live owner → orphan → stopped cleanly
+//     (the same SIGINT fast shutdown `pg_ctl -m fast` sends, via the
+//     install's own `pg_ctl` when present). A lock whose pid we cannot
+//     classify is never removed — two engines on one dir is corruption.
+// ---------------------------------------------------------------------------
+
+/// The ownership marker `<data>/pg-owner.json` — written before the engine
+/// starts so a mid-boot crash still leaves a (stale, dead-pid) claim the
+/// next boot reclaims deterministically.
+const OWNER_FILE: &str = "pg-owner.json";
+
+/// Marker whose deletion on drop releases the data-dir claim; `persist()`
+/// moves it into the runtime when boot succeeds.
+struct OwnerGuard {
+    marker: PathBuf,
+}
+
+impl OwnerGuard {
+    fn persist(self) -> PathBuf {
+        let marker = self.marker.clone();
+        std::mem::forget(self);
+        marker
+    }
+}
+
+impl Drop for OwnerGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.marker);
+    }
+}
+
+/// Is `pid` alive? `Some` only when the check is conclusive — `/proc` on
+/// Linux, `kill -0` elsewhere; `None` means "cannot tell" and callers must
+/// refuse rather than guess.
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> Option<bool> {
+    if Path::new("/proc/self").exists() {
+        return Some(Path::new(&format!("/proc/{pid}")).exists());
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()
+        .map(|s| s.success())
+}
+
+#[cfg(not(unix))]
+fn pid_alive(_pid: u32) -> Option<bool> {
+    // No portable liveness check — stay conservative; a lock we cannot
+    // classify is never removed.
+    None
+}
+
+/// Is `pid` a postmaster? `Some(false)` when the pid is alive but plainly
+/// not postgres (stale file + pid reuse); `None` when undecidable.
+#[cfg(unix)]
+fn pid_is_postmaster(pid: u32) -> Option<bool> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .or_else(|| {
+            std::process::Command::new("ps")
+                .args(["-o", "comm=", "-p", &pid.to_string()])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        });
+    comm.map(|c| c.trim().starts_with("postgres"))
+}
+
+#[cfg(not(unix))]
+fn pid_is_postmaster(_pid: u32) -> Option<bool> {
+    None
+}
+
+/// Is `pid` one of the LedgerMind local binaries (`ledgermind-local`,
+/// `-mcp`, the desktop sidecar)? Guards the owner check against pid reuse:
+/// a marker naming a live-but-unrelated process is stale, not an owner.
+/// `None` when undecidable — callers then keep the conservative answer.
+#[cfg(unix)]
+fn pid_is_ledgermind(pid: u32) -> Option<bool> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .or_else(|| {
+            std::process::Command::new("ps")
+                .args(["-o", "comm=", "-p", &pid.to_string()])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        });
+    comm.map(|c| c.trim().starts_with("ledgermind"))
+}
+
+#[cfg(not(unix))]
+fn pid_is_ledgermind(_pid: u32) -> Option<bool> {
+    None
+}
+
+/// A pid recorded by `pg-owner.json` or `server.json` that is still alive
+/// AND is a LedgerMind local binary — i.e. another local runtime currently
+/// owns this data dir. The caller's own pid never counts: a process may
+/// re-`boot()` after dropping a runtime. Pid-reuse safety: a marker naming
+/// a live but plainly non-LedgerMind pid is stale and is reclaimed.
+fn live_owner_pid(data_dir: &Path) -> Option<u32> {
+    for rel in [OWNER_FILE, "server.json"] {
+        let Ok(raw) = std::fs::read_to_string(data_dir.join(rel)) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = meta
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        if pid == std::process::id() || pid_alive(pid) != Some(true) {
+            continue;
+        }
+        match pid_is_ledgermind(pid) {
+            Some(true) | None => return Some(pid),
+            Some(false) => continue, // stale marker + recycled pid
+        }
+    }
+    None
+}
+
+/// Claim the data dir for this process. Refuses when another runtime owns
+/// it; reclaims markers whose recorded pid is dead (crash leftovers).
+fn claim_data_dir(data_dir: &Path) -> Result<OwnerGuard, LocalError> {
+    let marker = data_dir.join(OWNER_FILE);
+    for _ in 0..10 {
+        if let Some(pid) = live_owner_pid(data_dir) {
+            return Err(LocalError::Config(format!(
+                "another local runtime (pid {pid}) already owns this data dir — \
+                 refusing to start a second embedded postgres"
+            )));
+        }
+        // Marker present but its pid is dead — crash leftover, reclaim.
+        if marker.exists() {
+            let _ = std::fs::remove_file(&marker);
+        }
+        let body = serde_json::to_string_pretty(&json!({
+            "pid": std::process::id(),
+            "claimed_at": chrono::Utc::now().to_rfc3339(),
+        }))
+        .unwrap_or_default();
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                f.write_all(body.as_bytes())?;
+                return Ok(OwnerGuard { marker });
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(LocalError::Io(e)),
+        }
+    }
+    Err(LocalError::Config(
+        "data-dir ownership marker contention".into(),
+    ))
+}
+
+/// The `pg_ctl` binary inside the newest semver-named install dir, if any.
+#[cfg(unix)]
+fn find_pg_ctl(data_dir: &Path) -> Option<PathBuf> {
+    let install = data_dir.join("pg").join("install");
+    let mut candidates: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(install)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let parts: Option<Vec<u64>> = name.split('.').map(|s| s.parse::<u64>().ok()).collect();
+            let pg_ctl = entry.path().join("bin").join("pg_ctl");
+            parts
+                .filter(|v| !v.is_empty() && pg_ctl.is_file())
+                .map(|v| (v, pg_ctl))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.pop().map(|(_, path)| path)
+}
+
+/// Fast-stop an orphaned postmaster (SIGINT, what `pg_ctl -m fast` sends)
+/// and wait for it to release `postmaster.pid`.
+#[cfg(unix)]
+async fn stop_orphaned_postmaster(
+    data_dir: &Path,
+    pg_data: &Path,
+    pid: u32,
+) -> Result<(), LocalError> {
+    tracing::warn!(
+        pid,
+        "orphaned postmaster still holds the data-dir lock — stopping it (fast shutdown)"
+    );
+    let pid_file = pg_data.join("postmaster.pid");
+    let mut stopped = false;
+    if let Some(pg_ctl) = find_pg_ctl(data_dir) {
+        let outcome = tokio::process::Command::new(&pg_ctl)
+            .arg("stop")
+            .arg("-D")
+            .arg(pg_data)
+            .arg("-m")
+            .arg("fast")
+            .arg("-w")
+            .arg("-t")
+            .arg("60")
+            .output()
+            .await;
+        stopped = matches!(&outcome, Ok(o) if o.status.success());
+        if !stopped {
+            tracing::warn!(?outcome, "pg_ctl fast-stop failed; falling back to SIGINT");
+        }
+    }
+    if !stopped {
+        let _ = std::process::Command::new("kill")
+            .args(["-INT", &pid.to_string()])
+            .status();
+    }
+    // The postmaster removes postmaster.pid on exit; if it died without
+    // cleaning up, the file is now stale and safe to remove ourselves.
+    for _ in 0..120 {
+        if !pid_file.exists() {
+            return Ok(());
+        }
+        if pid_alive(pid) == Some(false) {
+            let _ = std::fs::remove_file(&pid_file);
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    Err(LocalError::Postgres(format!(
+        "orphaned postmaster pid {pid} still holds the data-dir lock after 30s"
+    )))
+}
+
+/// Reap an orphaned embedded postmaster before `setup()`/`start()`. A stale
+/// `postmaster.pid` (dead or reused pid) is removed; a live orphaned
+/// postmaster is fast-stopped so this boot starts on the first attempt.
+/// Must run AFTER [`claim_data_dir`] — a live owner means the postmaster is
+/// legitimately held and must not be touched.
+async fn reap_orphaned_postmaster(data_dir: &Path) -> Result<(), LocalError> {
+    #[cfg(not(unix))]
+    {
+        let _ = data_dir;
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let pg_data = data_dir.join("pg").join("data");
+        let pid_file = pg_data.join("postmaster.pid");
+        let Ok(raw) = std::fs::read_to_string(&pid_file) else {
+            return Ok(()); // no lock — nothing to reap
+        };
+        let mut lines = raw.lines();
+        let Some(pid) = lines
+            .next()
+            .and_then(|line| line.trim().parse::<u32>().ok())
+        else {
+            // Corrupt lock — let pg_ctl surface the real error rather than
+            // guessing at liveness.
+            tracing::warn!("unparsable postmaster.pid — leaving it for pg_ctl");
+            return Ok(());
+        };
+        // Line 2 of postmaster.pid is the cluster's own data-dir path. When
+        // it names a DIFFERENT directory the file is misleading (e.g. copied
+        // or the pid was recycled onto another dir's postmaster) — refusing
+        // is the only safe answer; never signal a postmaster that isn't ours.
+        if let Some(recorded_dir) = lines.next() {
+            let recorded = Path::new(recorded_dir.trim());
+            let same = recorded == pg_data
+                || (recorded
+                    .canonicalize()
+                    .map(|c| c == pg_data.canonicalize().unwrap_or_else(|_| pg_data.clone()))
+                    .unwrap_or(false));
+            if !same {
+                return Err(LocalError::Postgres(format!(
+                    "postmaster.pid names {} — refusing to touch a lock that may \
+                     belong to a different data dir",
+                    recorded_dir.trim()
+                )));
+            }
+        }
+        match pid_alive(pid) {
+            Some(false) => {
+                // Recorded pid is dead — a crash leftover, not a live lock.
+                tracing::info!(pid, "removing stale postmaster.pid (dead pid)");
+                std::fs::remove_file(&pid_file)?;
+            }
+            Some(true) => match pid_is_postmaster(pid) {
+                Some(true) => {
+                    stop_orphaned_postmaster(data_dir, &pg_data, pid).await?;
+                }
+                Some(false) => {
+                    // Live pid that isn't postgres: the file is stale and the
+                    // pid was reused — removing the lock frees nothing alive.
+                    tracing::info!(pid, "removing stale postmaster.pid (pid reused)");
+                    std::fs::remove_file(&pid_file)?;
+                }
+                None => {
+                    return Err(LocalError::Postgres(format!(
+                        "postmaster.pid names live pid {pid} but its identity is \
+                         undecidable — refusing to boot over a lock that may be held"
+                    )));
+                }
+            },
+            None => {
+                return Err(LocalError::Postgres(format!(
+                    "postmaster.pid names pid {pid} but liveness is undecidable — \
+                     refusing to boot over a lock that may be held"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The embedded cluster's bootstrap superuser is fixed by
@@ -208,6 +558,12 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     std::fs::create_dir_all(data_dir.join("pg"))?;
     std::fs::create_dir_all(data_dir.join("pg/socket"))?;
 
+    // HC10-H (F-2) — claim the data dir, then reap any postmaster orphaned
+    // by a crash so THIS boot is the first-attempt success. The guard
+    // auto-releases the marker on every error path below.
+    let owner = claim_data_dir(&data_dir)?;
+    reap_orphaned_postmaster(&data_dir).await?;
+
     // The perimeter resolves legacy HS256 through this env — populate it
     // BEFORE any pool opens so a token minted at boot verifies for the whole
     // run. Honors a caller-provided secret (tests pin one).
@@ -290,6 +646,20 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     };
     tracing::info!(lm_bound, "local copilot LM binding resolved");
 
+    // HC05 — bind the embedded worker's authority BEFORE serving: the
+    // `local-worker` service principal is found-or-registered against the
+    // seed tenant's legal entity, so restarts reuse one row instead of
+    // accumulating principals. Failure here is boot failure — a runtime
+    // without worker authority would leave its queues inert.
+    let worker_principal = match local_worker_principal(&registry, boot.tenant_id).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = pg.stop().await;
+            return Err(e);
+        }
+    };
+    tracing::info!(%worker_principal, "local finance worker principal bound");
+
     let web_dir = resolve_web_dir(&data_dir, options.web_dir.clone());
     let ctx = Arc::new(LocalContext {
         data_dir: data_dir.clone(),
@@ -306,7 +676,168 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
         issuer: super::LOCAL_ISSUER.to_string(),
         media_root,
     });
-    Ok(LocalRuntime { ctx, registry, pg })
+    Ok(LocalRuntime {
+        ctx,
+        registry,
+        worker_principal,
+        pg,
+        owner_marker: owner.persist(),
+    })
+}
+
+/// HC05 — the embedded worker's authority. The fixed local user is
+/// upserted as the entity admin (the seed keeps no `entity_memberships`
+/// rows by default), then the `local-worker` service principal is
+/// found-or-registered by `(entity_id, display_name)` — durable across
+/// boots, same `credential_ref` scheme the hosted fleet uses.
+async fn local_worker_principal(
+    registry: &DbRegistry,
+    tenant_id: uuid::Uuid,
+) -> Result<uuid::Uuid, LocalError> {
+    // The bootstrap seed schema carries no `workspace_preferences` row, so
+    // `map_existing_tenant` cannot finish the legacy profile seed without one
+    // — provision the single-tenant defaults the boot is documented to have
+    // ("the workspace provisioned at boot is already active"), else the
+    // entity maps PROVISIONING and the worker principal never registers.
+    {
+        let schema = registry
+            .catalog
+            .query_one(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DbBackend::Postgres,
+                "SELECT target_schema_name FROM global_catalog.tenants WHERE id=$1::uuid",
+                vec![tenant_id.to_string().into()],
+            ))
+            .await
+            .map_err(|e| LocalError::Db(format!("seed tenant schema lookup: {e}")))?
+            .and_then(|row| row.try_get::<String>("", "target_schema_name").ok())
+            .ok_or_else(|| LocalError::Db("seed tenant has no schema".into()))?;
+        let safe = crate::identifiers::assert_safe_schema_name(&schema)
+            .map_err(|e| LocalError::Db(format!("seed schema unsafe: {e}")))?;
+        let tenant_conn = registry
+            .dedicated_tenant_pool_connection()
+            .await
+            .map_err(|e| LocalError::Db(format!("tenant pool connection: {e}")))?;
+        let tx = tenant_conn
+            .begin()
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs tx: {e}")))?;
+        tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs search_path: {e}")))?;
+        tx.execute_unprepared(
+            "INSERT INTO workspace_preferences \
+             (base_currency,country,fiscal_year_start_month,business_type) \
+             VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
+        )
+        .await
+        .map_err(|e| LocalError::Db(format!("seed prefs insert: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| LocalError::Db(format!("seed prefs commit: {e}")))?;
+    }
+    let mapped = crate::finance::identity::map_existing_tenant(registry, tenant_id)
+        .await
+        .map_err(|e| LocalError::Db(format!("worker entity map: {e}")))?;
+    let actor = uuid::Uuid::parse_str(super::LOCAL_USER_ID)
+        .map_err(|e| LocalError::Config(format!("local user id: {e}")))?;
+    registry
+        .catalog
+        .execute(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ($1,'local-owner@local.invalid','!local-loopback','Local','Owner') \
+             ON CONFLICT (id) DO NOTHING",
+            vec![actor.into()],
+        ))
+        .await
+        .map_err(|e| LocalError::Db(format!("local user profile: {e}")))?;
+    registry
+        .catalog
+        .execute(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "INSERT INTO global_catalog.entity_memberships \
+             (entity_id,user_id,role,granted_scopes) \
+             SELECT $1,$2,'COMPANY_OWNER'::global_catalog.user_role,$3 \
+             WHERE NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships \
+                               WHERE entity_id=$1 AND user_id=$2)",
+            vec![
+                mapped.entity_id.into(),
+                actor.into(),
+                super::local_scopes().into(),
+            ],
+        ))
+        .await
+        .map_err(|e| LocalError::Db(format!("worker admin membership: {e}")))?;
+    let sp_id = if let Some(row) = registry
+        .catalog
+        .query_one(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "SELECT id::text AS id FROM global_catalog.service_principals \
+             WHERE entity_id=$1 AND display_name='local-worker' AND status='ACTIVE' \
+             ORDER BY created_at LIMIT 1",
+            vec![mapped.entity_id.into()],
+        ))
+        .await
+        .map_err(|e| LocalError::Db(format!("worker sp lookup: {e}")))?
+    {
+        let raw: String = row
+            .try_get("", "id")
+            .map_err(|e| LocalError::Db(format!("worker sp decode: {e}")))?;
+        uuid::Uuid::parse_str(&raw).map_err(|e| LocalError::Db(format!("worker sp uuid: {e}")))?
+    } else {
+        crate::finance::identity::register_service_principal(
+            registry,
+            actor,
+            mapped.entity_id,
+            "local-worker",
+            &super::local_scopes(),
+            "local://embedded-worker",
+            None,
+        )
+        .await
+        .map_err(|e| LocalError::Db(format!("worker sp register: {e}")))?
+        .id
+    };
+    // HC10-H (F-1) — the SP is anchored on the seed entity for durability,
+    // but this plane drains EVERY entity the user provisions: fan its
+    // memberships out now (a provisioned tenant may already exist).
+    let granted = sync_local_worker_memberships(registry, sp_id).await?;
+    if granted > 0 {
+        tracing::info!(granted, "local worker entity scope synced");
+    }
+    Ok(sp_id)
+}
+
+/// HC10-H (F-1) — grant the local worker SP a `DATA_ENTRY` membership on
+/// every ACTIVE entity in this data dir's directory. `entities_for_principal`
+/// (the worker's claim scope) is driven solely by membership rows, so one
+/// idempotent INSERT..SELECT widens the drain to every provisioned tenant.
+///
+/// Runs at boot and periodically while serving: a tenant provisioned at
+/// runtime flips to ACTIVE at the end of the provisioning op and must drain
+/// without a restart. Membership writes remain inside the loopback data dir
+/// — the hosted multi-tenant worker's scope is untouched.
+async fn sync_local_worker_memberships(
+    registry: &DbRegistry,
+    principal: uuid::Uuid,
+) -> Result<u64, LocalError> {
+    let res = registry
+        .catalog
+        .execute(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DbBackend::Postgres,
+            "INSERT INTO global_catalog.entity_memberships \
+             (entity_id,service_principal_id,role,granted_scopes) \
+             SELECT e.entity_id, $1::uuid, 'DATA_ENTRY'::global_catalog.user_role, $2 \
+             FROM global_catalog.legal_entity_directory e \
+             WHERE e.status='ACTIVE' \
+               AND NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships m \
+                               WHERE m.entity_id=e.entity_id \
+                                 AND m.service_principal_id=$1::uuid)",
+            vec![principal.into(), super::local_scopes().into()],
+        ))
+        .await
+        .map_err(|e| LocalError::Db(format!("worker membership sync: {e}")))?;
+    Ok(res.rows_affected())
 }
 
 /// Write `<data>/server.json` — the discovery file the `ledgermind-mcp`
@@ -356,10 +887,73 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
     write_server_file(&ctx.data_dir, port, std::process::id())?;
     tracing::info!(origin = %format!("http://127.0.0.1:{port}"), "local ledgermind serving");
 
+    // HC05 — the embedded runtime runs its own supervised finance worker:
+    // local queues are never inert. Same `jobs::standard_host`
+    // composition as the hosted `core-worker` fleet; one process means
+    // claim-worker identity can equal the host id.
+    let worker_id = format!("local-worker-{}", std::process::id());
+    let worker = crate::finance::jobs::standard_host(
+        Arc::clone(&runtime.registry),
+        crate::finance::jobs::host::HostConfig {
+            worker_id: worker_id.clone(),
+            principal: runtime.worker_principal,
+            poll_ms: 2_000,
+            claim: crate::finance::jobs::ClaimSpec {
+                worker: worker_id,
+                limit: 8,
+                lease_ms: 30_000,
+                max_inflight: 8,
+            },
+            heartbeat_ms: 1_000,
+            // HC10-H — provisioned workspaces must drain promptly: refresh
+            // the scope cache in seconds, not minutes. A loopback SELECT is
+            // cheap; the hosted fleet keeps its own cadence.
+            tenant_refresh_ms: 5_000,
+            tenant_allowlist: None,
+            schema_epoch: crate::finance::jobs::host::WORKER_SCHEMA_EPOCH,
+        },
+        &[],
+    )
+    .spawn();
+
+    // HC10-H (F-1) — keep the membership fan-out current: a company
+    // provisioned mid-session activates without a restart. Single
+    // INSERT..SELECT every few seconds; aborts with the worker.
+    let sync_stop = worker.token();
+    let sync_registry = Arc::clone(&runtime.registry);
+    let sync_principal = runtime.worker_principal;
+    let sync_task = tokio::spawn(async move {
+        loop {
+            if sync_stop.is_shutdown() {
+                break;
+            }
+            match sync_local_worker_memberships(&sync_registry, sync_principal).await {
+                Ok(granted) if granted > 0 => {
+                    tracing::info!(granted, "local worker entity scope widened");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("local worker membership sync: {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    });
+
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
     clear_server_file(&ctx.data_dir);
+    // Draining order: flip the token (stop claiming), let the in-flight
+    // row finalize (join), THEN stop the engine — never the reverse.
+    worker.shutdown();
+    match worker.join().await {
+        Ok(summary) => tracing::info!(
+            passes = summary.passes,
+            tenants_served = summary.tenants_served,
+            "local finance worker stopped"
+        ),
+        Err(e) => tracing::warn!("local finance worker join: {e}"),
+    }
+    sync_task.abort();
     if let Err(e) = serve_result {
         let _ = runtime.shutdown().await;
         return Err(LocalError::Config(format!("server error: {e}")));

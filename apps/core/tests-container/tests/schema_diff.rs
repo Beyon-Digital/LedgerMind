@@ -51,7 +51,7 @@ fn assert_covers(component: &str, actual: &[serde_json::Value], fixture: &[serde
 
 #[tokio::test]
 async fn seaorm_sets_cover_alembic_head_ddl() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -293,9 +293,16 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "legacy_contact_map",
             "legal_entity_profile",
             "media_objects",
+            "migration_approvals",
             "migration_event_map",
+            "migration_external_reports",
+            "migration_fences",
             "migration_operations",
             "migration_parity_reports",
+            "migration_postcheck_reports",
+            "migration_preflight_reports",
+            "migration_quiesced_work",
+            "migration_recovery_sets",
             "outbox_deliveries",
             "outbox_events",
             "parties",
@@ -394,6 +401,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "treasury_suggestions",
             "units_of_measure",
             "work_items",
+            "worker_heartbeats",
             "workspace_preferences",
         ]
     );

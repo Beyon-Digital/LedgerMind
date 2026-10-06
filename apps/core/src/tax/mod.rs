@@ -1,12 +1,12 @@
 //! Taxation engine — tax-code configuration, exact-decimal tax computation
-//! (exclusive/inclusive, flat/compound), taxed journal posting, and the
+//! (exclusive/inclusive, flat/compound), taxed-entry expansion, and the
 //! period tax report.
 //!
 //! * Computes in `Decimal` only; every output crosses as a Monetary_String.
-//! * Postings flow through [`crate::accounting::post_journal_entry`] so the
-//!   ledger stays the single write path; component lines carry `tax` metadata
-//!   that the journal projection writes to `tax_postings` in the same
-//!   transaction (Req 4.2).
+//! * Taxed postings flow through the copilot `post_taxed_entry` tool →
+//!   `act_gate` → canonical `journal.post`: `expand_taxed_entry` builds the
+//!   component lines, each carrying its `tax` snapshot onto
+//!   `book_journal_lines.tax_snapshot` (Req 4.2).
 //! * `tax_codes` is tenant configuration — the only table the engine writes
 //!   directly.
 
@@ -32,8 +32,8 @@ pub use registrations::{
 };
 pub use service::{
     compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,
-    list_tax_codes, post_taxed_entry, tax_report, validate_tax_code, TaxError, TaxReport,
-    TaxReportRow, TaxedEntrySpec, TaxedLineSpec,
+    list_tax_codes, tax_report, validate_tax_code, TaxError, TaxReport, TaxReportRow,
+    TaxedEntrySpec, TaxedLineSpec,
 };
 pub use types::{
     TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection,

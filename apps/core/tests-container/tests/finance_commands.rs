@@ -44,6 +44,9 @@ mod finance {
 #[path = "../../src/finance/commands/audit.rs"]
 mod audit;
 #[allow(dead_code)]
+#[path = "../../src/finance/commands/authority.rs"]
+mod authority;
+#[allow(dead_code)]
 #[path = "../../src/finance/commands/ddl.rs"]
 mod ddl;
 #[allow(dead_code)]
@@ -84,7 +87,7 @@ use finance_harness::fixtures::{FinanceHarness, TenantFixture};
 use finance_harness::payloads::journal_commit;
 
 fn skip() -> bool {
-    std::env::var("SKIP_DOCKER_TESTS").is_ok()
+    common::docker_tests_disabled()
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +244,24 @@ fn journal_envelope(fx: &Fx, key: &str, marker: &str) -> CommandEnvelope {
         policy_revision: None,
         claim_id: None,
         posting: None,
+    }
+}
+
+/// `journal_envelope` plus a minted P05 claim bound to the exact
+/// (action, payload_digest, book, command) the envelope carries —
+/// LM-PAR-02 makes `journal.post` claim-required at the boundary.
+async fn claimed_journal_envelope(fx: &Fx, key: &str, marker: &str) -> CommandEnvelope {
+    let env = journal_envelope(fx, key, marker);
+    let digest = env.payload_digest();
+    let mut binding = authorization::ClaimBinding::new("journal.post", digest.clone());
+    binding.book_id = Some(fx.book_id);
+    binding.command_id = Some(env.command_id(&fx.tenant.tenant_id, &digest));
+    let claim = authorization::mint_claim(&fx.harness.registry, &fx.owner_ctx, &binding)
+        .await
+        .expect("claim mints");
+    CommandEnvelope {
+        claim_id: Some(claim.id),
+        ..env
     }
 }
 
@@ -457,7 +478,7 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         return;
     }
     let fx = fixture("p06-commit").await.expect("fixture");
-    let env = journal_envelope(&fx, "k-commit", "a");
+    let env = claimed_journal_envelope(&fx, "k-commit", "a").await;
     let stream = Uuid::new_v4();
     let calls = Arc::new(AtomicUsize::new(0));
 
@@ -486,12 +507,17 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         Some(serde_json::json!({"committed_version": 1, "deduplicated": false}))
     );
 
-    // The handler's ledger write committed in the same transaction.
+    // The handler's ledger write committed in the same transaction — the
+    // event row only. HC11: raw `ledger::commit` no longer projects; the
+    // frozen projection + canonical book surfaces stay empty here (the
+    // projection lives on the journal.post pipeline, covered by
+    // finance_posting).
     assert_eq!(count_rows(&fx, "events", "WHERE 1=1").await, 1);
     assert_eq!(
         count_rows(&fx, "projected_ledger_entries", "WHERE 1=1").await,
-        2
+        0
     );
+    assert_eq!(count_rows(&fx, "book_journal_lines", "WHERE 1=1").await, 0);
 
     // Effect identity is the derived one — verifiable without reading rows.
     assert_eq!(effects.len(), 1);
@@ -540,10 +566,11 @@ async fn committed_command_writes_receipt_effects_audit_atomically() {
         fx.book_id.to_string()
     );
     assert_eq!(audit_row.try_get::<String>("", "channel").unwrap(), "REST");
-    assert!(audit_row
-        .try_get::<Option<String>>("", "cid")
-        .unwrap()
-        .is_none());
+    // `cid` is the consumed claim — LM-PAR-02 binds it into the audit row.
+    assert_eq!(
+        audit_row.try_get::<String>("", "cid").unwrap(),
+        env.claim_id.expect("claimed envelope").to_string()
+    );
     assert!(audit_row
         .try_get::<Option<String>>("", "state_before_digest")
         .unwrap()
@@ -559,7 +586,7 @@ async fn replay_returns_byte_stable_outcome_never_reexecutes() {
         return;
     }
     let fx = fixture("p06-replay").await.expect("fixture");
-    let env = journal_envelope(&fx, "k-replay", "b");
+    let env = claimed_journal_envelope(&fx, "k-replay", "b").await;
     let stream = Uuid::new_v4();
     let calls = Arc::new(AtomicUsize::new(0));
 
@@ -635,7 +662,7 @@ async fn concurrent_same_key_submissions_linearize() {
     for _ in 0..lanes {
         let registry = fx.harness.registry.clone();
         let ctx = fx.owner_ctx.clone();
-        let env = journal_envelope(&fx, "k-race", "race");
+        let env = claimed_journal_envelope(&fx, "k-race", "race").await;
         let gate = gate.clone();
         let calls = calls.clone();
         handles.push(tokio::spawn(async move {
@@ -691,7 +718,7 @@ async fn same_key_different_payload_is_idempotency_conflict() {
     uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-conflict", "original"),
+        claimed_journal_envelope(&fx, "k-conflict", "original").await,
         journal_handler(fx.owner, stream, 0, calls.clone()),
     )
     .await
@@ -704,7 +731,7 @@ async fn same_key_different_payload_is_idempotency_conflict() {
     let err = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-conflict", "changed-payload"),
+        claimed_journal_envelope(&fx, "k-conflict", "changed-payload").await,
         journal_handler(fx.owner, Uuid::new_v4(), 0, calls.clone()),
     )
     .await
@@ -753,7 +780,7 @@ async fn cross_actor_replay_is_forbidden_without_leak() {
     let Execution::Committed { .. } = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-xactor", "orig"),
+        claimed_journal_envelope(&fx, "k-xactor", "orig").await,
         journal_handler(fx.owner, stream, 0, calls.clone()),
     )
     .await
@@ -761,7 +788,9 @@ async fn cross_actor_replay_is_forbidden_without_leak() {
         panic!();
     };
 
-    // A second member of the same entity.
+    // A second member of the same entity — FINANCE_MANAGER so it holds
+    // journal:post and passes the LM-PAR-02 capability fence; the receipt
+    // check (not the boundary) is what must deny the replay.
     let stranger = Uuid::new_v4();
     catalog_insert_user(&fx.harness, stranger).await;
     identity::grant_entity_membership(
@@ -769,7 +798,7 @@ async fn cross_actor_replay_is_forbidden_without_leak() {
         fx.owner,
         fx.entity_id,
         stranger,
-        "DATA_ENTRY",
+        "FINANCE_MANAGER",
         &["ledger:read".to_string(), "ledger:write".to_string()],
     )
     .await
@@ -787,7 +816,7 @@ async fn cross_actor_replay_is_forbidden_without_leak() {
     .await
     .expect("stranger resolves");
 
-    let env = journal_envelope(&fx, "k-xactor", "orig");
+    let env = claimed_journal_envelope(&fx, "k-xactor", "orig").await;
     let err = uow::execute(
         &fx.harness.registry,
         &stranger_ctx,
@@ -820,7 +849,7 @@ async fn mid_uow_failure_leaves_no_partial_state() {
     let err = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-fail", "x"),
+        claimed_journal_envelope(&fx, "k-fail", "x").await,
         handler,
     )
     .await
@@ -842,7 +871,7 @@ async fn mid_uow_failure_leaves_no_partial_state() {
     uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-fail", "x"),
+        claimed_journal_envelope(&fx, "k-fail", "x").await,
         journal_handler(fx.owner, Uuid::new_v4(), 0, Arc::new(AtomicUsize::new(0))),
     )
     .await
@@ -885,7 +914,7 @@ async fn ledger_semantic_failure_rolls_back_entire_uow() {
     let err = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-semfail", "y"),
+        claimed_journal_envelope(&fx, "k-semfail", "y").await,
         handler,
     )
     .await
@@ -914,7 +943,7 @@ async fn killed_backend_mid_uow_leaves_nothing_and_recovery_is_truthful() {
 
     let registry = fx.harness.registry.clone();
     let ctx = fx.owner_ctx.clone();
-    let env = journal_envelope(&fx, "k-kill", "z");
+    let env = claimed_journal_envelope(&fx, "k-kill", "z").await;
     let lane = tokio::spawn(async move { uow::execute(&registry, &ctx, env, handler).await });
 
     // Killer lane: wait for the pid, terminate, release the parked handler.
@@ -1094,7 +1123,7 @@ async fn recorded_denial_is_terminal_and_replays() {
     let first = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-denied", "e"),
+        claimed_journal_envelope(&fx, "k-denied", "e").await,
         handler,
     )
     .await
@@ -1117,7 +1146,7 @@ async fn recorded_denial_is_terminal_and_replays() {
     let second = uow::execute(
         &fx.harness.registry,
         &fx.owner_ctx,
-        journal_envelope(&fx, "k-denied", "e"),
+        claimed_journal_envelope(&fx, "k-denied", "e").await,
         handler2,
     )
     .await
@@ -1182,7 +1211,7 @@ async fn posting_scope_takes_period_guards_in_lock_order() {
 
     let registry = fx.harness.registry.clone();
     let ctx = fx.owner_ctx.clone();
-    let mut env = journal_envelope(&fx, "k-guard", "g");
+    let mut env = claimed_journal_envelope(&fx, "k-guard", "g").await;
     env.posting = Some(PostingScope {
         accounting_date: context::AccountingDate::parse("2026-06-01").unwrap(),
         book_ids: vec![fx.book_id],
@@ -1243,7 +1272,7 @@ async fn recovery_resolves_by_stable_identities() {
         return;
     }
     let fx = fixture("p06-recover").await.expect("fixture");
-    let env = journal_envelope(&fx, "k-recover", "r");
+    let env = claimed_journal_envelope(&fx, "k-recover", "r").await;
     let stream = Uuid::new_v4();
     let Execution::Committed { receipt, effects } = uow::execute(
         &fx.harness.registry,
@@ -1296,7 +1325,7 @@ async fn effect_identities_are_deterministic_and_recomputable() {
         return;
     }
     let fx = fixture("p06-eff").await.expect("fixture");
-    let env = journal_envelope(&fx, "k-eff", "f");
+    let env = claimed_journal_envelope(&fx, "k-eff", "f").await;
     let digest_str = env.payload_digest();
     let command_id = env.command_id(&fx.owner_ctx.tenant_id(), &digest_str);
     let expected = digest::effect_identity(&command_id, "ledger-event:0");
@@ -1343,7 +1372,7 @@ async fn envelope_scope_violations_reject_before_any_write() {
     let fx = fixture("p06-env").await.expect("fixture");
 
     // Entity mismatch — the envelope cannot smuggle another entity's scope.
-    let mut bad = journal_envelope(&fx, "k-env1", "v");
+    let mut bad = claimed_journal_envelope(&fx, "k-env1", "v").await;
     bad.entity_id = Uuid::new_v4();
     let err = uow::execute(&fx.harness.registry, &fx.owner_ctx, bad, noop_handler())
         .await
@@ -1352,7 +1381,7 @@ async fn envelope_scope_violations_reject_before_any_write() {
     assert_eq!(err.reason(), "entity_scope_mismatch");
 
     // Book mismatch against the context's bound book.
-    let mut bad = journal_envelope(&fx, "k-env2", "v");
+    let mut bad = claimed_journal_envelope(&fx, "k-env2", "v").await;
     bad.book_id = Some(Uuid::new_v4());
     let err = uow::execute(&fx.harness.registry, &fx.owner_ctx, bad, noop_handler())
         .await
@@ -1397,7 +1426,7 @@ async fn loser_reclaims_after_winner_rollback() {
         uow::execute(
             &registry_a,
             &ctx_a,
-            journal_envelope_fix(&ctx_a),
+            claimed_journal_envelope_fix(&registry_a, &ctx_a).await,
             reclaim_fail_handler(owner),
         )
         .await
@@ -1411,7 +1440,7 @@ async fn loser_reclaims_after_winner_rollback() {
     let fx_book = fx.book_id;
     let ok_lane = tokio::spawn(async move {
         gate_b.wait().await;
-        let env = CommandEnvelope {
+        let mut env = CommandEnvelope {
             command_type: "journal.post".into(),
             contract_version: 1,
             idempotency_key: "k-reclaim".into(),
@@ -1427,6 +1456,17 @@ async fn loser_reclaims_after_winner_rollback() {
             claim_id: None,
             posting: None,
         };
+        // LM-PAR-02: mint the claim bound to this exact payload digest.
+        let digest = env.payload_digest();
+        let mut binding = authorization::ClaimBinding::new("journal.post", digest.clone());
+        binding.book_id = Some(fx_book);
+        binding.command_id = Some(env.command_id(&ctx_b.tenant_id(), &digest));
+        env.claim_id = Some(
+            authorization::mint_claim(&registry_b, &ctx_b, &binding)
+                .await
+                .expect("claim mints")
+                .id,
+        );
         uow::execute(
             &registry_b,
             &ctx_b,
@@ -1457,6 +1497,25 @@ async fn loser_reclaims_after_winner_rollback() {
     };
     assert_eq!(receipt.idempotency_key, "k-reclaim");
     assert_eq!(receipt.state.as_str(), "SUCCEEDED");
+}
+
+/// Claimed variant of `journal_envelope_fix` — LM-PAR-02.
+async fn claimed_journal_envelope_fix(
+    registry: &core_lib::db::DbRegistry,
+    ctx: &authorization::ResolvedExecutionContext,
+) -> CommandEnvelope {
+    let env = journal_envelope_fix(ctx);
+    let digest = env.payload_digest();
+    let mut binding = authorization::ClaimBinding::new("journal.post", digest.clone());
+    binding.book_id = ctx.book_id();
+    binding.command_id = Some(env.command_id(&ctx.tenant_id(), &digest));
+    let claim = authorization::mint_claim(registry, ctx, &binding)
+        .await
+        .expect("claim mints");
+    CommandEnvelope {
+        claim_id: Some(claim.id),
+        ..env
+    }
 }
 
 fn journal_envelope_fix(ctx: &authorization::ResolvedExecutionContext) -> CommandEnvelope {
@@ -1532,7 +1591,11 @@ async fn silo_tenant_executes_identically() {
             profile_kind: None,
             profile_version: None,
             country_pack_version: None,
-            migration_state: None,
+            // `create_entity_profile` defaults a missing state to 'ACTIVE'
+            // — the LM-PAR-01 fence would then reject this test's legacy
+            // direct-commit path by design. The silo proof exercises the
+            // pre-activation kernel path, so pin the pre-activation state.
+            migration_state: Some("MAPPED".into()),
         },
     )
     .await
@@ -1571,7 +1634,7 @@ async fn silo_tenant_executes_identically() {
     .await
     .expect("silo ctx");
 
-    let env = CommandEnvelope {
+    let mut env = CommandEnvelope {
         command_type: "journal.post".into(),
         contract_version: 1,
         idempotency_key: "k-silo".into(),
@@ -1587,6 +1650,17 @@ async fn silo_tenant_executes_identically() {
         claim_id: None,
         posting: None,
     };
+    // LM-PAR-02: mint the claim bound to this exact payload digest.
+    let digest = env.payload_digest();
+    let mut binding = authorization::ClaimBinding::new("journal.post", digest.clone());
+    binding.book_id = Some(book.id);
+    binding.command_id = Some(env.command_id(&ctx.tenant_id(), &digest));
+    env.claim_id = Some(
+        authorization::mint_claim(&harness.registry, &ctx, &binding)
+            .await
+            .expect("claim mints")
+            .id,
+    );
     let out = uow::execute(
         &harness.registry,
         &ctx,

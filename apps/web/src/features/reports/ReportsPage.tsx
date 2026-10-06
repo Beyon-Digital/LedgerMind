@@ -37,17 +37,11 @@ export function ReportsPage(): React.JSX.Element {
     staleTime: stale.reports,
     queryFn: ({ signal }) => accountingApi.trialBalance({ signal }),
   });
-  const taxes = useQuery({
-    queryKey: workspaceKeys.taxCodes(tenant),
-    staleTime: stale.tax,
-    queryFn: ({ signal }) => accountingApi.taxCodes({ signal }),
-  });
-  const loading = income.isLoading || balance.isLoading || trial.isLoading || taxes.isLoading;
+  const loading = income.isLoading || balance.isLoading || trial.isLoading;
   const error =
     (income.error && queryError(income.error)) ||
     (balance.error && queryError(balance.error)) ||
     (trial.error && queryError(trial.error)) ||
-    (taxes.error && queryError(taxes.error)) ||
     "";
 
   const report =
@@ -143,12 +137,7 @@ export function ReportsPage(): React.JSX.Element {
           footer={trial.data ? (trial.data.balanced ? "Balanced" : "Difference") : "—"}
           loading={loading}
         />
-        <MetricCard
-          label="Tax codes"
-          value={taxes.data ? String(taxes.data.tax_codes.length) : "—"}
-          footer="Configured"
-          loading={loading}
-        />
+        <MetricCard label="Tax codes" value="—" footer="Not available in this build" />
       </KPIGrid>
       {error ? (
         <ErrorState

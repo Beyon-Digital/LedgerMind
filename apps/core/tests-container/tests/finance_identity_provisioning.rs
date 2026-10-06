@@ -90,7 +90,7 @@ async fn tenant_status(registry: &DbRegistry, tenant: Uuid) -> String {
 /// the requester holds entity membership + compat assignment.
 #[tokio::test]
 async fn provision_company_reaches_active() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -220,7 +220,7 @@ async fn provision_company_reaches_active() {
 /// companies for the same owner (the multi-company path).
 #[tokio::test]
 async fn replay_stable_ids_and_multi_company() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -282,7 +282,7 @@ async fn replay_stable_ids_and_multi_company() {
 /// the outcome singular.
 #[tokio::test]
 async fn concurrent_same_key_converges() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -344,7 +344,7 @@ async fn concurrent_same_key_converges() {
 /// (ADR-0007: recorded partial state, no cross-database fiction).
 #[tokio::test]
 async fn partial_failure_is_inactive_and_repairable() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -428,7 +428,7 @@ async fn partial_failure_is_inactive_and_repairable() {
 /// role; the entity grants THEM membership — never the reverse.
 #[tokio::test]
 async fn existing_org_requires_admin_and_scopes_membership() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -509,7 +509,7 @@ async fn existing_org_requires_admin_and_scopes_membership() {
 /// read nor resume them.
 #[tokio::test]
 async fn operations_are_requester_scoped() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }
@@ -541,7 +541,7 @@ async fn operations_are_requester_scoped() {
 /// Standalone organization creation is itself a recorded, replayable op.
 #[tokio::test]
 async fn create_organization_replays_idempotently() {
-    if std::env::var("SKIP_DOCKER_TESTS").is_ok() {
+    if common::docker_tests_disabled() {
         eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
         return;
     }

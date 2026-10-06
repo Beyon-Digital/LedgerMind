@@ -17,20 +17,15 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@": fileURLToPath(new URL("./", import.meta.url)),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
   test: {
     environment: "jsdom",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
-    // Keep the established contract tests in the legacy source roots while
-    // exercising the new Vite foundation explicitly. The failed migration
-    // worker left copied Next tests under src; those are not part of the Vite
-    // entrypoint and would make the suite resolve stale aliases.
-    include: [
-      "{app,components,lib}/**/*.{test,spec}.{ts,tsx}",
-      "src/**/*.{test,spec}.{ts,tsx}",
-    ],
+    // HC11-B: the legacy `{app,components,lib}` trees are deleted; the suite
+    // covers only the canonical Vite surface.
+    include: ["src/**/*.{test,spec}.{ts,tsx}"],
   },
 });

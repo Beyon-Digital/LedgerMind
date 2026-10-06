@@ -1,21 +1,1102 @@
 {
-  "schema_version": 1,
-  "reviewed_sha": "d0452d80c174571f6f34dd6354b1741764e8f8f9",
-  "max_parallel_workers": 4,
-  "note": "Sole mutable state for hard cutover. All tasks start planned; no runtime fix is claimed. acceptance_ids map the final cases a task contributes to, not premature full-case completion. required_checks are stage-specific. HC00 may record known baseline failures; HC01 builds the harness without claiming later fixes. Only HC12 certifies all final cases. The validator checks structure and evidence references, not truth of execution.",
-  "tasks": {
-    "HC00": {"title":"Rebaseline, inventories, contracts and retirement manifest","kind":"implementation","lane":"controller","depends_on":[],"acceptance_ids":["HC-T27"],"state":"planned","evidence":null,"required_checks":["inventory_complete","baseline_recorded","contracts_and_retirement_reviewed"]},
-    "HC01": {"title":"Real-DB, mounted-server and worker verification gates","kind":"implementation","lane":"verification","depends_on":["HC00"],"acceptance_ids":["HC-T24"],"state":"planned","evidence":null,"required_checks":["harness_boots_real_db","skip_guard_fails_closed","ci_requires_integration"]},
-    "HC02": {"title":"Operation authorization, period fencing and book isolation","kind":"implementation","lane":"controller-kernel","depends_on":["HC01"],"acceptance_ids":["HC-T01","HC-T02","HC-T03","HC-T06"],"state":"planned","evidence":null,"required_checks":["public_authority_and_claims","book_kind_and_period_fences"]},
-    "HC03": {"title":"Canonical event/projection boundary and historical replay","kind":"implementation","lane":"controller-kernel","depends_on":["HC02"],"acceptance_ids":["HC-T04","HC-T05","HC-T09","HC-T10"],"state":"planned","evidence":null,"required_checks":["canonical_write_read_path","deterministic_history_replay","retry_identity_preserved"]},
-    "HC04": {"title":"Typed finance APIs and canonical public read models","kind":"implementation","lane":"api","depends_on":["HC03"],"acceptance_ids":["HC-T07","HC-T08","HC-T11","HC-T26"],"state":"planned","evidence":null,"required_checks":["typed_public_contracts","sme_public_journeys","accepted_api_inventory"]},
-    "HC05": {"title":"Production and local finance worker host","kind":"implementation","lane":"runtime","depends_on":["HC03"],"acceptance_ids":["HC-T14","HC-T15","HC-T21"],"state":"planned","evidence":null,"required_checks":["worker_process_execution","worker_fencing_recovery","local_worker_lifecycle"]},
-    "HC06": {"title":"Actual Copilot, MCP and automation integration","kind":"implementation","lane":"copilot","depends_on":["HC04"],"acceptance_ids":["HC-T12","HC-T13"],"state":"planned","evidence":null,"required_checks":["model_visible_finance_tools","shared_act_gate","scoped_durable_context"]},
-    "HC07": {"title":"Supported clients, CORS/SSE and assertion porting","kind":"implementation","lane":"clients","depends_on":["HC04"],"acceptance_ids":["HC-T16","HC-T17"],"state":"planned","evidence":null,"required_checks":["supported_client_builds","canonical_client_calls","browser_cors_sse","legacy_assertions_ported"]},
-    "HC08": {"title":"Operator migration, fencing, reconciliation and restore","kind":"implementation","lane":"migration","depends_on":["HC03"],"acceptance_ids":["HC-T18","HC-T19","HC-T20","HC-T21","HC-T22"],"state":"planned","evidence":null,"required_checks":["resumable_operator_upgrade","financial_parity","old_writer_fence","restore_and_activation_rehearsal"]},
-    "HC09": {"title":"Measured posting/query optimization","kind":"implementation","lane":"performance","depends_on":["HC03"],"acceptance_ids":["HC-T25"],"state":"planned","evidence":null,"required_checks":["measured_bulk_queries","contention_invariants"]},
-    "HC10": {"title":"Integrated cutover rehearsal across accepted scope","kind":"gate","lane":"controller-integration","depends_on":["HC04","HC05","HC06","HC07","HC08","HC09"],"acceptance_ids":["HC-T07","HC-T08","HC-T14","HC-T18","HC-T19","HC-T20","HC-T21","HC-T22","HC-T26"],"state":"planned","evidence":null,"required_checks":["integrated_public_journeys","full_scope_rehearsal","cutover_recovery"]},
-    "HC11": {"title":"Legacy deletion, dependency cleanup and current docs","kind":"implementation","lane":"controller-cleanup","depends_on":["HC10"],"acceptance_ids":["HC-T04","HC-T17","HC-T23","HC-T27"],"state":"planned","evidence":null,"required_checks":["retired_runtime_removed","tests_preserved","dependency_and_docs_cleanup"]},
-    "HC12": {"title":"Independent final acceptance and release review","kind":"gate","lane":"independent-review","depends_on":["HC11"],"acceptance_ids":["HC-T01","HC-T02","HC-T03","HC-T04","HC-T05","HC-T06","HC-T07","HC-T08","HC-T09","HC-T10","HC-T11","HC-T12","HC-T13","HC-T14","HC-T15","HC-T16","HC-T17","HC-T18","HC-T19","HC-T20","HC-T21","HC-T22","HC-T23","HC-T24","HC-T25","HC-T26","HC-T27"],"state":"planned","evidence":null,"required_checks":["HC-T01","HC-T02","HC-T03","HC-T04","HC-T05","HC-T06","HC-T07","HC-T08","HC-T09","HC-T10","HC-T11","HC-T12","HC-T13","HC-T14","HC-T15","HC-T16","HC-T17","HC-T18","HC-T19","HC-T20","HC-T21","HC-T22","HC-T23","HC-T24","HC-T25","HC-T26","HC-T27"]}
+ "schema_version": 1,
+ "reviewed_sha": "d0452d80c174571f6f34dd6354b1741764e8f8f9",
+ "max_parallel_workers": 4,
+ "note": "Sole mutable state for hard cutover. All tasks start planned; no runtime fix is claimed. acceptance_ids map the final cases a task contributes to, not premature full-case completion. required_checks are stage-specific. HC00 may record known baseline failures; HC01 builds the harness without claiming later fixes. Only HC12 certifies all final cases. The validator checks structure and evidence references, not truth of execution.",
+ "tasks": {
+  "HC00": {
+   "title": "Rebaseline, inventories, contracts and retirement manifest",
+   "kind": "implementation",
+   "lane": "controller",
+   "depends_on": [],
+   "acceptance_ids": [
+    "HC-T27"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "ca6a1c52b9fad649614c165757ced1cadd48c50a",
+    "artifacts": [
+     "docs/finance-os/hard-cutover/inventory.json",
+     "docs/finance-os/hard-cutover/retirement-manifest.json",
+     "docs/finance-os/hard-cutover/coverage.json",
+     "docs/finance-os/hard-cutover/cutover-plan.json",
+     "docs/finance-os/hard-cutover/evidence/hc00-baseline.json",
+     "docs/finance-os/hard-cutover/evidence/hc00-baseline.log"
+    ],
+    "results": {
+     "inventory_complete": {
+      "result": "PASS",
+      "executed": 316,
+      "failed": 0,
+      "skipped": 0,
+      "command": "source-level enumeration of every write/read entrypoint, route, resolver, tool, job, client caller + 316 canonical ops across 33 domains (inventory.json)"
+     },
+     "baseline_recorded": {
+      "result": "PASS",
+      "executed": 790,
+      "failed": 0,
+      "skipped": 0,
+      "command": "hc00-baseline.sh: cargo test --locked (197/0/0) + tests-container (593/0/0 real PG via testcontainers, Docker 29.7.2) + clippy --all-targets -D warnings x2 (clean) \u2014 CARGO_INCREMENTAL=0, counts in evidence/hc00-baseline.json + .log"
+     },
+     "contracts_and_retirement_reviewed": {
+      "result": "PASS",
+      "executed": 26,
+      "failed": 0,
+      "skipped": 0,
+      "command": "22 retirement entries across writers/readers/tables/routes/tools/config/clients + 4 manifests authored and cross-checked against source (retirement-manifest.json)"
+     }
+    }
+   },
+   "required_checks": [
+    "inventory_complete",
+    "baseline_recorded",
+    "contracts_and_retirement_reviewed"
+   ]
+  },
+  "HC01": {
+   "title": "Real-DB, mounted-server and worker verification gates",
+   "kind": "implementation",
+   "lane": "verification",
+   "depends_on": [
+    "HC00"
+   ],
+   "acceptance_ids": [
+    "HC-T24"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "30a5aa36e820f334fc3d301fbbdadb3d7ab620a4",
+    "artifacts": [
+     "apps/core/tests-container/tests/common/mod.rs",
+     "apps/core/tests-container/tests/infrastructure_gate.rs",
+     "apps/core/tests-container/tests/finance_harness/docker.rs",
+     "scripts/run-suite-counted.py",
+     ".github/workflows/rust-release.yml",
+     ".github/workflows/desktop-release.yml",
+     "docs/finance-os/hard-cutover/evidence/hc01-verification-gates.md",
+     "docs/finance-os/hard-cutover/evidence/hc01-container-suite.log",
+     "docs/finance-os/hard-cutover/evidence/hc01-default-suite.log"
+    ],
+    "results": {
+     "harness_boots_real_db": {
+      "result": "PASS",
+      "executed": 597,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml \u2192 suites=63 executed=597 ignored=0 FINANCE-GATE-PASS (real PG via testcontainers, Docker 29.7.2)"
+     },
+     "skip_guard_fails_closed": {
+      "result": "PASS",
+      "executed": 67,
+      "failed": 0,
+      "skipped": 0,
+      "command": "opt_out_requires_explicit_truthy (8-value truth table) + ci_evidence_forbids_skip_opt_out + docker_engine_present + mounted_server_surface (4 tests pass on real PG+router) + 59 SKIP_DOCKER_TESTS presence-checks replaced by value-aware docker_tests_disabled()"
+     },
+     "ci_requires_integration": {
+      "result": "PASS",
+      "executed": 197,
+      "failed": 0,
+      "skipped": 0,
+      "command": "rust-release.yml: container-tests required job (counted, SKIP_DOCKER_TESTS asserted unset, docker info preflight) + publish needs:[build,container-tests] + fmt check; desktop-release.yml: desktop-v* tags must be ancestors of origin/main (fetch-depth:0); counted default suite run suites=10 executed=197 ignored=0 FINANCE-GATE-PASS"
+     }
+    }
+   },
+   "required_checks": [
+    "harness_boots_real_db",
+    "skip_guard_fails_closed",
+    "ci_requires_integration"
+   ]
+  },
+  "HC02": {
+   "title": "Operation authorization, period fencing and book isolation",
+   "kind": "implementation",
+   "lane": "controller-kernel",
+   "depends_on": [
+    "HC01"
+   ],
+   "acceptance_ids": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T06"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "9bc9b9f216d46036ae58e34f6b8e4902a8b15044",
+    "artifacts": [
+     "apps/core/src/finance/commands/authority.rs",
+     "apps/core/src/finance/commands/envelope.rs",
+     "apps/core/src/finance/commands/uow.rs",
+     "apps/core/src/finance/posting/bridge.rs",
+     "apps/core/src/finance/books/legs.rs",
+     "apps/core/src/finance/receivables/rows.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/src/accounting/service.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "docs/finance-os/hard-cutover/evidence/hc02-authority-and-fences.md",
+     "docs/finance-os/hard-cutover/evidence/hc02-container-suite.log"
+    ],
+    "results": {
+     "public_authority_and_claims": {
+      "result": "PASS",
+      "executed": 197,
+      "failed": 0,
+      "skipped": 0,
+      "command": "sorted 321-op authority registry gates uow::execute (unmapped_operation deny); journal.post = journal:post cap + claim + approval_bound verify (integrity-only in-tx, lifecycle to handler); executor-principal claim match (claim_principal_mismatch rollback); suites: finance_commands 24/24, finance_authorization 14/14, finance_posting 17/17, finance_agent_enterprise 11/11, finance_agent_grounding 14/14 + domain suites"
+     },
+     "book_kind_and_period_fences": {
+      "result": "PASS",
+      "executed": 604,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml \u2192 suites=63 executed=604 ignored=0 FINANCE-GATE-PASS; bridge rejects non-PRIMARY, legs rejects non-SECONDARY, secondary_book_issue_rejected 0 journal lines, cross_book_settlement_rejected FORBIDDEN book_mismatch, concurrent_allocations_linearize_without_drift (ON CONFLICT all-indexes fix), legacy_write_fenced on migration_state=ACTIVE"
+     }
+    }
+   },
+   "required_checks": [
+    "public_authority_and_claims",
+    "book_kind_and_period_fences"
+   ]
+  },
+  "HC03": {
+   "title": "Canonical event/projection boundary and historical replay",
+   "kind": "implementation",
+   "lane": "controller-kernel",
+   "depends_on": [
+    "HC02"
+   ],
+   "acceptance_ids": [
+    "HC-T04",
+    "HC-T05",
+    "HC-T09",
+    "HC-T10"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "3d79aeaf2555eaa2c9c67205479902362628f794",
+    "artifacts": [
+     "apps/core/src/accounting/canonical.rs",
+     "apps/core/src/ledger/dispatch.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/ledger/projections.rs",
+     "apps/core/src/accounting/service.rs",
+     "apps/core/src/accounting/mod.rs",
+     "apps/core/src/workspaces/mod.rs",
+     "apps/core/src/finance/identity/seed.rs",
+     "apps/core/src/finance/identity/provisioning.rs",
+     "apps/core/src/finance/books/types.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/tax/service.rs",
+     "apps/core/tests-container/tests/finance_posting.rs",
+     "apps/core/tests-container/tests/finance_documents.rs",
+     "apps/core/tests-container/tests/finance_multibook.rs",
+     "apps/core/tests-container/Cargo.toml",
+     "docs/finance-os/hard-cutover/evidence/hc03-canonical-boundary.md",
+     "docs/finance-os/hard-cutover/evidence/hc03-container-suite.log"
+    ],
+    "results": {
+     "canonical_write_read_path": {
+      "result": "PASS",
+      "executed": 607,
+      "failed": 0,
+      "skipped": 0,
+      "command": "run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml -> suites=63 executed=607 ignored=0 FINANCE-GATE-PASS; activated_tenant_posts_and_reads_canonical (migration_state=ACTIVE: post->book_journal_lines, zero ple/current_balance, runtime=canonical, overview aggregates+activity feed on canonical lane), legacy_bridge_projection_parity (canonical bjl rows == legacy ple rows semantically, zero legacy writes, tax_snapshot decode == tax_postings), unmapped_command_type_rejects_at_commit + wrong_lane_command_type_rejects_at_commit"
+     },
+     "deterministic_history_replay": {
+      "result": "PASS",
+      "executed": 604,
+      "failed": 0,
+      "skipped": 0,
+      "command": "--no-fail-fast enumeration pass pre-commit: suites=63 executed=604; finance_harness_replay (execution_id dedupe, byte-stable receipts), replay_is_byte_stable_and_writes_nothing, books/replay_binds_the_same_rows, migration replay decoders read legacy runtime=legacy events verbatim"
+     },
+     "retry_identity_preserved": {
+      "result": "PASS",
+      "executed": 607,
+      "failed": 0,
+      "skipped": 0,
+      "command": "same counted suite + activated_tenant kernel-replay arm (Execution::Replay, identical command_id + stored receipt result, no new book lines); expected_version/OUTCOME_UNKNOWN/aggregate-version unique constraint unchanged; post_wire_journal maps Replay -> deduplicated CommitOutcome preserving perimeter contract"
+     }
+    }
+   },
+   "required_checks": [
+    "canonical_write_read_path",
+    "deterministic_history_replay",
+    "retry_identity_preserved"
+   ]
+  },
+  "HC04": {
+   "title": "Typed finance APIs and canonical public read models",
+   "kind": "implementation",
+   "lane": "api",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T07",
+    "HC-T08",
+    "HC-T11",
+    "HC-T26"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/api/v2/mod.rs",
+     "packages/api-client/src/finance-v2.generated.ts",
+     "packages/api-client/src/finance-v2.ts",
+     "apps/core/tests-container/tests/api_v2_surface.rs",
+     "apps/core/src/lib.rs",
+     "docs/finance-os/hard-cutover/patches/hc04-shared-books-error-accessor.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "typed_public_contracts": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "sme_public_journeys": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "accepted_api_inventory": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "typed_public_contracts",
+    "sme_public_journeys",
+    "accepted_api_inventory"
+   ]
+  },
+  "HC05": {
+   "title": "Production and local finance worker host",
+   "kind": "implementation",
+   "lane": "runtime",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T14",
+    "HC-T15",
+    "HC-T21"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/jobs/host.rs",
+     "apps/core/src/finance/jobs/worker.rs",
+     "apps/core/src/finance/jobs/compose.rs",
+     "apps/core/src/bin/core_worker.rs",
+     "apps/core/src/local/embedded.rs",
+     "apps/core/migrations/tenant_template/src/m20261005_000152_create_worker_heartbeats.rs",
+     "apps/core/tests-container/tests/worker_host.rs",
+     "docs/finance-os/hard-cutover/evidence/hc05-worker-host.md",
+     "docs/finance-os/hard-cutover/evidence/hc05-container-suite.log",
+     "docs/finance-os/hard-cutover/patches/hc05-tenant-template-worker-heartbeats.patch",
+     "docs/finance-os/hard-cutover/patches/hc05-local-worker-wiring.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "worker_process_execution": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "worker_fencing_recovery": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "local_worker_lifecycle": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "worker_process_execution",
+    "worker_fencing_recovery",
+    "local_worker_lifecycle"
+   ]
+  },
+  "HC06": {
+   "title": "Actual Copilot, MCP and automation integration",
+   "kind": "implementation",
+   "lane": "copilot",
+   "depends_on": [
+    "HC04"
+   ],
+   "acceptance_ids": [
+    "HC-T12",
+    "HC-T13"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "a433534a7785b128ea081211940cdc09189a0989",
+    "artifacts": [
+     "apps/core/src/finance/copilot/act_gate.rs",
+     "apps/core/src/finance/copilot/grounding/bridge.rs",
+     "apps/core/src/copilot/capabilities.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/mcp.rs",
+     "apps/core/src/api/mod.rs",
+     "apps/core/tests-container/tests/finance_copilot_model_tools.rs",
+     "apps/core/tests-container/tests/finance_copilot_act_gate.rs",
+     "apps/core/tests-container/tests/finance_copilot_scoped_context.rs",
+     "apps/core/tests-container/tests/finance_copilot_support.rs",
+     "apps/core/tests-container/tests/copilot_evals.rs",
+     "docs/finance-os/hard-cutover/evidence/hc06-copilot-mcp.md",
+     "docs/finance-os/hard-cutover/patches/hc06-api-capabilities-report.patch",
+     "docs/finance-os/hard-cutover/evidence/hc06-07-container-suite.log"
+    ],
+    "results": {
+     "model_visible_finance_tools": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "shared_act_gate": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "scoped_durable_context": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "model_visible_finance_tools",
+    "shared_act_gate",
+    "scoped_durable_context"
+   ]
+  },
+  "HC07": {
+   "title": "Supported clients, CORS/SSE and assertion porting",
+   "kind": "implementation",
+   "lane": "clients",
+   "depends_on": [
+    "HC04"
+   ],
+   "acceptance_ids": [
+    "HC-T16",
+    "HC-T17"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "a433534a7785b128ea081211940cdc09189a0989",
+    "artifacts": [
+     "packages/api-client/src/finance-v2.ts",
+     "packages/api-client/src/http.ts",
+     "packages/api-client/src/idempotency.ts",
+     "packages/api-client/src/errors.ts",
+     "apps/web/src/lib/finance.ts",
+     "apps/mobile/src/lib/finance.ts",
+     "apps/core/src/lib.rs",
+     "apps/core/tests-container/tests/infrastructure_gate.rs",
+     "docs/finance-os/hard-cutover/evidence/hc07-clients.md",
+     "docs/finance-os/hard-cutover/evidence/hc06-07-container-suite.log"
+    ],
+    "results": {
+     "supported_client_builds": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "canonical_client_calls": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "browser_cors_sse": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "legacy_assertions_ported": {
+      "result": "PASS",
+      "executed": 648,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "supported_client_builds",
+    "canonical_client_calls",
+    "browser_cors_sse",
+    "legacy_assertions_ported"
+   ]
+  },
+  "HC08": {
+   "title": "Operator migration, fencing, reconciliation and restore",
+   "kind": "implementation",
+   "lane": "migration",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/migration/mod.rs",
+     "apps/core/tests-container/tests/finance_migration.rs",
+     "docs/finance-os/hard-cutover/cutover-plan.json",
+     "docs/finance-os/hard-cutover/evidence/hc08-operator-cutover.md",
+     "docs/finance-os/hard-cutover/evidence/hc08-shared-surfaces.md",
+     "docs/finance-os/hard-cutover/patches/hc08-authority-registry.patch",
+     "docs/finance-os/hard-cutover/patches/hc08-schema-diff-tables.patch",
+     "docs/finance-os/hard-cutover/patches/hc08-tenant-template-sync.patch",
+     "apps/core/src/finance/commands/authority.rs",
+     "apps/core/tests-container/tests/schema_diff.rs",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "resumable_operator_upgrade": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "financial_parity": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "old_writer_fence": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "restore_and_activation_rehearsal": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "resumable_operator_upgrade",
+    "financial_parity",
+    "old_writer_fence",
+    "restore_and_activation_rehearsal"
+   ]
+  },
+  "HC09": {
+   "title": "Measured posting/query optimization",
+   "kind": "implementation",
+   "lane": "performance",
+   "depends_on": [
+    "HC03"
+   ],
+   "acceptance_ids": [
+    "HC-T25"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "d08f4aae0ccb47a88be259f93a00198d77de1c66",
+    "artifacts": [
+     "apps/core/src/finance/posting/bridge.rs",
+     "apps/core/src/finance/posting/rows.rs",
+     "apps/core/tests-container/tests/perf_posting.rs",
+     "apps/core/migrations/tenant_template/src/m20261005_000153_posting_line_keyset_indexes.rs",
+     "docs/finance-os/hard-cutover/evidence/hc09-measured-bulk-queries.md",
+     "docs/finance-os/hard-cutover/evidence/hc09-perf-posting.log",
+     "docs/finance-os/hard-cutover/patches/hc09-0001-posting-line-keyset-indexes.patch",
+     "docs/finance-os/hard-cutover/evidence/hc04-09-container-suite.log"
+    ],
+    "results": {
+     "measured_bulk_queries": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "contention_invariants": {
+      "result": "PASS",
+      "executed": 626,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    }
+   },
+   "required_checks": [
+    "measured_bulk_queries",
+    "contention_invariants"
+   ]
+  },
+  "HC10": {
+   "title": "Integrated cutover rehearsal across accepted scope",
+   "kind": "gate",
+   "lane": "controller-integration",
+   "depends_on": [
+    "HC04",
+    "HC05",
+    "HC06",
+    "HC07",
+    "HC08",
+    "HC09"
+   ],
+   "acceptance_ids": [
+    "HC-T07",
+    "HC-T08",
+    "HC-T14",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T26"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "230010b0154557f050c90436c48b911840a2b93f",
+    "artifacts": [
+     "apps/core/tests-container/tests/public_journeys.rs",
+     "apps/core/tests-container/tests/cutover_rehearsal.rs",
+     "apps/core/tests-container/tests/v2_operator_surface.rs",
+     "apps/core/src/api/v2/domains/migration.rs",
+     "apps/core/src/finance/accounts/service.rs",
+     "apps/core/src/local/embedded.rs",
+     "apps/core/Dockerfile",
+     "docker-compose.yml",
+     "scripts/local-plane-rehearsal.sh",
+     "docs/deployment/packages.md",
+     "docs/deployment/local-desktop.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-public-journeys.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-cutover-rehearsal.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-domain-coverage.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-deployment-packages.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-gap-closure.md",
+     "docs/finance-os/hard-cutover/evidence/hc10e-allocation-reclass.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-local-plane.md",
+     "docs/finance-os/hard-cutover/evidence/hc10g-import-matches.md",
+     "docs/finance-os/hard-cutover/evidence/hc10h-local-quirks.md",
+     "docs/finance-os/hard-cutover/evidence/hc10-final-container-suite.log"
+    ],
+    "results": {
+     "integrated_public_journeys": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "full_scope_rehearsal": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     },
+     "cutover_recovery": {
+      "result": "PASS",
+      "executed": 663,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml"
+     }
+    },
+    "independent_review": {
+     "result": "PASS",
+     "reviewer": "devin-af33e6f0d9734bfeb7a3da42abbb59fb (independent gate-review session; docs/finance-os/hard-cutover/evidence/hc10-independent-review.md)",
+     "integrated_sha": "230010b0154557f050c90436c48b911840a2b93f"
+    }
+   },
+   "required_checks": [
+    "integrated_public_journeys",
+    "full_scope_rehearsal",
+    "cutover_recovery"
+   ]
+  },
+  "HC11": {
+   "title": "Legacy deletion, dependency cleanup and current docs",
+   "kind": "implementation",
+   "lane": "controller-cleanup",
+   "depends_on": [
+    "HC10"
+   ],
+   "acceptance_ids": [
+    "HC-T04",
+    "HC-T17",
+    "HC-T23",
+    "HC-T27"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "2689066e98357b5162547fdaf45e9c68b1347fcd",
+    "pull_requests": [
+     126,
+     127
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc11-backend-deletion.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-frontend-deletion.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-final-container-suite.log",
+     "apps/core/src/api/mod.rs",
+     "apps/core/src/ledger/projections.rs",
+     "apps/core/src/ledger/command.rs",
+     "apps/core/src/copilot/command_gate.rs",
+     "apps/core/src/graphql/mod.rs",
+     "apps/core/tests/golden/sdl.txt",
+     "package.json",
+     "package-lock.json",
+     "docs/finance-os/oss/dependency-inventory.md"
+    ],
+    "results": {
+     "retired_runtime_removed": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "All retirement-manifest rows dispositioned in hc11-backend-deletion.md + hc11-frontend-deletion.md: zero /api/v1 financial mounts; zero live callers of apply_journal_entry/apply_account_upsert/post_journal_entry/book_manual_journal_entry/legacy_payload; projected_ledger_entries/tax_postings/current_balance write-frozen (finance/migration tool only); commands::uow sole journal writer; retained Next.js/urql trees + deps deleted; runtime-config graphqlUrl/websocketUrl dropped."
+     },
+     "tests_preserved": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Counted suite on final tip 2689066: 72 suites / 662 executed / 0 failed / 0 ignored (FINANCE-GATE-PASS). Suite count 73->72 is the deleted contacts_integration suite whose handler surface was retired; its assertions were ported to commands/reads/copilot suites before deletion. No goldens skipped."
+     },
+     "dependency_and_docs_cleanup": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "HC11-B removed next/urql/graphql/decimal.js/@tanstack/react-table + lockfile entries and deleted apps/web/{app,components,lib}; surviving fixtures ported to src-tree vitest specs. docs updated (AGENTS.md workspace table, ui-spec, deployment docs). Known follow-ups documented in hc11-frontend-deletion.md: dependency-inventory regeneration + feature-absent flags noted for controller."
+     }
+    }
+   },
+   "required_checks": [
+    "retired_runtime_removed",
+    "tests_preserved",
+    "dependency_and_docs_cleanup"
+   ]
+  },
+  "HC12": {
+   "title": "Independent final acceptance and release review",
+   "kind": "gate",
+   "lane": "independent-review",
+   "depends_on": [
+    "HC11"
+   ],
+   "acceptance_ids": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T04",
+    "HC-T05",
+    "HC-T06",
+    "HC-T07",
+    "HC-T08",
+    "HC-T09",
+    "HC-T10",
+    "HC-T11",
+    "HC-T12",
+    "HC-T13",
+    "HC-T14",
+    "HC-T15",
+    "HC-T16",
+    "HC-T17",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T23",
+    "HC-T24",
+    "HC-T25",
+    "HC-T26",
+    "HC-T27"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "c2caa65d528941d7758ded961e2f5d0183f25889",
+    "pull_requests": [
+     128
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc12-acceptance.md",
+     "docs/finance-os/hard-cutover/evidence/hc11-final-container-suite.log",
+     "docs/finance-os/hard-cutover/evidence/hc10-final-container-suite.log"
+    ],
+    "results": {
+     "HC-T01": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T02": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T03": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T04": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T05": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T06": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T07": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); spot-check: public_journeys 3/3 green on mounted router"
+     },
+     "HC-T08": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T09": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T10": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T11": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T12": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T13": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T14": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T15": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T16": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T17": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T18": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T19": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T20": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T21": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T22": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T23": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); static audit clean: zero live remnants of every retirement-manifest subject, one writer per book table, DB-level migration_write_fence, 0 #[ignore]"
+     },
+     "HC-T24": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T25": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T26": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c)"
+     },
+     "HC-T27": {
+      "result": "PASS",
+      "executed": 662,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "Per-ID verdict + cited evidence in docs/finance-os/hard-cutover/evidence/hc12-acceptance.md (independent reviewer re-runs + static audit on reviewed SHA 5a4259c); carries the 8 P2 doc-drift findings (F-1..F-8) \u2014 F-1..F-4 fixed post-review at c2caa65+; F-5/F-8 recorded acceptable deviations; F-6/F-7 release-time operator items"
+     }
+    },
+    "independent_review": {
+     "result": "PASS",
+     "reviewer": "devin-24b77cf128ac40c7ad0659a085c11847 (independent HC12 acceptance session; verdict ACCEPT-WITH-FINDINGS \u2014 27/27 IDs PASS, 8 P2 non-blocking findings; docs/finance-os/hard-cutover/evidence/hc12-acceptance.md)",
+     "integrated_sha": "c2caa65d528941d7758ded961e2f5d0183f25889"
+    }
+   },
+   "required_checks": [
+    "HC-T01",
+    "HC-T02",
+    "HC-T03",
+    "HC-T04",
+    "HC-T05",
+    "HC-T06",
+    "HC-T07",
+    "HC-T08",
+    "HC-T09",
+    "HC-T10",
+    "HC-T11",
+    "HC-T12",
+    "HC-T13",
+    "HC-T14",
+    "HC-T15",
+    "HC-T16",
+    "HC-T17",
+    "HC-T18",
+    "HC-T19",
+    "HC-T20",
+    "HC-T21",
+    "HC-T22",
+    "HC-T23",
+    "HC-T24",
+    "HC-T25",
+    "HC-T26",
+    "HC-T27"
+   ]
+  },
+  "HC13": {
+   "title": "Post-acceptance SPA call-site remediation (v1 residue)",
+   "kind": "implementation",
+   "lane": "controller-cleanup",
+   "depends_on": [
+    "HC12"
+   ],
+   "acceptance_ids": [
+    "HC-T17"
+   ],
+   "required_checks": [
+    "spa_call_sites_canonical",
+    "gap_reads_mounted",
+    "counted_container_suite",
+    "client_gates"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "b5ffe62a44b2d4d63d29d9b399a8a5cba3d14db4",
+    "pull_requests": [
+     130
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc11c-spa-rewire.md",
+     "packages/api-client/src/accounting.ts",
+     "packages/api-client/src/types.ts",
+     "apps/core/src/api/v2/domains/commercial.rs",
+     "apps/core/src/api/v2/domains/reporting.rs",
+     "apps/core/src/api/v2/ops.rs",
+     "apps/core/tests-container/tests/api_v2_surface.rs",
+     "apps/web/src/features/settings/SettingsPage.tsx",
+     "apps/mobile/src/screens/settings/SettingsScreen.tsx"
+    ],
+    "results": {
+     "spa_call_sites_canonical": {
+      "result": "PASS",
+      "executed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "command": "grep -rhoE \"api/v1/[A-Za-z_/{}][A-Za-z_/{}.-]*\" packages/api-client/src apps/web/src apps/mobile/src | sort | uniq -c",
+      "notes": "Post-acceptance E2E found 6 SPA surfaces still calling deleted /api/v1 financial routes (Failed to fetch). All call sites lived in packages/api-client/src/accounting.ts; rewired to /api/v2/finance/* \u2014 residual v1 callsites ZERO beyond allowed copilot/media/local. Dead wrappers deleted (accounts/account/ledger/*LedgerPage/postJournalEntry/suggestions/automations/all 7 tax fns + Tax*/Ledger* types). Lane E2E re-run: 8/8 SPA tests pass, zero Failed to fetch."
+     },
+     "gap_reads_mounted": {
+      "result": "PASS",
+      "executed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && cargo test --locked --manifest-path tests-container/Cargo.toml --test api_v2_surface",
+      "notes": "5 new reads over live tables: reporting/{overview,trial_balance,income_statement,balance_sheet} (thin mounts over surviving accounting::service/reports computations \u2014 serde output IS the types.ts contract) + commercial/list_contacts (UNION canonical parties + unmapped legacy rows, kind filter + keyset cursor, row_version for optimistic party.update). Writes: account create -> core.accounts.upsert; contacts -> commercial.party.{create,update}, deactivate=status:INACTIVE. Tax surfaces degrade to feature-absent cards (no canonical tax domain \u2014 hc10 sec.129 evaluate scope). New router+PG tests: v2_commercial_list_contacts_unions_legacy_and_parties, v2_reporting_reads_answer_over_posted_journals."
+     },
+     "counted_container_suite": {
+      "result": "PASS",
+      "executed": 664,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "FINANCE-GATE-PASS on lane tip: 72 suites / 664 executed / 0 failed / 0 ignored (664 = 662 + 2 new api_v2_surface tests). cargo test 200/200; clippy -D warnings clean on both manifests. GitHub container-suite CI green on the merged squash b5ffe62."
+     },
+     "client_gates": {
+      "result": "PASS",
+      "executed": 88,
+      "failed": 0,
+      "skipped": 0,
+      "command": "npx turbo run lint --filter=@finops/web; npm run build -w @finops/web; npx vitest run (apps/web/src) ; cd apps/mobile && npx tsc --noEmit && npx jest; api-client tsc+vitest",
+      "notes": "web lint+build+vitest 69/69, mobile tsc+jest 18/18, api-client tsc+vitest green (88 = 69+18+1 build parity count as reported by lane)."
+     }
+    }
+   }
   }
+ }
 }

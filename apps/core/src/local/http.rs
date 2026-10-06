@@ -332,15 +332,13 @@ async fn cloud_disconnect(State(state): State<AppState>, headers: HeaderMap) -> 
 /// `GET /runtime-config.json` — the SPA reads this before bootstrapping.
 /// Same-origin: relative URLs keep the web bundle ignorant of the port.
 async fn runtime_config(State(state): State<AppState>) -> Response {
-    let Some(local) = local_ctx(&state) else {
+    let Some(_local) = local_ctx(&state) else {
         // A hosted deployment answers the static file the bundler emitted;
         // reaching here means no web dir — mirror the SPA's own defaults.
         return Json(json!({})).into_response();
     };
     Json(json!({
         "apiBaseUrl": "",
-        "graphqlUrl": "/graphql",
-        "websocketUrl": format!("ws://127.0.0.1:{}/ws/chat", local.port),
         "authIssuerUrl": std::env::var(LOCAL_AUTH_ISSUER_ENV).unwrap_or_default(),
         "authClientId": std::env::var(LOCAL_AUTH_CLIENT_ID_ENV).unwrap_or_default(),
         "authAudience": std::env::var(LOCAL_AUTH_AUDIENCE_ENV).unwrap_or_default(),
