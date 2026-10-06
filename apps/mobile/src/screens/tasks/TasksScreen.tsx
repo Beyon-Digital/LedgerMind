@@ -32,14 +32,14 @@ const TYPE_META: Record<
   document: {
     title: "Check an extracted document",
     icon: "document",
-    route: "/documents",
+    route: "/money/evidence",
   },
   invoice: {
     title: "Review an invoice",
     icon: "receipt",
-    route: "/sales/invoices",
+    route: "/money/incoming",
   },
-  bill: { title: "Approve a bill", icon: "receipt", route: "/purchases/bills" },
+  bill: { title: "Approve a bill", icon: "receipt", route: "/money/bills" },
 };
 
 /** Tasks — the universal WorkItem list: one queue across bills, bank

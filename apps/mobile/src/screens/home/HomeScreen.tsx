@@ -94,7 +94,7 @@ export function HomeScreen(): React.JSX.Element {
         <Button
           variant="secondary"
           size="lg"
-          onPress={() => router.push("/documents" as never)}
+          onPress={() => router.push("/money/documents/new" as never)}
         >
           Add a document
         </Button>

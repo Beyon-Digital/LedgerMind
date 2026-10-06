@@ -191,14 +191,10 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
             <div className="lm-form">
               <Text variant="small" color="secondary">
                 An approver picks this up in their task queue — you'll see the outcome here and in
-                your inbox.
+                Tasks.
               </Text>
               <div className="lm-sticky-cta">
-                <Button onClick={() => navigate("/app/inbox")}>Go to tasks</Button>
-                <Text variant="caption" color="tertiary">
-                  The dedicated tasks surface ships with the approvals lane — the inbox holds the
-                  queue in this build.
-                </Text>
+                <Button onClick={() => navigate("/app/tasks")}>Go to tasks</Button>
               </div>
             </div>
           </CardShell>

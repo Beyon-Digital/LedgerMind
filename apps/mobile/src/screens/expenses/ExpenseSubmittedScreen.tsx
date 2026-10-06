@@ -164,15 +164,11 @@ export function ExpenseSubmittedScreen(): React.JSX.Element {
       >
         <NText variant="small" color={colors.textSecondary}>
           An approver picks this up in their task queue — you'll see the outcome
-          here and in your inbox.
+          here and in Tasks.
         </NText>
-        <Button onPress={() => router.push("/inbox" as never)} block>
+        <Button onPress={() => router.push("/tasks" as never)} block>
           Go to tasks
         </Button>
-        <NText variant="caption" color={colors.textTertiary}>
-          The dedicated tasks surface ships with the approvals lane — the inbox
-          holds the queue in this build.
-        </NText>
       </CardShell>
     </ScreenShell>
   );

@@ -1,5 +1,4 @@
 import { Icon, Text } from "@finops/ui";
-import { Card } from "../common/States";
 import { TOOL_ENTRIES, TOOL_GROUPS } from "../../app/nav";
 import { navigate } from "../../lib/router";
 
@@ -75,29 +74,6 @@ export function ToolsPage(): React.JSX.Element {
           </section>
         );
       })}
-    </div>
-  );
-}
-
-/** Honest state for expert surfaces that land in Phase 5 — the route
- * exists and renders a typed placeholder rather than dead-ending. */
-export function ToolPlaceholder({
-  title,
-  body,
-}: {
-  title: string;
-  body: string;
-}): React.JSX.Element {
-  return (
-    <div className="lm-page">
-      <Card>
-        <Text variant="heading" color="primary">
-          {title}
-        </Text>
-        <Text variant="body" color="secondary" style={{ marginTop: 6 }}>
-          {body}
-        </Text>
-      </Card>
     </div>
   );
 }

@@ -175,7 +175,7 @@ export function ImportModal({
           <Surface tone="secondary" radius="md" style={{ padding: 12 }}>
             <Text variant="small" color="primary">
               {message} is in the vault.{" "}
-              <Link href="/app/documents" onClick={onClose}>
+              <Link href="/app/money/evidence" onClick={onClose}>
                 <Text variant="small" color="accent">
                   Open documents
                 </Text>

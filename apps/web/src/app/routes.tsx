@@ -30,7 +30,7 @@ import { InvoiceNewPage } from "../features/money-in/InvoiceNewPage";
 import { InvoiceReviewPage } from "../features/money-in/InvoiceReviewPage";
 import { ReceiptPage } from "../features/money-in/ReceiptPage";
 import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
-import { DocumentsPage } from "../features/documents/DocumentsPage";
+
 import { ExpensePage } from "../features/expenses/ExpensePage";
 import { ExpenseSubmittedPage } from "../features/expenses/ExpenseSubmittedPage";
 import { BillApprovedPage } from "../features/money-out/BillApprovedPage";
@@ -49,12 +49,12 @@ import { JournalPage } from "../features/journal/JournalPage";
 import { MoneyPage } from "../features/money/MoneyPage";
 import { ProcurementPage } from "../features/procurement/ProcurementPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
-import { RecordsPage } from "../features/sales/RecordsPage";
+
 import { ReportsPage } from "../features/reports/ReportsPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { TasksPage } from "../features/tasks/TasksPage";
 import { TaxPage } from "../features/tax/TaxPage";
-import { ToolPlaceholder, ToolsPage } from "../features/tools/ToolsPage";
+import { ToolsPage } from "../features/tools/ToolsPage";
 import { TreasuryPage } from "../features/treasury/TreasuryPage";
 import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
@@ -199,8 +199,6 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ReportsPage />;
     case "/app/tools/inventory":
       return <InventoryPage />;
-    case "/app/tools/documents":
-      return <DocumentsPage />;
     case "/app/tools/automations":
       return <AutomationsPage />;
     case "/app/tools/customers":

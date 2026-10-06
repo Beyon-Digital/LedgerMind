@@ -89,7 +89,7 @@ export function MoneyScreen(): React.JSX.Element {
           <Button
             variant="ghost"
             size="sm"
-            onPress={() => router.push("/purchases/bills" as never)}
+            onPress={() => router.push("/money/bills" as never)}
             style={{ alignSelf: "flex-start", marginTop: 8 }}
           >
             Going out →
@@ -126,7 +126,7 @@ export function MoneyScreen(): React.JSX.Element {
           <Button
             variant="secondary"
             size="lg"
-            onPress={() => router.push("/documents" as never)}
+            onPress={() => router.push("/money/documents/new" as never)}
           >
             Add a document
           </Button>

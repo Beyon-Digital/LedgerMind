@@ -650,7 +650,7 @@ export function Marketing(): React.JSX.Element {
               Security
             </Text>
           </Link>
-          <Link href="/app/overview">
+          <Link href="/app/sign-in">
             <Text variant="small" color="secondary">
               Sign in
             </Text>
