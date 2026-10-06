@@ -12,18 +12,12 @@ import {
 } from "@finops/ui";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
-import { moneyOutReads, setEvidenceHold, submissionKey, verifyEvidenceLink } from "./api";
+import { moneyOutReads, setEvidenceHold, submissionKey } from "./api";
 
 const RUN_STATUS_TONES: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
   COMPLETED: "success",
   PARTIAL: "warning",
   FAILED: "danger",
-};
-
-const LINK_STATUS_TONES: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
-  ASSERTED: "accent",
-  VERIFIED: "success",
-  SUPERSEDED: "neutral",
 };
 
 /** screen.evidence — "Follow the evidence" (workspace layout). The vault
@@ -50,22 +44,11 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
     staleTime: stale.feed,
     enabled: !!object.data,
   });
-  const links = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence-links", evidenceId],
-    queryFn: () => moneyOutReads.listEvidenceLinks(evidenceId),
-    staleTime: stale.feed,
-    enabled: !!object.data,
-  });
-
   const refresh = async () => {
     await queryClient.invalidateQueries({
       queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence", evidenceId],
     });
-    await queryClient.invalidateQueries({
-      queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence-links", evidenceId],
-    });
     await object.refetch();
-    await links.refetch();
   };
 
   if (object.error) {
@@ -92,7 +75,6 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
   }
 
   const doc = object.data;
-  const linkRows = links.data?.links ?? [];
   const runRows = runs.data?.runs ?? [];
   const versionRows = versions.data?.versions ?? [];
 
@@ -189,43 +171,15 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <CardShell title="Linked records" subtitle="The finance objects this evidence supports">
-            {linkRows.length === 0 ? (
-              <EmptyState
-                icon="file"
-                title="Nothing linked yet"
-                body="Links appear here as bills, claims, and invoices consume the document."
-              />
-            ) : (
-              linkRows.map((link) => (
-                <RecordRow
-                  key={link.link_id}
-                  icon="receipt"
-                  title={`${link.target_kind} ${link.target_id.slice(0, 8)}…`}
-                  subtitle={`${link.link_kind} · ${shortDate(link.created_at ?? undefined)}`}
-                  status={{
-                    label: link.status,
-                    tone: LINK_STATUS_TONES[link.status] ?? "neutral",
-                  }}
-                  trailingTop={
-                    link.status === "ASSERTED" ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={async () => {
-                          await verifyEvidenceLink(
-                            link.link_id,
-                            submissionKey("evidence.verify_link", { linkId: link.link_id }),
-                          );
-                          await refresh();
-                        }}
-                      >
-                        Verify
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              ))
-            )}
+            {/* Contract gap: no REST read exposes evidence_links —
+                `evidence/list_for_object` returns extraction runs, and the
+                `links::for_evidence` query has no route. Link traversal and
+                the verify action land when the read ships. */}
+            <EmptyState
+              icon="file"
+              title="Link traversal is a pending contract"
+              body="The links that bind this object to bills, claims, and invoices aren't readable over the API yet — the read model is on the platform backlog."
+            />
           </CardShell>
           <CardShell title="Custody" subtitle="Holds and redaction stay explicit">
             <div className="lm-form">

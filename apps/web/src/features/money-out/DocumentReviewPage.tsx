@@ -200,7 +200,9 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
     } catch (reason) {
       const detail = getErrorDetail(reason);
       setNotice(
-        /OCR_MODELS_UNAVAILABLE|not an image|UNSUPPORTED/i.test(detail)
+        /OCR_MODELS_UNAVAILABLE|not an image|UNSUPPORTED|Failed to fetch|not_found|NetworkError|Load failed/i.test(
+          detail,
+        )
           ? "Extraction isn't available for this file — enter the bill details by hand."
           : queryError(reason),
       );

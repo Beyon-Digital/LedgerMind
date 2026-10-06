@@ -282,22 +282,34 @@ export function BillReviewScreen(): React.JSX.Element {
             <Button
               disabled={!book.data}
               onPress={() =>
-                void act("post", () =>
-                  postBill(
+                void act("post", async () => {
+                  // `payables.bill.post` validates expected_version against the
+                  // commercial HEADER's row_version — `bill_json` carries the
+                  // bill's own version, so read the header first.
+                  const header = await moneyOutReads.getCommercialHeader(
+                    bill.header_id,
+                  );
+                  const expectedVersion = Number(header.row_version);
+                  if (!Number.isFinite(expectedVersion)) {
+                    throw new Error(
+                      "Couldn't read the document version to post against.",
+                    );
+                  }
+                  return postBill(
                     {
                       bill_id: bill.bill_id,
                       header_id: bill.header_id,
                       book_id: bill.book_id ?? book.data!,
                       accounting_date:
                         bill.planned_accounting_date ?? accountingDate,
-                      expected_version: bill.row_version,
+                      expected_version: expectedVersion,
                     },
                     submissionKey("payables.bill.post", {
                       billId,
-                      v: bill.row_version,
+                      v: expectedVersion,
                     }),
-                  ),
-                )
+                  );
+                })
               }
               loading={busy === "post"}
               block

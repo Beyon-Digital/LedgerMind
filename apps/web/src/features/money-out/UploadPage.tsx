@@ -7,11 +7,12 @@ import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { registerEvidence, submissionKey, type EvidenceObject } from "./api";
 
+// Backend `valid_document_type` only accepts UPPER_SNAKE tokens.
 const DOCUMENT_TYPES = [
-  { value: "supplier_bill", label: "Supplier bill" },
-  { value: "receipt", label: "Receipt" },
-  { value: "bank_statement", label: "Bank statement" },
-  { value: "other", label: "Other document" },
+  { value: "SUPPLIER_BILL", label: "Supplier bill" },
+  { value: "RECEIPT", label: "Receipt" },
+  { value: "BANK_STATEMENT", label: "Bank statement" },
+  { value: "OTHER", label: "Other document" },
 ] as const;
 
 /** screen.upload — "Add a document" (flow.document step 1, workspace layout).

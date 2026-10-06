@@ -224,7 +224,14 @@ export function DocumentReviewScreen(): React.JSX.Element {
       );
       await refreshEvidence();
     } catch (reason) {
-      setNotice(getErrorDetail(reason));
+      const detail = getErrorDetail(reason);
+      setNotice(
+        /OCR_MODELS_UNAVAILABLE|not an image|UNSUPPORTED|Failed to fetch|not_found|NetworkError|Load failed/i.test(
+          detail,
+        )
+          ? "Extraction isn't available for this file — enter the bill details by hand."
+          : detail,
+      );
     } finally {
       setBusy("");
     }

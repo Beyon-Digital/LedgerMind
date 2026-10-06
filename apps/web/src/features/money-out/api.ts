@@ -363,10 +363,9 @@ export const moneyOutReads = {
     ),
   getExtractionRun: (runId: string, options: CallOptions = {}) =>
     read<ExtractionRun>(financeV2.reads.readEvidenceGetExtractionRun({ run_id: runId }, options)),
-  listEvidenceLinks: (evidenceId: string, options: CallOptions = {}) =>
-    read<{ links: EvidenceLink[]; next_cursor: string | null }>(
-      financeV2.reads.readEvidenceListForObject({ evidence_id: evidenceId, cursor: null }, options),
-    ),
+  // NOTE: no REST read exposes evidence_links — `evidence/list_for_object`
+  // routes to `extraction::list_for_object` (runs, not links). The detail
+  // page renders the designed "link traversal pending" state instead.
 
   // --- payables ---
   listBills: (
@@ -390,16 +389,20 @@ export const moneyOutReads = {
         {
           filter: {
             party_id: filter.party_id ?? null,
-            lifecycle: filter.lifecycle ?? null,
+            // The generated type spells lowercase, but the backend
+            // `BillLifecycle::parse` only accepts UPPERCASE tokens.
+            lifecycle: filter.lifecycle ? filter.lifecycle.toUpperCase() : null,
             cursor: filter.cursor ?? null,
             limit: filter.limit ?? 50,
           },
-        },
+        } as Parameters<typeof financeV2.reads.readPayablesListBills>[0],
         options,
       ),
     ),
   getBill: (billId: string, options: CallOptions = {}) =>
     read<BillDetail>(financeV2.reads.readPayablesGetBill({ bill_id: billId }, options)),
+  getCommercialHeader: (headerId: string, options: CallOptions = {}) =>
+    read<JsonRecord>(financeV2.reads.readCommercialGetHeader({ header_id: headerId }, options)),
   listBillEvents: (billId: string, options: CallOptions = {}) =>
     read<{ items: BillEvent[]; next_cursor: string | null }>(
       financeV2.reads.readPayablesListBillEvents({ bill_id: billId }, options),

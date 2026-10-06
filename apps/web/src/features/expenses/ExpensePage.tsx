@@ -124,7 +124,7 @@ export function ExpensePage(): React.JSX.Element {
         },
         submissionKey("expenses.claim.register", { ref: claimReference }),
       );
-      const claim = (registered.receipt.result as { claim_id?: string }) ?? {};
+      const claim = (registered.receipt.result as { claim?: { claim_id?: string } })?.claim ?? {};
       const claimId = claim.claim_id ?? "";
       if (!claimId) throw new Error("Claim registered without an id");
       await submitClaim(
