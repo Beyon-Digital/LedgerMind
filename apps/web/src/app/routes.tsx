@@ -10,6 +10,13 @@ import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
 import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
 import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
+import { IncomingPage } from "../features/money-in/IncomingPage";
+import { InvoiceDetailPage } from "../features/money-in/InvoiceDetailPage";
+import { InvoiceIssuedPage } from "../features/money-in/InvoiceIssuedPage";
+import { InvoiceNewPage } from "../features/money-in/InvoiceNewPage";
+import { InvoiceReviewPage } from "../features/money-in/InvoiceReviewPage";
+import { ReceiptPage } from "../features/money-in/ReceiptPage";
+import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
 import { DocumentsPage } from "../features/documents/DocumentsPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
@@ -42,6 +49,27 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (legacy) return <Redirect to={legacy} />;
   const detail = path.match(/^\/app\/tools\/accounting\/accounts\/([^/]+)$/);
   if (detail) return <AccountDetailPage number={decodeURIComponent(detail[1] ?? "")} />;
+  // UX v2 money-in lane — parameterized subroutes resolve before the switch.
+  const invoice = path.match(
+    /^\/app\/money\/invoices\/(?!new(?:\/|$))([^/]+)(?:\/(review|issued|edit))?$/,
+  );
+  if (invoice) {
+    const headerId = decodeURIComponent(invoice[1] ?? "");
+    if (invoice[2] === "review") return <InvoiceReviewPage tenant={tenant} headerId={headerId} />;
+    if (invoice[2] === "issued") return <InvoiceIssuedPage tenant={tenant} headerId={headerId} />;
+    if (invoice[2] === "edit") return <InvoiceNewPage tenant={tenant} headerId={headerId} />;
+    return <InvoiceDetailPage tenant={tenant} headerId={headerId} />;
+  }
+  const receiptNew = path.match(/^\/app\/money\/receipts\/new(?:\/([^/]+))?$/);
+  if (receiptNew) {
+    return <ReceiptPage tenant={tenant} openItemId={receiptNew[1]} />;
+  }
+  const receipt = path.match(/^\/app\/money\/receipts\/([^/]+)$/);
+  if (receipt) {
+    return (
+      <ReceiptRecordedPage tenant={tenant} settlementId={decodeURIComponent(receipt[1] ?? "")} />
+    );
+  }
   switch (path) {
     case "/app":
     case "/app/":
@@ -72,14 +100,9 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <SettingsPage />;
     // ── Money sub-surfaces (Phase 3 lanes build the journeys) ──
     case "/app/money/incoming":
-      return (
-        <RecordsPage
-          title="Money coming in"
-          description="Invoices, receipts and what customers owe."
-          emptyTitle="Nothing coming in yet"
-          emptyBody="Invoices you issue appear here — create the first one."
-        />
-      );
+      return <IncomingPage tenant={tenant} />;
+    case "/app/money/invoices/new":
+      return <InvoiceNewPage tenant={tenant} />;
     case "/app/money/outgoing":
       return (
         <RecordsPage

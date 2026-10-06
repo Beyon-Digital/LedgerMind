@@ -29,7 +29,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     id: "incoming",
     label: "Money coming in",
     icon: "arrow",
-    route: "/sales/invoices",
+    route: "/money/incoming",
     blurb: "Invoices and receipts",
     group: "money",
   },

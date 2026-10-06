@@ -55,6 +55,22 @@ export const workspaceKeys = {
     [...workspaceKeys.reports(t), "income-statement"] as const,
   balanceSheet: (t: string = tenant()) => [...workspaceKeys.reports(t), "balance-sheet"] as const,
   contacts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "contacts"] as const,
+  /** UX v2 money-in lane — commercial documents (drafts/issued invoices) +
+   * receivable open items. `moneyIncoming` is book-scoped because the list
+   * reads bind to the primary book. */
+  moneyIn: (t: string = tenant()) => [...workspaceKeys.tenant(t), "money-in"] as const,
+  moneyIncoming: (bookId: string | null | undefined, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "incoming", bookId ?? "none"] as const,
+  moneyDocument: (headerId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "doc", headerId] as const,
+  moneyOpenItems: (partyId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-items", partyId ?? "all"] as const,
+  moneyOpenItem: (openItemId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-item", openItemId] as const,
+  moneySettlement: (settlementId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "settlement", settlementId] as const,
+  moneyCustomers: (t: string = tenant()) => [...workspaceKeys.moneyIn(t), "customers"] as const,
+  entityProfile: (t: string = tenant()) => [...workspaceKeys.tenant(t), "entity-profile"] as const,
   media: (t: string = tenant()) => [...workspaceKeys.tenant(t), "media"] as const,
   mediaStats: (t: string = tenant()) => [...workspaceKeys.media(t), "stats"] as const,
   tax: (t: string = tenant()) => [...workspaceKeys.tenant(t), "tax"] as const,
@@ -143,6 +159,19 @@ export async function invalidateLedgerWrites(client: QueryClient, t: string): Pr
 
 export async function invalidateMediaWrites(client: QueryClient, t: string): Promise<void> {
   await client.invalidateQueries({ queryKey: workspaceKeys.media(t) });
+}
+
+/** Money-in lane writes (draft/issue/receipt/party) touch documents, open
+ * items, the overview counters, and the book-scoped chart rows (receipts
+ * post to a funding account). */
+export async function invalidateMoneyInWrites(client: QueryClient, t: string): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.moneyIn(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.books(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
+  ]);
 }
 
 export async function invalidateTaxWrites(client: QueryClient, t: string): Promise<void> {
