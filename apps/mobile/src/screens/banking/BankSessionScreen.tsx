@@ -244,7 +244,7 @@ function OpenSessionForm(): React.JSX.Element {
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const cash = useQuery({
-    queryKey: workspaceKeys.cashAccounts(tenant),
+    queryKey: workspaceKeys.cashAccounts(tenant, bookId),
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
   });

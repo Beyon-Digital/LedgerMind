@@ -139,8 +139,10 @@ export const workspaceKeys = {
     [...workspaceKeys.banking(t), "recon-match", matchId] as const,
   bankLine: (bankLineId: string, t: string = tenant()) =>
     [...workspaceKeys.banking(t), "bank-line", bankLineId] as const,
-  cashAccounts: (t: string = tenant()) =>
-    [...workspaceKeys.books(t), "cash-accounts"] as const,
+  /** Shared by banking/payments/treasury — book-scoped so a switch or
+   * a fresh link refetches everywhere, not just on one screen. */
+  cashAccounts: (t: string = tenant(), bookId: string | null = null) =>
+    [...workspaceKeys.tenant(t), "treasury-accounts", bookId] as const,
   /** Workspace preferences (`GET /api/v1/preferences`) — tenant-scoped. */
   preferences: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "preferences"] as const,

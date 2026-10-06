@@ -99,7 +99,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
       amount: picked[i.open_item_id]!.amount.trim(),
     }));
   const cashAccounts = useQuery({
-    queryKey: workspaceKeys.cashAccounts(tenant),
+    queryKey: workspaceKeys.cashAccounts(tenant, bookId),
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
     staleTime: stale.accounts,
   });
