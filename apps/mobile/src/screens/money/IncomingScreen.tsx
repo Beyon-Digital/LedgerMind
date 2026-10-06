@@ -194,7 +194,7 @@ export function IncomingScreen(): React.JSX.Element {
               title={`${item.document_number} · ${partyName(contactsQuery.data, item.party_id)}`}
               subtitle={
                 aging
-                  ? `Due ${shortDate(item.due_date)} · ${aging.bucket_label}`
+                  ? `Due ${shortDate(item.due_date)} · ${aging.bucket}`
                   : `Due ${shortDate(item.due_date)}`
               }
               status={{ label: badge.label, tone: badge.tone }}

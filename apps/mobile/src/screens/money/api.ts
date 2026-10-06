@@ -9,6 +9,7 @@
 
 import {
   commandIdempotencyKey,
+  sha256Hex,
   financeV2,
   financeV2Api,
   requestJson,
@@ -180,8 +181,8 @@ export interface AgingRow {
   residual_as_of: string;
   due_date: string;
   days_overdue: number;
-  bucket: number;
-  bucket_label: string;
+  /** Wire `bucket` carries the bucket LABEL string ("CURRENT", "1-30", …). */
+  bucket: string;
 }
 
 export interface AgingTotals {
@@ -279,7 +280,7 @@ export async function listDocumentLines(
 export async function listOpenItems(
   filter: {
     party_id?: string | null;
-    lifecycle?: "open" | "settled" | "written_off" | "closed" | null;
+    lifecycle?: "OPEN" | "SETTLED" | "WRITTEN_OFF" | "CLOSED" | null;
   },
   options: CallOptions = {},
 ): Promise<OpenItem[]> {
@@ -291,7 +292,9 @@ export async function listOpenItems(
         {
           filter: {
             party_id: filter.party_id ?? null,
-            lifecycle: filter.lifecycle ?? null,
+            // Generated RowsOpenItemFilter types the literal lowercase,
+            // but OpenItemLifecycle::parse accepts only UPPERCASE — cast.
+            lifecycle: (filter.lifecycle ?? null) as never,
             hold_state: null,
             cursor,
             limit: READ_PAGE_SIZE,
@@ -455,6 +458,20 @@ export async function arAging(
   );
 }
 
+/** `commandIdempotencyKey` emits `${scope}-${64-hex}` — which overflows the
+ * backend's `idempotency_key` length cap (1..=128) once the scope is
+ * `commercial.document.<long-op>:<tenant-uuid>` (129+). When the canonical
+ * key fits it is used verbatim; when it doesn't, the full key is folded
+ * into ONE digest while the operation name stays verbatim — still
+ * deterministic per (scope, payload), still crash-persistent, and always
+ * ≤128 chars. api-client's helper itself can't be changed from this lane. */
+function laneKey(scope: string, payload: unknown): string {
+  const full = commandIdempotencyKey(scope, payload);
+  if (full.length <= 128) return full;
+  const op = scope.split(":")[0] ?? "command";
+  return `${op}-${sha256Hex(full)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Commands — all go through commandWithRecovery (same-key retry + recorded
 // outcome lookup on transport failure; never a fresh key on a retry).
@@ -523,10 +540,7 @@ export async function draftInvoice(
       source_line_ref: null,
     })),
   };
-  const key = commandIdempotencyKey(
-    `commercial.document.draft:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`commercial.document.draft:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.draft",
     payload,
@@ -575,10 +589,7 @@ export async function updateInvoiceDraft(
       source_line_ref: null,
     })),
   };
-  const key = commandIdempotencyKey(
-    `commercial.document.update:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`commercial.document.update:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.update",
     payload,
@@ -600,10 +611,7 @@ export async function discardInvoiceDraft(
     header_id: headerId,
     expected_version: expectedVersion,
   };
-  const key = commandIdempotencyKey(
-    `commercial.document.discard:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`commercial.document.discard:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.discard",
     payload,
@@ -635,10 +643,7 @@ export async function issueInvoice(
     approval_id: null,
     rate_version_id: null,
   };
-  const key = commandIdempotencyKey(
-    `commercial.document.issue:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`commercial.document.issue:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.document.issue",
     payload,
@@ -681,10 +686,7 @@ export async function recordReceipt(
       amount: t.amount,
     })),
   };
-  const key = commandIdempotencyKey(
-    `payments.receipt.record:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`payments.receipt.record:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "payments.receipt.record",
     payload,
@@ -718,10 +720,7 @@ export async function createCustomerParty(
       : [],
     tax_identities: [],
   };
-  const key = commandIdempotencyKey(
-    `commercial.party.create:${tenantId}`,
-    payload,
-  );
+  const key = laneKey(`commercial.party.create:${tenantId}`, payload);
   return financeV2Api.commandWithRecovery(
     "commercial.party.create",
     payload,

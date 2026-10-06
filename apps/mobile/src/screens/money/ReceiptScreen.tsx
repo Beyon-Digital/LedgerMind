@@ -54,7 +54,7 @@ export function ReceiptScreen(): React.JSX.Element {
   const itemsQuery = useQuery({
     queryKey: workspaceKeys.moneyOpenItems(null, tenant),
     staleTime: stale.feed,
-    queryFn: ({ signal }) => listOpenItems({ lifecycle: "open" }, { signal }),
+    queryFn: ({ signal }) => listOpenItems({ lifecycle: "OPEN" }, { signal }),
   });
   const contactsQuery = useQuery({
     queryKey: workspaceKeys.moneyCustomers(tenant),
