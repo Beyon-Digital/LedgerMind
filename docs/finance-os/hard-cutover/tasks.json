@@ -1028,6 +1028,75 @@
     "HC-T26",
     "HC-T27"
    ]
+  },
+  "HC13": {
+   "title": "Post-acceptance SPA call-site remediation (v1 residue)",
+   "kind": "implementation",
+   "lane": "controller-cleanup",
+   "depends_on": [
+    "HC12"
+   ],
+   "acceptance_ids": [
+    "HC-T17"
+   ],
+   "required_checks": [
+    "spa_call_sites_canonical",
+    "gap_reads_mounted",
+    "counted_container_suite",
+    "client_gates"
+   ],
+   "state": "merged_verified",
+   "evidence": {
+    "integrated_sha": "b5ffe62a44b2d4d63d29d9b399a8a5cba3d14db4",
+    "pull_requests": [
+     130
+    ],
+    "artifacts": [
+     "docs/finance-os/hard-cutover/evidence/hc11c-spa-rewire.md",
+     "packages/api-client/src/accounting.ts",
+     "packages/api-client/src/types.ts",
+     "apps/core/src/api/v2/domains/commercial.rs",
+     "apps/core/src/api/v2/domains/reporting.rs",
+     "apps/core/src/api/v2/ops.rs",
+     "apps/core/tests-container/tests/api_v2_surface.rs",
+     "apps/web/src/features/settings/SettingsPage.tsx",
+     "apps/mobile/src/screens/settings/SettingsScreen.tsx"
+    ],
+    "results": {
+     "spa_call_sites_canonical": {
+      "result": "PASS",
+      "executed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "command": "grep -rhoE \"api/v1/[A-Za-z_/{}][A-Za-z_/{}.-]*\" packages/api-client/src apps/web/src apps/mobile/src | sort | uniq -c",
+      "notes": "Post-acceptance E2E found 6 SPA surfaces still calling deleted /api/v1 financial routes (Failed to fetch). All call sites lived in packages/api-client/src/accounting.ts; rewired to /api/v2/finance/* \u2014 residual v1 callsites ZERO beyond allowed copilot/media/local. Dead wrappers deleted (accounts/account/ledger/*LedgerPage/postJournalEntry/suggestions/automations/all 7 tax fns + Tax*/Ledger* types). Lane E2E re-run: 8/8 SPA tests pass, zero Failed to fetch."
+     },
+     "gap_reads_mounted": {
+      "result": "PASS",
+      "executed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && cargo test --locked --manifest-path tests-container/Cargo.toml --test api_v2_surface",
+      "notes": "5 new reads over live tables: reporting/{overview,trial_balance,income_statement,balance_sheet} (thin mounts over surviving accounting::service/reports computations \u2014 serde output IS the types.ts contract) + commercial/list_contacts (UNION canonical parties + unmapped legacy rows, kind filter + keyset cursor, row_version for optimistic party.update). Writes: account create -> core.accounts.upsert; contacts -> commercial.party.{create,update}, deactivate=status:INACTIVE. Tax surfaces degrade to feature-absent cards (no canonical tax domain \u2014 hc10 sec.129 evaluate scope). New router+PG tests: v2_commercial_list_contacts_unions_legacy_and_parties, v2_reporting_reads_answer_over_posted_journals."
+     },
+     "counted_container_suite": {
+      "result": "PASS",
+      "executed": 664,
+      "failed": 0,
+      "skipped": 0,
+      "command": "cd apps/core && SKIP_DOCKER_TESTS=0 python3 ../../scripts/run-suite-counted.py --min-executed 500 --max-ignored 0 --timeout-seconds 5400 -- cargo test --locked --manifest-path tests-container/Cargo.toml",
+      "notes": "FINANCE-GATE-PASS on lane tip: 72 suites / 664 executed / 0 failed / 0 ignored (664 = 662 + 2 new api_v2_surface tests). cargo test 200/200; clippy -D warnings clean on both manifests. GitHub container-suite CI green on the merged squash b5ffe62."
+     },
+     "client_gates": {
+      "result": "PASS",
+      "executed": 88,
+      "failed": 0,
+      "skipped": 0,
+      "command": "npx turbo run lint --filter=@finops/web; npm run build -w @finops/web; npx vitest run (apps/web/src) ; cd apps/mobile && npx tsc --noEmit && npx jest; api-client tsc+vitest",
+      "notes": "web lint+build+vitest 69/69, mobile tsc+jest 18/18, api-client tsc+vitest green (88 = 69+18+1 build parity count as reported by lane)."
+     }
+    }
+   }
   }
  }
 }
