@@ -558,3 +558,6 @@
     background: var(--lm-surface-primary) !important;
   }
 }
+
+/* AIUX conversation surface (vendored from Beyon-Digital/AIUX renderers/web). */
+@import "./aiux/styles.css";

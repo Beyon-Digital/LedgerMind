@@ -7,6 +7,7 @@ import {
   ScrollView,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Button,
   CopilotApprovalCard,
@@ -39,6 +40,7 @@ import type {
 } from "../../lib/copilot-api";
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
+import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
@@ -145,6 +147,7 @@ function contextRefsOf(raw: unknown): ContextRef[] {
 
 export function CopilotScreen(): React.JSX.Element {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const conversations = useCopilotConversations();
   const [activeId, setActiveId] = useState<string | null>(null);
   const createConversation = useCreateConversation();
@@ -152,6 +155,26 @@ export function CopilotScreen(): React.JSX.Element {
   const [sendError, setSendError] = useState("");
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [attachments, setAttachments] = useState<
+    { id: string; name: string }[]
+  >([]);
+  const [attaching, setAttaching] = useState(false);
+
+  /** AIUX composerAttach — pick + upload, chip shown as context until sent. */
+  const attach = async () => {
+    const picked = await pickDocument();
+    if (!picked) return;
+    setAttaching(true);
+    setSendError("");
+    try {
+      const media = await uploadDocument(picked);
+      setAttachments((prev) => [...prev, { id: media.id, name: picked.name }]);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Upload failed.");
+    } finally {
+      setAttaching(false);
+    }
+  };
 
   const items = useMemo(
     () => conversations.data?.pages.flatMap((p) => p.conversations) ?? [],
@@ -196,10 +219,12 @@ export function CopilotScreen(): React.JSX.Element {
     if (!message || send.isPending || createConversation.isPending) return;
     setSendError("");
     setDraft("");
+    const attachment_ids = attachments.map((a) => a.id);
+    setAttachments([]);
     const t = activeTenantId() ?? "default";
     const deliver = (conversationId: string) =>
       copilotApi
-        .startRun(conversationId, { message, mode })
+        .startRun(conversationId, { message, mode, attachment_ids })
         .then(({ run: started }) => {
           queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
             run: started,
@@ -215,7 +240,7 @@ export function CopilotScreen(): React.JSX.Element {
         .catch((error) => setSendError(queryError(error)));
     if (selectedId) {
       void send
-        .sendMode(message, mode)
+        .sendMode(message, mode, { attachment_ids })
         .then(({ run: started }) => setPendingRunId(started.id))
         .catch((error) => setSendError(queryError(error)));
       return;
@@ -278,7 +303,7 @@ export function CopilotScreen(): React.JSX.Element {
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={90}
+        keyboardVerticalOffset={insets.top + 52}
       >
         <ScrollView
           style={{ flex: 1 }}
@@ -359,7 +384,7 @@ export function CopilotScreen(): React.JSX.Element {
             />
           ))}
           {busy && streamText ? (
-            <CopilotMessage role="assistant">{streamText}</CopilotMessage>
+            <CopilotMessage role="assistant">{`${streamText}▍`}</CopilotMessage>
           ) : null}
           {busy ? (
             <View
@@ -418,6 +443,45 @@ export function CopilotScreen(): React.JSX.Element {
             {sendError}
           </NText>
         ) : null}
+        {attachments.length > 0 ? (
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: 6,
+              marginBottom: 8,
+            }}
+          >
+            {attachments.map((a) => (
+              <Pressable
+                key={a.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${a.name}`}
+                onPress={() =>
+                  setAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                }
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  borderRadius: 999,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  backgroundColor: colors.surfaceSecondary,
+                  borderWidth: 1,
+                  borderColor: colors.borderDefault,
+                }}
+              >
+                <NText variant="caption" color={colors.textSecondary}>
+                  {a.name}
+                </NText>
+                <NText variant="caption" color={colors.textTertiary}>
+                  ×
+                </NText>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <View
           accessibilityRole="radiogroup"
           style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}
@@ -453,11 +517,15 @@ export function CopilotScreen(): React.JSX.Element {
           value={draft}
           onChange={setDraft}
           onSend={() => sendNow(draft)}
+          onAttach={() => void attach()}
+          attaching={attaching}
           onPrompt={sendNow}
           sending={send.isPending}
-          disabled={!selectedId}
+          disabled={createConversation.isPending}
           placeholder={
-            selectedId ? "Ask LedgerMind…" : "Start a conversation to begin"
+            selectedId
+              ? "Ask LedgerMind…"
+              : "Ask anything — we'll start a conversation"
           }
           prompts={PROMPTS}
         />

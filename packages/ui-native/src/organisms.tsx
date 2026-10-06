@@ -15,6 +15,7 @@ import {
   Badge,
   Button,
   Card,
+  IconButton,
   NIcon,
   NText,
   SearchField,
@@ -534,6 +535,8 @@ export function CopilotComposer({
   value,
   onChange,
   onSend,
+  onAttach,
+  attaching = false,
   sending = false,
   disabled = false,
   placeholder = "Ask LedgerMind…",
@@ -543,6 +546,9 @@ export function CopilotComposer({
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
+  /** AIUX attach affordance — host mediates pick + upload. */
+  onAttach?: () => void;
+  attaching?: boolean;
   sending?: boolean;
   disabled?: boolean;
   placeholder?: string;
@@ -592,6 +598,28 @@ export function CopilotComposer({
         </ScrollView>
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+        {onAttach ? (
+          attaching ? (
+            <View
+              style={{
+                width: 36,
+                height: 36,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Spinner size="small" />
+            </View>
+          ) : (
+            <IconButton
+              icon="upload"
+              variant="ghost"
+              accessibilityLabel="Attach a file"
+              onPress={onAttach}
+              disabled={disabled || sending}
+            />
+          )
+        ) : null}
         <TextInput
           value={value}
           onChangeText={onChange}

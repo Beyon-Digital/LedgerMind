@@ -4,6 +4,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useAuthRequest } from "expo-auth-session";
 import { Button, Notice, NText, TextField, useTheme } from "@finops/ui-native";
@@ -16,6 +17,7 @@ import { LogoMark } from "../components/shell";
 
 export default function SignInScreen(): React.JSX.Element {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const requestConfig = useMemo(authRequestConfig, []);
   const [request, response, promptAsync] = useAuthRequest(
@@ -82,7 +84,16 @@ export default function SignInScreen(): React.JSX.Element {
   };
 
   return (
-    <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
+    <View
+      style={[
+        styles.shell,
+        {
+          backgroundColor: colors.bgBase,
+          paddingTop: insets.top + 28,
+          paddingBottom: insets.bottom + 28,
+        },
+      ]}
+    >
       <View style={styles.brand}>
         <LogoMark size={44} />
         <NText
@@ -158,7 +169,7 @@ export default function SignInScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  shell: { flex: 1, justifyContent: "space-between", padding: 28 },
-  brand: { alignItems: "center", marginTop: 120, paddingHorizontal: 20 },
+  shell: { flex: 1, justifyContent: "space-between", paddingHorizontal: 28 },
+  brand: { alignItems: "center", marginTop: 88, paddingHorizontal: 20 },
   actions: { marginBottom: 36 },
 });

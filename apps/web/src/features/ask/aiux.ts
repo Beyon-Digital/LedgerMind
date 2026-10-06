@@ -1,0 +1,245 @@
+import { useEffect, useRef } from "react";
+
+import {
+  EmitterSession,
+  type AiuxPart,
+  type AiuxSnapshot,
+  type AiuxTheme,
+  type ContextEntity,
+  type Message,
+} from "@finops/ui/aiux";
+import type { ContextRef, CopilotMessage, CopilotRunEvent, RunStatus } from "../../lib/copilot-api";
+
+/** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
+ * human-readable text defensively. */
+export function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (content && typeof content === "object") {
+    const record = content as Record<string, unknown>;
+    for (const key of ["text", "body", "content", "message"]) {
+      const value = record[key];
+      if (typeof value === "string") return value;
+    }
+  }
+  return "";
+}
+
+function eventTool(event: CopilotRunEvent): { name: string; meta?: string } | null {
+  if (!event.event_type.includes("tool")) return null;
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  const name =
+    typeof data.name === "string"
+      ? data.name
+      : typeof data.tool === "string"
+        ? data.tool
+        : event.event_type;
+  const meta =
+    typeof data.duration_ms === "number" ? `${Math.round(data.duration_ms)}ms` : undefined;
+  return { name, meta };
+}
+
+/** A staged write surfaces on the event stream — pull the proposal id out
+ * of whichever event carries one (`approval_required`, `proposal`, …). */
+function eventProposalId(event: CopilotRunEvent): string | null {
+  if (!/(approval|proposal)/i.test(event.event_type)) return null;
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  const direct = data.proposal_id ?? data.id;
+  if (typeof direct === "string") return direct;
+  const nested = data.proposal;
+  if (nested && typeof nested === "object") {
+    const id = (nested as Record<string, unknown>).id;
+    if (typeof id === "string") return id;
+  }
+  return null;
+}
+
+const RESOLVED_PROPOSAL_EVENT = /^proposal\.(approved|rejected|expired|executed)/i;
+
+/** The card acts on the first proposal that has no resolution event on the
+ * stream — an approved/rejected/expired proposal must stop offering actions. */
+export function pendingProposalId(events: CopilotRunEvent[]): string | null {
+  const resolved = new Set<string>();
+  for (const event of events) {
+    if (RESOLVED_PROPOSAL_EVENT.test(event.event_type)) {
+      const id = eventProposalId(event);
+      if (id) resolved.add(id);
+    }
+  }
+  for (const event of events) {
+    const id = eventProposalId(event);
+    if (id && !resolved.has(id)) return id;
+  }
+  return null;
+}
+
+export function contextRefsOf(raw: unknown): ContextRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (r): r is ContextRef =>
+      !!r &&
+      typeof r === "object" &&
+      typeof (r as ContextRef).kind === "string" &&
+      typeof (r as ContextRef).id === "string",
+  );
+}
+
+function runErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const e = error as Record<string, unknown>;
+    if (typeof e.message === "string" && e.message) return e.message;
+    if (typeof e.code === "string" && e.code) return e.code;
+  }
+  return "The run failed before finishing.";
+}
+
+export function toSnapshot(args: {
+  conversationId: string;
+  title: string;
+  messages: CopilotMessage[];
+  liveRunId: string | null;
+  runStatus: RunStatus | undefined;
+  runError: unknown;
+  streamEvents: CopilotRunEvent[];
+  streamTerminal: boolean;
+  running: boolean;
+  pendingProposalId: string | null;
+  pendingAttachments: ContextEntity[];
+}): AiuxSnapshot {
+  const {
+    conversationId,
+    title,
+    messages,
+    liveRunId,
+    runStatus,
+    runError,
+    streamEvents,
+    streamTerminal,
+    running,
+    pendingProposalId,
+    pendingAttachments,
+  } = args;
+
+  const mapped: Message[] = messages.map((m) => {
+    const parts: AiuxPart[] = [
+      { type: "markdown", id: `${m.id}-md`, markdown: messageText(m.content) || "—" },
+    ];
+    if (m.role !== "user") {
+      contextRefsOf(m.context_refs).forEach((ref, i) => {
+        parts.push({
+          type: "citation",
+          id: `${m.id}-cite-${i}`,
+          citation: {
+            title: ref.label ?? `${ref.kind} ${ref.id.slice(0, 8)}`,
+            source: ref.kind,
+            uri: ref.id,
+          },
+        });
+      });
+    }
+    return {
+      id: m.id,
+      role: m.role === "user" ? "user" : "assistant",
+      status: "complete",
+      parts,
+      createdAt: m.created_at,
+    };
+  });
+
+  // Live run: tools + streamed tokens ride one synthetic assistant message so
+  // they render where they happened. Once the durable assistant message for
+  // this run exists, the canonical record wins and the synthetic drops.
+  const durableForRun = liveRunId
+    ? messages.some((m) => m.run_id === liveRunId && m.role !== "user")
+    : false;
+  const tools = streamEvents
+    .map(eventTool)
+    .filter((e): e is { name: string; meta?: string } => e !== null)
+    .map((tool, i) => ({
+      id: `${liveRunId}-tool-${i}`,
+      name: tool.meta ? `${tool.name} · ${tool.meta}` : tool.name,
+      status: (streamTerminal ? "completed" : "running") as "completed" | "running",
+    }));
+  const streamText = streamEvents
+    .filter((e) => /delta|token/i.test(e.event_type))
+    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
+    .join("");
+
+  const cancelled = runStatus === "cancelled";
+  const failed = runStatus === "failed";
+  if (liveRunId && (!durableForRun || cancelled || failed)) {
+    const parts: AiuxPart[] = tools.map((t) => ({
+      type: "tool" as const,
+      id: `${t.id}-part`,
+      toolId: t.id,
+    }));
+    let markdown = streamText;
+    let status: Message["status"] = running ? "streaming" : "complete";
+    if (cancelled) {
+      markdown = "Stopped before it changed anything — nothing was posted.";
+      status = "cancelled";
+    } else if (failed) {
+      markdown = `Ask couldn't finish this run — ${runErrorText(runError)}`;
+      status = "failed";
+    }
+    if (markdown) parts.push({ type: "markdown", id: `${liveRunId}-stream`, markdown });
+    mapped.push({
+      id: `live-${liveRunId}`,
+      role: "assistant",
+      status,
+      parts,
+    });
+  }
+
+  return {
+    session: { id: conversationId, title },
+    messages: mapped,
+    tools,
+    approvals: pendingProposalId
+      ? [
+          {
+            id: pendingProposalId,
+            prompt: "Ask staged a change — nothing posts until you approve.",
+            description: "Review the staged write, then approve or reject it.",
+            status: "requested" as const,
+          },
+        ]
+      : [],
+    context: pendingAttachments,
+    activeRunId: running && liveRunId ? liveRunId : undefined,
+  };
+}
+
+/** Live `AiuxSessionLike` whose snapshot the owning page rebuilds from its
+ * react-query + SSE state each render. */
+export function useCopilotAiuxSession(snapshot: AiuxSnapshot | null): EmitterSession {
+  const ref = useRef<EmitterSession | null>(null);
+  if (!ref.current) ref.current = new EmitterSession({});
+  const session = ref.current;
+  useEffect(() => {
+    session.update(snapshot ?? { session: { id: "empty", title: "Ask" } });
+  }, [session, snapshot]);
+  return session;
+}
+
+/** LedgerMind tokens → AIUX semantic roles. Values resolve to the app's
+ * `--lm-*` custom properties at the `.aiux` root so theme switches propagate. */
+export const lmAiuxTheme: AiuxTheme = {
+  colors: {
+    background: "var(--lm-surface-primary)",
+    foreground: "var(--lm-text-primary)",
+    surface: "var(--lm-surface-primary)",
+    surfaceElevated: "var(--lm-surface-secondary)",
+    userSurface: "var(--lm-accent-subtle, var(--lm-surface-secondary))",
+    assistantSurface: "var(--lm-surface-secondary)",
+    accent: "var(--lm-accent-default)",
+    accentForeground: "var(--lm-accent-contrast, #fff)",
+    muted: "var(--lm-text-tertiary)",
+    border: "var(--lm-border-default)",
+    destructive: "var(--lm-danger-default)",
+    success: "var(--lm-success-default)",
+    warning: "var(--lm-warning-default)",
+  },
+  typography: {
+    body: { fontFamily: '"Inter", system-ui, sans-serif' },
+  },
+};
