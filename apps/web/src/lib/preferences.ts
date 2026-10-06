@@ -48,7 +48,15 @@ export function putPreferences(
     "/api/v1/preferences",
     {
       method: "PUT",
-      body: JSON.stringify({ ...preferences, expected_version: expectedVersion }),
+      // deny_unknown_fields server-side — callers may pass a full
+      // PreferenceView (with version/updated_at) as the draft; strip it.
+      body: JSON.stringify({
+        base_currency: preferences.base_currency,
+        country: preferences.country,
+        fiscal_year_start_month: preferences.fiscal_year_start_month,
+        business_type: preferences.business_type,
+        expected_version: expectedVersion,
+      }),
     },
     options,
   );

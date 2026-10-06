@@ -271,7 +271,14 @@ export async function openCloseRun(
       headers: { "x-book-id": bookId, ...options.headers },
     },
   );
-  return decodeRun(exec.receipt.result);
+  // The open receipt nests the run: {run:{…}} — the adopt path decodes the
+  // flat get_run shape instead, so keep both branches honest.
+  const result = exec.receipt.result;
+  const run =
+    result != null && typeof result === "object" && !Array.isArray(result)
+      ? ((result as JsonRecord).run ?? result)
+      : result;
+  return decodeRun(run);
 }
 
 /** Extract the existing open run's id from an IDEMPOTENCY_CONFLICT error
