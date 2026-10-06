@@ -957,6 +957,21 @@ pub fn policy_for(operation: &str) -> Option<&'static OperationPolicy> {
         .map(|i| &POLICIES[i].1)
 }
 
+/// Every capability string the operation registry can gate on — derived
+/// from [`POLICIES`] so the set can never drift from the table. Used by the
+/// dev/local admin-token issuers (single-user environments where the owner
+/// is the tenant admin) so a new command capability is automatically
+/// exercisable there. Never a production grant.
+pub fn all_capabilities() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = POLICIES
+        .iter()
+        .flat_map(|(_, policy)| policy.capabilities.iter().copied())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The service-boundary authorization check (LM-PAR-02) — run inside
 /// [`uow::execute`] before any transaction opens: unmapped operations,
 /// missing capabilities, wrong contract versions, and mandatory-claim

@@ -304,6 +304,35 @@ async fn r_consolidation_get_group(
     .await
 }
 
+async fn r_consolidation_list_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let limit_v = r.limit(wire::DEFAULT_PAGE_LIMIT)?;
+            let v = crate::finance::consolidation::rows::list_groups(
+                tx,
+                r.q_string("status")?.as_deref(),
+                r.cursor()?.as_deref(),
+                limit_v,
+            )
+            .await?;
+            let next = if v.len() as i64 == limit_v {
+                v.last().map(|g| g.cons_group_id.to_string())
+            } else {
+                None
+            };
+            Ok(wire::paged(
+                v.into_iter().map(RowJson::into_json).collect(),
+                next,
+            ))
+        })
+    })
+    .await
+}
+
 async fn r_consolidation_get_run(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -578,6 +607,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/consolidation/get_group",
             get(r_consolidation_get_group),
+        )
+        .route(
+            "/api/v2/finance/reads/consolidation/list_groups",
+            get(r_consolidation_list_groups),
         )
         .route(
             "/api/v2/finance/reads/consolidation/get_run",

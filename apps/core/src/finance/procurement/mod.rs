@@ -59,7 +59,7 @@ pub mod matching;
 pub mod orders;
 pub mod receipts;
 pub mod requisitions;
-mod rows;
+pub mod rows;
 mod rowutil;
 pub mod service;
 pub mod types;

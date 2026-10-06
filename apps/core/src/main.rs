@@ -82,9 +82,13 @@ async fn main() {
             registry: Arc::clone(&registry),
             secret,
         };
+        // The dev router merges after `app` was layered — give it the same
+        // CORS layer or browser preflights to /dev/token 405 and the
+        // email-code sign-in UI can never complete on dev-auth stacks.
         let dev_router = axum::Router::new()
             .route("/dev/token", axum::routing::post(dev_token))
-            .with_state(dev);
+            .with_state(dev)
+            .layer(core_lib::cors_layer());
         let app = app.merge(dev_router);
         serve(app).await;
     } else {
@@ -127,18 +131,7 @@ async fn dev_token(
                 .filter_map(|s| s.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or_else(|| {
-            vec![
-                "ledger:read".to_string(),
-                "ledger:write".to_string(),
-                "invoice:approve".to_string(),
-                "tax:read".to_string(),
-                "tax:write".to_string(),
-                "media:read".to_string(),
-                "media:write".to_string(),
-                "copilot:write".to_string(),
-            ]
-        });
+        .unwrap_or_else(core_lib::local::local_scopes);
 
     let pick_sql = match &requested_tenant {
         Some(id) => (
@@ -148,8 +141,14 @@ async fn dev_token(
             vec![id.clone().into()],
         ),
         None => (
+            // Prefer the most recently provisioned real tenant: bootstrap
+            // always inserts its "Seed Tenant" row at startup, so it sorts
+            // last regardless of created_at — callers no longer need to
+            // backdate real tenants to beat it. When only the seed exists
+            // it is still picked, so fresh dev boxes keep working.
             "SELECT id::text AS id, target_schema_name FROM global_catalog.tenants \
-             ORDER BY created_at ASC LIMIT 1"
+             ORDER BY (target_schema_name = 'tenant_bootstrap_seed'), created_at DESC \
+             LIMIT 1"
                 .to_string(),
             vec![],
         ),

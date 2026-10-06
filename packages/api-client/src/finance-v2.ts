@@ -310,6 +310,52 @@ export const financeV2Api = {
           options,
         ),
       ),
+
+    // ---- expert-surface discovery reads (picker feeds; `{items, next_cursor}` pages) ----
+    listConsolidationGroups: async (
+      params: { status?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Paged<JsonRecord>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/consolidation/list_groups${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    listRequisitions: async (
+      params: { lifecycle?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Paged<JsonRecord>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/procurement/list_requisitions${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    listAssetSchedules: async (
+      params: { status?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Paged<JsonRecord>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/assets/list_schedules${q(params)}`,
+          {},
+          options,
+        ),
+      ),
+    listLeaseProfiles: async (
+      params: { status?: string; limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<Paged<JsonRecord>>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/assets/list_profiles${q(params)}`,
+          {},
+          options,
+        ),
+      ),
   },
 
   /** POST a command. `idempotencyKey` is caller-owned: identical key + payload

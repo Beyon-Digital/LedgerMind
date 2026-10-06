@@ -273,11 +273,8 @@ export interface PagedItems<T> {
   next_cursor: string | null;
 }
 
-/** `workflow/list_approvals` — `state` is the UPPER_SNAKE approval state
- * (lower_snake 400s `unknown_variant`). NOTE: the server additionally 500s
- * on REQUESTED today (`approval_state = text` enum cast — backend bug,
- * tracked as a contract gap); the page renders that error verbatim.
- */
+/** `workflow/list_approvals` — `state` is the UPPER_SNAKE approval_state
+ * enum variant (lower_snake 400s `unknown_variant`). */
 export function listApprovals(
   state: "REQUESTED" | "APPROVED" | "REJECTED" | "EXPIRED" | "REVOKED",
   options: CallOptions = {},

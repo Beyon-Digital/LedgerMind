@@ -22,9 +22,11 @@ import {
   fmtDate,
   fmtDateTime,
   getRequisition,
+  listRequisitions,
   money,
   pick,
   shortId,
+  statusTone,
   titleCase,
 } from "../../lib/workbench";
 import { DateField } from "../../components/date-field";
@@ -195,18 +197,22 @@ function RequestSheet({
 }
 
 /** `screen.procurement` — "Request a purchase": the small-business
- * front-end on `procurement.*` — a create sheet plus a requisition
- * inspector (no list read exists; requests are tracked by id). */
+ * front-end on `procurement.*` — a create sheet plus the requisition
+ * list (`procurement/list_requisitions`) feeding the inspector. */
 export function ProcurementScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const tenant = useActiveTenant();
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
   const [formOpen, setFormOpen] = useState(false);
-  const [lookupInput, setLookupInput] = useState("");
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
 
+  const requisitions = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "requisitions"],
+    staleTime: stale.overview,
+    queryFn: ({ signal }) => listRequisitions({ signal }),
+  });
   const detail = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "requisition", inspecting],
     staleTime: stale.overview,
@@ -231,22 +237,35 @@ export function ProcurementScreen(): React.JSX.Element {
           {submitted}
         </NText>
       ) : null}
-      <CardShell
-        title="Inspect a requisition"
-        subtitle="No list read exists yet — paste a requisition id."
+      <DataCard
+        title="Requisitions"
+        subtitle="Purchase requests on this book — tap one to inspect."
+        loading={requisitions.isLoading}
+        error={
+          requisitions.error
+            ? { message: queryError(requisitions.error) }
+            : null
+        }
+        onRetry={() => void requisitions.refetch()}
+        empty={{
+          title: "No requisitions",
+          body: "No purchase requests yet — submit one above.",
+        }}
       >
-        <View>
-          <TextField
-            value={lookupInput}
-            onChangeText={(v) => {
-              setLookupInput(v);
-              if (isUuid(v)) setInspecting(v.trim());
+        {(requisitions.data?.items ?? []).map((r) => (
+          <ListRow
+            key={r.requisition_id}
+            icon="package"
+            title={`Requisition ${shortId(r.requisition_id)}`}
+            subtitle={`${r.currency} ${money(r.estimated_total)} · needed ${fmtDate(r.needed_by)}`}
+            status={{
+              label: titleCase(r.lifecycle),
+              tone: statusTone(r.lifecycle),
             }}
-            placeholder="Requisition id (UUID)…"
-            autoCapitalize="none"
+            onPress={() => setInspecting(r.requisition_id)}
           />
-        </View>
-      </CardShell>
+        ))}
+      </DataCard>
       {d ? (
         <>
           <CardShell
@@ -331,6 +350,7 @@ export function ProcurementScreen(): React.JSX.Element {
               : "Submitted — the command receipt is the authority.",
           );
           if (id) setInspecting(id);
+          void requisitions.refetch();
         }}
       />
     </ScreenShell>

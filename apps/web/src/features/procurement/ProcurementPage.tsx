@@ -1,8 +1,7 @@
 //! `screen.procurement` (expert-workbench) — "Request a purchase": the
 //! small-business front onto `procurement.requisition.create` plus a
-//! requisition inspector (`procurement/get_requisition`) with its lines
-//! and events. There is no requisition LIST read — requests are tracked
-//! by id, and the form surfaces the returned requisition id.
+//! requisition list (`procurement/list_requisitions`) whose rows open the
+//! inspector (`procurement/get_requisition`) with its lines and events.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,9 +28,11 @@ import {
 import {
   createRequisition,
   getRequisition,
+  listRequisitions,
   type ProcurementRequisitionDetail,
   type ProcurementRequisitionEventRow,
   type ProcurementRequisitionLineRow,
+  type ProcurementRequisitionRow,
 } from "../../lib/workbench";
 
 const isUuid = (v: string) =>
@@ -154,6 +155,12 @@ export function ProcurementPage(): React.JSX.Element {
   const [showForm, setShowForm] = useState(false);
   const [lookupId, setLookupId] = useState("");
   const [inspecting, setInspecting] = useState<string | null>(null);
+
+  const requisitions = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), "requisitions"],
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listRequisitions({ signal }),
+  });
   // Form state — one line is the common small-business case; the spec
   // supports more but the workbench keeps the form minimal.
   const [currency, setCurrency] = useState("INR");
@@ -164,6 +171,13 @@ export function ProcurementPage(): React.JSX.Element {
   const [unitPrice, setUnitPrice] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [receiptInfo, setReceiptInfo] = useState<string | null>(null);
+  const needle = lookupId.trim().toLowerCase();
+  const requisitionRows = (requisitions.data?.items ?? []).filter(
+    (r) =>
+      needle === "" ||
+      r.requisition_id.toLowerCase().includes(needle) ||
+      r.lifecycle.toLowerCase().includes(needle),
+  );
 
   const submit = useMutation({
     mutationFn: async () => {
@@ -214,6 +228,7 @@ export function ProcurementPage(): React.JSX.Element {
       if (requisitionId && isUuid(requisitionId)) setInspecting(requisitionId);
       setShowForm(false);
       void invalidateLedgerWrites(queryClient, tenant);
+      void requisitions.refetch();
     },
     onError: (e) => {
       setSubmitError(e instanceof ApiError ? `${e.code ?? "error"}: ${e.message}` : queryError(e));
@@ -240,21 +255,38 @@ export function ProcurementPage(): React.JSX.Element {
           emptyTitle=""
         />
       ) : null}
-      <TableCard
-        title="Requisition lookup"
-        subtitle="Requisitions are addressed by id — paste one from an approval, an audit trail, or a submission receipt."
-        columns={[{ label: "", render: () => "" }]}
-        rows={[]}
-        getKey={(_, i) => i}
-        emptyTitle="No requisition selected"
-        emptyBody="There is no requisition list read yet — this surface inspects requisitions by id."
+      <TableCard<ProcurementRequisitionRow>
+        title="Requisitions"
+        subtitle="Purchase requests on this book — pick one to inspect its lines and events."
+        columns={[
+          { label: "Requisition", width: "130px", render: (r) => shortId(r.requisition_id) },
+          {
+            label: "State",
+            width: "110px",
+            render: (r) => <Badge tone={statusTone(r.lifecycle)}>{titleCase(r.lifecycle)}</Badge>,
+          },
+          {
+            label: "Est. total",
+            width: "130px",
+            align: "right",
+            render: (r) => displayMoney(r.estimated_total),
+          },
+          { label: "Currency", width: "90px", render: (r) => r.currency },
+          { label: "Needed by", width: "120px", render: (r) => fmtDate(r.needed_by) },
+          { label: "Created", width: "1fr", render: (r) => fmtDateTime(r.created_at) },
+        ]}
+        rows={requisitionRows}
+        getKey={(r) => r.requisition_id}
+        onRowClick={(r) => setInspecting(r.requisition_id)}
+        loading={requisitions.isLoading}
+        error={requisitions.error ? queryError(requisitions.error) : null}
+        onRetry={() => void requisitions.refetch()}
+        emptyTitle="No requisitions"
+        emptyBody="No purchase requests on this book yet — submit one with New request."
         filter={{
           search: lookupId,
-          onSearchChange: (v) => {
-            setLookupId(v);
-            if (isUuid(v)) setInspecting(v.trim());
-          },
-          searchPlaceholder: "Requisition id (UUID)…",
+          onSearchChange: setLookupId,
+          searchPlaceholder: "Filter by id or state…",
         }}
       />
       {inspecting ? (

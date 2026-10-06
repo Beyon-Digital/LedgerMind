@@ -698,7 +698,7 @@ async fn dispatch(
     media_backend: Option<&MediaBackend>,
     execution_id: Option<Uuid>,
 ) -> Result<Value, ToolError> {
-    match name {
+    let result = match name {
         "list_accounts" => accounting::list_accounts(registry, ctx)
             .await
             .map_err(|e| ToolError::Service(e.to_string()))
@@ -1042,7 +1042,34 @@ async fn dispatch(
         other if other.starts_with("sme.") => sme_dispatch(registry, ctx, other, args).await,
 
         other => Err(ToolError::Unknown(other.to_string())),
+    };
+    // Ledger money is recorded in the workspace base currency but tool
+    // payloads are bare decimals — attach the code so the model quotes the
+    // real currency instead of guessing a symbol.
+    if matches!(
+        name,
+        "list_accounts"
+            | "get_account"
+            | "trial_balance"
+            | "income_statement"
+            | "balance_sheet"
+            | "general_ledger"
+            | "tax_report"
+            | "compute_tax"
+            | "submit_journal_entry"
+            | "post_taxed_entry"
+    ) {
+        if let Ok(mut value) = result {
+            if let Ok(view) = crate::workspaces::preferences(registry, ctx, None).await {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.entry("currency")
+                        .or_insert(Value::String(view.preferences.base_currency));
+                }
+            }
+            return Ok(value);
+        }
     }
+    result
 }
 
 /// §16 SME lane dispatch — resolve the caller's catalog-bound execution

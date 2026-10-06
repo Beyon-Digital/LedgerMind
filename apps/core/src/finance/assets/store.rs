@@ -495,6 +495,41 @@ pub async fn lock_schedule(
     row.map(|r| row_to_schedule(&r)).transpose()
 }
 
+/// Status-filtered keyset read — inspectors/pickers discover schedules
+/// without a pasted UUID.
+pub async fn list_schedules(
+    tx: &DatabaseTransaction,
+    status: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> Result<Vec<ScheduleRow>, AssetsError> {
+    let mut sql = format!("SELECT {SCHEDULE_COLS} FROM fa_schedules WHERE true");
+    let mut params: Vec<sea_orm::Value> = Vec::new();
+    let mut i = 1;
+    if let Some(s) = status {
+        sql += &format!(" AND status = ${i}");
+        params.push(s.to_string().into());
+        i += 1;
+    }
+    if let Some(c) = cursor {
+        sql += &format!(" AND schedule_id::text > ${i}");
+        params.push(c.to_string().into());
+        i += 1;
+    }
+    sql += &format!(" ORDER BY schedule_id LIMIT ${i}");
+    params.push(limit.clamp(1, 200).into());
+    tx.query_all(Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        sql,
+        params,
+    ))
+    .await
+    .map_err(AssetsError::storage)?
+    .iter()
+    .map(row_to_schedule)
+    .collect()
+}
+
 /// The schedule owning a subject.
 pub async fn schedule_for_subject(
     tx: &DatabaseTransaction,
@@ -925,6 +960,41 @@ pub async fn lock_profile(
         .await
         .map_err(AssetsError::storage)?;
     row.map(|r| row_to_profile(&r)).transpose()
+}
+
+/// Status-filtered keyset read — inspectors/pickers discover profiles
+/// without a pasted UUID.
+pub async fn list_profiles(
+    tx: &DatabaseTransaction,
+    status: Option<&str>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> Result<Vec<LeaseProfileRow>, AssetsError> {
+    let mut sql = format!("SELECT {PROFILE_COLS} FROM fa_lease_profiles WHERE true");
+    let mut params: Vec<sea_orm::Value> = Vec::new();
+    let mut i = 1;
+    if let Some(s) = status {
+        sql += &format!(" AND status = ${i}");
+        params.push(s.to_string().into());
+        i += 1;
+    }
+    if let Some(c) = cursor {
+        sql += &format!(" AND profile_id::text > ${i}");
+        params.push(c.to_string().into());
+        i += 1;
+    }
+    sql += &format!(" ORDER BY profile_id LIMIT ${i}");
+    params.push(limit.clamp(1, 200).into());
+    tx.query_all(Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        sql,
+        params,
+    ))
+    .await
+    .map_err(AssetsError::storage)?
+    .iter()
+    .map(row_to_profile)
+    .collect()
 }
 
 /// Fetch a lease profile (shared read).

@@ -664,6 +664,40 @@ pub async fn list_requisition_events(
     .collect()
 }
 
+pub struct RequisitionFilter {
+    pub lifecycle: Option<String>,
+    pub limit: i64,
+    pub cursor: Option<String>,
+}
+
+/// Keyset read for pickers/inspectors — mirrors [`list_pos`].
+pub async fn list_requisitions(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    filter: &RequisitionFilter,
+) -> Result<Vec<Requisition>, ProcurementError> {
+    let mut sql = format!("SELECT {REQ_COLS} FROM proc_requisitions WHERE entity_id = $1::uuid");
+    let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
+    let mut i = 2;
+    if let Some(l) = &filter.lifecycle {
+        sql += &format!(" AND lifecycle = ${i}");
+        params.push(l.clone().into());
+        i += 1;
+    }
+    if let Some(c) = &filter.cursor {
+        sql += &format!(" AND requisition_id::text > ${i}");
+        params.push(c.clone().into());
+        i += 1;
+    }
+    sql += &format!(" ORDER BY requisition_id LIMIT ${i}");
+    params.push(filter.limit.clamp(1, 200).into());
+    tx.query_all(stmt(&sql, params))
+        .await?
+        .iter()
+        .map(req_decode)
+        .collect()
+}
+
 // ===========================================================================
 // proc_purchase_orders + proc_po_lines + proc_po_events
 // ===========================================================================

@@ -264,6 +264,64 @@ async fn c_assets_schedule_revise(
     .await
 }
 
+async fn r_assets_list_schedules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let limit_v = r.limit(wire::DEFAULT_PAGE_LIMIT)?;
+            let v = crate::finance::assets::store::list_schedules(
+                tx,
+                r.q_string("status")?.as_deref(),
+                r.cursor()?.as_deref(),
+                limit_v,
+            )
+            .await?;
+            let next = if v.len() as i64 == limit_v {
+                v.last().map(|s| s.schedule_id.to_string())
+            } else {
+                None
+            };
+            Ok(wire::paged(
+                v.into_iter().map(RowJson::into_json).collect(),
+                next,
+            ))
+        })
+    })
+    .await
+}
+
+async fn r_assets_list_profiles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let limit_v = r.limit(wire::DEFAULT_PAGE_LIMIT)?;
+            let v = crate::finance::assets::store::list_profiles(
+                tx,
+                r.q_string("status")?.as_deref(),
+                r.cursor()?.as_deref(),
+                limit_v,
+            )
+            .await?;
+            let next = if v.len() as i64 == limit_v {
+                v.last().map(|p| p.profile_id.to_string())
+            } else {
+                None
+            };
+            Ok(wire::paged(
+                v.into_iter().map(RowJson::into_json).collect(),
+                next,
+            ))
+        })
+    })
+    .await
+}
+
 async fn r_assets_get_version(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -362,6 +420,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/assets.schedule.revise",
             post(c_assets_schedule_revise),
+        )
+        .route(
+            "/api/v2/finance/reads/assets/list_schedules",
+            get(r_assets_list_schedules),
+        )
+        .route(
+            "/api/v2/finance/reads/assets/list_profiles",
+            get(r_assets_list_profiles),
         )
         .route(
             "/api/v2/finance/reads/assets/get_version",

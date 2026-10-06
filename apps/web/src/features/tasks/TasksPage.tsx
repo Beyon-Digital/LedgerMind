@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, TaskRow } from "@finops/ui";
+import { Button, Notice, TaskRow } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { EmptyState, ErrorState } from "../common/States";
+import { listApprovals, type ApprovalRow } from "../payments/paymentsLib";
 import type { Suggestion } from "@finops/api-client";
 
 const TYPE_META: Record<
@@ -27,27 +28,85 @@ const TYPE_META: Record<
   bill: { title: "Approve a bill", icon: "receipt", href: "/app/money/outgoing" },
 };
 
+const CURRENCY_SYMBOL: Record<string, string> = {
+  INR: "₹",
+  USD: "$",
+  EUR: "€",
+  GBP: "£",
+};
+
+function currencySymbol(code: string | null): string | undefined {
+  if (!code) return undefined;
+  return CURRENCY_SYMBOL[code] ?? `${code} `;
+}
+
+/** Where a workflow approval row's decision lives — bills open their own
+ * detail surface, payments land on the queue, everything else falls back
+ * to the payments queue (the only approval list the perimeter serves). */
+function approvalMeta(a: ApprovalRow): {
+  title: string;
+  icon: "check" | "receipt" | "money";
+  href: string;
+} {
+  if (a.operation.startsWith("payments.") || a.source_kind === "payment_intents") {
+    return { title: "Approve a payment", icon: "money", href: "/app/money/payments/queue" };
+  }
+  if (a.operation.startsWith("payables.bill.") || a.source_kind === "ap_bills") {
+    return {
+      title: "Approve a bill",
+      icon: "receipt",
+      href: a.source_id ? `/app/money/bills/${a.source_id}` : "/app/money/bills",
+    };
+  }
+  return {
+    title: `Approve ${a.operation}`,
+    icon: "check",
+    href: "/app/money/payments/queue",
+  };
+}
+
 /** Tasks — the universal WorkItem surface (handoff §2). One list across
- * bill approval, bank matching, expense review and period blockers; each
- * row links directly to its decision. Items come from the copilot
- * suggestions queue — the only pending-work read the perimeter serves
- * today; domain detail panels land with their lanes (Phases 3–5). */
+ * workflow approvals waiting on a decision plus the copilot suggestions
+ * queue (bank matching, drafts, reviews); each row links directly to its
+ * decision surface. */
 export function TasksPage(): React.JSX.Element {
   const suggestions = useQuery({
     queryKey: workspaceKeys.suggestions(),
     staleTime: stale.feed,
     queryFn: ({ signal }) => accountingApi.pendingSuggestions(50, { signal }),
   });
+  const approvals = useQuery({
+    queryKey: workspaceKeys.approvals("REQUESTED"),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
+  });
 
-  if (suggestions.isError) {
-    return <ErrorState error={suggestions.error} onRetry={() => suggestions.refetch()} />;
+  const approvalRows = approvals.data?.items ?? [];
+  const suggestionRows = suggestions.data ?? [];
+  const loading = suggestions.isLoading || approvals.isLoading;
+  const partialError =
+    (approvals.isError && !suggestions.isError) || (!approvals.isError && suggestions.isError)
+      ? ((approvals.error ?? suggestions.error) as unknown)
+      : null;
+
+  if (suggestions.isError && approvals.isError) {
+    return (
+      <ErrorState
+        error={suggestions.error}
+        onRetry={() => {
+          void suggestions.refetch();
+          void approvals.refetch();
+        }}
+      />
+    );
   }
 
-  const items = suggestions.data ?? [];
+  const empty = approvalRows.length === 0 && suggestionRows.length === 0;
 
   return (
     <div className="lm-page">
-      {items.length === 0 && !suggestions.isLoading ? (
+      {partialError ? <Notice tone="warning">{`Some tasks couldn't load — retry from the surface that owns them.`}</Notice> : null}
+      {empty && !loading ? (
         <EmptyState
           title="Nothing needs you right now"
           body="When something needs a decision — a bill to approve, a bank transaction to match — it shows up here."
@@ -59,7 +118,7 @@ export function TasksPage(): React.JSX.Element {
         />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {suggestions.isLoading
+          {loading && empty
             ? [0, 1, 2].map((i) => (
                 <div
                   key={i}
@@ -71,10 +130,37 @@ export function TasksPage(): React.JSX.Element {
                   }}
                 />
               ))
-            : items.map((s, i) => <TaskListRow key={s.id ?? `s-${i}`} suggestion={s} />)}
+            : null}
+          {approvalRows.map((a) => (
+            <ApprovalTaskRow key={a.approval_id} approval={a} />
+          ))}
+          {suggestionRows.map((s, i) => (
+            <TaskListRow key={s.id ?? `s-${i}`} suggestion={s} />
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+function ApprovalTaskRow({ approval }: { approval: ApprovalRow }): React.JSX.Element {
+  const meta = approvalMeta(approval);
+  const subtitle = [
+    approval.source_kind,
+    approval.expires_at ? `Due ${new Date(approval.expires_at).toLocaleDateString()}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <TaskRow
+      icon={meta.icon}
+      title={meta.title}
+      subtitle={subtitle || undefined}
+      status={{ label: "Requested", tone: "warning" }}
+      amount={approval.amount ?? undefined}
+      currency={currencySymbol(approval.currency)}
+      onClick={() => navigate(meta.href)}
+    />
   );
 }
 
