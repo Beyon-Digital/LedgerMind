@@ -33,7 +33,7 @@ export default function SignInScreen(): React.JSX.Element {
       void (async () => {
         try {
           await exchangeCode(request, code);
-          router.replace("/(app)/home");
+          router.replace("/home");
         } catch {
           /* stays on the gate */
         }

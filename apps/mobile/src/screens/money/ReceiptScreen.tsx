@@ -21,6 +21,7 @@ import {
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import {
   getOpenItem,
@@ -268,11 +269,10 @@ export function ReceiptScreen(): React.JSX.Element {
                   />
                 </FormField>
                 <FormField label="Receipt date">
-                  <TextField
+                  <DateField
                     value={accountingDate}
-                    onChangeText={setAccountingDate}
-                    placeholder={todayIsoDate()}
-                    autoCapitalize="none"
+                    placeholder="Pick the receipt date"
+                    onChange={setAccountingDate}
                   />
                 </FormField>
                 {accountsQuery.isError ? (

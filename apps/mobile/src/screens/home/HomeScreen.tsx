@@ -80,14 +80,14 @@ export function HomeScreen(): React.JSX.Element {
         <Button
           variant="primary"
           size="lg"
-          onPress={() => router.push("/sales/invoices" as never)}
+          onPress={() => router.push("/money/invoices/new" as never)}
         >
           Create an invoice
         </Button>
         <Button
           variant="secondary"
           size="lg"
-          onPress={() => router.push("/banking" as never)}
+          onPress={() => router.push("/money/receipts/new" as never)}
         >
           Record money received
         </Button>

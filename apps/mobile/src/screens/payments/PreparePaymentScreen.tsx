@@ -32,6 +32,7 @@ import {
   preparePayload,
   runV2Command,
 } from "../../lib/payments";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
@@ -79,7 +80,7 @@ export function PreparePaymentScreen(): React.JSX.Element {
     staleTime: stale.feed,
   });
   const items = (openItems.data?.items ?? []).filter(
-    (i) => i.hold_state === "none",
+    (i) => i.hold_state.toUpperCase() === "NONE",
   );
 
   const pickedItems = items.filter((i) => picked[i.open_item_id]?.picked);
@@ -284,10 +285,10 @@ export function PreparePaymentScreen(): React.JSX.Element {
               </NText>
             ) : null}
             <FormField label="Value date">
-              <TextField
-                placeholder="YYYY-MM-DD"
+              <DateField
                 value={valueDate}
-                onChangeText={setValueDate}
+                placeholder="Pick the value date"
+                onChange={setValueDate}
               />
             </FormField>
             <FormField label="Connector">

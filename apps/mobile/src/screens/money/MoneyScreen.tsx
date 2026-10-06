@@ -68,7 +68,7 @@ export function MoneyScreen(): React.JSX.Element {
           <Button
             variant="ghost"
             size="sm"
-            onPress={() => router.push("/sales/invoices" as never)}
+            onPress={() => router.push("/money/incoming" as never)}
             style={{ alignSelf: "flex-start", marginTop: 8 }}
           >
             Coming in →
@@ -105,7 +105,7 @@ export function MoneyScreen(): React.JSX.Element {
           <Button
             variant="secondary"
             size="lg"
-            onPress={() => router.push("/banking" as never)}
+            onPress={() => router.push("/money/receipts/new" as never)}
           >
             Record money received
           </Button>

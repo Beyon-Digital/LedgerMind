@@ -5,8 +5,8 @@
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
     "lint": "eslint . --ext .ts,.tsx --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "jest",
@@ -19,6 +19,7 @@
     "@finops/icons": "*",
     "@finops/ui-native": "*",
     "@react-native-async-storage/async-storage": "3.1.1",
+    "@react-native-community/datetimepicker": "9.1.0",
     "@tanstack/react-query": "5.102.8",
     "expo": "~57.0.26",
     "expo-auth-session": "57.0.13",

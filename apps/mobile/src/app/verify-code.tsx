@@ -35,7 +35,7 @@ export default function VerifyCodeScreen(): React.JSX.Element {
     try {
       const { token } = await verifyEmailCode(email, code.trim());
       await acceptToken(token);
-      router.replace("/(app)/home");
+      router.replace("/home");
     } catch (e) {
       setError(
         e instanceof EmailAuthUnavailable

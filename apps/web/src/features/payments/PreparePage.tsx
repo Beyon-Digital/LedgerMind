@@ -265,7 +265,7 @@ export function PreparePaymentPage(): React.JSX.Element {
                   <Text variant="small" color="tertiary" style={{ display: "block" }}>
                     Due {item.due_date} · open{" "}
                     <MoneyText amount={item.open_amount} currency={item.currency} variant="small" />
-                    {item.hold_state === "on_hold" ? " · on hold" : ""}
+                    {item.hold_state.toUpperCase() === "ON_HOLD" ? " · on hold" : ""}
                     {!item.beneficiary_id ? " · no beneficiary on file" : ""}
                   </Text>
                 </div>

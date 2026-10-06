@@ -24,6 +24,7 @@ import { activeTenantId } from "../../lib/workspace";
 import { usePrimaryBook } from "../../lib/finance";
 import { invalidateMoneyInWrites, stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import {
@@ -39,7 +40,6 @@ import {
   updateInvoiceDraft,
 } from "./api";
 import {
-  todayIsoDate,
   validateCustomerInput,
   validateInvoiceInput,
   type InvoiceLineInput,
@@ -382,12 +382,12 @@ export function InvoiceNewScreen({
                     maxLength={8}
                   />
                 </FormField>
-                <FormField label="Due date" hint="YYYY-MM-DD — optional">
-                  <TextField
+                <FormField label="Due date" hint="Optional">
+                  <DateField
                     value={dueDate}
-                    onChangeText={setDueDate}
-                    placeholder={todayIsoDate()}
-                    autoCapitalize="none"
+                    placeholder="Pick a due date"
+                    required={false}
+                    onChange={setDueDate}
                   />
                 </FormField>
                 <FormField label="Memo" hint="Shown on the invoice — optional">

@@ -29,6 +29,7 @@ import {
 } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 
 function today(): string {
@@ -201,13 +202,11 @@ export function BillReviewScreen(): React.JSX.Element {
       >
         {bill.lifecycle === "RECEIVED" ? (
           <>
-            <FormField
-              label="Accounting date"
-              hint="YYYY-MM-DD — the date the post binds"
-            >
-              <TextField
+            <FormField label="Accounting date" hint="The date the post binds">
+              <DateField
                 value={accountingDate}
-                onChangeText={setAccountingDate}
+                placeholder="Pick the accounting date"
+                onChange={setAccountingDate}
               />
             </FormField>
             <Button

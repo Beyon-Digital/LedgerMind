@@ -333,13 +333,32 @@ export function ListRow({
               color={colors.textPrimary}
             />
           ) : (
-            (trailingTop as React.ReactNode)
+            <TrailingNode value={trailingTop} />
           )}
-          {trailingBottom}
+          <TrailingNode value={trailingBottom} />
         </View>
       ) : null}
     </Pressable>
   );
+}
+
+/** A raw string/number child inside <View> violates the native text
+ * invariant — wrap primitives in NText, pass elements through untouched. */
+function TrailingNode({
+  value,
+}: {
+  value: React.ReactNode;
+}): React.JSX.Element | null {
+  const { colors } = useTheme();
+  if (value === null || value === undefined || value === false) return null;
+  if (typeof value === "string" || typeof value === "number") {
+    return (
+      <NText variant="caption" color={colors.textTertiary} numberOfLines={1}>
+        {value}
+      </NText>
+    );
+  }
+  return <>{value}</>;
 }
 
 export function EmptyState({

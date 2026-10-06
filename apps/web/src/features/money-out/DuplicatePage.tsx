@@ -170,31 +170,38 @@ export function DuplicatePage({ billId }: { billId: string }): React.JSX.Element
                 ))
               )}
             </CardShell>
-            <CardShell title="Decision" subtitle="Confirmed duplicates never post">
-              <div className="lm-form">
-                <div className="lm-sticky-cta">
-                  <Button
-                    variant="danger"
-                    onClick={() => void resolve("CONFIRM")}
-                    loading={busy === "CONFIRM"}
-                    disabled={busy === "LEGITIMATE"}
-                  >
-                    It's a duplicate
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => void resolve("LEGITIMATE")}
-                    loading={busy === "LEGITIMATE"}
-                    disabled={busy === "CONFIRM"}
-                  >
-                    Not a duplicate — continue
-                  </Button>
-                  <Badge tone="neutral">
-                    A confirmed duplicate stays on record but never posts.
-                  </Badge>
+            {bill.duplicate_state === "SUSPECT" ? (
+              <CardShell title="Decision" subtitle="Confirmed duplicates never post">
+                <div className="lm-form">
+                  <div className="lm-sticky-cta">
+                    <Button
+                      variant="danger"
+                      onClick={() => void resolve("CONFIRM")}
+                      loading={busy === "CONFIRM"}
+                      disabled={busy === "LEGITIMATE"}
+                    >
+                      It's a duplicate
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void resolve("LEGITIMATE")}
+                      loading={busy === "LEGITIMATE"}
+                      disabled={busy === "CONFIRM"}
+                    >
+                      Not a duplicate — continue
+                    </Button>
+                    <Badge tone="neutral">
+                      A confirmed duplicate stays on record but never posts.
+                    </Badge>
+                  </div>
                 </div>
-              </div>
-            </CardShell>
+              </CardShell>
+            ) : (
+              <Badge tone="neutral">
+                This bill is {bill.duplicate_state.toLowerCase()} — decisions are only open while a
+                bill is flagged as a suspect.
+              </Badge>
+            )}
           </div>
         </div>
       ) : null}

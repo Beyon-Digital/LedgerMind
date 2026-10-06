@@ -9,6 +9,7 @@ import {
   ErrorState,
   ListRow,
   MoneyText,
+  Notice,
   NText,
   Surface,
   useTheme,
@@ -198,29 +199,36 @@ export function DuplicateScreen(): React.JSX.Element {
           ))
         )}
       </CardShell>
-      <CardShell title="Decision" subtitle="Confirmed duplicates never post">
-        <Button
-          variant="danger"
-          onPress={() => void resolve("CONFIRM")}
-          loading={busy === "CONFIRM"}
-          disabled={busy === "LEGITIMATE"}
-          block
-        >
-          It's a duplicate
-        </Button>
-        <Button
-          variant="secondary"
-          onPress={() => void resolve("LEGITIMATE")}
-          loading={busy === "LEGITIMATE"}
-          disabled={busy === "CONFIRM"}
-          block
-        >
-          Not a duplicate — continue
-        </Button>
-        <NText variant="caption" color={colors.textTertiary}>
-          A confirmed duplicate stays on record but never posts.
-        </NText>
-      </CardShell>
+      {bill?.duplicate_state === "SUSPECT" ? (
+        <CardShell title="Decision" subtitle="Confirmed duplicates never post">
+          <Button
+            variant="danger"
+            onPress={() => void resolve("CONFIRM")}
+            loading={busy === "CONFIRM"}
+            disabled={busy === "LEGITIMATE"}
+            block
+          >
+            It's a duplicate
+          </Button>
+          <Button
+            variant="secondary"
+            onPress={() => void resolve("LEGITIMATE")}
+            loading={busy === "LEGITIMATE"}
+            disabled={busy === "CONFIRM"}
+            block
+          >
+            Not a duplicate — continue
+          </Button>
+          <NText variant="caption" color={colors.textTertiary}>
+            A confirmed duplicate stays on record but never posts.
+          </NText>
+        </CardShell>
+      ) : bill ? (
+        <Notice tone="info" title="No decision needed">
+          This bill is {bill.duplicate_state.toLowerCase()} — decisions are only
+          open while a bill is flagged as a suspect.
+        </Notice>
+      ) : null}
     </ScreenShell>
   );
 }

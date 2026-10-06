@@ -30,7 +30,9 @@ import {
 } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
+import { FieldPicker } from "../money/shared";
 
 interface ReviewDraft {
   vendor_party_id: string;
@@ -50,10 +52,6 @@ const EMPTY_DRAFT: ReviewDraft = {
   due_date: "",
   memo: "",
 };
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 const draftKey = (evidenceId: string) =>
   `lm.money-out.doc-review.${evidenceId}`;
@@ -170,12 +168,17 @@ export function DocumentReviewScreen(): React.JSX.Element {
         .map((c) => ({ partyId: c.party_id!, name: c.name })),
     [vendors.data],
   );
-  const selectedVendorName =
-    vendorOptions.find((v) => v.partyId === draft.vendor_party_id)?.name ?? "";
-  const [vendorPickerOpen, setVendorPickerOpen] = useState(false);
-
   const latestRun = runs.data?.runs?.[0] ?? null;
   const alreadyRegistered = draft.bill_id ?? "";
+
+  const missingRequired = useMemo(() => {
+    const missing: string[] = [];
+    if (!draft.vendor_party_id) missing.push("vendor");
+    if (!draft.vendor_reference.trim()) missing.push("vendor reference");
+    if (!draft.vendor_invoice_date.trim()) missing.push("invoice date");
+    if (!draft.declared_total.trim()) missing.push("declared total");
+    return missing;
+  }, [draft]);
 
   const refreshEvidence = async () => {
     await queryClient.invalidateQueries({
@@ -405,38 +408,26 @@ export function DocumentReviewScreen(): React.JSX.Element {
           title="Details to check"
           subtitle="Edited fields go back as your review"
         >
-          <FormField label="Vendor" hint="Vendors from your contacts">
-            {vendorPickerOpen ? (
-              <Surface tone="secondary" bordered={false} style={{ padding: 4 }}>
-                {vendorOptions.length === 0 ? (
-                  <NText variant="small" color={colors.textTertiary}>
-                    No vendors with canonical party ids yet.
-                  </NText>
-                ) : (
-                  vendorOptions.map((vendor) => (
-                    <ListRow
-                      key={vendor.partyId}
-                      title={vendor.name}
-                      onPress={() => {
-                        setDraft((prev) => ({
-                          ...prev,
-                          vendor_party_id: vendor.partyId,
-                        }));
-                        setVendorPickerOpen(false);
-                      }}
-                    />
-                  ))
-                )}
-              </Surface>
-            ) : (
-              <Button
-                variant="secondary"
-                onPress={() => setVendorPickerOpen(true)}
-                block
-              >
-                {selectedVendorName || "Choose a vendor"}
-              </Button>
-            )}
+          <FormField
+            label="Vendor"
+            hint="Required — vendors from your contacts"
+          >
+            <FieldPicker
+              value={draft.vendor_party_id}
+              placeholder="Choose a vendor"
+              options={vendorOptions.map((v) => ({
+                value: v.partyId,
+                label: v.name,
+              }))}
+              onChange={(partyId) =>
+                setDraft((prev) => ({ ...prev, vendor_party_id: partyId }))
+              }
+            />
+            {vendorOptions.length === 0 ? (
+              <NText variant="caption" color={colors.textTertiary}>
+                No vendors with canonical party ids yet.
+              </NText>
+            ) : null}
           </FormField>
           <FormField label="Vendor reference" hint="Invoice number as printed">
             <TextField
@@ -447,12 +438,12 @@ export function DocumentReviewScreen(): React.JSX.Element {
               }
             />
           </FormField>
-          <FormField label="Invoice date" hint="YYYY-MM-DD">
-            <TextField
+          <FormField label="Invoice date" hint="Required">
+            <DateField
               value={draft.vendor_invoice_date}
-              placeholder={today()}
-              onChangeText={(text) =>
-                setDraft((prev) => ({ ...prev, vendor_invoice_date: text }))
+              placeholder="Pick the invoice date"
+              onChange={(iso) =>
+                setDraft((prev) => ({ ...prev, vendor_invoice_date: iso }))
               }
             />
           </FormField>
@@ -469,12 +460,13 @@ export function DocumentReviewScreen(): React.JSX.Element {
               }
             />
           </FormField>
-          <FormField label="Due date" hint="Optional — YYYY-MM-DD">
-            <TextField
+          <FormField label="Due date" hint="Optional">
+            <DateField
               value={draft.due_date}
-              placeholder="—"
-              onChangeText={(text) =>
-                setDraft((prev) => ({ ...prev, due_date: text }))
+              placeholder="Pick a due date"
+              required={false}
+              onChange={(iso) =>
+                setDraft((prev) => ({ ...prev, due_date: iso }))
               }
             />
           </FormField>
@@ -487,16 +479,15 @@ export function DocumentReviewScreen(): React.JSX.Element {
               }
             />
           </FormField>
+          {missingRequired.length > 0 ? (
+            <NText variant="caption" color={colors.warningDefault}>
+              Still needed to register: {missingRequired.join(", ")}.
+            </NText>
+          ) : null}
           <Button
             onPress={() => void confirm()}
             loading={busy === "confirm"}
-            disabled={
-              !draft.vendor_party_id ||
-              !draft.vendor_reference.trim() ||
-              !draft.vendor_invoice_date.trim() ||
-              !draft.declared_total.trim() ||
-              !book.data
-            }
+            disabled={missingRequired.length > 0 || !book.data}
             block
           >
             Confirm and register the bill

@@ -16,7 +16,6 @@ import {
   Notice,
   RowSkeleton,
   NText,
-  TextField,
   useTheme,
 } from "@finops/ui-native";
 
@@ -29,6 +28,7 @@ import {
   releasePayload,
   runV2Command,
 } from "../../lib/payments";
+import { DateField } from "../../components/date-field";
 import { ScreenShell } from "../../components/shell";
 
 export function ReleasePaymentScreen(): React.JSX.Element {
@@ -131,10 +131,11 @@ export function ReleasePaymentScreen(): React.JSX.Element {
               label="Accounting date"
               hint="Optional — defaults to today."
             >
-              <TextField
-                placeholder="YYYY-MM-DD"
+              <DateField
                 value={accountingDate}
-                onChangeText={setAccountingDate}
+                placeholder="Pick the accounting date"
+                required={false}
+                onChange={setAccountingDate}
               />
             </FormField>
           </CardShell>
