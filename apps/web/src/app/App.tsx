@@ -24,7 +24,7 @@ export function App(): React.JSX.Element {
   if (path === "/app/onboarding") {
     // Local mode is single-tenant: the workspace is provisioned at boot, so
     // onboarding would create books the session can never reach.
-    return isLocalRuntime() ? <Redirect to="/app/overview" /> : <Onboarding />;
+    return isLocalRuntime() ? <Redirect to="/app/home" /> : <Onboarding />;
   }
   return (
     <AppShell>

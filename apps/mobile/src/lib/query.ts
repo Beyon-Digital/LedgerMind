@@ -33,11 +33,14 @@ export const workspaceKeys = {
   /** The entity's active primary book — resolved via
    * `context/active_primary_book`; every book-scoped v2 read keys on it so a
    * book switch can never serve another book's rows. */
-  financeBook: (t: string = tenant()) => [...workspaceKeys.tenant(t), "finance-book"] as const,
-  overview: (t: string = tenant()) => [...workspaceKeys.tenant(t), "overview"] as const,
+  financeBook: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "finance-book"] as const,
+  overview: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "overview"] as const,
   /** Root of every book-scoped finance entry — invalidated wholesale on
    * ledger writes (the v2 surface has no finer signal). */
-  books: (t: string = tenant()) => [...workspaceKeys.tenant(t), "books"] as const,
+  books: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "books"] as const,
   accounts: (t: string = tenant(), bookId?: string) =>
     bookId
       ? ([...workspaceKeys.books(t), bookId, "accounts"] as const)
@@ -48,21 +51,51 @@ export const workspaceKeys = {
       : ([...workspaceKeys.accounts(t), number] as const),
   accountLedger: (number: string, t: string = tenant(), bookId?: string) =>
     [...workspaceKeys.account(number, t, bookId), "ledger"] as const,
-  ledger: (t: string = tenant()) => [...workspaceKeys.tenant(t), "ledger"] as const,
-  reports: (t: string = tenant()) => [...workspaceKeys.tenant(t), "reports"] as const,
-  trialBalance: (t: string = tenant()) => [...workspaceKeys.reports(t), "trial-balance"] as const,
+  ledger: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "ledger"] as const,
+  reports: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "reports"] as const,
+  trialBalance: (t: string = tenant()) =>
+    [...workspaceKeys.reports(t), "trial-balance"] as const,
   incomeStatement: (t: string = tenant()) =>
     [...workspaceKeys.reports(t), "income-statement"] as const,
-  balanceSheet: (t: string = tenant()) => [...workspaceKeys.reports(t), "balance-sheet"] as const,
-  contacts: (t: string = tenant()) => [...workspaceKeys.tenant(t), "contacts"] as const,
-  media: (t: string = tenant()) => [...workspaceKeys.tenant(t), "media"] as const,
-  mediaStats: (t: string = tenant()) => [...workspaceKeys.media(t), "stats"] as const,
+  balanceSheet: (t: string = tenant()) =>
+    [...workspaceKeys.reports(t), "balance-sheet"] as const,
+  contacts: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "contacts"] as const,
+  /** UX v2 money-in lane — receivables/documents/settlements + the customer
+   * pick-list (v2 `list_contacts`, not the v1 contacts page). */
+  moneyIn: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "money-in"] as const,
+  moneyIncoming: (bookId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "incoming", bookId ?? "none"] as const,
+  moneyDocument: (headerId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "document", headerId] as const,
+  moneyOpenItems: (partyId: string | null, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-items", partyId ?? "all"] as const,
+  moneyOpenItem: (openItemId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "open-item", openItemId] as const,
+  moneySettlement: (settlementId: string, t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "settlement", settlementId] as const,
+  moneyCustomers: (t: string = tenant()) =>
+    [...workspaceKeys.moneyIn(t), "customers"] as const,
+  entityProfile: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "entity-profile"] as const,
+  media: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "media"] as const,
+  mediaStats: (t: string = tenant()) =>
+    [...workspaceKeys.media(t), "stats"] as const,
   tax: (t: string = tenant()) => [...workspaceKeys.tenant(t), "tax"] as const,
-  taxCodes: (t: string = tenant()) => [...workspaceKeys.tax(t), "codes"] as const,
-  taxPacks: (t: string = tenant()) => [...workspaceKeys.tax(t), "packs"] as const,
-  taxRegistrations: (t: string = tenant()) => [...workspaceKeys.tax(t), "registrations"] as const,
-  suggestions: (t: string = tenant()) => [...workspaceKeys.tenant(t), "suggestions"] as const,
-  automations: (t: string = tenant()) => [...workspaceKeys.tenant(t), "automations"] as const,
+  taxCodes: (t: string = tenant()) =>
+    [...workspaceKeys.tax(t), "codes"] as const,
+  taxPacks: (t: string = tenant()) =>
+    [...workspaceKeys.tax(t), "packs"] as const,
+  taxRegistrations: (t: string = tenant()) =>
+    [...workspaceKeys.tax(t), "registrations"] as const,
+  suggestions: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "suggestions"] as const,
+  automations: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "automations"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>
@@ -124,12 +157,16 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     if (!switched && !sessionEnded) return;
     void client.cancelQueries();
     client.removeQueries({ queryKey: workspaceKeys.all() });
-    if (sessionEnded) client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
+    if (sessionEnded)
+      client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
   });
 }
 
 /** Entries a journal/account write can actually affect — never a global storm. */
-export async function invalidateLedgerWrites(client: QueryClient, t: string): Promise<void> {
+export async function invalidateLedgerWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
   await Promise.all([
     client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
@@ -141,11 +178,32 @@ export async function invalidateLedgerWrites(client: QueryClient, t: string): Pr
   ]);
 }
 
-export async function invalidateMediaWrites(client: QueryClient, t: string): Promise<void> {
+/** Entries a commercial/receivable write can affect — invoice/receipt
+ * commands move open items, snapshots, aging, and book balances. */
+export async function invalidateMoneyInWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: workspaceKeys.moneyIn(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.overview(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.accounts(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.books(t) }),
+    client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),
+  ]);
+}
+
+export async function invalidateMediaWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
   await client.invalidateQueries({ queryKey: workspaceKeys.media(t) });
 }
 
-export async function invalidateTaxWrites(client: QueryClient, t: string): Promise<void> {
+export async function invalidateTaxWrites(
+  client: QueryClient,
+  t: string,
+): Promise<void> {
   await Promise.all([
     client.invalidateQueries({ queryKey: workspaceKeys.tax(t) }),
     client.invalidateQueries({ queryKey: workspaceKeys.reports(t) }),

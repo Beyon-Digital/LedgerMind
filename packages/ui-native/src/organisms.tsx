@@ -41,12 +41,18 @@ export function PageHeader({
             {title}
           </NText>
           {subtitle ? (
-            <NText variant="small" color={colors.textSecondary} style={{ marginTop: 3 }}>
+            <NText
+              variant="small"
+              color={colors.textSecondary}
+              style={{ marginTop: 3 }}
+            >
               {subtitle}
             </NText>
           ) : null}
         </View>
-        {actions ? <View style={{ flexDirection: "row", gap: 8 }}>{actions}</View> : null}
+        {actions ? (
+          <View style={{ flexDirection: "row", gap: 8 }}>{actions}</View>
+        ) : null}
       </View>
     </View>
   );
@@ -69,7 +75,13 @@ export function CardShell({
   return (
     <Card style={style}>
       {title || aside ? (
-        <View style={{ flexDirection: "row", alignItems: "flex-start", marginBottom: 10 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            marginBottom: 10,
+          }}
+        >
           <View style={{ flex: 1, minWidth: 0 }}>
             {title ? (
               <NText variant="headingSm" color={colors.textPrimary}>
@@ -77,7 +89,11 @@ export function CardShell({
               </NText>
             ) : null}
             {subtitle ? (
-              <NText variant="caption" color={colors.textTertiary} style={{ marginTop: 2 }}>
+              <NText
+                variant="caption"
+                color={colors.textTertiary}
+                style={{ marginTop: 2 }}
+              >
                 {subtitle}
               </NText>
             ) : null}
@@ -133,7 +149,11 @@ export function DataCard({
     );
   } else if (error) {
     body = (
-      <ErrorState title="Something went wrong" body={error.message} onRetry={onRetry} />
+      <ErrorState
+        title="Something went wrong"
+        body={error.message}
+        onRetry={onRetry}
+      />
     );
   } else if (count === 0) {
     body = (
@@ -174,14 +194,11 @@ export function CashFlowCard({
   series: Array<[inflow: string, outflow: string]>;
 }): React.JSX.Element {
   const { colors } = useTheme();
-  const maxScaled = series.reduce(
-    (acc, [inn, out]) => {
-      const a = scaledMoney(inn);
-      const b = scaledMoney(out);
-      return acc > (a > b ? a : b) ? acc : a > b ? a : b;
-    },
-    0n,
-  );
+  const maxScaled = series.reduce((acc, [inn, out]) => {
+    const a = scaledMoney(inn);
+    const b = scaledMoney(out);
+    return acc > (a > b ? a : b) ? acc : a > b ? a : b;
+  }, 0n);
   const heightFor = (value: string): number => {
     if (maxScaled === 0n) return 4;
     const scaled = scaledMoney(value);
@@ -191,12 +208,17 @@ export function CashFlowCard({
   return (
     <CardShell title={title} subtitle={subtitle}>
       {series.length === 0 ? (
-        <EmptyState title="No cash-flow data" body="Postings render here once the ledger has activity." />
+        <EmptyState
+          title="No cash-flow data"
+          body="Postings render here once the ledger has activity."
+        />
       ) : (
         <View style={styles.chart}>
           {series.map(([inn, out], i) => (
             <View key={i} style={styles.chartCol}>
-              <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
+              <View
+                style={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}
+              >
                 <View
                   style={{
                     width: 7,
@@ -251,7 +273,11 @@ export function FinancialReport({
       ) : (
         <View>
           <View style={styles.reportHead}>
-            <NText variant="caption" color={colors.textTertiary} style={{ flex: 1 }}>
+            <NText
+              variant="caption"
+              color={colors.textTertiary}
+              style={{ flex: 1 }}
+            >
               Account
             </NText>
             {columns.map((c, i) => (
@@ -277,7 +303,12 @@ export function FinancialReport({
               </NText>
               {section.rows.map((row) => (
                 <View key={row.accountNumber} style={styles.reportRow}>
-                  <NText variant="small" color={colors.textPrimary} style={{ flex: 1 }} numberOfLines={1}>
+                  <NText
+                    variant="small"
+                    color={colors.textPrimary}
+                    style={{ flex: 1 }}
+                    numberOfLines={1}
+                  >
                     {row.accountNumber} · {row.accountName}
                   </NText>
                   {row.amounts.map((a, i) => (
@@ -294,8 +325,17 @@ export function FinancialReport({
                 </View>
               ))}
               {section.total ? (
-                <View style={[styles.reportRow, { borderTopWidth: 1, borderTopColor: colors.borderDefault }]}>
-                  <NText variant="smallMedium" color={colors.textPrimary} style={{ flex: 1 }}>
+                <View
+                  style={[
+                    styles.reportRow,
+                    { borderTopWidth: 1, borderTopColor: colors.borderDefault },
+                  ]}
+                >
+                  <NText
+                    variant="smallMedium"
+                    color={colors.textPrimary}
+                    style={{ flex: 1 }}
+                  >
                     Total
                   </NText>
                   {section.total.map((a, i) => (
@@ -313,8 +353,21 @@ export function FinancialReport({
             </View>
           ))}
           {totals && totals.length > 0 ? (
-            <View style={[styles.reportRow, { borderTopWidth: 1, borderTopColor: colors.borderStrong, marginTop: 8 }]}>
-              <NText variant="bodyMedium" color={colors.textPrimary} style={{ flex: 1 }}>
+            <View
+              style={[
+                styles.reportRow,
+                {
+                  borderTopWidth: 1,
+                  borderTopColor: colors.borderStrong,
+                  marginTop: 8,
+                },
+              ]}
+            >
+              <NText
+                variant="bodyMedium"
+                color={colors.textPrimary}
+                style={{ flex: 1 }}
+              >
                 Total
               </NText>
               {totals.map((a, i) => (
@@ -378,20 +431,26 @@ export function CopilotToolCard({
   const { colors } = useTheme();
   return (
     <View
-      style={[
-        styles.toolCard,
-        { backgroundColor: colors.surfaceSecondary },
-      ]}
+      style={[styles.toolCard, { backgroundColor: colors.surfaceSecondary }]}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <NIcon name={icon} size={15} color={colors.accentStrong} />
-        <NText variant="smallMedium" color={colors.textPrimary} style={{ flex: 1 }} numberOfLines={1}>
+        <NText
+          variant="smallMedium"
+          color={colors.textPrimary}
+          style={{ flex: 1 }}
+          numberOfLines={1}
+        >
           {name}
         </NText>
         <Badge tone={status.tone}>{status.label}</Badge>
       </View>
       {meta ? (
-        <NText variant="caption" color={colors.textTertiary} style={{ marginTop: 5 }}>
+        <NText
+          variant="caption"
+          color={colors.textTertiary}
+          style={{ marginTop: 5 }}
+        >
           {meta}
         </NText>
       ) : null}
@@ -419,22 +478,42 @@ export function CopilotApprovalCard({
     <View
       style={[
         styles.approval,
-        { backgroundColor: colors.warningSubtle, borderColor: colors.warningDefault },
+        {
+          backgroundColor: colors.warningSubtle,
+          borderColor: colors.warningDefault,
+        },
       ]}
     >
-      <NText variant="caption" color={colors.warningDefault} style={{ textTransform: "uppercase" }}>
+      <NText
+        variant="caption"
+        color={colors.warningDefault}
+        style={{ textTransform: "uppercase" }}
+      >
         Approval required
       </NText>
-      <NText variant="headingSm" color={colors.textPrimary} style={{ marginTop: 5 }}>
+      <NText
+        variant="headingSm"
+        color={colors.textPrimary}
+        style={{ marginTop: 5 }}
+      >
         {title}
       </NText>
       {detail ? (
-        <NText variant="small" color={colors.textSecondary} style={{ marginTop: 3 }}>
+        <NText
+          variant="small"
+          color={colors.textSecondary}
+          style={{ marginTop: 3 }}
+        >
           {detail}
         </NText>
       ) : null}
       <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
-        <Button size="sm" onPress={onApprove} loading={approving} disabled={rejecting}>
+        <Button
+          size="sm"
+          onPress={onApprove}
+          loading={approving}
+          disabled={rejecting}
+        >
           Approve
         </Button>
         <Button
@@ -476,11 +555,18 @@ export function CopilotComposer({
     <View
       style={[
         styles.composer,
-        { backgroundColor: colors.surfacePrimary, borderColor: colors.borderDefault },
+        {
+          backgroundColor: colors.surfacePrimary,
+          borderColor: colors.borderDefault,
+        },
       ]}
     >
       {prompts && prompts.length > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ marginBottom: 8 }}
+        >
           <View style={{ flexDirection: "row", gap: 6 }}>
             {prompts.map((p) => (
               <Pressable
@@ -523,7 +609,12 @@ export function CopilotComposer({
           }}
           accessibilityLabel="Message Copilot"
         />
-        <Button size="sm" onPress={onSend} loading={sending} disabled={!canSend}>
+        <Button
+          size="sm"
+          onPress={onSend}
+          loading={sending}
+          disabled={!canSend}
+        >
           Send
         </Button>
       </View>

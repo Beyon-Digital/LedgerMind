@@ -87,7 +87,7 @@ export function NText({
 
 export function MoneyText({
   amount,
-  variant = "bodyMedium",
+  variant = "strong",
   color,
   style,
   ...props
@@ -102,7 +102,8 @@ export function MoneyText({
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
 
-export interface NButtonProps extends Omit<PressableProps, "style" | "children"> {
+export interface NButtonProps
+  extends Omit<PressableProps, "style" | "children"> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   icon?: IconName;
@@ -129,15 +130,34 @@ export function Button({
     md: sizing.controlMd,
     lg: sizing.controlLg,
   };
-  const palette: Record<ButtonVariant, { bg: string; fg: string; border: string }> = {
-    primary: { bg: colors.accentDefault, fg: colors.textInverse, border: "transparent" },
-    secondary: {
-      bg: colors.surfaceSecondary,
-      fg: colors.textPrimary,
+  const palette: Record<
+    ButtonVariant,
+    { bg: string; fg: string; pressedBg: string; border: string }
+  > = {
+    primary: {
+      bg: colors.actionDefault,
+      fg: colors.textInverse,
+      pressedBg: colors.actionPressed,
       border: "transparent",
     },
-    ghost: { bg: "transparent", fg: colors.textSecondary, border: "transparent" },
-    danger: { bg: colors.dangerDefault, fg: colors.textInverse, border: "transparent" },
+    secondary: {
+      bg: colors.surfacePrimary,
+      fg: colors.textPrimary,
+      pressedBg: colors.surfaceSecondary,
+      border: colors.borderDefault,
+    },
+    ghost: {
+      bg: "transparent",
+      fg: colors.textSecondary,
+      pressedBg: colors.surfaceSecondary,
+      border: "transparent",
+    },
+    danger: {
+      bg: colors.dangerDefault,
+      fg: colors.textInverse,
+      pressedBg: colors.dangerDefault,
+      border: "transparent",
+    },
   };
   const p = palette[variant];
   const isDisabled = disabled || loading;
@@ -150,9 +170,20 @@ export function Button({
         {
           height: heights[size],
           paddingHorizontal: size === "sm" ? 12 : 16,
-          backgroundColor: p.bg,
+          backgroundColor: isDisabled
+            ? variant === "primary" || variant === "danger"
+              ? colors.surfaceSecondary
+              : p.bg
+            : pressed
+              ? p.pressedBg
+              : p.bg,
           borderColor: p.border,
-          opacity: isDisabled ? 0.5 : pressed ? 0.82 : 1,
+          opacity:
+            isDisabled && (variant === "secondary" || variant === "ghost")
+              ? 0.5
+              : pressed && variant !== "primary"
+                ? 0.88
+                : 1,
           alignSelf: block ? "stretch" : "flex-start",
         },
         style,
@@ -163,10 +194,16 @@ export function Button({
         <ActivityIndicator size="small" color={p.fg} />
       ) : (
         <>
-          {icon ? <NIcon name={icon} size={16} color={p.fg} /> : null}
+          {icon ? (
+            <NIcon
+              name={icon}
+              size={16}
+              color={isDisabled ? colors.textTertiary : p.fg}
+            />
+          ) : null}
           <NText
-            variant={size === "sm" ? "smallMedium" : "bodyMedium"}
-            color={p.fg}
+            variant="label"
+            color={isDisabled ? colors.textTertiary : p.fg}
             style={{ includeFontPadding: false }}
           >
             {children}
@@ -177,7 +214,8 @@ export function Button({
   );
 }
 
-export interface NIconButtonProps extends Omit<PressableProps, "style" | "children"> {
+export interface NIconButtonProps
+  extends Omit<PressableProps, "style" | "children"> {
   icon: IconName;
   size?: number;
   variant?: "default" | "ghost";
@@ -203,7 +241,7 @@ export function IconButton({
         {
           width: size,
           height: size,
-          borderRadius: 10,
+          borderRadius: 12,
           alignItems: "center",
           justifyContent: "center",
           backgroundColor:
@@ -223,7 +261,11 @@ export interface NTextFieldProps extends TextInputProps {
   invalid?: boolean;
 }
 
-export function TextField({ invalid, style, ...props }: NTextFieldProps): React.JSX.Element {
+export function TextField({
+  invalid,
+  style,
+  ...props
+}: NTextFieldProps): React.JSX.Element {
   const { colors, typography } = useTheme();
   return (
     <RNTextInput
@@ -231,8 +273,8 @@ export function TextField({ invalid, style, ...props }: NTextFieldProps): React.
       style={[
         styles.field,
         {
-          backgroundColor: colors.surfaceSecondary,
-          borderColor: invalid ? colors.dangerDefault : "transparent",
+          backgroundColor: colors.surfacePrimary,
+          borderColor: invalid ? colors.dangerDefault : colors.borderStrong,
           color: colors.textPrimary,
           fontSize: typography.body.fontSize,
           lineHeight: typography.body.lineHeight,
@@ -248,12 +290,9 @@ export function SearchField(props: NTextFieldProps): React.JSX.Element {
   const { colors } = useTheme();
   return (
     <View
-      style={[
-        styles.searchWrap,
-        { backgroundColor: colors.surfaceSecondary },
-      ]}
+      style={[styles.searchWrap, { backgroundColor: colors.surfaceSecondary }]}
     >
-      <NIcon name="search" size={15} color={colors.textTertiary} />
+      <NIcon name="search" size={16} color={colors.textTertiary} />
       <RNTextInput
         placeholderTextColor={colors.textTertiary}
         style={[
@@ -267,7 +306,13 @@ export function SearchField(props: NTextFieldProps): React.JSX.Element {
   );
 }
 
-export type BadgeTone = "accent" | "neutral" | "success" | "warning" | "danger" | "info";
+export type BadgeTone =
+  | "accent"
+  | "neutral"
+  | "success"
+  | "warning"
+  | "danger"
+  | "info";
 
 export function Badge({
   tone = "neutral",
@@ -290,7 +335,7 @@ export function Badge({
   const [bg, fg] = palette[tone];
   return (
     <View style={[styles.badge, { backgroundColor: bg }, style]}>
-      <NText variant="caption" color={fg} style={{ fontSize: 11, lineHeight: 14 }}>
+      <NText variant="small" color={fg} style={{ fontWeight: "500" }}>
         {children}
       </NText>
     </View>
@@ -407,7 +452,7 @@ export function Segmented<T extends string>({
             ]}
           >
             <NText
-              variant="smallMedium"
+              variant="label"
               color={active ? colors.textPrimary : colors.textTertiary}
             >
               {opt.label}
@@ -419,9 +464,17 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Divider({ style }: { style?: StyleProp<ViewStyle> }): React.JSX.Element {
+export function Divider({
+  style,
+}: {
+  style?: StyleProp<ViewStyle>;
+}): React.JSX.Element {
   const { colors } = useTheme();
-  return <View style={[{ height: 1, backgroundColor: colors.borderDefault }, style]} />;
+  return (
+    <View
+      style={[{ height: 1, backgroundColor: colors.borderDefault }, style]}
+    />
+  );
 }
 
 export function Skeleton({
@@ -439,14 +492,23 @@ export function Skeleton({
   return (
     <View
       style={[
-        { width: width ?? "100%", height, borderRadius: r, backgroundColor: colors.surfaceSecondary },
+        {
+          width: width ?? "100%",
+          height,
+          borderRadius: r,
+          backgroundColor: colors.surfaceSecondary,
+        },
         style,
       ]}
     />
   );
 }
 
-export function Spinner({ size = "small" as const }: { size?: "small" | "large" }) {
+export function Spinner({
+  size = "small" as const,
+}: {
+  size?: "small" | "large";
+}) {
   const { colors } = useTheme();
   return <ActivityIndicator size={size} color={colors.accentDefault} />;
 }
@@ -502,7 +564,7 @@ export function Card({
     <Surface
       tone="primary"
       bordered
-      radius={18}
+      radius={20}
       style={[
         {
           padding: 16,
@@ -527,24 +589,26 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
   },
   field: {
-    height: sizing.controlMd,
-    borderRadius: 10,
+    height: sizing.input,
+    borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 12,
   },
   searchWrap: {
-    height: sizing.controlMd,
-    borderRadius: 10,
+    height: sizing.input,
+    borderRadius: 12,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: "transparent",
   },
-  searchInput: { flex: 1, fontSize: 14, padding: 0 },
+  searchInput: { flex: 1, fontSize: 16, padding: 0 },
   badge: {
     alignSelf: "flex-start",
     paddingHorizontal: 8,
@@ -553,7 +617,7 @@ const styles = StyleSheet.create({
   },
   segmented: {
     flexDirection: "row",
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 3,
     gap: 2,
   },

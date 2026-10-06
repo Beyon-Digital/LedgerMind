@@ -1,12 +1,16 @@
 /**
- * Motion tokens — the Figma file does not define durations/easings; these are
- * the standard calm-product values used consistently across web + native.
+ * Motion tokens — handoff §7 guidance: 150ms control feedback, ~220ms
+ * navigation. `prefers-reduced-motion` collapses these to `instant` at the
+ * consumer layer.
  */
 export const motion = {
   duration: {
     instant: 0,
     fast: 100,
-    normal: 160,
+    /** Control feedback (press/hover transitions). */
+    control: 150,
+    /** Navigation/screen transitions. */
+    navigation: 220,
     slow: 240,
     drawer: 280,
   },

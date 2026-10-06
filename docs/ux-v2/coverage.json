@@ -166,13 +166,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/IncomingPage.tsx (/app/money/incoming)",
+    "native_route": "apps/mobile:screens/money/IncomingScreen.tsx (/money/incoming)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -243,13 +246,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceNewPage.tsx (/app/money/invoices/new)",
+    "native_route": "apps/mobile:screens/money/InvoiceNewScreen.tsx (/money/invoices/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -277,13 +283,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceReviewPage.tsx (/app/money/invoices/:id/review)",
+    "native_route": "apps/mobile:screens/money/InvoiceReviewScreen.tsx (/money/invoices/[id]/review)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -311,13 +320,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceIssuedPage.tsx (/app/money/invoices/:id/issued)",
+    "native_route": "apps/mobile:screens/money/InvoiceIssuedScreen.tsx (/money/invoices/[id]/issued)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -345,13 +357,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -379,13 +394,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/ReceiptPage.tsx (/app/money/receipts/new)",
+    "native_route": "apps/mobile:screens/money/ReceiptScreen.tsx (/money/receipts/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -413,13 +431,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/ReceiptRecordedPage.tsx (/app/money/receipts/:settlementId)",
+    "native_route": "apps/mobile:screens/money/ReceiptRecordedScreen.tsx (/money/receipts/[settlementId])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -447,13 +468,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -761,11 +785,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "@finops/ui CopilotWorkspace/Composer",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -795,11 +819,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (busy row + Stop)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (busy row + Stop)",
+    "component": "CopilotToolCard",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -830,11 +854,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (EvidenceChips)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (evidence chips)",
+    "component": "CopilotMessage + evidence chips",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -864,11 +888,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "CopilotApprovalCard",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -898,11 +922,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx",
+    "component": "CopilotMessage/tool cards",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -932,11 +956,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx (cancelled copy)",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (cancelled copy)",
+    "component": "CopilotMessage",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -966,11 +990,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/ChatHistoryPage.tsx",
+    "native_route": "apps/mobile:screens/copilot/CopilotScreen.tsx (conversations sheet)",
+    "component": "RecordRow list",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1247,11 +1271,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (OutcomeRecoveryPage @ /app/recovery/unknown)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "polls commands/read_receipt until RECEIVED/AMBIGUOUS -> SUCCEEDED|FAILED|DENIED; never re-submits",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1307,11 +1331,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/common/RecoveryPages.tsx (PeriodBlockedPage @ /app/recovery/period-blocked)",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "PERIOD_CLOSED (422) verbatim reason + close-checklist exit; routed via routeCommandError()",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1461,11 +1485,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/ask/AiSettingsPage.tsx",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "real capabilities+models catalog",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -1495,11 +1519,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
+    "web_route": "apps/web:features/ask/MemoryClearedPage.tsx",
     "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "component": "honest forget flow \u2014 no server memory-delete endpoint exists (contract gap)",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }
@@ -2275,11 +2299,11 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
+    "web_route": "apps/web:features/ask/AskPage.tsx via useTheme dark tokens",
+    "native_route": "native ThemeProvider dark",
+    "component": "ledgermind.theme",
+    "owner": "integration-owner",
+    "status": "implemented",
     "tests": [],
     "evidence": null
    }

@@ -1,11 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import {
-  Button,
-  DataCard,
-  PageHeader,
-  RecordRow,
-} from "@finops/ui";
+import { Button, DataCard, PageHeader, RecordRow } from "@finops/ui";
 import { listAutomations } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -27,7 +22,11 @@ export function AutomationsPage(): React.JSX.Element {
       <PageHeader
         title="Automations"
         subtitle="Safe, reviewable rules for reminders, categorization, and matching."
-        actions={<Button icon="sparkles" onClick={() => navigate("/app/copilot")}>Ask Copilot</Button>}
+        actions={
+          <Button icon="sparkles" onClick={() => navigate("/app/copilot")}>
+            Ask Copilot
+          </Button>
+        }
       />
       <DataCard
         title="Rules"

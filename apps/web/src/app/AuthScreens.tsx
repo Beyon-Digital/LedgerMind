@@ -191,7 +191,14 @@ export function Onboarding(): React.JSX.Element {
   };
   return (
     <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card" style={{ maxWidth: 560 }}>
+      <Surface
+        tone="primary"
+        radius="3xl"
+        bordered
+        elevation="lg"
+        className="lm-gate-card"
+        style={{ maxWidth: 560 }}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <LogoMark size={28} />
           <Text variant="caption" color="tertiary" style={{ textTransform: "uppercase" }}>
@@ -216,7 +223,11 @@ export function Onboarding(): React.JSX.Element {
             autoFocus
           />
           <div className="lm-form-grid">
-            <Select value={country} onChange={(e) => setCountry(e.currentTarget.value)} aria-label="Country">
+            <Select
+              value={country}
+              onChange={(e) => setCountry(e.currentTarget.value)}
+              aria-label="Country"
+            >
               <option value="IN">India</option>
               <option value="US">United States</option>
               <option value="GB">United Kingdom</option>
@@ -313,7 +324,12 @@ export function Marketing(): React.JSX.Element {
           <Text variant="caption" color="tertiary" style={{ textTransform: "uppercase" }}>
             The calm side of finance
           </Text>
-          <Text as="h1" variant="display" color="primary" style={{ display: "block", marginTop: 10, fontSize: 44, lineHeight: "52px" }}>
+          <Text
+            as="h1"
+            variant="display"
+            color="primary"
+            style={{ display: "block", marginTop: 10, fontSize: 44, lineHeight: "52px" }}
+          >
             Run the business.
             <br />
             Know the numbers.
@@ -367,7 +383,11 @@ export function Marketing(): React.JSX.Element {
                 />
               ))}
             </div>
-            <Surface tone="secondary" radius="lg" style={{ padding: 12, display: "flex", gap: 10, alignItems: "center" }}>
+            <Surface
+              tone="secondary"
+              radius="lg"
+              style={{ padding: 12, display: "flex", gap: 10, alignItems: "center" }}
+            >
               <LogoMark size={20} />
               <div>
                 <Text variant="caption" color="tertiary">

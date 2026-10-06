@@ -25,7 +25,11 @@ export function bootstrapTheme(): ThemeMode {
 
 /** Theme state + system-scheme watcher. `setMode` persists and applies;
  * "system" re-resolves live on OS changes. */
-export function useTheme(): { mode: ThemeMode; resolved: "light" | "dark"; setMode: (m: ThemeMode) => void } {
+export function useTheme(): {
+  mode: ThemeMode;
+  resolved: "light" | "dark";
+  setMode: (m: ThemeMode) => void;
+} {
   const [mode, setModeState] = useState<ThemeMode>(readThemeMode);
   const [systemDark, setSystemDark] = useState(() => media().matches);
   useEffect(() => {

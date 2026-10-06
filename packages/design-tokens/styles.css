@@ -1,10 +1,12 @@
 /**
  * LedgerMind semantic tokens — generated from Figma variables
- * (file DP0CH4zvzzH3VJvG1DorFI, collection `Color` Light/Dark modes).
- * Do not edit values by hand; mirror @finops/design-tokens src/themes.ts.
+ * (file ow2pqKhjHANUgc2VLe4C7g, collections `LM / Color` + `LM / Layout`,
+ * design_version 2.0.1). Do not edit values by hand; mirror
+ * @finops/design-tokens src/*.ts.
  */
 
 :root {
+  /* Semantic color — Light */
   --lm-bg-base: #fbfbfc;
   --lm-bg-subtle: #f6f7f9;
   --lm-surface-primary: #ffffff;
@@ -13,21 +15,60 @@
   --lm-surface-selected: #f4f2ff;
   --lm-text-primary: #171c25;
   --lm-text-secondary: #5e6878;
-  --lm-text-tertiary: #7b8594;
+  --lm-text-tertiary: #5e6878;
   --lm-text-inverse: #ffffff;
   --lm-border-default: #e6e9ee;
-  --lm-border-strong: #d8dde5;
+  --lm-border-strong: #7b8594;
   --lm-accent-default: #6c63f0;
   --lm-accent-strong: #5d54db;
   --lm-accent-subtle: #f4f2ff;
-  --lm-info-default: #3b82f6;
+  --lm-info-default: #2563b8;
   --lm-info-subtle: #eff6ff;
-  --lm-positive-default: #178f57;
+  --lm-positive-default: #127a4a;
   --lm-positive-subtle: #edf9f3;
-  --lm-warning-default: #b76c00;
+  --lm-warning-default: #945700;
   --lm-warning-subtle: #fff8e8;
-  --lm-danger-default: #c83c4d;
+  --lm-danger-default: #a92f40;
   --lm-danger-subtle: #fff1f3;
+  --lm-action-default: #5d54db;
+  --lm-action-pressed: #4e47b9;
+
+  /* Layout scale (spacing / radius / sizing) */
+  --lm-space-0: 0px;
+  --lm-space-4: 4px;
+  --lm-space-8: 8px;
+  --lm-space-12: 12px;
+  --lm-space-16: 16px;
+  --lm-space-20: 20px;
+  --lm-space-24: 24px;
+  --lm-space-32: 32px;
+  --lm-space-40: 40px;
+  --lm-space-48: 48px;
+  --lm-space-64: 64px;
+  --lm-radius-4: 4px;
+  --lm-radius-8: 8px;
+  --lm-radius-12: 12px;
+  --lm-radius-16: 16px;
+  --lm-radius-20: 20px;
+  --lm-radius-24: 24px;
+  --lm-radius-999: 999px;
+  /* Named aliases kept for existing component CSS */
+  --lm-radius-xs: 4px;
+  --lm-radius-sm: 8px;
+  --lm-radius-md: 12px;
+  --lm-radius-lg: 16px;
+  --lm-radius-xl: 20px;
+  --lm-radius-2xl: 24px;
+  --lm-radius-3xl: 24px;
+  --lm-radius-full: 999px;
+  --lm-control-sm: 32px;
+  --lm-control-md: 40px;
+  --lm-control-lg: 48px;
+  --lm-input-h: 52px;
+  --lm-sidebar-w: 232px;
+  --lm-rail-w: 88px;
+  --lm-bottomnav-h: 64px;
+  --lm-topbar-h: 64px;
 
   /* Elevation (light) */
   --lm-shadow-sm: 0 5px 9px rgba(10,15,26,0.05);
@@ -35,12 +76,26 @@
   --lm-shadow-lg: 0 8px 22px rgba(13,18,28,0.08);
   --lm-shadow-xl: 0 12px 36px rgba(13,18,28,0.14);
 
-  /* Motion */
+  /* Motion — 150ms control / 220ms navigation per handoff §7 */
+  --lm-motion-instant: 0ms;
   --lm-motion-fast: 100ms;
+  --lm-motion-control: 150ms;
+  --lm-motion-navigation: 220ms;
   --lm-motion-normal: 160ms;
   --lm-motion-slow: 240ms;
   --lm-motion-drawer: 280ms;
   --lm-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lm-motion-fast: 0ms;
+    --lm-motion-control: 0ms;
+    --lm-motion-navigation: 0ms;
+    --lm-motion-normal: 0ms;
+    --lm-motion-slow: 0ms;
+    --lm-motion-drawer: 0ms;
+  }
 }
 
 [data-theme="dark"] {
@@ -55,18 +110,20 @@
   --lm-text-tertiary: #a7afbc;
   --lm-text-inverse: #0d1118;
   --lm-border-default: #424b5b;
-  --lm-border-strong: #5e6878;
+  --lm-border-strong: #7b8594;
   --lm-accent-default: #b9b1ff;
   --lm-accent-strong: #b9b1ff;
   --lm-accent-subtle: #272e3a;
-  --lm-info-default: #3b82f6;
+  --lm-info-default: #94c6ff;
   --lm-info-subtle: #272e3a;
-  --lm-positive-default: #178f57;
+  --lm-positive-default: #72d7a6;
   --lm-positive-subtle: #272e3a;
-  --lm-warning-default: #b76c00;
+  --lm-warning-default: #f5c76e;
   --lm-warning-subtle: #272e3a;
-  --lm-danger-default: #c83c4d;
+  --lm-danger-default: #ff9eac;
   --lm-danger-subtle: #272e3a;
+  --lm-action-default: #b9b1ff;
+  --lm-action-pressed: #b9b1ff;
 
   --lm-shadow-sm: 0 5px 9px rgba(0,0,0,0.24);
   --lm-shadow-md: 0 6px 11px rgba(0,0,0,0.28);

@@ -1,7 +1,7 @@
 /**
- * Primitive color scales — verbatim from the Figma `Primitives` variable
- * collection (file DP0CH4zvzzH3VJvG1DorFI). Semantic tokens alias these;
- * product UI must not consume primitives directly.
+ * Primitive color scales — verbatim from the Figma `LM / Primitives` variable
+ * collection (file ow2pqKhjHANUgc2VLe4C7g, design_version 2.0.1). Semantic
+ * tokens alias these; product UI must not consume primitives directly.
  */
 export const primitives = {
   neutral: {
@@ -29,21 +29,25 @@ export const primitives = {
   },
   blue: {
     50: "#eff6ff",
+    300: "#94c6ff",
     500: "#3b82f6",
     700: "#2563b8",
   },
   green: {
     50: "#edf9f3",
+    300: "#72d7a6",
     500: "#178f57",
     600: "#127a4a",
   },
   amber: {
     50: "#fff8e8",
+    300: "#f5c76e",
     500: "#b76c00",
     600: "#945700",
   },
   red: {
     50: "#fff1f3",
+    300: "#ff9eac",
     500: "#c83c4d",
     600: "#a92f40",
   },

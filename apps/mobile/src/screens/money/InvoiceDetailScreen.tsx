@@ -1,0 +1,300 @@
+//! `screen.invoice` + `screen.invoice-part-paid` — one detail screen driven
+//! by `invoiceScreenState` (native): document facts from `get_header`, the
+//! receivable + APPLY allocations from `get_open_item_by_header`, the due
+//! schedule from `get_schedule`, and the stored line columns.
+
+import React from "react";
+import { StyleSheet, View } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Button,
+  DataCard,
+  ErrorState,
+  NText,
+  useTheme,
+} from "@finops/ui-native";
+
+import { stale, workspaceKeys } from "../../lib/query";
+import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { ScreenShell } from "../../components/shell";
+import {
+  getDocumentHeader,
+  getOpenItemDetailByHeader,
+  getSchedule,
+  listCommercialContacts,
+  listDocumentLines,
+} from "./api";
+import { documentRef, invoiceScreenState } from "./model";
+import {
+  Fact,
+  LaneLoading,
+  LaneNotice,
+  Money,
+  partyName,
+  StatusPill,
+} from "./shared";
+
+const STATE_TONE = {
+  draft: { label: "Draft", tone: "neutral" as const },
+  "issued-unpaid": { label: "Awaiting payment", tone: "accent" as const },
+  "part-paid": { label: "Part paid", tone: "warning" as const },
+  paid: { label: "Paid", tone: "success" as const },
+  voided: { label: "Voided", tone: "danger" as const },
+  other: { label: "Invoice", tone: "neutral" as const },
+};
+
+export function InvoiceDetailScreen(): React.JSX.Element {
+  const params = useLocalSearchParams<{ headerId: string }>();
+  const headerId = params.headerId ?? "";
+  const router = useRouter();
+  const tenant = useActiveTenant();
+  const { colors } = useTheme();
+
+  const headerQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "header"],
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(headerId, { signal }),
+  });
+  const linesQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "lines"],
+    staleTime: stale.feed,
+    enabled: headerQuery.data != null,
+    queryFn: ({ signal }) => listDocumentLines(headerId, { signal }),
+  });
+  const itemQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "open-item"],
+    staleTime: stale.feed,
+    enabled: headerQuery.data?.status === "ISSUED",
+    queryFn: ({ signal }) => getOpenItemDetailByHeader(headerId, { signal }),
+  });
+  const scheduleQuery = useQuery({
+    queryKey: [...workspaceKeys.moneyDocument(headerId, tenant), "schedule"],
+    staleTime: stale.feed,
+    enabled: headerQuery.data?.status === "ISSUED",
+    queryFn: ({ signal }) => getSchedule(headerId, { signal }),
+  });
+  const contactsQuery = useQuery({
+    queryKey: workspaceKeys.moneyCustomers(tenant),
+    staleTime: stale.accounts,
+    queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
+  });
+
+  if (headerQuery.isLoading) {
+    return (
+      <ScreenShell title="Invoice">
+        <LaneLoading />
+      </ScreenShell>
+    );
+  }
+  const header = headerQuery.data;
+  if (headerQuery.isError || !header) {
+    return (
+      <ScreenShell title="Invoice">
+        <ErrorState
+          title="Invoice unavailable"
+          body={
+            headerQuery.error
+              ? queryError(headerQuery.error)
+              : "This invoice doesn't exist."
+          }
+          onRetry={() => void headerQuery.refetch()}
+        />
+      </ScreenShell>
+    );
+  }
+
+  const item = itemQuery.data?.item ?? null;
+  const state = invoiceScreenState(header, item);
+  const badge = STATE_TONE[state];
+  const allocations = (itemQuery.data?.allocations ?? []).filter(
+    (a) => a.kind === "APPLY",
+  );
+
+  return (
+    <ScreenShell title={documentRef(header)}>
+      <View style={styles.statusRow}>
+        <StatusPill label={badge.label} tone={badge.tone} />
+        <NText
+          variant="caption"
+          color={colors.textTertiary}
+          style={{ flex: 1 }}
+        >
+          {partyName(contactsQuery.data, header.party_id)} · {header.currency}
+        </NText>
+      </View>
+
+      {state === "draft" ? (
+        <Button
+          icon="check"
+          block
+          onPress={() =>
+            router.push(`/money/invoices/${headerId}/review` as never)
+          }
+        >
+          Review & issue
+        </Button>
+      ) : null}
+      {(state === "issued-unpaid" || state === "part-paid") && item ? (
+        <Button
+          icon="receipt"
+          block
+          onPress={() =>
+            router.push(
+              `/money/receipts/new?openItemId=${item.open_item_id}` as never,
+            )
+          }
+        >
+          Record payment
+        </Button>
+      ) : null}
+
+      <DataCard title="Invoice">
+        <View style={styles.facts}>
+          <Fact label="Invoice number">
+            {header.document_number ?? header.temporary_ref}
+          </Fact>
+          <Fact label="Customer">
+            {partyName(contactsQuery.data, header.party_id)}
+          </Fact>
+          <Fact label="Issued">
+            {header.issue_date ? shortDate(header.issue_date) : "—"}
+          </Fact>
+          <Fact label="Due">
+            {header.due_date ? shortDate(header.due_date) : "On receipt"}
+          </Fact>
+          <Fact label="Net">
+            <Money amount={header.net_total} currency={header.currency} />
+          </Fact>
+          <Fact label="Tax">
+            <Money amount={header.tax_total} currency={header.currency} />
+          </Fact>
+          <Fact label="Total">
+            <Money
+              amount={header.gross_total}
+              currency={header.currency}
+              variant="heading"
+            />
+          </Fact>
+          {header.memo ? <Fact label="Memo">{header.memo}</Fact> : null}
+        </View>
+      </DataCard>
+
+      {item ? (
+        <DataCard title="Payment status">
+          <View style={styles.facts}>
+            <Fact label="Original amount">
+              <Money amount={item.original_amount} currency={item.currency} />
+            </Fact>
+            <Fact label="Received">
+              <Money amount={item.allocated_total} currency={item.currency} />
+            </Fact>
+            <Fact label="Still owed">
+              <Money
+                amount={item.open_amount}
+                currency={item.currency}
+                variant="heading"
+              />
+            </Fact>
+            {scheduleQuery.data ? (
+              <Fact label="Schedule">
+                {shortDate(scheduleQuery.data.due_date)} ·{" "}
+                {scheduleQuery.data.state}
+              </Fact>
+            ) : null}
+            {item.promised_date ? (
+              <Fact label="Customer promised">
+                {shortDate(item.promised_date)}
+              </Fact>
+            ) : null}
+          </View>
+        </DataCard>
+      ) : header.status === "ISSUED" ? (
+        <LaneNotice tone="warning">
+          {itemQuery.isLoading
+            ? "Loading payment status…"
+            : itemQuery.isError
+              ? `Payment status unavailable — ${queryError(itemQuery.error)}`
+              : "No receivable found for this invoice yet — try refreshing."}
+        </LaneNotice>
+      ) : null}
+
+      {allocations.length ? (
+        <DataCard title="Payments received">
+          {allocations.map((a) => (
+            <View key={a.allocation_id} style={styles.allocRow}>
+              <NText variant="small" color={colors.textSecondary}>
+                {shortDate(a.accounting_date)}
+              </NText>
+              <Money amount={a.amount} currency={a.currency} />
+            </View>
+          ))}
+        </DataCard>
+      ) : null}
+
+      <DataCard title="Lines" loading={linesQuery.isLoading}>
+        {(linesQuery.data ?? []).map((line) => (
+          <View key={line.line_id} style={styles.lineRow}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <NText
+                variant="smallMedium"
+                color={colors.textPrimary}
+                numberOfLines={2}
+              >
+                {line.description}
+              </NText>
+              <NText
+                variant="caption"
+                color={colors.textTertiary}
+                style={{ marginTop: 2 }}
+              >
+                {line.quantity} ×{" "}
+                <Money
+                  amount={line.unit_price}
+                  currency={header.currency}
+                  variant="caption"
+                />
+                {"  ·  tax "}
+                <Money
+                  amount={line.tax_amount}
+                  currency={header.currency}
+                  variant="caption"
+                />
+              </NText>
+            </View>
+            <Money
+              amount={line.gross_amount}
+              currency={header.currency}
+              variant="smallMedium"
+            />
+          </View>
+        ))}
+      </DataCard>
+
+      <Button
+        variant="ghost"
+        block
+        onPress={() => router.push("/money/incoming" as never)}
+      >
+        Back to money in
+      </Button>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  statusRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  facts: { flexDirection: "row", flexWrap: "wrap" },
+  allocRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 8,
+  },
+  lineRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 8,
+  },
+});
