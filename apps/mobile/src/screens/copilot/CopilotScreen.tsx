@@ -404,16 +404,23 @@ export function CopilotScreen(): React.JSX.Element {
   // The durable assistant message lands via the conversation query — pull it
   // the moment the run settles instead of leaving the stream's last frame.
   // Edge-to-edge Android does not shrink the window for the IME — pad the
-  // column by the real keyboard height ourselves. (RN's KeyboardAvoidingView
+  // column by the real overlap ourselves. (RN's KeyboardAvoidingView
   // mis-measures inside the native tab container: neither "height" nor
-  // "padding" lifted the composer on the emulator.)
-  const [kbHeight, setKbHeight] = useState(0);
+  // "padding" lifted the composer on the emulator.) Measure the column's
+  // absolute bottom against the keyboard top so the composer lands flush —
+  // padding by the raw keyboard height over-lifts by the tab bar + nav
+  // insets already excluded from the layout.
+  const chatColumnRef = useRef<View>(null);
+  const [kbPad, setKbPad] = useState(0);
   useEffect(() => {
     if (Platform.OS !== "android") return;
-    const show = Keyboard.addListener("keyboardDidShow", (event) =>
-      setKbHeight(event.endCoordinates.height),
-    );
-    const hide = Keyboard.addListener("keyboardDidHide", () => setKbHeight(0));
+    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+      const kbTop = event.endCoordinates.screenY;
+      chatColumnRef.current?.measureInWindow((_x, y, _w, h) => {
+        setKbPad(Math.max(0, y + h - kbTop));
+      });
+    });
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKbPad(0));
     return () => {
       show.remove();
       hide.remove();
@@ -473,9 +480,10 @@ export function CopilotScreen(): React.JSX.Element {
         keyboardVerticalOffset={insets.top + 52}
       >
         <View
+          ref={chatColumnRef}
           style={{
             flex: 1,
-            paddingBottom: Platform.OS === "android" ? kbHeight : 0,
+            paddingBottom: Platform.OS === "android" ? kbPad : 0,
           }}
         >
           <ScrollView
