@@ -166,13 +166,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/IncomingPage.tsx (/app/money/incoming)",
+    "native_route": "apps/mobile:screens/money/IncomingScreen.tsx (/money/incoming)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -243,13 +246,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceNewPage.tsx (/app/money/invoices/new)",
+    "native_route": "apps/mobile:screens/money/InvoiceNewScreen.tsx (/money/invoices/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -277,13 +283,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceReviewPage.tsx (/app/money/invoices/:id/review)",
+    "native_route": "apps/mobile:screens/money/InvoiceReviewScreen.tsx (/money/invoices/[id]/review)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -311,13 +320,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceIssuedPage.tsx (/app/money/invoices/:id/issued)",
+    "native_route": "apps/mobile:screens/money/InvoiceIssuedScreen.tsx (/money/invoices/[id]/issued)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -345,13 +357,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -379,13 +394,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/ReceiptPage.tsx (/app/money/receipts/new)",
+    "native_route": "apps/mobile:screens/money/ReceiptScreen.tsx (/money/receipts/new)",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -413,13 +431,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/ReceiptRecordedPage.tsx (/app/money/receipts/:settlementId)",
+    "native_route": "apps/mobile:screens/money/ReceiptRecordedScreen.tsx (/money/receipts/[settlementId])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -447,13 +468,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money-in/InvoiceDetailPage.tsx (/app/money/invoices/:id)",
+    "native_route": "apps/mobile:screens/money/InvoiceDetailScreen.tsx (/money/invoices/[id])",
+    "component": "v2 contracts via features/money-in/api.ts + commandWithRecovery",
+    "owner": "worker:devin-87955c04396a4a03a3cb866202c0e825",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (model.test.ts 18 cases)",
+     "apps/mobile jest (money model tests)"
+    ],
+    "evidence": "PR #132 merged to devin/ux2-integration; live E2E on real stack (draft\u2192issue\u2192partial\u2192remainder\u2192settled) + recording"
    }
   },
   {
@@ -1497,7 +1521,7 @@
    "implementation": {
     "web_route": "apps/web:features/ask/MemoryClearedPage.tsx",
     "native_route": null,
-    "component": "honest forget flow — no server memory-delete endpoint exists (contract gap)",
+    "component": "honest forget flow \u2014 no server memory-delete endpoint exists (contract gap)",
     "owner": "integration-owner",
     "status": "implemented",
     "tests": [],
@@ -1967,7 +1991,7 @@
    "dependencies": {
     "tax": {
      "status": "unclear",
-     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs — verify"
+     "contract": "no tax namespace in v2 commands; extensions/list_packs + get_pack may cover tax packs \u2014 verify"
     },
     "workspace-context": {
      "status": "usable",
