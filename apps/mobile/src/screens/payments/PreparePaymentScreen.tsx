@@ -321,7 +321,12 @@ export function PreparePaymentScreen(): React.JSX.Element {
 
   return (
     <ScreenShell title="Prepare a payment" scroll={false}>
-      <ScrollView showsVerticalScrollIndicator={false}>{content}</ScrollView>
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: 16 }}
+        showsVerticalScrollIndicator={false}
+      >
+        {content}
+      </ScrollView>
     </ScreenShell>
   );
 }

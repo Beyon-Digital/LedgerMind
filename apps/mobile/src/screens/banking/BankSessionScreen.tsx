@@ -51,6 +51,8 @@ function SessionDashboard({
   const router = useRouter();
   const qc = useQueryClient();
   const tenant = useActiveTenant();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const [actionError, setActionError] = useState<string | null>(null);
 
   const session = useQuery({
@@ -84,10 +86,14 @@ function SessionDashboard({
   };
   const generate = useMutation({
     mutationFn: () =>
-      runV2Command("recon.candidates.generate", {
-        session_id: sessionId,
-        policy: defaultTolerancePolicy(),
-      }),
+      runV2Command(
+        "recon.candidates.generate",
+        {
+          session_id: sessionId,
+          policy: defaultTolerancePolicy(),
+        },
+        { bookId },
+      ),
     onSuccess: invalidate,
     onError: (e) => setActionError(commandErrorText(e)),
   });
@@ -96,6 +102,7 @@ function SessionDashboard({
       runV2Command(
         "recon.session.close",
         sessionClosePayload(sessionId, session.data?.row_version),
+        { bookId },
       ),
     onSuccess: invalidate,
     onError: (e) => setActionError(commandErrorText(e)),
@@ -259,6 +266,7 @@ function OpenSessionForm(): React.JSX.Element {
           opening_balance: opening,
           closing_balance: closing,
         }),
+        { bookId },
       ),
     onSuccess: (out) => {
       const id =

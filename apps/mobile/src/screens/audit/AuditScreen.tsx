@@ -292,7 +292,7 @@ export function AuditScreen(): React.JSX.Element {
             title="Inspect a command"
             subtitle="Receipt, audit trail and effects for one command id."
           >
-            <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+            <View>
               <TextField
                 value={cmdInput}
                 onChangeText={(v) => {

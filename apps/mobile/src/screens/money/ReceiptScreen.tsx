@@ -307,6 +307,6 @@ export function ReceiptScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 20, gap: 14 },
+  body: { paddingBottom: 20, gap: 14 },
   facts: { flexDirection: "row", flexWrap: "wrap" },
 });

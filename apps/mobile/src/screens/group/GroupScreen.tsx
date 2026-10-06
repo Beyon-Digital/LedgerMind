@@ -69,7 +69,7 @@ export function GroupScreen(): React.JSX.Element {
         title="Consolidation group"
         subtitle="No discovery read exists — paste a cons_group_id from an approval or admin link."
       >
-        <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+        <View>
           <TextField
             value={input}
             onChangeText={(v) => {

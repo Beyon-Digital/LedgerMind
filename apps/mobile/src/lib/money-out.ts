@@ -548,7 +548,7 @@ export const registerEvidence = (
     "evidence.register",
     {
       document_type: input.document_type,
-      origin_channel: "WEB",
+      origin_channel: "API",
       retention_class: "ACCOUNTING",
       book_id: input.book_id ?? null,
       source_media_object_id: input.source_media_object_id,
@@ -669,7 +669,7 @@ export const draftBillDocument = (
       currency: spec.currency,
       due_date: spec.due_date ?? null,
       memo: spec.memo,
-      source_channel: "WEB",
+      source_channel: "API",
       lines: spec.lines.map((line) => ({
         description: line.description,
         quantity: line.quantity,

@@ -233,7 +233,7 @@ export function ProcurementScreen(): React.JSX.Element {
         title="Inspect a requisition"
         subtitle="No list read exists yet — paste a requisition id."
       >
-        <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+        <View>
           <TextField
             value={lookupInput}
             onChangeText={(v) => {

@@ -24,6 +24,7 @@ import {
 
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
+import { usePrimaryBook } from "../../lib/finance";
 import {
   commandErrorText,
   fetchBankLine,
@@ -46,6 +47,8 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
   const router = useRouter();
   const qc = useQueryClient();
   const tenant = useActiveTenant();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -71,13 +74,18 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
       const confirmed = await runV2Command(
         "recon.match.confirm",
         matchConfirmPayload(matchId, m!.row_version),
+        { bookId },
       );
       const v =
         typeof (confirmed.result as { row_version?: unknown }).row_version ===
         "number"
           ? (confirmed.result as { row_version: number }).row_version
           : null;
-      return runV2Command("recon.match.commit", matchCommitPayload(matchId, v));
+      return runV2Command(
+        "recon.match.commit",
+        matchCommitPayload(matchId, v),
+        { bookId },
+      );
     },
     onSuccess: async () => {
       await invalidate();
@@ -90,6 +98,7 @@ function MatchDecision({ matchId }: { matchId: string }): React.JSX.Element {
       runV2Command(
         "recon.match.reject",
         matchRejectPayload(matchId, reason.trim() || null),
+        { bookId },
       ),
     onSuccess: async () => {
       await invalidate();
@@ -199,6 +208,8 @@ function LineDecision({
   const router = useRouter();
   const qc = useQueryClient();
   const tenant = useActiveTenant();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
   const [disposition, setDisposition] = useState<"park" | "ignore" | null>(
     null,
   );
@@ -230,6 +241,7 @@ function LineDecision({
       runV2Command(
         "recon.line.park",
         lineParkPayload(sessionId, lineId, reason.trim() || null),
+        { bookId },
       ),
     onSuccess: done,
     onError: (e) => setError(commandErrorText(e)),
@@ -239,6 +251,7 @@ function LineDecision({
       runV2Command(
         "recon.line.ignore",
         lineIgnorePayload(sessionId, lineId, reason.trim()),
+        { bookId },
       ),
     onSuccess: done,
     onError: (e) => setError(commandErrorText(e)),

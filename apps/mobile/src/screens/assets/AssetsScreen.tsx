@@ -72,7 +72,7 @@ export function AssetsScreen(): React.JSX.Element {
         title="Look up"
         subtitle="Paste a schedule or adapter profile id — there is no list read yet."
       >
-        <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+        <View>
           <TextField
             value={input}
             onChangeText={(v) => {
@@ -129,7 +129,6 @@ export function AssetsScreen(): React.JSX.Element {
           <NText
             variant="small"
             color={colors.textSecondary}
-            style={{ paddingHorizontal: 12 }}
           >
             Asset schedules and adapter profiles are created by setup commands —
             open one by id above.

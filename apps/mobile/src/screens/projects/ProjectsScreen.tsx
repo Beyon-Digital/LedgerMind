@@ -104,7 +104,7 @@ export function ProjectsScreen(): React.JSX.Element {
             : `${titleCase(kind)} id (UUID)`
         }
       >
-        <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+        <View>
           <TextField
             value={input}
             onChangeText={(v) => {
@@ -188,7 +188,6 @@ export function ProjectsScreen(): React.JSX.Element {
           <NText
             variant="small"
             color={colors.textSecondary}
-            style={{ paddingHorizontal: 12 }}
           >
             There is no project list read in the v2 API yet — open a project,
             budget or WIP evaluation by id above.

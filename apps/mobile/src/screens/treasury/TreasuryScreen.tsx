@@ -267,4 +267,6 @@ export function TreasuryScreen(): React.JSX.Element {
   );
 }
 
-const styles = StyleSheet.create({ metrics: { flexDirection: "row", gap: 8 } });
+const styles = StyleSheet.create({
+  metrics: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+});

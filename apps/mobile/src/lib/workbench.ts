@@ -1428,15 +1428,18 @@ export function displayMoney(value: string | null | undefined): string {
   return isMoneyString(trimmed) ? trimmed : INVALID_MONEY_MARKER;
 }
 
-/** Compact "Oct 5, 2026" date for wire timestamps/dates. */
+/** Compact "Oct 5, 2026" date for wire timestamps/dates. Date-only
+ * values are wire dates — rendered in UTC so they never shift a day back. */
 export function fmtDate(value: string | null | undefined): string {
   if (!value) return "—";
-  const d = new Date(value.length === 10 ? `${value}T00:00:00Z` : value);
+  const dateOnly = value.length === 10;
+  const d = new Date(dateOnly ? `${value}T00:00:00Z` : value);
   if (Number.isNaN(d.getTime())) return value;
   return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
+    ...(dateOnly ? { timeZone: "UTC" } : {}),
   });
 }
 

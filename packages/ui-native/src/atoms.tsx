@@ -51,11 +51,10 @@ export function NIcon({
           strokeWidth={v.strokeWidth ?? 1.7}
           strokeLinecap="round"
           strokeLinejoin="round"
-          scale={size / 15}
         />
       ))}
       {glyph.fill?.map((v, i) => (
-        <Path key={`f${i}`} d={v.d} fill={resolved} scale={size / 15} />
+        <Path key={`f${i}`} d={v.d} fill={resolved} />
       ))}
     </Svg>
   );
@@ -454,6 +453,7 @@ export function Segmented<T extends string>({
             <NText
               variant="label"
               color={active ? colors.textPrimary : colors.textTertiary}
+              numberOfLines={1}
             >
               {opt.label}
             </NText>
@@ -617,15 +617,18 @@ const styles = StyleSheet.create({
   },
   segmented: {
     flexDirection: "row",
+    flexWrap: "wrap",
     borderRadius: 12,
     padding: 3,
     gap: 2,
   },
   segment: {
-    flex: 1,
-    height: 28,
+    flexGrow: 1,
+    flexBasis: "30%",
+    minHeight: 28,
     borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
+    paddingVertical: 4,
   },
 });

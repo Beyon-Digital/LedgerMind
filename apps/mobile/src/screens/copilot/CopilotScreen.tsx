@@ -282,7 +282,7 @@ export function CopilotScreen(): React.JSX.Element {
       >
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={{ gap: 8, paddingVertical: 8 }}
+          contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
           showsVerticalScrollIndicator={false}
         >
           {!selectedId ? (

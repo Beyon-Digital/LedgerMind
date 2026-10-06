@@ -251,7 +251,7 @@ export function InvoiceNewScreen({
             currency: effectiveCurrency,
             due_date: dueDate.trim() || null,
             memo: memo.trim(),
-            source_channel: "MOBILE",
+            source_channel: "API",
             lines: lines.map((l) => ({
               description: l.description.trim(),
               quantity: l.quantity.trim(),
@@ -532,6 +532,6 @@ export function InvoiceNewScreen({
 }
 
 const styles = StyleSheet.create({
-  body: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 20, gap: 14 },
+  body: { paddingBottom: 20, gap: 14 },
   lineCard: { borderRadius: 12, padding: 12, marginBottom: 10 },
 });

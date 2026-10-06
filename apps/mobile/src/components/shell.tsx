@@ -44,6 +44,7 @@ export function TopBar({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const canBack = router.canGoBack();
   const openMore = () => router.push("/more" as never);
   const openSettings = () => router.push("/settings" as never);
   return (
@@ -57,12 +58,21 @@ export function TopBar({
         },
       ]}
     >
-      <IconButton
-        icon="menu"
-        variant="ghost"
-        accessibilityLabel="Open more"
-        onPress={openMore}
-      />
+      {canBack ? (
+        <IconButton
+          icon="back"
+          variant="ghost"
+          accessibilityLabel="Back"
+          onPress={() => router.back()}
+        />
+      ) : (
+        <IconButton
+          icon="menu"
+          variant="ghost"
+          accessibilityLabel="Open more"
+          onPress={openMore}
+        />
+      )}
       <LogoMark size={24} />
       <NText
         variant="headingSm"

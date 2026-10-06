@@ -56,7 +56,10 @@ export default function SignInScreen(): React.JSX.Element {
 
   const sendCode = async () => {
     const trimmed = email.trim();
-    if (!trimmed) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setEmailError("Enter a valid email address — like name@company.com.");
+      return;
+    }
     setSending(true);
     setEmailError(null);
     try {
