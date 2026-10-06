@@ -38,13 +38,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/home/HomePage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -77,13 +80,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/tasks/TasksPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -124,13 +130,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/money/MoneyPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -1243,13 +1252,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -1273,13 +1285,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -1334,13 +1349,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/common/States.tsx (typed states)",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -1395,13 +1413,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/tools/ToolsPage.tsx",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
@@ -1425,13 +1446,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/workspace/WorkspacePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1455,13 +1479,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/workspace/WorkspacePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1485,13 +1512,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/settings/SettingsPage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1583,13 +1613,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:App.tsx SignInPage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1613,13 +1646,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:App.tsx VerifyCodePage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1643,13 +1679,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:App.tsx onboarding",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1673,13 +1712,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:App.tsx WelcomePage",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1769,13 +1811,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1799,13 +1844,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1829,13 +1877,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1859,13 +1910,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -1889,13 +1943,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/close/ClosePage.tsx",
+    "native_route": "apps/mobile lifecycle mirrors",
+    "component": "close.readiness.evaluate/period.commit + meta.provision_company + v1 preferences",
+    "owner": "worker:devin-810b97382b4e46dbae13157be3baed1e",
+    "status": "implemented",
+    "tests": [
+     "apps/web vitest (close helpers)",
+     "apps/mobile jest"
+    ],
+    "evidence": "PR #133 merged; live E2E on RS256/JWKS stack (open\u2192blocked\u2192ready\u2192confirm\u2192SOFT_CLOSED\u2192CLOSED, onboarding\u2192provision\u2192welcome, workspace switch, preferences save)"
    }
   },
   {
@@ -2344,13 +2401,16 @@
     }
    },
    "implementation": {
-    "web_route": null,
-    "native_route": null,
-    "component": null,
-    "owner": null,
-    "status": "planned",
-    "tests": [],
-    "evidence": null
+    "web_route": "apps/web:features/home/HomePage.tsx + dark theme tokens",
+    "native_route": "apps/mobile screens/*",
+    "component": "P2 shell",
+    "owner": "integration-owner",
+    "status": "implemented",
+    "tests": [
+     "vitest",
+     "jest"
+    ],
+    "evidence": "shipped on devin/ux2-integration (P2 commits); verified live during Ask/recovery verification"
    }
   },
   {
