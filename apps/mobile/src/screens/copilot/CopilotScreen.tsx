@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -30,11 +31,14 @@ import {
   useSendMessage,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
+import { copilotApi } from "../../lib/copilot-api";
 import type {
   ContextRef,
   CopilotRunEvent,
   RunMode,
 } from "../../lib/copilot-api";
+import { workspaceKeys } from "../../lib/query";
+import { activeTenantId } from "../../lib/workspace";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
@@ -175,6 +179,7 @@ export function CopilotScreen(): React.JSX.Element {
   const proposals = useResolveProposal(liveRunId);
   const pendingProposal = pendingProposalId(stream.events);
 
+  const queryClient = useQueryClient();
   const newChat = () => {
     setSendError("");
     createConversation.mutate(undefined, {
@@ -183,17 +188,49 @@ export function CopilotScreen(): React.JSX.Element {
         setPendingRunId(null);
         setPickerOpen(false);
       },
+      onError: (error) => setSendError(queryError(error)),
     });
   };
   const sendNow = (text: string) => {
     const message = text.trim();
-    if (!message || !selectedId || send.isPending) return;
+    if (!message || send.isPending || createConversation.isPending) return;
     setSendError("");
     setDraft("");
-    void send
-      .sendMode(message, mode)
-      .then(({ run: started }) => setPendingRunId(started.id))
-      .catch((error) => setSendError(queryError(error)));
+    const t = activeTenantId() ?? "default";
+    const deliver = (conversationId: string) =>
+      copilotApi
+        .startRun(conversationId, { message, mode })
+        .then(({ run: started }) => {
+          queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
+            run: started,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: workspaceKeys.copilotConversation(conversationId, t),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: workspaceKeys.copilotConversations(t),
+          });
+          setPendingRunId(started.id);
+        })
+        .catch((error) => setSendError(queryError(error)));
+    if (selectedId) {
+      void send
+        .sendMode(message, mode)
+        .then(({ run: started }) => setPendingRunId(started.id))
+        .catch((error) => setSendError(queryError(error)));
+      return;
+    }
+    // No conversation yet — start one so prompt chips / send work from the
+    // empty state instead of silently no-op'ing.
+    createConversation.mutate(undefined, {
+      onSuccess: (result) => {
+        setActiveId(result.conversation.id);
+        setPendingRunId(null);
+        setPickerOpen(false);
+        void deliver(result.conversation.id);
+      },
+      onError: (error) => setSendError(queryError(error)),
+    });
   };
 
   const toolEvents = stream.events

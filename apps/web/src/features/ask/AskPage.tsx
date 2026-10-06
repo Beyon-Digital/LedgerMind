@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import {
   Button,
@@ -24,8 +25,15 @@ import {
   useSendMessage,
   TERMINAL_RUN_STATUSES,
 } from "../../lib/copilot-hooks";
-import type { ContextRef, CopilotRunEvent, RunMode } from "../../lib/copilot-api";
+import {
+  copilotApi,
+  type ContextRef,
+  type CopilotRunEvent,
+  type RunMode,
+} from "../../lib/copilot-api";
 import { navigate } from "../../lib/router";
+import { workspaceKeys } from "../../lib/query";
+import { activeTenantId } from "../../lib/active-workspace";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 
 /** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
@@ -179,6 +187,8 @@ export function AskPage(): React.JSX.Element {
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const narrow = useNarrow();
   const [threadOpen, setThreadOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const queryClient = useQueryClient();
 
   const items = useMemo(
     () => conversations.data?.pages.flatMap((p) => p.conversations) ?? [],
@@ -213,17 +223,51 @@ export function AskPage(): React.JSX.Element {
         setPendingRunId(null);
         setThreadOpen(true);
       },
+      onError: (error) => setSendError(queryError(error)),
     });
   };
   const sendNow = (text: string) => {
     const message = text.trim();
-    if (!message || !selectedId || send.isPending) return;
+    if (!message || send.isPending || createConversation.isPending) return;
     setSendError("");
     setDraft("");
-    void send
-      .sendMode(message, mode)
-      .then(({ run: started }) => setPendingRunId(started.id))
-      .catch((error) => setSendError(queryError(error)));
+    const t = activeTenantId() ?? "default";
+    const deliver = (conversationId: string) =>
+      copilotApi
+        .startRun(conversationId, { message, mode })
+        .then(({ run: started }) => {
+          // Mirror useStartRun's cache seeding so the queued run + the
+          // user message show without waiting for a refetch.
+          queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
+            run: started,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: workspaceKeys.copilotConversation(conversationId, t),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: workspaceKeys.copilotConversations(t),
+          });
+          setPendingRunId(started.id);
+        })
+        .catch((error) => setSendError(queryError(error)));
+    if (selectedId) {
+      void send
+        .sendMode(message, mode)
+        .then(({ run: started }) => setPendingRunId(started.id))
+        .catch((error) => setSendError(queryError(error)));
+      return;
+    }
+    // No conversation yet — start one so prompt chips / send work from the
+    // empty state instead of silently no-op'ing.
+    createConversation.mutate(undefined, {
+      onSuccess: (result) => {
+        setActiveId(result.conversation.id);
+        setPendingRunId(null);
+        setThreadOpen(true);
+        void deliver(result.conversation.id);
+      },
+      onError: (error) => setSendError(queryError(error)),
+    });
   };
 
   const toolEvents = stream.events
@@ -338,7 +382,49 @@ export function AskPage(): React.JSX.Element {
                 </Text>
               </div>
             </div>
-            <IconButton icon="more" aria-label="Conversation options" variant="ghost" size="sm" />
+            <div style={{ position: "relative", flex: "none" }}>
+              <IconButton
+                icon="more"
+                aria-label="Conversation options"
+                aria-expanded={optionsOpen}
+                variant="ghost"
+                size="sm"
+                onClick={() => setOptionsOpen((o) => !o)}
+              />
+              {optionsOpen ? (
+                <div
+                  role="menu"
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 4px)",
+                    right: 0,
+                    zIndex: 30,
+                    minWidth: 168,
+                    borderRadius: 10,
+                    border: "1px solid var(--lm-border-default)",
+                    background: "var(--lm-surface-primary)",
+                    boxShadow: "var(--lm-shadow-md, 0 8px 24px rgba(0,0,0,.12))",
+                    padding: 4,
+                  }}
+                >
+                  {[
+                    { label: "Chat history", icon: "clock" as const, href: "/app/ask/history" },
+                    { label: "AI settings", icon: "settings" as const, href: "/app/ask/settings" },
+                  ].map((item) => (
+                    <RecordRow
+                      key={item.href}
+                      icon={item.icon}
+                      title={item.label}
+                      style={{ minHeight: 36, padding: "0 8px" }}
+                      onClick={() => {
+                        setOptionsOpen(false);
+                        navigate(item.href);
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         }
         composer={

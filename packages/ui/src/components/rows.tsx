@@ -14,13 +14,16 @@ interface RowShellProps extends React.HTMLAttributes<HTMLDivElement> {
   flagged?: boolean;
 }
 
-/** Shared row shell — h56, gap10, hover/selected/flagged treatments. */
+/** Shared row shell — h56, gap10, hover/selected/flagged treatments. The
+ * clickable affordance is applied only when the row actually has a press
+ * handler — a hoverable row that does nothing reads as a dead control. */
 function RowShell({ selected, flagged, className, style, ...props }: RowShellProps) {
+  const interactive = typeof props.onClick === "function" || props.role === "button";
   return (
     <div
       className={cn(
         "fu-reset fu-row",
-        "fu-row--clickable",
+        interactive && "fu-row--clickable",
         selected && "fu-row--selected",
         flagged && "fu-row--flagged",
         className,
@@ -346,8 +349,7 @@ export function MoneyRow({
           borderRadius: 12,
           background:
             direction === "in" ? "var(--lm-positive-subtle)" : "var(--lm-surface-secondary)",
-          color:
-            direction === "in" ? "var(--lm-positive-default)" : "var(--lm-text-secondary)",
+          color: direction === "in" ? "var(--lm-positive-default)" : "var(--lm-text-secondary)",
           flex: "none",
         }}
       >
@@ -462,7 +464,13 @@ export interface PromptChipProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 
 /** PromptChip — Figma molecule: h32 pill, sparkles14 + 11/16 secondary
  * suggestion for the Copilot composer. */
-export function PromptChip({ className, style, type = "button", children, ...props }: PromptChipProps) {
+export function PromptChip({
+  className,
+  style,
+  type = "button",
+  children,
+  ...props
+}: PromptChipProps) {
   return (
     <button
       type={type}
@@ -560,7 +568,13 @@ export interface ErrorStateProps extends Omit<EmptyStateProps, "icon" | "action"
 }
 
 /** ErrorState — empty state with danger icon + retry affordance. */
-export function ErrorState({ title, body, onRetry, retryLabel = "Try again", ...props }: ErrorStateProps) {
+export function ErrorState({
+  title,
+  body,
+  onRetry,
+  retryLabel = "Try again",
+  ...props
+}: ErrorStateProps) {
   return (
     <EmptyState
       icon="close"
