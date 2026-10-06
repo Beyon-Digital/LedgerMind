@@ -526,7 +526,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": ["vitest bankingLib.test.ts"],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e (web) + types/lint/unit"
       }
     },
     {
@@ -556,7 +556,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": ["vitest bankingLib.test.ts", "jest payments.test.ts"],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e fix verified + types/lint/unit"
       }
     },
     {
@@ -870,7 +870,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": [],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e states (web) + types/lint/unit"
       }
     },
     {
@@ -904,7 +904,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": [],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e states (web) + types/lint/unit"
       }
     },
     {
@@ -938,7 +938,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": [],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e states (web) + types/lint/unit"
       }
     },
     {
@@ -1049,7 +1049,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": ["vitest paymentsLib.test.ts"],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e (web) + types/lint/unit"
       }
     },
     {
@@ -1087,7 +1087,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": ["vitest paymentsLib.test.ts"],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e (web) + types/lint/unit"
       }
     },
     {
@@ -1125,7 +1125,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": ["vitest paymentsLib.test.ts"],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e (web) + types/lint/unit"
       }
     },
     {
@@ -1163,7 +1163,7 @@
         "owner": "payments-lane",
         "status": "implemented",
         "tests": [],
-        "evidence": "verified: types/lint/unit (no live backend run)"
+        "evidence": "verified: live-e2e (web) + types/lint/unit"
       }
     },
     {
