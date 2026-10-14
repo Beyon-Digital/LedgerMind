@@ -14,6 +14,12 @@ cd "$ROOT/apps/web"
 npm run build
 
 cd "$ROOT/apps/core"
+# `local-bundled` embeds the PG archive at build time, but the build script's
+# host-side dep graph has no TLS backend (upstream bug), so its releases-API
+# call can never succeed. Its offline path needs an exact POSTGRESQL_VERSION
+# req plus a prefetched archive in the theseus cache.
+export POSTGRESQL_VERSION="${POSTGRESQL_VERSION:-=18.6.0}"
+"$ROOT/scripts/fetch-pg-archive.sh"
 echo ">> cargo build --release --bin ledgermind-local --features local-bundled,ocr"
 CARGO_INCREMENTAL=0 cargo build --release --bin ledgermind-local --features local-bundled,ocr
 

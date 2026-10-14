@@ -34,10 +34,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.97.1
-  # postgresql_embedded's build script queries api.github.com for
-  # theseus-rs/postgresql-binaries releases; unauthenticated calls share the
-  # 60/hr anonymous limit on runner egress IPs and all four matrix legs hit
-  # it simultaneously — a token moves it to the authenticated pool.
+  # Also consumed by softprops/action-gh-release for the publish step.
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
