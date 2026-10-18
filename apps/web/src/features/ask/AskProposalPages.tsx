@@ -25,12 +25,12 @@ import {
   useResolveProposal,
   useRunEvents,
 } from "../../lib/copilot-hooks";
-import { Link, navigate } from "../../lib/router";
+import { Link, navigate, replace, useSearch } from "../../lib/router";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
 
-function runParam(): string | null {
-  return new URLSearchParams(window.location.search).get("run");
+function useRunParam(): string | null {
+  return new URLSearchParams(useSearch()).get("run");
 }
 
 /** Extract `{proposal_id, tool, tool_call_id, preview}` from an
@@ -89,8 +89,11 @@ function prettyPreview(preview: unknown): string | null {
 }
 
 export function AskProposalPage(): React.JSX.Element {
-  const runId = runParam();
+  const runId = useRunParam();
   const run = useCopilotRun(runId);
+  const backToChat = run.data?.run.conversation_id
+    ? `/app/ask?conversation=${encodeURIComponent(run.data.run.conversation_id)}`
+    : "/app/ask";
   const stream = useRunEvents(runId);
   const { approve, reject } = useResolveProposal(runId);
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -101,7 +104,7 @@ export function AskProposalPage(): React.JSX.Element {
   useEffect(() => {
     if (!runId) return;
     if (resolution === "proposal.executed" || run.data?.run.status === "completed") {
-      window.history.replaceState(null, "", `/app/ask/result?run=${runId}`);
+      replace(`/app/ask/result?run=${encodeURIComponent(runId)}`);
     }
   }, [resolution, run.data?.run.status, runId]);
 
@@ -114,7 +117,7 @@ export function AskProposalPage(): React.JSX.Element {
             icon="sparkles"
             title="No run selected"
             body="Proposals open here from an Ask run that is waiting on approval."
-            action={<Link href="/app/ask">Back to Ask</Link>}
+            action={<Link href={backToChat}>Back to Ask</Link>}
           />
         </Card>
       </div>
@@ -150,7 +153,7 @@ export function AskProposalPage(): React.JSX.Element {
       {pending ? (
         <DecisionScaffold
           title={pending.tool}
-          body="Review the staged change. Approving executes it through the command gate — nothing else can run it."
+          body="Check the details below. Your approval applies this proposed change."
           status="Awaiting approval"
           statusTone="warning"
           notice={
@@ -161,7 +164,7 @@ export function AskProposalPage(): React.JSX.Element {
           actions={[
             {
               label: "Back to Ask",
-              onPress: () => navigate("/app/ask"),
+              onPress: () => navigate(backToChat),
               variant: "ghost",
             },
             {
@@ -265,7 +268,7 @@ export function AskProposalPage(): React.JSX.Element {
                   ? "The run stream disconnected — reopen from Ask to resume."
                   : "The run hasn't staged anything yet. This page updates as its events arrive."
               }
-              action={<Link href="/app/ask">Back to Ask</Link>}
+              action={<Link href={backToChat}>Back to Ask</Link>}
             />
           )}
         </Card>
@@ -276,8 +279,11 @@ export function AskProposalPage(): React.JSX.Element {
 
 /** Screen.ask-result — the run's verified terminal state. */
 export function AskResultPage(): React.JSX.Element {
-  const runId = runParam();
+  const runId = useRunParam();
   const run = useCopilotRun(runId);
+  const backToChat = run.data?.run.conversation_id
+    ? `/app/ask?conversation=${encodeURIComponent(run.data.run.conversation_id)}`
+    : "/app/ask";
   const stream = useRunEvents(runId);
 
   if (!runId) {
@@ -288,7 +294,7 @@ export function AskResultPage(): React.JSX.Element {
           <EmptyState
             icon="sparkles"
             title="No run selected"
-            action={<Link href="/app/ask">Back to Ask</Link>}
+            action={<Link href={backToChat}>Back to Ask</Link>}
           />
         </Card>
       </div>
@@ -361,7 +367,7 @@ export function AskResultPage(): React.JSX.Element {
           </Text>
         )}
         <div style={{ marginTop: 12 }}>
-          <Link href="/app/ask">
+          <Link href={backToChat}>
             <Text variant="small" color="accent">
               Back to Ask
             </Text>
@@ -372,25 +378,31 @@ export function AskResultPage(): React.JSX.Element {
   );
 }
 
-/** Screen.ask-cancelled — cancelled before effect; nothing was written. */
+/** Screen.ask-cancelled — show recorded cancellation without inferring financial effects. */
 export function AskCancelledPage(): React.JSX.Element {
-  const runId = runParam();
+  const runId = useRunParam();
   const run = useCopilotRun(runId);
+  const backToChat = run.data?.run.conversation_id
+    ? `/app/ask?conversation=${encodeURIComponent(run.data.run.conversation_id)}`
+    : "/app/ask";
   const status = run.data?.run.status ?? null;
 
   return (
     <div className="lm-page">
-      <PageHeader title="Cancelled" subtitle="The run was stopped before any change was applied." />
+      <PageHeader
+        title="Response stopped"
+        subtitle="Check the recorded outcome of any approved changes."
+      />
       <Card style={{ marginTop: 8 }}>
         <EmptyState
           icon="close"
-          title="Nothing was written"
+          title={status === "cancelled" ? "Copilot stopped" : "Checking response status"}
           body={
             status === "cancelled"
-              ? "The run is cancelled — no ledger entries, no messages sent, nothing staged for later."
+              ? "This response is cancelled. Any change already approved may have completed; its recorded result remains in the conversation."
               : "This run's cancellation is still settling — check the conversation for the verified state."
           }
-          action={<Link href="/app/ask">Back to Ask</Link>}
+          action={<Link href={backToChat}>Back to Ask</Link>}
         />
       </Card>
     </div>

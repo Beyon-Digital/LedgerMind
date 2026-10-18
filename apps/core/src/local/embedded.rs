@@ -859,7 +859,8 @@ fn clear_server_file(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join("server.json"));
 }
 
-/// Boot + serve until SIGTERM/SIGINT, then stop the embedded engine.
+/// Boot + serve until SIGTERM/SIGINT or a managed desktop parent's EOF,
+/// then stop the worker and embedded engine in order.
 pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
     let mut runtime = boot(options).await?;
     // Bind AFTER boot so a failed boot never leaves a half-open port, and so
@@ -976,9 +977,115 @@ async fn shutdown_signal() {
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
+    // Only the desktop shell opts into pipe ownership. A normal terminal or
+    // headless server must keep running when its stdin happens to be closed.
+    let managed_parent = std::env::var("LEDGERMIND_PARENT_STDIN").as_deref() == Ok("1");
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+        _ = parent_stdin_closed(managed_parent) => {},
     }
     tracing::info!("local shutdown signal received");
+}
+
+async fn parent_stdin_closed(enabled: bool) {
+    if !enabled {
+        return std::future::pending::<()>().await;
+    }
+    let _ = parent_eof_signal(std::io::stdin()).await;
+}
+
+fn parent_eof_signal<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (closed, receiver) = tokio::sync::oneshot::channel();
+    // Stdin reads block and cannot be cancelled on every platform. Use a
+    // dedicated OS thread, not Tokio's blocking pool: a Ctrl-C shutdown must
+    // not wait for the async runtime to join a still-open stdin read.
+    std::thread::spawn(move || {
+        let mut buffer = [0; 64];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "desktop parent pipe closed with an error");
+                    break;
+                }
+            }
+        }
+        let _ = closed.send(());
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod parent_shutdown_tests {
+    use super::{parent_eof_signal, parent_stdin_closed};
+    use std::io::{Error, ErrorKind, Read};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct HeldPipe(mpsc::Receiver<()>);
+
+    impl Read for HeldPipe {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(()) => {
+                    buffer[0] = 1;
+                    Ok(1)
+                }
+                Err(_) => Ok(0),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_parent_shutdown_waits_for_eof_without_blocking_tokio() {
+        let (parent, pipe) = mpsc::channel();
+        let mut closed = parent_eof_signal(HeldPipe(pipe));
+        parent.send(()).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut closed)
+            .await
+            .is_err());
+        drop(parent);
+        tokio::time::timeout(Duration::from_secs(1), closed)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_cli_stdin_does_not_request_shutdown() {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), parent_stdin_closed(false))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_parent_read_does_not_request_shutdown() {
+        struct InterruptedRead(bool, HeldPipe);
+        impl Read for InterruptedRead {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    Err(Error::from(ErrorKind::Interrupted))
+                } else {
+                    self.1.read(buffer)
+                }
+            }
+        }
+        let (parent, pipe) = mpsc::channel();
+        let mut closed = parent_eof_signal(InterruptedRead(true, HeldPipe(pipe)));
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut closed)
+            .await
+            .is_err());
+        drop(parent);
+        tokio::time::timeout(Duration::from_secs(1), closed)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

@@ -9,6 +9,7 @@ mod ops;
 pub mod readmodels;
 pub mod rows;
 pub mod specs;
+pub mod tax;
 pub mod wire;
 
 use crate::AppState;
@@ -21,4 +22,5 @@ pub fn v2_router() -> Router<AppState> {
         .merge(domains::router())
         .merge(meta::router())
         .merge(readmodels::router())
+        .merge(tax::router())
 }

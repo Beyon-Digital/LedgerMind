@@ -26,6 +26,20 @@ export * from "./types";
 export * from "./copilot-types";
 export { sha256Hex, commandIdempotencyKey } from "./idempotency";
 export { financeV2Api, financeV2, unwrapV2Read } from "./finance-v2";
+export { taxV2Api } from "./tax-v2";
+export type {
+  TaxEntityKind,
+  TaxRuleComponent,
+  TaxRuleDefinition,
+  TaxProfileCode,
+  TaxEngine,
+  TaxCatalogQuery,
+  TaxCatalog,
+  SaveTaxProfileInput,
+  TaxProfile,
+  TaxPreviewQuery,
+  TaxPreviewResult,
+} from "./tax-v2";
 export type {
   CommandReceipt,
   CommandEffect,

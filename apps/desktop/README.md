@@ -22,28 +22,36 @@ apps/core/
   src/bin/ledgermind_{local,mcp}.rs
 scripts/
   fetch-ocr-models.sh     download detection/recognition .rten models
+  fetch-pg-archive.sh     verify the pinned PostgreSQL archive before compilation
   prepare-desktop.sh      build web + sidecar, stage into src-tauri/
+  desktop-build.mjs       validate staged inputs; run the locked Tauri build
+  desktop-artifacts.mjs   bind complete installer sets to their source/checksums
+  smoke-desktop-runtime.mjs  boot the real sidecar with a temporary database
 ```
 
 ## Build & run
 
 ```bash
-# once: OCR models (optional; without them /media/{id}/extract returns 503)
-./scripts/fetch-ocr-models.sh
+# Node 24 and the platform's Tauri build prerequisites are required.
+npm ci
 
-# build the SPA + the embedded-core sidecar and stage them for the bundle
-./scripts/prepare-desktop.sh
+# Fetch and verify pinned PostgreSQL/OCR resources, build the SPA + sidecar.
+# Windows uses Git Bash for this preparation script.
+npm -w @finops/desktop run prepare-runtime
 
-# native installers (.deb/.app/.msi under src-tauri/target/release/bundle)
-cd apps/desktop && npx tauri build
+# Native installers under src-tauri/target/<rust-target>/release/bundle/.
+# Missing inputs and Tauri failures return a nonzero exit status.
+npm -w @finops/desktop run build
 ```
 
 Dev loop without packaging (sidecar from PATH or `target/`):
 
 ```bash
-CARGO_INCREMENTAL=0 cargo build --features local,ocr \
+cd apps/core
+CARGO_INCREMENTAL=0 cargo build --locked --features local,ocr \
     --bin ledgermind-local --bin ledgermind-mcp
-./apps/web/../node_modules/.bin/vite build --config apps/web/vite.config.ts  # or npm -w apps/web run build
+cd ../..
+npm -w @finops/web run build
 ./target/debug/ledgermind-local --web-dir apps/web/dist --port 8480
 # open http://127.0.0.1:8480
 ```
@@ -65,3 +73,55 @@ Data lives under the OS app-data dir (`~/.local/share/app.ledgermind.desktop`,
 `%APPDATA%/app.ledgermind.desktop`,
 `~/Library/Application Support/app.ledgermind.desktop`) unless
 `LEDGERMIND_DATA_DIR` overrides it.
+
+## Build and release CI
+
+`Desktop build CI` builds Linux x86_64, Windows x86_64, Apple Silicon and Intel
+macOS installers when a relevant PR or main commit changes. Every platform
+uses Rust 1.97.1, locked Cargo/npm dependencies, checksum-verified PostgreSQL
+18.6.0 and OCR models. The runtime smoke test starts a temporary embedded
+database, checks the SPA/local session/finance API and requires bundled OCR.
+It then closes and reopens the same database, requiring graceful PostgreSQL
+shutdown and unchanged local user/tenant identity. Shared validation runs web,
+API client and UI type checks and regression suites before the native matrix.
+PR builds upload seven installers and source/checksum manifests as run
+artifacts. They do not publish a release or receive signing credentials.
+
+`Desktop release` accepts a `desktop-vX.Y.Z` tag push or manual dispatch.
+Versions must also fit MSI limits (major/minor <=255, patch <=65535).
+An existing tag selects its exact commit, including when the workflow was
+dispatched from another branch. A new manual tag uses the selected workflow
+ref's commit. That source must belong to main. The workflow runs the counted
+default and real-PostgreSQL suites on the same source, while the reusable
+desktop build matrix runs in parallel. Ancestry alone does not count as test
+acceptance.
+
+One publisher verifies all four platform manifests, seven expected installers,
+source/version identity and file hashes. It uploads them to a draft release,
+then verifies the exact remote asset names, uploaded states, sizes and SHA-256
+digests before publication. A moved tag, failed
+matrix leg, missing/corrupt asset, or already published version blocks the
+publish job. A failed upload leaves a draft for a retry; published releases
+require a new version. Unexpected assets in an existing draft block publication
+and require review rather than being silently included. Only the publisher has
+`contents: write`.
+
+macOS builds use explicit ad-hoc signing when no certificate is configured.
+Developer ID signing uses `APPLE_CERTIFICATE`,
+`APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY`. Optional
+notarization uses `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and
+`APPLE_TEAM_ID`; partial groups fail with the missing secret's name. Ad-hoc
+or unnotarized packages still require the OS's user trust flow. Windows
+certificate signing remains unconfigured. CI does not claim trusted signing
+without credentials.
+
+Tauri removes the target suffix when packaging an `externalBin`; the shell
+resolves the installed `ledgermind-local[.exe]` first. Missing packaged
+sidecars fail clearly; only debug builds can fall back to PATH.
+The shell owns a private stdin pipe to the runtime. Closing that pipe requests
+graceful worker/PostgreSQL shutdown on every OS, including Windows; an
+unresponsive process has a bounded native termination fallback. Ordinary CLI
+servers do not opt into this pipe behavior.
+
+See [CI audit and verification](../../docs/deployment/desktop-ci-audit.md) for
+the diagnosed failures, evidence and remaining platform checks.

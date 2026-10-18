@@ -1,0 +1,129 @@
+{
+  "structure": {
+    "title": "LedgerMind \u2014 desktop reliability and Copilot workspace \u2014 Engineering handoff",
+    "headings": [
+      "LedgerMind",
+      "Outcome and scope",
+      "Baseline and evidence",
+      "Implemented screens",
+      "Decisions",
+      "Constraints and open questions",
+      "System boundaries and flows",
+      "Data, API, and permission contracts",
+      "Behavior and failure states",
+      "Operations and rollout",
+      "Implementation DAG and task cards",
+      "Verification and coverage",
+      "Agent kickoff"
+    ],
+    "missingAnchors": [],
+    "duplicateIds": [],
+    "images": [
+      {
+        "alt": "Copilot \u00b7 primary accounting navigation and focused composer",
+        "complete": true,
+        "width": 1440,
+        "height": 1000,
+        "embedded": true
+      },
+      {
+        "alt": "Dark theme \u00b7 centered answers and contextual tool activity",
+        "complete": true,
+        "width": 1440,
+        "height": 1000,
+        "embedded": true
+      },
+      {
+        "alt": "Taxes \u00b7 explicit profile and reporting dates",
+        "complete": true,
+        "width": 1440,
+        "height": 1000,
+        "embedded": true
+      },
+      {
+        "alt": "Saved draft \u00b7 truthful next step and revision",
+        "complete": true,
+        "width": 1440,
+        "height": 1000,
+        "embedded": true
+      },
+      {
+        "alt": "Phone \u00b7 usable composer and shortcuts",
+        "complete": true,
+        "width": 390,
+        "height": 844,
+        "embedded": true
+      },
+      {
+        "alt": "Phone \u00b7 accounting destinations and recent conversations",
+        "complete": true,
+        "width": 390,
+        "height": 844,
+        "embedded": true
+      }
+    ]
+  },
+  "states": [
+    {
+      "label": "light desktop",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "background": "rgb(247, 248, 250)",
+      "color": "rgb(23, 33, 45)",
+      "nav": "flex",
+      "height": 11225
+    },
+    {
+      "label": "dark desktop",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "background": "rgb(17, 21, 27)",
+      "color": "rgb(237, 241, 247)",
+      "nav": "flex",
+      "height": 11225
+    },
+    {
+      "label": "light phone",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "background": "rgb(247, 248, 250)",
+      "color": "rgb(23, 33, 45)",
+      "nav": "flex",
+      "height": 25158
+    },
+    {
+      "label": "dark phone",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "background": "rgb(17, 21, 27)",
+      "color": "rgb(237, 241, 247)",
+      "nav": "flex",
+      "height": 25158
+    },
+    {
+      "label": "print A4 width",
+      "width": 794,
+      "document": 794,
+      "body": 794,
+      "background": "rgb(255, 255, 255)",
+      "color": "rgb(0, 0, 0)",
+      "nav": "none",
+      "height": 11918
+    }
+  ],
+  "externalRequests": [],
+  "pageErrors": [],
+  "screenshots": [
+    "/tmp/ledgermind-handoff-light.png",
+    "/tmp/ledgermind-handoff-dark.png",
+    "/tmp/ledgermind-handoff-phone.png",
+    "/tmp/ledgermind-handoff-phone-dark.png",
+    "/tmp/ledgermind-handoff-print.png",
+    "/tmp/ledgermind-handoff-system.png"
+  ],
+  "printPdf": "/tmp/ledgermind-handoff-print.pdf"
+}

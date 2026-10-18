@@ -4,12 +4,12 @@
   "private": true,
   "description": "LedgerMind Desktop \u2014 Tauri shell embedding the local core runtime",
   "scripts": {
-    "prepare-runtime": "../../scripts/prepare-desktop.sh",
+    "prepare-runtime": "bash ../../scripts/prepare-desktop.sh",
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "test -d src-tauri/binaries && tauri build || echo 'no staged sidecar \u2014 run scripts/prepare-desktop.sh first'",
-    "test": "echo 'desktop: e2e is manual (scripts/prepare-desktop.sh then tauri dev)'",
-    "lint": "echo 'desktop: lint lives in src-tauri (cargo clippy)'"
+    "build": "node ../../scripts/desktop-build.mjs",
+    "test": "node --test --test-isolation=none ../../scripts/desktop-build.test.mjs",
+    "lint": "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.5"

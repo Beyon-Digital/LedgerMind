@@ -53,7 +53,7 @@ pub fn capabilities() -> Vec<Capability> {
         },
         Capability {
             domain: "tax",
-            version: "1",
+            version: "2",
             tools: vec![
                 "list_tax_codes",
                 "get_tax_code",
@@ -66,6 +66,9 @@ pub fn capabilities() -> Vec<Capability> {
                 "enable_tax_pack",
                 "resolve_tax",
                 "post_taxed_entry",
+                "get_tax_profile",
+                "list_profile_tax_engines",
+                "preview_profile_tax",
             ],
         },
         Capability {
@@ -171,6 +174,10 @@ fn visible_for(
             _ => spec.effect == ToolEffect::ReadOnly,
         })
         .filter(|spec| !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name))
+        .filter(|spec| {
+            !crate::tax::profile::copilot::is_tool(spec.name)
+                || fctx.is_some_and(|f| f.has_scope("tax:read"))
+        })
         .collect()
 }
 

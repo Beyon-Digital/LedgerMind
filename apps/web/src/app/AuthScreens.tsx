@@ -272,7 +272,7 @@ export function VerifyCodePage(): React.JSX.Element {
       const { token } = await verifyEmailCode(email, code.trim());
       acceptToken(token);
       sessionStorage.removeItem(PENDING_EMAIL_KEY);
-      navigate("/app/home");
+      navigate("/app/ask");
     } catch (e) {
       setError(
         e instanceof EmailAuthUnavailable
@@ -621,7 +621,7 @@ export function WelcomePage(): React.JSX.Element {
               : "Your workspace has its own books, taxes, and a clean chart — the opening balances stay untouched until you record them."}
           </Text>
         </div>
-        <Button onClick={() => navigate("/app/home")}>Go to your books</Button>
+        <Button onClick={() => navigate("/app/ask")}>Open Copilot</Button>
       </Surface>
     </main>
   );

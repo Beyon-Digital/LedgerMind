@@ -11,9 +11,17 @@ export { displayMoney, INVALID_MONEY_MARKER } from "../../lib/finance";
 /** Compact "Oct 5, 2026" date for wire timestamps/dates; "—" when absent. */
 export function fmtDate(value: string | null | undefined): string {
   if (!value) return "—";
-  const d = new Date(value.length === 10 ? `${value}T00:00:00Z` : value);
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const d = new Date(isDateOnly ? `${value}T00:00:00Z` : value);
   if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    // Accounting dates are calendar values; converting midnight UTC to the
+    // viewer's timezone must not move an invoice or due date into another day.
+    ...(isDateOnly ? { timeZone: "UTC" } : {}),
+  });
 }
 
 /** Compact "Oct 5 · 14:32" timestamp; "—" when absent. */

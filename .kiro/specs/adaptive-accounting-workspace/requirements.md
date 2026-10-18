@@ -300,3 +300,8 @@ create a workspace from any device.
 - Historical golden schema inputs remain immutable; additive tables receive separate
   extension assertions.
 
+## 18 October 2026 — Copilot workspace continuation
+
+The [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) records the current continuation and acceptance criteria (R-03, R-04).
+
+WHEN a user enters the app, THE workspace SHALL open Copilot with primary accounting destinations at the top of one sidebar. WHEN the active workspace changes, THE client SHALL clear unsent chat and tax context and reject late results from the previous workspace.

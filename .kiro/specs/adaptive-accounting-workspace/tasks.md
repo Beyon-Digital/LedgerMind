@@ -523,3 +523,7 @@ Acceptance:
   Live result: 10/10 chat calls pass.
 
 2026-09-29 — Missing-UI fill + merge prep: sidebar gains a real workspace-switcher dropdown and an account menu (settings/sign-out); Customers + Vendors surfaces now run live CRUD over the new tenant-scoped /api/v1/contacts REST (kind-filtered list, create/edit modal, soft deactivate); copilot panel fetches + renders the persisted session thread per-tenant with a New-conversation reset. Verified: container test (contacts CRUD + isolation), tsc, eslint, prettier, 277 web tests, vite build, live curl CRUD walk.
+
+## 18 October 2026 — Copilot workspace continuation
+
+Progress: the [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) is the canonical task and verification record for this continuation (T-04, T-05). Implementation and local checks are recorded separately from pending native/real-PostgreSQL acceptance. This pointer does not update the independent hard-cutover program ledger or claim unexecuted release proof.

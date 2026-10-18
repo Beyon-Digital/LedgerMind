@@ -1,9 +1,25 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
-
-import { Avatar, Badge, Icon, Modal, NavItem, SearchField, Text } from "@finops/ui";
-import { LogoMark } from "@finops/ui";
-import { breakpoints } from "@finops/design-tokens";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Icon,
+  IconButton,
+  Modal,
+  SearchField,
+  Select,
+  Spinner,
+  Text,
+} from "@finops/ui";
 import type { IconName } from "@finops/icons";
 import { accountingApi } from "../lib/accounting-api";
 import {
@@ -14,716 +30,514 @@ import {
   selectWorkspace,
 } from "../lib/active-workspace";
 import { signOut } from "../lib/auth";
+import { useCopilotConversations } from "../lib/copilot-hooks";
 import { stale, workspaceKeys } from "../lib/query";
-import { navigate, usePathname, Link } from "../lib/router";
+import { navigate, usePathname, useSearch, Link } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
+import { queryError } from "../lib/ui-hooks";
 import { useTheme } from "../design-system/theme";
-import { activeDestination, activeNavEntry, DESTINATIONS, SECONDARY_ENTRIES } from "./nav";
+import {
+  activeDestination,
+  activeNavEntry,
+  DESTINATIONS,
+  SECONDARY_ENTRIES,
+  TOOL_ENTRIES,
+} from "./nav";
 
-type ShellMode = "compact" | "medium" | "wide";
-
-/** matchMedia-driven breakpoint hook — compact <768, medium 768–1199,
- * wide ≥1200 (design-map `breakpoints`). */
-function useShellMode(): ShellMode {
-  return useSyncExternalStore(subscribeShellMode, shellMode, () => "wide");
+function subscribeCompact(onChange: () => void): () => void {
+  const query = window.matchMedia("(max-width: 767px)");
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
 }
 
-const mediumQuery = `(min-width: ${breakpoints.mediumMin}px) and (max-width: ${breakpoints.mediumMax}px)`;
-const wideQuery = `(min-width: ${breakpoints.wideMin}px)`;
-
-function shellMode(): ShellMode {
-  if (window.matchMedia(wideQuery).matches) return "wide";
-  if (window.matchMedia(mediumQuery).matches) return "medium";
-  return "compact";
-}
-
-function subscribeShellMode(onChange: () => void): () => void {
-  const medium = window.matchMedia(mediumQuery);
-  const wide = window.matchMedia(wideQuery);
-  medium.addEventListener("change", onChange);
-  wide.addEventListener("change", onChange);
-  return () => {
-    medium.removeEventListener("change", onChange);
-    wide.removeEventListener("change", onChange);
-  };
-}
-
-function useWorkspaceLabel(): string {
-  const tenants = useQuery({
-    queryKey: workspaceKeys.tenants(),
-    staleTime: stale.tenants,
-    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
-  });
-  const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
-  return (
-    workspace?.label ??
-    tenants.data?.tenant_mappings[0]?.label ??
-    tenants.data?.tenant_mappings[0]?.name ??
-    (isLocalRuntime() ? "Local workspace" : "Workspace")
+/** The shared modal supplies Escape/focus return; trap Tab inside its live controls. */
+function containDialogFocus(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.key !== "Tab") return;
+  const controls = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+    ),
   );
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last?.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first?.focus();
+  }
 }
 
-function MenuRow({
+function ActionRow({
   label,
-  meta,
+  description,
   icon,
   onClick,
   disabled,
 }: {
   label: string;
-  meta?: string;
-  icon?: IconName;
-  onClick?: () => void;
+  description?: string;
+  icon: IconName;
+  onClick: () => void;
   disabled?: boolean;
 }): React.JSX.Element {
   return (
-    <button
-      type="button"
-      role="menuitem"
-      className="fu-reset fu-row fu-row--clickable"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 10,
-        padding: "10px 12px",
-        textAlign: "left",
-        border: "none",
-        background: "none",
-        width: "100%",
-        borderRadius: 10,
-      }}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {icon ? (
-        <span style={{ color: "var(--lm-text-tertiary)", display: "inline-flex" }}>
-          <Icon name={icon} size={16} />
-        </span>
-      ) : null}
-      <Text variant="label" color="primary" style={{ flex: 1 }}>
-        {label}
-      </Text>
-      {meta ? (
-        <Text variant="small" color="tertiary">
-          {meta}
-        </Text>
-      ) : null}
+    <button type="button" className="lm-actionrow" onClick={onClick} disabled={disabled}>
+      <Icon name={icon} size={18} />
+      <span>
+        <strong>{label}</strong>
+        {description ? <small>{description}</small> : null}
+      </span>
+      <Icon name="chevron" size={14} />
     </button>
-  );
-}
-
-function WorkspaceMenu({ onClose }: { onClose: () => void }): React.JSX.Element {
-  const tenants = useQuery({
-    queryKey: workspaceKeys.tenants(),
-    staleTime: stale.tenants,
-    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
-  });
-  const current = activeTenantId();
-  return (
-    <div role="menu" aria-label="Workspaces">
-      {(tenants.data?.tenant_mappings ?? []).length === 0 ? (
-        <Text variant="small" color="tertiary" style={{ padding: "8px 0" }}>
-          Loading workspaces…
-        </Text>
-      ) : null}
-      {(tenants.data?.tenant_mappings ?? []).map((mapping) => {
-        const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
-        const active = mapping.tenant_id === current;
-        return (
-          <button
-            key={mapping.tenant_id}
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              onClose();
-              if (mapping.tenant_id !== current) selectWorkspace(mapping.tenant_id);
-            }}
-            className="fu-reset fu-row fu-row--clickable"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              width: "100%",
-              padding: "8px 10px",
-              border: "none",
-              textAlign: "left",
-              background: "none",
-            }}
-          >
-            <Avatar initials={label.slice(0, 2).toUpperCase()} size="sm" />
-            <Text variant="label" color="primary" style={{ flex: 1 }} truncate>
-              {label}
-            </Text>
-            {active ? <Badge tone="success">Current</Badge> : null}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/* ── Navigation chrome ─────────────────────────────────────────────── */
-
-function WideSidebar({
-  path,
-  workspaceLabel,
-  onWorkspacePress,
-  onAccountPress,
-}: {
-  path: string;
-  workspaceLabel: string;
-  onWorkspacePress: () => void;
-  onAccountPress: () => void;
-}): React.JSX.Element {
-  const active = activeDestination(path);
-  return (
-    <nav
-      aria-label="Primary"
-      className="lm-side lm-side--wide"
-      style={{
-        width: 232,
-        flex: "none",
-        display: "flex",
-        flexDirection: "column",
-        gap: 2,
-        padding: "16px 12px",
-        background: "var(--lm-surface-primary)",
-        borderRight: "1px solid var(--lm-border-default)",
-        overflowY: "auto",
-        position: "sticky",
-        top: 0,
-        height: "100vh",
-      }}
-    >
-      <Link href="/app/home" className="lm-brand">
-        <LogoMark />
-        <Text variant="label" color="primary">
-          LedgerMind
-        </Text>
-      </Link>
-      <div style={{ height: 12 }} />
-      {DESTINATIONS.map((entry) => (
-        <NavItem
-          key={entry.id}
-          layout="row"
-          icon={entry.icon}
-          label={entry.label}
-          href={entry.href}
-          selected={active === entry.id}
-          onNavigate={() => navigate(entry.href)}
-        />
-      ))}
-      <div
-        role="separator"
-        style={{
-          height: 1,
-          background: "var(--lm-border-default)",
-          margin: "10px 4px",
-        }}
-      />
-      {SECONDARY_ENTRIES.map((entry) => (
-        <NavItem
-          key={entry.id}
-          layout="row"
-          icon={entry.icon}
-          label={entry.label}
-          href={entry.href}
-          selected={active === entry.id}
-          onNavigate={() => navigate(entry.href)}
-        />
-      ))}
-      <span style={{ flex: 1 }} />
-      <button
-        type="button"
-        onClick={onWorkspacePress}
-        aria-label="Switch workspace"
-        className="fu-reset fu-focusable"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          width: "100%",
-          padding: "8px 10px",
-          borderRadius: 12,
-          border: "1px solid var(--lm-border-default)",
-          background: "var(--lm-surface-secondary)",
-          cursor: "pointer",
-          textAlign: "left",
-        }}
-      >
-        <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="sm" tone="accent" />
-        <span style={{ flex: 1, minWidth: 0 }}>
-          <Text variant="label" color="primary" truncate>
-            {workspaceLabel}
-          </Text>
-          <Text variant="small" color="tertiary" truncate>
-            {isLocalRuntime() ? "Local · works offline" : "Active workspace"}
-          </Text>
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={onAccountPress}
-        aria-label="Account"
-        className="fu-reset fu-focusable"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          width: "100%",
-          padding: "8px 10px",
-          marginTop: 8,
-          borderRadius: 12,
-          border: "none",
-          background: "transparent",
-          cursor: "pointer",
-          textAlign: "left",
-        }}
-      >
-        <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="sm" />
-        <Text variant="small" color="secondary" truncate style={{ flex: 1 }}>
-          {isLocalRuntime() ? "Local user" : "Account"}
-        </Text>
-      </button>
-    </nav>
-  );
-}
-
-function MediumRail({
-  path,
-  onAccountPress,
-}: {
-  path: string;
-  onAccountPress: () => void;
-}): React.JSX.Element {
-  const active = activeDestination(path);
-  return (
-    <nav
-      aria-label="Primary"
-      className="lm-side lm-side--rail"
-      style={{
-        width: 88,
-        flex: "none",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: 4,
-        padding: "16px 0",
-        background: "var(--lm-surface-primary)",
-        borderRight: "1px solid var(--lm-border-default)",
-        position: "sticky",
-        top: 0,
-        height: "100vh",
-        overflowY: "auto",
-      }}
-    >
-      <Link href="/app/home" className="lm-brand" aria-label="LedgerMind home">
-        <LogoMark />
-      </Link>
-      <div style={{ height: 16 }} />
-      {DESTINATIONS.map((entry) => (
-        <NavItem
-          key={entry.id}
-          layout="rail"
-          icon={entry.icon}
-          label={entry.label}
-          href={entry.href}
-          selected={active === entry.id}
-          onNavigate={() => navigate(entry.href)}
-        />
-      ))}
-      <div
-        role="separator"
-        style={{ width: 32, height: 1, background: "var(--lm-border-default)", margin: "8px 0" }}
-      />
-      {SECONDARY_ENTRIES.map((entry) => (
-        <NavItem
-          key={entry.id}
-          layout="rail"
-          icon={entry.icon}
-          label={entry.label}
-          href={entry.href}
-          selected={active === entry.id}
-          onNavigate={() => navigate(entry.href)}
-        />
-      ))}
-      <span style={{ flex: 1 }} />
-      <button
-        type="button"
-        onClick={onAccountPress}
-        aria-label="Account"
-        className="fu-reset fu-focusable"
-        style={{ border: "none", background: "none", padding: 0, cursor: "pointer" }}
-      >
-        <Avatar initials="LM" size="md" />
-      </button>
-    </nav>
-  );
-}
-
-function CompactBottomNav({ path }: { path: string }): React.JSX.Element {
-  const active = activeDestination(path);
-  return (
-    <nav
-      aria-label="Primary"
-      className="lm-bottomnav"
-      style={{
-        position: "fixed",
-        left: 0,
-        right: 0,
-        bottom: 0,
-        zIndex: 50,
-        display: "flex",
-        alignItems: "stretch",
-        justifyContent: "space-around",
-        height: "calc(64px + env(safe-area-inset-bottom, 0px))",
-        paddingBottom: "env(safe-area-inset-bottom, 0px)",
-        background: "var(--lm-surface-primary)",
-        borderTop: "1px solid var(--lm-border-default)",
-      }}
-    >
-      {DESTINATIONS.map((entry) => (
-        <NavItem
-          key={entry.id}
-          layout="tab"
-          icon={entry.icon}
-          label={entry.label}
-          href={entry.href}
-          selected={active === entry.id}
-          onNavigate={() => navigate(entry.href)}
-        />
-      ))}
-    </nav>
-  );
-}
-
-/** Context bar — scoped context header: workspace chip + current section
- * title + search trigger + avatar. Compact mode renders the workspace
- * chip + title only (menu opens the More sheet). */
-function ContextBar({
-  path,
-  workspaceLabel,
-  mode,
-  onSearch,
-  onAvatarPress,
-  onMorePress,
-}: {
-  path: string;
-  workspaceLabel: string;
-  mode: ShellMode;
-  onSearch: () => void;
-  onAvatarPress: () => void;
-  onMorePress: () => void;
-}): React.JSX.Element {
-  const entry = activeNavEntry(path);
-  const title = entry?.label ?? "LedgerMind";
-  return (
-    <header
-      className="lm-contextbar"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 12,
-        height: 64,
-        padding: mode === "compact" ? "0 16px" : "0 24px",
-        background: "var(--lm-surface-primary)",
-        borderBottom: "1px solid var(--lm-border-default)",
-        flex: "none",
-      }}
-    >
-      {mode === "compact" ? (
-        <>
-          <button
-            type="button"
-            onClick={onMorePress}
-            aria-label="More"
-            className="fu-reset fu-focusable"
-            style={{
-              border: "none",
-              background: "none",
-              padding: 4,
-              cursor: "pointer",
-              color: "var(--lm-text-secondary)",
-              display: "inline-flex",
-            }}
-          >
-            <Icon name="menu" size={20} />
-          </button>
-          <Text variant="heading" color="primary" style={{ fontSize: 17, lineHeight: "24px" }}>
-            {title}
-          </Text>
-          <span style={{ flex: 1 }} />
-          <button
-            type="button"
-            onClick={onAvatarPress}
-            aria-label="Account"
-            style={{ border: "none", background: "none", padding: 0, cursor: "pointer" }}
-          >
-            <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="md" />
-          </button>
-        </>
-      ) : (
-        <>
-          <Text variant="heading" color="primary" style={{ fontSize: 17, lineHeight: "24px" }}>
-            {title}
-          </Text>
-          <Text variant="small" color="tertiary" truncate>
-            {workspaceLabel}
-          </Text>
-          <span style={{ flex: 1 }} />
-          <button
-            type="button"
-            onClick={onSearch}
-            className="fu-reset fu-focusable lm-searchbtn"
-            aria-label="Search (Ctrl+K)"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-              height: 40,
-              padding: "0 12px",
-              minWidth: 220,
-              borderRadius: 12,
-              border: "1px solid var(--lm-border-default)",
-              background: "var(--lm-surface-secondary)",
-              color: "var(--lm-text-tertiary)",
-              cursor: "pointer",
-            }}
-          >
-            <Icon name="search" size={16} />
-            <Text variant="label" color="tertiary">
-              Search or ask…
-            </Text>
-            <span style={{ flex: 1 }} />
-            <Text variant="small" color="tertiary">
-              ⌘K
-            </Text>
-          </button>
-          <button
-            type="button"
-            onClick={onAvatarPress}
-            aria-label="Account"
-            style={{ border: "none", background: "none", padding: 0, cursor: "pointer" }}
-          >
-            <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="md" />
-          </button>
-        </>
-      )}
-    </header>
   );
 }
 
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = usePathname();
-  const mode = useShellMode();
-  const workspaceLabel = useWorkspaceLabel();
+  const search = useSearch();
+  const compact = useSyncExternalStore(
+    subscribeCompact,
+    () => window.matchMedia("(max-width: 767px)").matches,
+    () => false,
+  );
+  const workspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace);
+  const tenant = workspace?.tenant_id ?? "default";
+  const tenants = useQuery({
+    queryKey: workspaceKeys.tenants(),
+    staleTime: stale.tenants,
+    queryFn: ({ signal }) => accountingApi.tenants({ signal }),
+  });
+  const workspaceLabel = workspace?.label ?? (isLocalRuntime() ? "Local workspace" : "Workspace");
+  const conversations = useCopilotConversations();
+  const chats = useMemo(
+    () =>
+      conversations.data?.pages
+        .flatMap((page) => page.conversations)
+        .filter((chat) => !chat.archived_at) ?? [],
+    [conversations.data],
+  );
+  const currentConversation = new URLSearchParams(search).get("conversation");
+  const active = activeDestination(path);
+  const isChat = path === "/app/ask";
+  const title = isChat ? "Copilot" : (activeNavEntry(path)?.label ?? "LedgerMind");
   const { mode: themeMode, setMode } = useTheme();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [workspaceMenu, setWorkspaceMenu] = useState(false);
-  const [accountMenu, setAccountMenu] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const closeNavigation = useCallback(() => setNavigationOpen(false), []);
+  const closeWorkspace = useCallback(() => setWorkspaceOpen(false), []);
+  const closeAccount = useCallback(() => setAccountOpen(false), []);
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
+
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setSearchOpen(true);
-      }
-      if (event.key === "Escape") {
-        setAccountMenu(false);
-        setMoreOpen(false);
+        setNavigationOpen(false);
+        setAccountOpen(false);
+        setSearchOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   useEffect(() => {
-    setMoreOpen(false);
-  }, [path]);
+    setNavigationOpen(false);
+  }, [path, search, compact]);
+  useEffect(() => {
+    if (!searchOpen) return;
+    const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [searchOpen]);
+  useEffect(() => {
+    setSearchText("");
+  }, [tenant]);
+  useEffect(
+    () =>
+      onWorkspaceChange((change) => {
+        if (change.switched && window.location.pathname === "/app/ask") navigate("/app/ask");
+      }),
+    [],
+  );
 
-  const cycleTheme = () =>
-    setMode(themeMode === "light" ? "dark" : themeMode === "dark" ? "system" : "light");
-  const accountItems = (
-    <>
-      <MenuRow label="Theme" meta={themeMode} onClick={cycleTheme} />
-      <MenuRow
-        label="Workspace settings"
-        icon="settings"
-        onClick={() => {
-          setAccountMenu(false);
-          navigate("/app/settings");
-        }}
-      />
-      <MenuRow
-        label="Sign out"
-        disabled={isLocalRuntime()}
-        onClick={() => {
-          setAccountMenu(false);
-          signOut();
-          clearWorkspace();
-          navigate("/");
-        }}
-      />
-    </>
+  const openSearch = () => {
+    setNavigationOpen(false);
+    setSearchOpen(true);
+  };
+  const choosePage = (href: string) => {
+    setSearchOpen(false);
+    setNavigationOpen(false);
+    navigate(href);
+  };
+  const searchable = [...DESTINATIONS, ...SECONDARY_ENTRIES, ...TOOL_ENTRIES].filter(
+    (item, index, all) => all.findIndex((other) => other.href === item.href) === index,
+  );
+  const needle = searchText.trim().toLocaleLowerCase();
+  const pageResults = searchable
+    .filter((item) =>
+      `${item.label} ${"blurb" in item ? item.blurb : ""}`.toLocaleLowerCase().includes(needle),
+    )
+    .slice(0, 8);
+  const chatResults = needle
+    ? chats
+        .filter((chat) => (chat.title ?? "New conversation").toLocaleLowerCase().includes(needle))
+        .slice(0, 6)
+    : [];
+
+  const sidebarContent = (
+    <div className="lm-sidebar-content">
+      <nav aria-label="Primary" className="lm-sidebar-nav">
+        {DESTINATIONS.map((entry) => (
+          <Link
+            key={entry.id}
+            href={entry.href}
+            onClick={closeNavigation}
+            className={`lm-navlink${active === entry.id ? " lm-navlink--active" : ""}`}
+            aria-current={active === entry.id ? "page" : undefined}
+          >
+            <Icon name={entry.icon} size={18} />
+            <span>{entry.label}</span>
+          </Link>
+        ))}
+        <Link
+          href="/app/tools"
+          onClick={closeNavigation}
+          className={`lm-navlink${active === "tools" ? " lm-navlink--active" : ""}`}
+          aria-current={active === "tools" ? "page" : undefined}
+        >
+          <Icon name="menu" size={18} />
+          <span>More tools</span>
+        </Link>
+      </nav>
+      <section className="lm-chat-history" aria-labelledby="sidebar-chats-title">
+        <div className="lm-sidebar-section-head">
+          <h2 id="sidebar-chats-title">Your chats</h2>
+          <IconButton
+            icon="plus"
+            variant="ghost"
+            size="sm"
+            aria-label="New chat"
+            onClick={() => choosePage("/app/ask")}
+          />
+        </div>
+        <div className="lm-chat-history-list">
+          {conversations.isLoading ? (
+            <span className="lm-sidebar-hint" role="status">
+              Loading chats…
+            </span>
+          ) : null}
+          {conversations.error ? (
+            <div className="lm-sidebar-hint" role="status">
+              Chats could not load.
+              <button
+                className="fu-link"
+                type="button"
+                onClick={() => void conversations.refetch()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : null}
+          {!conversations.isLoading && !conversations.error && chats.length === 0 ? (
+            <p className="lm-sidebar-hint">Your conversations will appear here.</p>
+          ) : null}
+          {chats.map((chat) => (
+            <Link
+              key={chat.id}
+              href={`/app/ask?conversation=${encodeURIComponent(chat.id)}`}
+              onClick={closeNavigation}
+              className={`lm-chatlink${isChat && currentConversation === chat.id ? " lm-chatlink--active" : ""}`}
+              aria-current={isChat && currentConversation === chat.id ? "page" : undefined}
+              title={chat.title ?? "New conversation"}
+            >
+              {chat.title ?? "New conversation"}
+            </Link>
+          ))}
+          {conversations.hasNextPage ? (
+            <button
+              type="button"
+              className="lm-sidebar-load"
+              disabled={conversations.isFetchingNextPage}
+              onClick={() => void conversations.fetchNextPage()}
+            >
+              {conversations.isFetchingNextPage ? "Loading…" : "Show older chats"}
+            </button>
+          ) : null}
+        </div>
+        <Link href="/app/ask/history" onClick={closeNavigation} className="lm-sidebar-history-all">
+          View all chats <Icon name="chevron" size={12} />
+        </Link>
+      </section>
+      <div className="lm-sidebar-foot">
+        <button
+          type="button"
+          className="lm-workspace-button"
+          onClick={() => {
+            setNavigationOpen(false);
+            setWorkspaceOpen(true);
+          }}
+          aria-label="Switch workspace"
+        >
+          <Avatar initials={workspaceLabel.slice(0, 2).toUpperCase()} size="sm" />
+          <span>
+            <strong>{workspaceLabel}</strong>
+            <small>{isLocalRuntime() ? "On this device" : "Active workspace"}</small>
+          </span>
+          <Icon name="down" size={14} />
+        </button>
+        <button
+          type="button"
+          className="lm-navlink"
+          onClick={() => {
+            setNavigationOpen(false);
+            setAccountOpen(true);
+          }}
+        >
+          <Icon name="settings" size={18} />
+          <span>Settings & account</span>
+        </button>
+      </div>
+    </div>
   );
 
   return (
-    <div className="lm-shell">
-      {mode === "wide" ? (
-        <WideSidebar
-          path={path}
-          workspaceLabel={workspaceLabel}
-          onWorkspacePress={() => setWorkspaceMenu(true)}
-          onAccountPress={() => setAccountMenu(true)}
-        />
-      ) : null}
-      {mode === "medium" ? (
-        <MediumRail path={path} onAccountPress={() => setAccountMenu(true)} />
+    <div className={`lm-shell${isChat ? " lm-shell--chat" : ""}`}>
+      <a href="#workspace-content" className="lm-skiplink">
+        Skip to content
+      </a>
+      {!compact && !sidebarCollapsed ? (
+        <aside className="lm-sidebar" aria-label="Workspace sidebar">
+          <div className="lm-sidebar-brand">
+            <Link href="/app/ask" className="lm-brand">
+              <span className="lm-wordmark">
+                lm<span>•</span>
+              </span>
+              <strong>LedgerMind</strong>
+            </Link>
+            <IconButton
+              icon="menu"
+              variant="ghost"
+              aria-label="Collapse sidebar"
+              onClick={() => setSidebarCollapsed(true)}
+            />
+          </div>
+          <button type="button" className="lm-navlink lm-sidebar-search" onClick={openSearch}>
+            <Icon name="search" size={18} />
+            <span>Search</span>
+            <kbd>⌘ K</kbd>
+          </button>
+          {sidebarContent}
+        </aside>
       ) : null}
       <div className="lm-frame">
-        <ContextBar
-          path={path}
-          workspaceLabel={workspaceLabel}
-          mode={mode}
-          onSearch={() => setSearchOpen(true)}
-          onAvatarPress={() => setAccountMenu(true)}
-          onMorePress={() => setMoreOpen(true)}
-        />
-        {accountMenu ? (
-          <>
-            <div
-              className="fu-modal-scrim"
-              style={{ background: "transparent", zIndex: 69 }}
-              role="presentation"
-              onMouseDown={() => setAccountMenu(false)}
+        <header className="lm-contextbar">
+          {compact || sidebarCollapsed ? (
+            <IconButton
+              icon="menu"
+              variant="ghost"
+              aria-label="Open sidebar"
+              onClick={() => (compact ? setNavigationOpen(true) : setSidebarCollapsed(false))}
             />
-            <div
-              role="menu"
-              aria-label="Account"
-              style={{
-                position: "fixed",
-                top: 60,
-                right: 16,
-                zIndex: 70,
-                background: "var(--lm-surface-elevated)",
-                border: "1px solid var(--lm-border-default)",
-                borderRadius: 14,
-                boxShadow: "var(--lm-shadow-lg)",
-                padding: 6,
-                minWidth: 220,
-                display: "flex",
-                flexDirection: "column",
-                gap: 2,
-              }}
-            >
-              {accountItems}
-            </div>
-          </>
-        ) : null}
-        <main className="lm-main">
-          <div
-            className={path.startsWith("/app/ask") ? "lm-content lm-content--flush" : "lm-content"}
+          ) : null}
+          <span className="lm-context-title">{title}</span>
+          <button
+            type="button"
+            className="lm-context-workspace"
+            onClick={() => setWorkspaceOpen(true)}
           >
+            <span>{workspaceLabel}</span>
+            <Icon name="down" size={12} />
+          </button>
+          <div className="lm-context-actions">
+            {isChat ? (
+              <Link href="/app/ask/settings" className="lm-header-link">
+                AI settings
+              </Link>
+            ) : (
+              <Button variant="ghost" size="sm" icon="ask" onClick={() => navigate("/app/ask")}>
+                Ask Copilot
+              </Button>
+            )}
+            <IconButton
+              icon="search"
+              variant="ghost"
+              aria-label="Search pages and chats (Ctrl+K)"
+              onClick={openSearch}
+            />
+          </div>
+        </header>
+        <main id="workspace-content" tabIndex={-1} className="lm-main">
+          <div key={tenant} className={isChat ? "lm-content lm-content--flush" : "lm-content"}>
             {children}
           </div>
         </main>
       </div>
-      {mode === "compact" ? <CompactBottomNav path={path} /> : null}
-      {moreOpen ? (
-        <>
-          <div
-            className="lm-drawer-scrim"
-            role="presentation"
-            onMouseDown={() => setMoreOpen(false)}
-          />
-          <div
-            className="lm-moresheet"
-            role="dialog"
-            aria-label="More"
-            style={{
-              position: "fixed",
-              left: 0,
-              right: 0,
-              bottom: 0,
-              zIndex: 61,
-              background: "var(--lm-surface-primary)",
-              borderTop: "1px solid var(--lm-border-default)",
-              borderRadius: "20px 20px 0 0",
-              boxShadow: "var(--lm-shadow-xl)",
-              padding: "12px 12px calc(16px + env(safe-area-inset-bottom, 0px))",
-              display: "flex",
-              flexDirection: "column",
-              gap: 2,
-            }}
-          >
-            {SECONDARY_ENTRIES.map((entry) => (
-              <MenuRow
-                key={entry.id}
-                label={entry.label}
-                icon={entry.icon}
+      <div className="lm-navigation-dialog" onKeyDown={containDialogFocus}>
+        <Modal
+          open={compact && navigationOpen}
+          title="LedgerMind"
+          onClose={closeNavigation}
+          width={300}
+        >
+          <button type="button" className="lm-navlink lm-sidebar-search" onClick={openSearch}>
+            <Icon name="search" size={18} />
+            <span>Search pages and chats</span>
+          </button>
+          {sidebarContent}
+        </Modal>
+      </div>
+      <div onKeyDown={containDialogFocus}>
+        <Modal
+          open={workspaceOpen}
+          title="Switch workspace"
+          description="Choose whose books you want to work on."
+          onClose={closeWorkspace}
+        >
+          {tenants.isLoading ? <Spinner /> : null}
+          {tenants.error ? (
+            <p role="alert">
+              {queryError(tenants.error)}{" "}
+              <button type="button" className="fu-link" onClick={() => void tenants.refetch()}>
+                Try again
+              </button>
+            </p>
+          ) : null}
+          {!tenants.isLoading && !tenants.error && !tenants.data?.tenant_mappings.length ? (
+            <p>No workspaces are available for this account.</p>
+          ) : null}
+          {(tenants.data?.tenant_mappings ?? []).map((mapping) => {
+            const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
+            return (
+              <button
+                key={mapping.tenant_id}
+                type="button"
+                className="lm-workspace-button"
                 onClick={() => {
-                  setMoreOpen(false);
-                  navigate(entry.href);
+                  setWorkspaceOpen(false);
+                  if (mapping.tenant_id !== activeTenantId()) {
+                    selectWorkspace(mapping.tenant_id);
+                    navigate("/app/ask");
+                  }
                 }}
-              />
-            ))}
-            <div
-              role="separator"
-              style={{ height: 1, background: "var(--lm-border-default)", margin: "8px 4px" }}
-            />
-            <MenuRow label="Theme" meta={themeMode} icon="refresh" onClick={cycleTheme} />
+              >
+                <Avatar initials={label.slice(0, 2).toUpperCase()} size="sm" />
+                <strong>{label}</strong>
+                {mapping.tenant_id === tenant ? <Badge tone="neutral">Current</Badge> : null}
+              </button>
+            );
+          })}
+        </Modal>
+      </div>
+      <div onKeyDown={containDialogFocus}>
+        <Modal open={accountOpen} title="Settings & account" onClose={closeAccount}>
+          <div className="lm-settings-theme">
+            <label htmlFor="shell-theme">Appearance</label>
+            <Select
+              id="shell-theme"
+              value={themeMode}
+              onChange={(event) => setMode(event.target.value as "light" | "dark" | "system")}
+            >
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </Select>
           </div>
-        </>
-      ) : null}
-      <Modal
-        open={workspaceMenu}
-        title="Switch workspace"
-        description="Queries restart against the selected tenant."
-        onClose={() => setWorkspaceMenu(false)}
-      >
-        <WorkspaceMenu onClose={() => setWorkspaceMenu(false)} />
-      </Modal>
-      <Modal
-        open={searchOpen}
-        title="Search LedgerMind"
-        description="Jump to a record, report, or action."
-        onClose={() => setSearchOpen(false)}
-      >
-        <SearchField
-          autoFocus
-          placeholder="Try ‘journal entry’ or ‘receivables’"
-          aria-label="Search"
-        />
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12 }}>
-          {[
-            {
-              label: "Money coming in",
-              hint: "Invoices and receipts",
-              href: "/app/money/incoming",
-            },
-            { label: "Bank activity", hint: "Review transactions", href: "/app/money/bank" },
-            { label: "More tools", hint: "Expert surfaces", href: "/app/tools" },
-          ].map((target) => (
-            <MenuRow
-              key={target.href}
-              label={target.label}
-              meta={target.hint}
-              onClick={() => {
-                setSearchOpen(false);
-                navigate(target.href);
-              }}
-            />
-          ))}
-          <MenuRow
-            label="Ask LedgerMind"
-            meta="Ask about your workspace"
+          <ActionRow
+            label="Workspace settings"
+            description="Workspace preferences and connections"
+            icon="settings"
+            onClick={() => {
+              setAccountOpen(false);
+              navigate("/app/settings");
+            }}
+          />
+          <ActionRow
+            label="AI settings"
+            description="Models, connections and private context"
             icon="ask"
             onClick={() => {
-              setSearchOpen(false);
-              navigate("/app/ask");
+              setAccountOpen(false);
+              navigate("/app/ask/settings");
             }}
           />
-        </div>
-      </Modal>
+          {!isLocalRuntime() ? (
+            <ActionRow
+              label="Sign out"
+              icon="back"
+              onClick={() => {
+                setAccountOpen(false);
+                signOut();
+                clearWorkspace();
+                navigate("/");
+              }}
+            />
+          ) : null}
+        </Modal>
+      </div>
+      <div onKeyDown={containDialogFocus}>
+        <Modal
+          open={searchOpen}
+          title="Search LedgerMind"
+          description="Find a page or one of your recent chats."
+          onClose={closeSearch}
+          width={560}
+        >
+          <SearchField
+            ref={searchRef}
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            placeholder="Search pages and chats"
+            aria-label="Search pages and chats"
+          />
+          <div className="lm-search-results">
+            {pageResults.length ? (
+              <Text variant="caption" color="tertiary">
+                Pages
+              </Text>
+            ) : null}
+            {pageResults.map((entry) => (
+              <ActionRow
+                key={entry.href}
+                label={entry.label}
+                icon={entry.icon}
+                onClick={() => choosePage(entry.href)}
+              />
+            ))}
+            {chatResults.length ? (
+              <Text variant="caption" color="tertiary">
+                Recent chats
+              </Text>
+            ) : null}
+            {chatResults.map((chat) => (
+              <ActionRow
+                key={chat.id}
+                label={chat.title ?? "Conversation"}
+                icon="ask"
+                onClick={() => choosePage(`/app/ask?conversation=${encodeURIComponent(chat.id)}`)}
+              />
+            ))}
+            {needle && pageResults.length === 0 && chatResults.length === 0 ? (
+              <p className="lm-search-empty">No matching page or recent chat.</p>
+            ) : null}
+            {needle ? (
+              <ActionRow
+                label="Ask Copilot about this"
+                description={searchText.trim()}
+                icon="ask"
+                onClick={() =>
+                  choosePage(`/app/ask?prompt=${encodeURIComponent(searchText.trim())}`)
+                }
+              />
+            ) : null}
+          </div>
+        </Modal>
+      </div>
     </div>
   );
 }

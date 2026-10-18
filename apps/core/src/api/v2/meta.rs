@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{ops, specs, wire};
+use crate::api::v2::{ops, specs, tax, wire};
 use crate::auth::TenantContext;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -35,11 +35,18 @@ fn capability_row(
         .copied()
         .filter(|c| !ctx.has_capability(c))
         .collect();
-    let available = !internal && missing.is_empty();
+    let missing_tax_scope =
+        op == crate::tax::profile::service::SAVE_OPERATION && !ctx.has_scope("tax:write");
+    let available = !internal && missing.is_empty() && !missing_tax_scope;
     json!({
         "operation": op,
         "contract_version": pol.map(|p| p.contract_version).unwrap_or(1),
         "required_capabilities": caps,
+        "required_scopes": if op == crate::tax::profile::service::SAVE_OPERATION {
+            vec!["tax:write"]
+        } else {
+            vec![]
+        },
         "claim_required": pol.map(|p| p.claim_required).unwrap_or(false),
         "approval_bound": pol.map(|p| p.approval_bound).unwrap_or(false),
         "internal": internal,
@@ -48,6 +55,8 @@ fn capability_row(
             Some("internal_worker_operation")
         } else if !missing.is_empty() {
             Some("missing_capability")
+        } else if missing_tax_scope {
+            Some("missing_scope")
         } else {
             None
         },
@@ -64,6 +73,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     };
     let mut operations: Vec<Value> = ops::OPS
         .iter()
+        .chain(tax::OPS.iter())
         .map(|op| capability_row(op, &ctx, false))
         .collect();
     operations.extend(
@@ -73,6 +83,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     );
     let reads: Vec<Value> = ops::READS
         .iter()
+        .chain(tax::READS.iter())
         .map(|(dom, name, route)| {
             json!({
                 "domain": dom,
@@ -82,7 +93,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
             })
         })
         .collect();
-    let inventory: Vec<Value> = ops::INVENTORY
+    let mut inventory: Vec<Value> = ops::INVENTORY
         .iter()
         .map(|(op, dom, state, route, reason)| {
             json!({
@@ -95,6 +106,14 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
             })
         })
         .collect();
+    inventory.push(json!({
+        "operation": crate::tax::profile::service::SAVE_OPERATION,
+        "domain": "tax",
+        "state": "draft_configuration",
+        "mounted": true,
+        "route": "/api/v2/finance/commands/tax.profile.save",
+        "unavailable_reason": Value::Null,
+    }));
     wire::ok_json(json!({
         "scope": {
             "tenant_id": wire::uuid_json(&ctx.tenant_id()),

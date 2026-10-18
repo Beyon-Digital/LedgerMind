@@ -1,0 +1,376 @@
+.lm-tax-page {
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.lm-tax-tabs {
+  display: flex;
+  gap: 20px;
+  border-bottom: 1px solid var(--lm-border-default);
+  margin-bottom: 24px;
+}
+.lm-tax-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 12px 2px;
+  background: none;
+  color: var(--lm-text-secondary);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.lm-tax-tabs button[aria-selected="true"] {
+  color: var(--lm-text-primary);
+  border-bottom-color: var(--lm-text-primary);
+  font-weight: 600;
+}
+.lm-tax-tabs button:focus-visible,
+.lm-tax-textarea:focus-visible,
+.lm-tax-check input:focus-visible,
+.lm-tax-engine input:focus-visible {
+  outline: 2px solid var(--lm-text-primary);
+  outline-offset: 4px;
+}
+.lm-tax-layout {
+  display: grid;
+  gap: 20px;
+}
+.lm-tax-card {
+  padding: 28px;
+  border: 1px solid var(--lm-border-default);
+  background: var(--lm-surface-primary);
+  border-radius: 18px;
+  min-width: 0;
+}
+.lm-tax-card h2 {
+  margin: 0;
+  color: var(--lm-text-primary);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.lm-tax-card h3 {
+  margin: 0 0 8px;
+  color: var(--lm-text-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+.lm-tax-card p {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.lm-tax-muted {
+  color: var(--lm-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.lm-tax-card .fu-skeleton + .fu-skeleton {
+  margin-top: 16px;
+}
+.lm-tax-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.lm-tax-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin: 26px 0;
+}
+.lm-tax-facts dt {
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+  margin-bottom: 7px;
+}
+.lm-tax-facts dd {
+  color: var(--lm-text-primary);
+  margin: 0;
+  font-size: 15px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lm-tax-next {
+  background: var(--lm-surface-secondary);
+  border-radius: 12px;
+  padding: 20px;
+}
+.lm-tax-next p {
+  margin: 5px 0 16px;
+  max-width: 66ch;
+  color: var(--lm-text-secondary);
+}
+.lm-tax-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.lm-tax-notice {
+  padding: 14px 16px;
+  background: var(--lm-surface-secondary);
+  border: 1px solid var(--lm-border-default);
+  border-radius: 10px;
+  color: var(--lm-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.lm-tax-steps {
+  display: flex;
+  list-style: none;
+  padding: 0 0 24px;
+  margin: 24px 0;
+  gap: 22px;
+  border-bottom: 1px solid var(--lm-border-default);
+}
+.lm-tax-steps li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--lm-text-secondary);
+}
+.lm-tax-steps span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--lm-border-default);
+  font-size: 11px;
+}
+.lm-tax-steps [aria-current="step"] {
+  color: var(--lm-text-primary);
+  font-weight: 600;
+}
+.lm-tax-steps [aria-current="step"] span {
+  background: var(--lm-text-primary);
+  color: var(--lm-surface-primary);
+  border-color: var(--lm-text-primary);
+}
+.lm-tax-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+.lm-tax-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 20px;
+  margin-bottom: 20px;
+}
+.lm-tax-fields > div {
+  min-width: 0;
+}
+.lm-tax-fields > div > span {
+  width: 100%;
+}
+.lm-tax-fields .fu-select,
+.lm-tax-fields .fu-field {
+  width: 100%;
+}
+.lm-tax-fields--three {
+  grid-template-columns: 1.2fr 0.7fr 1.4fr;
+  gap: 12px;
+}
+.lm-tax-engine-list {
+  border: 0;
+  padding: 0;
+  margin: 20px 0;
+  min-inline-size: 0;
+}
+.lm-tax-engine-list legend {
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.lm-tax-engine {
+  display: flex;
+  gap: 12px;
+  padding: 18px;
+  margin-bottom: 10px;
+  border: 1px solid var(--lm-border-default);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.lm-tax-engine:has(input:checked) {
+  background: var(--lm-surface-secondary);
+  border-color: var(--lm-text-secondary);
+}
+.lm-tax-engine:has(input:disabled) {
+  cursor: default;
+  color: var(--lm-text-secondary);
+}
+.lm-tax-engine input {
+  align-self: flex-start;
+  margin-top: 4px;
+  accent-color: var(--lm-text-primary);
+}
+.lm-tax-engine > span {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.lm-tax-engine strong {
+  font-size: 14px;
+}
+.lm-tax-engine strong small {
+  margin-left: 6px;
+  color: var(--lm-text-secondary);
+  font-size: 11px;
+  font-weight: 400;
+}
+.lm-tax-engine span span,
+.lm-tax-engine span > small {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--lm-text-secondary);
+}
+.lm-tax-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 22px;
+  margin-top: 24px;
+  border-top: 1px solid var(--lm-border-default);
+}
+.lm-tax-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 90px;
+  padding: 12px;
+  border: 1px solid var(--lm-border-default);
+  border-radius: 10px;
+  color: var(--lm-text-primary);
+  background: var(--lm-surface-primary);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.lm-tax-rule {
+  border: 1px solid var(--lm-border-default);
+  padding: 18px;
+  border-radius: 12px;
+  margin: 16px 0;
+}
+.lm-tax-rule > .lm-tax-row {
+  margin-bottom: 16px;
+}
+.lm-tax-component {
+  padding: 16px 0;
+  border-top: 1px solid var(--lm-border-default);
+}
+.lm-tax-check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.lm-tax-check input {
+  margin-top: 4px;
+  accent-color: var(--lm-text-primary);
+}
+.lm-tax-rule-options {
+  margin-top: 20px;
+  font-size: 13px;
+  color: var(--lm-text-secondary);
+}
+.lm-tax-rule-options summary {
+  cursor: pointer;
+  padding: 4px 0 12px;
+}
+.lm-tax-rule-options > .lm-tax-fields {
+  margin-top: 12px;
+}
+.lm-tax-sources {
+  margin: 10px 0;
+  padding-left: 20px;
+  color: var(--lm-text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.lm-tax-sources a {
+  color: var(--lm-text-primary);
+  text-underline-offset: 3px;
+}
+.lm-tax-digest {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.lm-tax-error {
+  color: var(--lm-danger-default);
+  font-size: 13px;
+  margin-top: 16px;
+}
+.lm-tax-error p {
+  margin-bottom: 8px;
+}
+.lm-tax-result {
+  margin-top: 24px;
+  padding-top: 4px;
+  border-top: 1px solid var(--lm-border-default);
+  font-variant-numeric: tabular-nums;
+}
+.lm-tax-result .lm-tax-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.lm-tax-result .lm-tax-row {
+  font-size: 13px;
+  padding: 7px 0;
+  color: var(--lm-text-secondary);
+}
+@media (max-width: 680px) {
+  .lm-tax-card {
+    padding: 18px;
+    border-radius: 14px;
+  }
+  .lm-tax-fields,
+  .lm-tax-fields--three {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .lm-tax-facts {
+    gap: 20px 14px;
+  }
+  .lm-tax-steps {
+    gap: 12px;
+    justify-content: space-between;
+  }
+  .lm-tax-steps li {
+    font-size: 11px;
+    gap: 5px;
+  }
+  .lm-tax-steps span {
+    width: 20px;
+    height: 20px;
+  }
+  .lm-tax-next {
+    padding: 16px;
+  }
+  .lm-tax-rule {
+    padding: 14px;
+  }
+  .lm-tax-tabs {
+    gap: 18px;
+  }
+  .lm-tax-tabs button {
+    font-size: 13px;
+  }
+  .lm-tax-engine {
+    padding: 14px;
+  }
+}
+@media (max-width: 380px) {
+  .lm-tax-result .lm-tax-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

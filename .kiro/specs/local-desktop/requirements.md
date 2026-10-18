@@ -190,3 +190,9 @@ contacted; nothing else changes in local behavior.
   tenant scope).
 - No PDF page rasterization in v1 OCR (image uploads only; PDFs return a
   descriptive 415).
+
+## 18 October 2026 — Desktop build and lifecycle continuation
+
+The [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) records the current continuation and acceptance criteria (R-01, R-02).
+
+WHEN a desktop build fails or a platform installer is missing, THE pipeline SHALL fail and leave the release unpublished. WHEN the managed desktop parent closes, THE runtime SHALL request orderly worker and database shutdown before bounded fallback cleanup.

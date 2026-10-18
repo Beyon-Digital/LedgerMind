@@ -48,7 +48,7 @@ export function ChatHistoryPage(): React.JSX.Element {
               subtitle={item.updated_at ? `Updated ${shortDate(item.updated_at)}` : undefined}
               status={item.archived_at ? { label: "Archived", tone: "neutral" } : undefined}
               style={{ minHeight: 48 }}
-              onClick={() => navigate("/app/ask")}
+              onClick={() => navigate(`/app/ask?conversation=${encodeURIComponent(item.id)}`)}
             />
           ))}
           {conversations.hasNextPage ? (
