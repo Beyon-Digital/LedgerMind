@@ -13,6 +13,7 @@ apps/desktop/
   package.json            tauri CLI + turbo shims
   src-tauri/
     tauri.conf.json       bundle config (sidecar + web resources)
+    tauri.linux.conf.json PostgreSQL runtime dependencies and AppImage libraries
     src/main.rs           spawn sidecar → wait for server.json → navigate window
     ui/index.html         static loading surface (frontendDist placeholder)
 apps/core/
@@ -31,6 +32,19 @@ scripts/
 
 ## Build & run
 
+The bundled desktop runtime requires macOS 15 or newer on both Apple Silicon
+and Intel. Its PostgreSQL 18.6.0 Mach-O binaries declare that minimum OS, and
+the application bundle declares the same requirement.
+
+Windows installers include the full x64 Visual C++ CRT DLL set from the build
+machine's Visual Studio redistributable directory. PostgreSQL and its ICU
+libraries load these DLLs at runtime. CLI 2.12.3 and the matching locked Tauri SDK support
+`bundle.windows.bundleVCRuntime` for both NSIS and MSI; the build machine needs
+the Visual Studio C++ Redistributable component. No system-directory DLLs are
+copied. The shell adds its trusted installation/resource directories only to
+the sidecar's inherited `PATH`, so PostgreSQL extracted under app data can
+load the bundled DLLs.
+
 ```bash
 # Node 24 and the platform's Tauri build prerequisites are required.
 npm ci
@@ -43,6 +57,15 @@ npm -w @finops/desktop run prepare-runtime
 # Missing inputs and Tauri failures return a nonzero exit status.
 npm -w @finops/desktop run build
 ```
+
+Linux installers are built on Ubuntu 22.04 x86_64. In addition to Tauri's
+build prerequisites, install the PostgreSQL runtime libraries with
+`sudo apt-get install libossp-uuid16 libzstd1 liblz4-1 libxml2 libssl3 libgssapi-krb5-2 zlib1g`.
+Debian and RPM installers declare these dependencies. AppImage explicitly
+includes the libraries and copyright notices from that build environment;
+linuxdeploy then resolves their transitive dependencies. The libraries must
+be listed explicitly because the PostgreSQL archive is embedded inside the
+Rust sidecar, and `uuid-ossp` is loaded during database bootstrap.
 
 Dev loop without packaging (sidecar from PATH or `target/`):
 
@@ -86,6 +109,15 @@ shutdown and unchanged local user/tenant identity. Shared validation runs web,
 API client and UI type checks and regression suites before the native matrix.
 PR builds upload seven installers and source/checksum manifests as run
 artifacts. They do not publish a release or receive signing credentials.
+
+PR caches use an explicit PR-number key and GitHub's isolated merge-ref scope;
+main and other PRs cannot restore them. Preparation rechecks PostgreSQL/OCR
+hashes and rebuilds the runtime before saving a runtime snapshot, so a later
+smoke or bundling failure can reuse that compilation. A successful complete
+bundle saves the primary cache key. There are at most two snapshots per
+platform/toolchain/dependency key, with the existing trusted-main restore
+prefix retained. Cached output never replaces the required smoke or artifact
+verification gates.
 
 `Desktop release` accepts a `desktop-vX.Y.Z` tag push or manual dispatch.
 Versions must also fit MSI limits (major/minor <=255, patch <=65535).

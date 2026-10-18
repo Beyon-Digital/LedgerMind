@@ -2,7 +2,7 @@
   "name": "@finops/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "LedgerMind Desktop \u2014 Tauri shell embedding the local core runtime",
+  "description": "LedgerMind Desktop — Tauri shell embedding the local core runtime",
   "scripts": {
     "prepare-runtime": "bash ../../scripts/prepare-desktop.sh",
     "tauri": "tauri",
@@ -12,7 +12,7 @@
     "lint": "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.11.5"
+    "@tauri-apps/cli": "2.12.3"
   },
   "license": "Apache-2.0"
 }

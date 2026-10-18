@@ -186,7 +186,9 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf \
-            libssl-dev pkg-config libfuse2
+            libssl-dev pkg-config libfuse2 \
+            libossp-uuid16 libzstd1 liblz4-1 libxml2 libssl3 \
+            libgssapi-krb5-2 zlib1g
 
       - name: Restore Rust and verified resource cache
         id: rust-cache
@@ -199,12 +201,32 @@ jobs:
             apps/core/models
             target
             apps/desktop/src-tauri/target
-          key: ${{ github.repository }}-desktop-v2-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/.cargo/config.toml', 'apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/rust-toolchain.toml', 'scripts/fetch-pg-archive.sh', 'scripts/fetch-ocr-models.sh') }}
+          # GitHub also isolates pull_request caches under refs/pull/<n>/merge:
+          # main and other PRs cannot restore them. Keep explicit key separation.
+          key: ${{ github.repository }}-desktop-${{ github.event_name == 'pull_request' && format('pr-{0}-v2', github.event.number) || 'v2' }}-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/.cargo/config.toml', 'apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/rust-toolchain.toml', 'scripts/fetch-pg-archive.sh', 'scripts/fetch-ocr-models.sh') }}
           restore-keys: |
+            ${{ github.repository }}-desktop-${{ github.event_name == 'pull_request' && format('pr-{0}-v2', github.event.number) || 'v2' }}-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-
             ${{ github.repository }}-desktop-v2-${{ matrix.platform }}-${{ env.RUST_TOOLCHAIN }}-
 
       - name: Stage the pinned runtime, OCR models and web SPA
         run: npm -w @finops/desktop run prepare-runtime
+
+      # Save only after archive/model verification and a successful runtime
+      # build. Later smoke/bundler failures must not discard an hour of Rust
+      # compilation. The primary key remains available for a complete bundle.
+      - name: Save staged runtime and verified resource cache
+        if: steps.rust-cache.outputs.cache-hit != 'true' && steps.rust-cache.outputs.cache-matched-key != format('{0}-runtime', steps.rust-cache.outputs.cache-primary-key)
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.theseus/postgresql
+            apps/core/models
+            target
+            apps/desktop/src-tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}-runtime
 
       - name: Boot the built runtime against a temporary database
         timeout-minutes: 8
@@ -269,8 +291,8 @@ jobs:
         shell: bash
         run: node scripts/desktop-artifacts.mjs collect "$DESKTOP_PLATFORM" "$DESKTOP_TARGET"
 
-      - name: Save trusted Rust and verified resource cache
-        if: github.event_name != 'pull_request' && steps.rust-cache.outputs.cache-hit != 'true'
+      - name: Save complete desktop build cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6.1.0
         with:

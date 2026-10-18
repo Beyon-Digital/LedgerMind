@@ -1905,10 +1905,24 @@ async fn v2_tax_profiles_are_exact_versioned_drafts_and_isolated() {
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["receipt"]["result"]["profile"]["version"], 1);
     assert_eq!(saved["receipt"]["result"]["profile"]["status"], "DRAFT");
-    let (_, replay) = cmd(&fx, "tax.profile.save", "tax-profile-1", input.clone()).await;
+    let (status, replay) = cmd(&fx, "tax.profile.save", "tax-profile-1", input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
     assert_eq!(replay["replayed"], true, "{replay}");
     assert_eq!(replay["receipt"], saved["receipt"]);
-    assert_eq!(replay["effects"], saved["effects"]);
+    let saved_effects = saved["effects"].as_array().expect("saved effects");
+    let replayed_effects = replay["effects"].as_array().expect("replayed effects");
+    assert_eq!(saved_effects.len(), 1);
+    assert_eq!(replayed_effects.len(), 1);
+    // Canonical effect insertion returns its derived fields immediately;
+    // replay also reads the database-generated timestamp. Compare every
+    // effect field after normalizing only that read-back metadata.
+    let mut replayed_effect = replayed_effects[0].clone();
+    assert!(
+        replayed_effect["created_at"].is_string(),
+        "{replayed_effect}"
+    );
+    replayed_effect["created_at"] = saved_effects[0]["created_at"].clone();
+    assert_eq!(replayed_effect, saved_effects[0]);
     let (status, conflict) = cmd(
         &fx,
         "tax.profile.save",

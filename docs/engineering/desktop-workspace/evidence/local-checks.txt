@@ -1,7 +1,7 @@
 LedgerMind local verification — 18 October 2026
 Baseline: e51c70818ee831eb9de9b0c813bb549bfa73bc7d plus the accompanying review changes.
 This is extracted command output. Commands and limitations are in ../handoff.html.
-Database behavior and native installers require GitHub CI; compiled test targets are not executed proofs.
+Historical pre-CI snapshot: compiled targets below are not executed database proofs. Later CI and the executed bundled PostgreSQL/tax API smoke are recorded in ci-checks.txt; full Docker/native acceptance remains pending.
 
 V-01
     Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 08s

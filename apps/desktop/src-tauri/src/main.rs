@@ -92,11 +92,8 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
         args.push(web.to_string_lossy().to_string());
     }
 
-    let binary = sidecar_path::find(
-        &sidecar_roots(app),
-        &target_triple(),
-        std::env::consts::EXE_EXTENSION,
-    );
+    let roots = sidecar_roots(app);
+    let binary = sidecar_path::find(&roots, &target_triple(), std::env::consts::EXE_EXTENSION);
     // An installed release must use its own verified runtime, never an
     // unrelated executable from PATH. Keep PATH convenient for local dev.
     #[cfg(debug_assertions)]
@@ -115,6 +112,12 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // PostgreSQL is extracted under app data, away from the VC runtime
+        // DLLs installed beside this executable by both NSIS and MSI. Only
+        // this child and its descendants inherit the trusted bundle paths.
+        let path = sidecar_path::runtime_search_path(&roots, std::env::var_os("PATH").as_deref())
+            .map_err(|error| format!("configure bundled runtime library path: {error}"))?;
+        command.env("PATH", path);
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = command

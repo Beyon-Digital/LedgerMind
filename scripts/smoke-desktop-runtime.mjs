@@ -9,8 +9,10 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { resolveTarget, verifyInputs } from './desktop-build.mjs';
+import { checkTaxRuntime } from './smoke-desktop-tax.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+let taxRuntimeReopened = false;
 const target = resolveTarget(['--target', process.argv[2]], undefined, undefined);
 const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-tauri'), target);
 const dataDir = await mkdtemp(join(tmpdir(), 'ledgermind-runtime-smoke-'));
@@ -115,7 +117,9 @@ async function checkRuntime(runtime) {
   assert.equal(status.mode, 'local');
   assert.equal(status.ocr.models_bundled, true, 'Desktop packages must contain the OCR models');
   await json(origin, '/api/v2/finance/capabilities', { headers });
-  return { tenant: session.tenant_id, user: session.user_id };
+  const tax = await checkTaxRuntime(origin, headers, taxRuntimeReopened);
+  taxRuntimeReopened = true;
+  return { tenant: session.tenant_id, user: session.user_id, tax };
 }
 
 let runtime;
@@ -127,7 +131,7 @@ try {
   const reopened = await checkRuntime(runtime);
   assert.deepEqual(reopened, first, 'Relaunch must preserve the same local tenant and user');
   await stopRuntime(runtime, true);
-  console.log('Desktop runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, graceful close and same-database relaunch.');
+  console.log('Desktop and tax API runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
 } finally {
   if (runtime && !runtime.exited) await stopRuntime(runtime);
   await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });

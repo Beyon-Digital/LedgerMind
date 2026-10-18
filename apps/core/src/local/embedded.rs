@@ -594,9 +594,14 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .password_file(pg_dir.join(".pgpass"))
             .socket_dir(pg_dir.join("socket"))
             .config("listen_addresses", "127.0.0.1")
-            // Zonky's repo URL resolves to the maven provider — binaries come
-            // from repo1.maven.org, so no GitHub API token or rate limit.
-            .releases_url("https://github.com/zonkyio/embedded-postgres-binaries")
+            // The URL also selects the extractor, even when bytes are bundled.
+            // Desktop builds embed Theseus tar.gz archives; the download-on-
+            // first-run CLI uses Zonky's Maven-hosted ZIP/JAR archives.
+            .releases_url(if cfg!(feature = "local-bundled") {
+                postgresql_archive::configuration::theseus::URL
+            } else {
+                postgresql_archive::configuration::zonky::URL
+            })
             .build(),
     );
     tracing::info!(data_dir = %data_dir.display(), port = pg_port, "starting embedded postgres");

@@ -5,6 +5,27 @@
 
 use std::path::PathBuf;
 
+/// Expose app-local Windows DLLs to the extracted PostgreSQL children without
+/// changing the shell's environment or allowing release executable PATH lookup.
+#[cfg(any(windows, test))]
+pub fn runtime_search_path(
+    roots: &[PathBuf],
+    inherited: Option<&std::ffi::OsStr>,
+) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
+    let mut paths = Vec::new();
+    for root in roots {
+        // These candidates come from current_exe and Tauri's resource_dir.
+        // Never add a relative, missing or empty candidate (which can mean CWD).
+        if root.is_absolute() && root.is_dir() && !paths.contains(root) {
+            paths.push(root.clone());
+        }
+    }
+    if let Some(inherited) = inherited {
+        paths.extend(std::env::split_paths(inherited));
+    }
+    std::env::join_paths(paths)
+}
+
 pub fn find(roots: &[PathBuf], triple: &str, extension: &str) -> Option<PathBuf> {
     let extension = if extension.is_empty() {
         String::new()
@@ -24,7 +45,7 @@ pub fn find(roots: &[PathBuf], triple: &str, extension: &str) -> Option<PathBuf>
 
 #[cfg(test)]
 mod tests {
-    use super::find;
+    use super::{find, runtime_search_path};
     use std::{fs, path::PathBuf};
 
     struct Fixture(PathBuf);
@@ -100,6 +121,51 @@ mod tests {
         assert_eq!(
             find(&[fixture.0.clone()], "x86_64-unknown-linux-gnu", ""),
             None
+        );
+    }
+
+    #[test]
+    fn runtime_libraries_prepend_bundle_directories_and_preserve_inherited_path() {
+        let fixture = Fixture::new("library path with spaces");
+        let resources = fixture.0.join("resources");
+        fs::create_dir(&resources).unwrap();
+        let existing = [fixture.0.join("system"), fixture.0.join("developer tools")];
+        let inherited = std::env::join_paths(&existing).unwrap();
+        let result = runtime_search_path(
+            &[fixture.0.clone(), resources.clone(), fixture.0.clone()],
+            Some(&inherited),
+        )
+        .unwrap();
+        assert_eq!(
+            std::env::split_paths(&result).collect::<Vec<_>>(),
+            vec![
+                fixture.0.clone(),
+                resources,
+                existing[0].clone(),
+                existing[1].clone()
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_libraries_do_not_add_relative_missing_or_file_candidates() {
+        let fixture = Fixture::new("library-invalid");
+        let file = fixture.0.join("file");
+        fs::write(&file, b"not a directory").unwrap();
+        let result = runtime_search_path(
+            &[
+                PathBuf::from(""),
+                PathBuf::from("."),
+                fixture.0.join("missing"),
+                file,
+                fixture.0.clone(),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            std::env::split_paths(&result).collect::<Vec<_>>(),
+            vec![fixture.0.clone()]
         );
     }
 }
