@@ -542,12 +542,9 @@ async fn init_data_plane(
 /// Boot the embedded engine + data plane. Idempotent: a data dir that was
 /// used before resumes with its existing PG cluster and media store.
 pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
-    let data_dir = options
-        .data_dir
-        .clone()
-        .unwrap_or_else(super::data_dir)
-        .canonicalize()
-        .unwrap_or_else(|_| options.data_dir.clone().unwrap_or_else(super::data_dir));
+    let data_dir = super::postgres_paths::canonical_data_dir(
+        options.data_dir.clone().unwrap_or_else(super::data_dir),
+    );
     std::fs::create_dir_all(&data_dir)?;
     // Propagate the resolved dir so MCP/copilot tool paths (e.g. OCR model
     // materialization) share it even when it came from --data-dir rather
@@ -556,7 +553,6 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let media_root = data_dir.join("media");
     std::fs::create_dir_all(&media_root)?;
     std::fs::create_dir_all(data_dir.join("pg"))?;
-    std::fs::create_dir_all(data_dir.join("pg/socket"))?;
 
     // HC10-H (F-2) — claim the data dir, then reap any postmaster orphaned
     // by a crash so THIS boot is the first-attempt success. The guard
@@ -592,8 +588,11 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .installation_dir(pg_dir.join("install"))
             .data_dir(pg_dir.join("data"))
             .password_file(pg_dir.join(".pgpass"))
-            .socket_dir(pg_dir.join("socket"))
             .config("listen_addresses", "127.0.0.1")
+            // Every embedded client uses loopback TCP. A socket beneath a
+            // long macOS temp/user directory exceeds sockaddr_un.sun_path;
+            // leaving PostgreSQL's default socket enabled is unnecessary.
+            .config("unix_socket_directories", "")
             // The URL also selects the extractor, even when bytes are bundled.
             // Desktop builds embed Theseus tar.gz archives; the download-on-
             // first-run CLI uses Zonky's Maven-hosted ZIP/JAR archives.
@@ -608,9 +607,22 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     pg.setup()
         .await
         .map_err(|e| LocalError::Postgres(format!("setup failed: {e}")))?;
-    pg.start()
-        .await
-        .map_err(|e| LocalError::Postgres(format!("start failed: {e}")))?;
+    pg.start().await.map_err(|e| {
+        // pg_ctl only says "Examine the log output" on startup failure.
+        // Include the server's bounded startup log before smoke cleanup
+        // removes the temporary cluster, so native CI retains the cause.
+        let detail = (|| -> std::io::Result<String> {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut log = std::fs::File::open(pg_dir.join("data/start.log"))?;
+            let length = log.metadata()?.len();
+            log.seek(SeekFrom::Start(length.saturating_sub(8192)))?;
+            let mut tail = Vec::new();
+            log.take(8192).read_to_end(&mut tail)?;
+            Ok(String::from_utf8_lossy(&tail).into_owned())
+        })()
+        .unwrap_or_default();
+        LocalError::Postgres(format!("start failed: {e}\n{detail}"))
+    })?;
 
     // `postgresql_embedded` initdb's only ever creates the bootstrap
     // superuser; the pool credentials therefore use `postgres` + our

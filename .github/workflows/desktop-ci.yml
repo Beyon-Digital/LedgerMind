@@ -101,6 +101,8 @@ jobs:
           cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
           rustc --edition=2021 --test apps/desktop/src-tauri/src/sidecar_path.rs -o "$RUNNER_TEMP/sidecar-path-tests"
           "$RUNNER_TEMP/sidecar-path-tests"
+          rustc --edition=2021 --test apps/core/src/local/postgres_paths.rs -o "$RUNNER_TEMP/postgres-path-tests"
+          "$RUNNER_TEMP/postgres-path-tests"
       - name: Check portable shell scripts
         run: |
           for script in scripts/prepare-desktop.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do

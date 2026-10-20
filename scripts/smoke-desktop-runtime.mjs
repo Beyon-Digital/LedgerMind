@@ -15,7 +15,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 let taxRuntimeReopened = false;
 const target = resolveTarget(['--target', process.argv[2]], undefined, undefined);
 const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-tauri'), target);
-const dataDir = await mkdtemp(join(tmpdir(), 'ledgermind-runtime-smoke-'));
+// Include spaces as in macOS Application Support and Windows user profiles.
+// Native temp paths also exercise macOS's short Unix-socket path limit.
+const dataDir = await mkdtemp(join(tmpdir(), 'ledgermind runtime smoke-'));
 const childEnv = { ...process.env, RUST_LOG: 'warn', LEDGERMIND_PARENT_STDIN: '1' };
 // The runtime must use the models in its executable, not developer overrides.
 delete childEnv.LEDGERMIND_OCR_MODELS_DIR;

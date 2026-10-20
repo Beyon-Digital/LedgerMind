@@ -26,6 +26,9 @@ pub mod http;
 pub mod embedded;
 
 #[cfg(feature = "local")]
+mod postgres_paths;
+
+#[cfg(feature = "local")]
 pub use embedded::{boot, run_server, LocalError, LocalOptions, LocalRuntime};
 
 use std::path::{Path, PathBuf};
