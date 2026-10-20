@@ -5,7 +5,8 @@
 - [x] Implement shared clients and bill/statement/general-document review across web/native.
 - [x] Implement shared illustrations, icon refinements and accessible feedback states.
 - [x] Repair callback/session recovery and configured-method auth UX.
-- [ ] Verify targeted tests, real database/worker behavior, rendered layouts and packaged-build contracts.
+- [x] Verify targeted tests, real database/worker behavior, rendered layouts and Linux/macOS packaged-build contracts.
+- [ ] Finish Windows packaged-runtime validation with byte-preserved PDF fixtures after GitHub Actions billing is restored.
 - [x] Rebase/integrate PR #138 and resolve overlapping changes with independent checks.
 
 ## Progress log
@@ -38,3 +39,6 @@
 - Fresh final-head `0e2c334` contracts pass 255 tests, including web 182/20 files; native packaging runs in CI `39441849060`. The current main-only change is a CI Linux-binary refresh, so synthetic checkout `f480a5d` has identical frontend/native build inputs to this feature head.
 - Integrated #138 into the existing company by applying only pending tenant migration 154 after a fresh post-extraction backup, preserving all prior migration rows and existing profile/evidence/extraction/financial fingerprints. Corrected only the two new objects to the normal application ownership/ACLs. Canonical tax profile/catalog reads both return 200; the new revision table is empty and the existing company profile is unchanged. No profile or financial command was invoked.
 - Fresh Windows `0e2c334` smoke passes startup/auth/finance/tax after the timeout fix, then exposes an ASCII PDF fixture damaged by Git CRLF conversion. Independent Git-filter and accepted-parser probes reproduce the mismatch (valid LF: one page/104 characters; converted CRLF: DOCUMENT_INVALID). Commit `fd516f4` marks fixture PDFs binary and adds safe filename/error-code diagnostics; autocrlf checkout preserves both PDF hashes, and desktop contracts pass 18/18. Production runtime code is unchanged. Fresh corrected-fixture Windows acceptance remains pending.
+- Final `0e2c334` desktop run `39441849060` accepts Linux, macOS ARM and macOS Intel runtime extraction, restart persistence and installers. Saved artifact IDs are `12276383399`, `12275788250` and `12276775650`, respectively. The run's synthetic checkout `f480a5d` differs from the feature head only by main's tracked Linux binary refresh; native source/build inputs are identical.
+- Corrected-fixture run `39448307279` at `3e13e79` never allocates a runner: contracts job `118716016913` has no steps and GitHub reports failed account payments or an Actions spending limit. No checkout or test executes, and dependent native jobs are skipped. This infrastructure failure does not invalidate the accepted tests, but corrected-fixture Windows acceptance remains explicitly incomplete. Restore Actions billing and rerun this failed run; do not weaken gates or change runtime code to address billing.
+- Independent push core job `118693425515` at `0e2c334` also completes successfully: 236 counted tests plus four no-OCR parser tests and one route/auth test, zero failures/ignored. Its real-PostgreSQL job remains running at this checkpoint; accepted full database evidence remains both `17a2eab` gates at 667/667. Cancelled PR runs are not counted as completed acceptance.
