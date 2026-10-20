@@ -119,7 +119,7 @@ beforeEach(() => {
       if (path.endsWith("/context/get_entity_profile")) return read({ functional_currency: "INR" });
       if (path.endsWith("/evidence/get_object")) return read(object);
       if (path.endsWith("/evidence/list_extraction_runs")) return read({ runs, next_cursor: null });
-      if (path.endsWith("/evidence/get_extraction_run")) return read(pinnedRun);
+      if (path.endsWith("/evidence/get_extraction_run")) return read(pinnedRun ?? runs[0] ?? null);
       if (path.endsWith("/evidence/list_versions"))
         return read({
           versions: [

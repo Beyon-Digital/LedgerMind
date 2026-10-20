@@ -1896,6 +1896,18 @@ async fn uploaded_pdf_extracts_through_the_canonical_durable_worker() {
             runner: None,
             local: None,
         });
+    // The configured data plane rejects unauthenticated callers before any
+    // document/job lookup. Cold-router unit tests separately prove mounts
+    // without requiring PostgreSQL or silently substituting a fake registry.
+    for (method, path, body) in [
+        ("POST", "/api/v1/media/00000000-0000-0000-0000-000000000001/extract", None),
+        ("GET", "/api/v1/media/extraction-capabilities", None),
+        ("POST", "/api/v2/finance/commands/evidence.extract", Some(json!({"idempotency_key":"extract-no-auth","payload":{"evidence_id":Uuid::nil()}}))),
+        ("GET", "/api/v2/finance/reads/evidence/extraction_status?evidence_id=00000000-0000-0000-0000-000000000001", None),
+    ] {
+        let (status, response) = request(&fx.router, method, path, None, None, None, body).await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{method} {path}: {response}");
+    }
     let pdf = include_bytes!("../../tests/fixtures/documents/invoice.pdf");
     let upload = fx
         .router

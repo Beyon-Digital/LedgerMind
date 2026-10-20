@@ -64,17 +64,39 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn extraction_routes_are_mounted_and_auth_gated_in_every_build() {
+    async fn extraction_routes_are_mounted_and_guarded_in_every_build() {
         let _guard = crate::tests_env_lock().await;
-        for (method, path, body) in [
-            ("POST", "/api/v1/media/00000000-0000-0000-0000-000000000001/extract", ""),
-            ("GET", "/api/v1/media/extraction-capabilities", ""),
-            ("POST", "/api/v2/finance/commands/evidence.extract", r#"{"idempotency_key":"extract-auth","payload":{"evidence_id":"00000000-0000-0000-0000-000000000001"}}"#),
-            ("GET", "/api/v2/finance/reads/evidence/extraction_status?evidence_id=00000000-0000-0000-0000-000000000001", ""),
+        struct RestoreJwt(Option<std::ffi::OsString>);
+        impl Drop for RestoreJwt {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var(crate::auth::JWT_SIGNING_SECRET_ENV, value),
+                    None => std::env::remove_var(crate::auth::JWT_SIGNING_SECRET_ENV),
+                }
+            }
+        }
+        let _restore = RestoreJwt(std::env::var_os(crate::auth::JWT_SIGNING_SECRET_ENV));
+        std::env::set_var(
+            crate::auth::JWT_SIGNING_SECRET_ENV,
+            "extraction-route-test-secret",
+        );
+        // v1 can reject a missing bearer without a database. Canonical v2
+        // first requires its registry, absent in this cold-router fixture;
+        // the real-DB surface suite separately proves its auth gates.
+        for (method, path, body, expected) in [
+            ("POST", "/api/v1/media/00000000-0000-0000-0000-000000000001/extract", "", StatusCode::UNAUTHORIZED),
+            ("GET", "/api/v1/media/extraction-capabilities", "", StatusCode::UNAUTHORIZED),
+            ("POST", "/api/v2/finance/commands/evidence.extract", r#"{"idempotency_key":"extract-auth","payload":{"evidence_id":"00000000-0000-0000-0000-000000000001"}}"#, StatusCode::SERVICE_UNAVAILABLE),
+            ("GET", "/api/v2/finance/reads/evidence/extraction_status?evidence_id=00000000-0000-0000-0000-000000000001", "", StatusCode::SERVICE_UNAVAILABLE),
         ] {
             let response = crate::app_router().oneshot(Request::builder().method(method).uri(path)
                 .header("content-type", "application/json").body(Body::from(body)).unwrap()).await.unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert_eq!(response.status(), expected, "{method} {path}");
+            if expected == StatusCode::SERVICE_UNAVAILABLE {
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"]["code"], "DEPENDENCY_UNAVAILABLE");
+            }
         }
     }
 }

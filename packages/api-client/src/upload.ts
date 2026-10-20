@@ -24,7 +24,11 @@ export function documentContentType(
     tiff: "image/tiff",
   };
   return (
-    (extension && known[extension]) || explicit || "application/octet-stream"
+    (extension &&
+      Object.prototype.hasOwnProperty.call(known, extension) &&
+      known[extension]) ||
+    explicit ||
+    "application/octet-stream"
   );
 }
 
@@ -39,9 +43,10 @@ export function documentFileExtension(contentType: string): string {
     "image/bmp": ".bmp",
     "image/tiff": ".tiff",
   };
-  return (
-    extensions[contentType.split(";")[0]?.trim().toLowerCase() ?? ""] ?? ""
-  );
+  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return Object.prototype.hasOwnProperty.call(extensions, mime)
+    ? (extensions[mime] ?? "")
+    : "";
 }
 
 /** Raw-body media upload — mirrors `POST /api/v1/media` (octet-stream +
