@@ -5,13 +5,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 // Synthetic fixtures only. Exercise the production child process through the
 // public media routes and the actual canonical worker; never call a provider.
 export async function checkDocumentRuntime(origin, headers, previous) {
-  async function request(path, options = {}) {
+  async function request(path, options = {}, fixture = '') {
     const response = await fetch(new URL(path, origin), {
       ...options, headers: { ...headers, ...options.headers },
       signal: AbortSignal.timeout(115000),
     });
-    assert.ok(response.ok, `${options.method || 'GET'} ${path} failed (${response.status})`);
-    return response.json();
+    const result = await response.json().catch(() => null);
+    const code = result?.error?.code;
+    const diagnostic = typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? `; ${code}` : '';
+    const context = fixture ? `${fixture}: ` : '';
+    assert.ok(response.ok, `${context}${options.method || 'GET'} ${path} failed (${response.status}${diagnostic})`);
+    assert.notEqual(result, null, `${context}${path} must return JSON`);
+    return result;
   }
   async function command(op, key, payload) {
     const result = await request(`/api/v2/finance/commands/${op}`, {
@@ -44,12 +49,12 @@ export async function checkDocumentRuntime(origin, headers, previous) {
     const bytes = await readFile(new URL(`../apps/core/tests/fixtures/documents/${filename}`, import.meta.url));
     const uploaded = await request('/api/v1/media', {
       method: 'POST', headers: { 'content-type': contentType, 'x-filename': filename }, body: bytes,
-    });
-    const { extraction: extracted } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
+    }, filename);
+    const { extraction: extracted } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' }, filename);
     assert.ok(extracted.text.includes(expected), `${filename} must extract its source text`);
     assert.equal(extracted.pages[0].page, 1);
     assert.equal(extracted.pages[0].method, filename === 'invoice.pdf' ? 'embedded_text' : 'ocr');
-    const { extraction: cached } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
+    const { extraction: cached } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' }, filename);
     assert.equal(cached.cached, true, 'The second extraction must use the tenant sidecar cache');
     if (filename === 'invoice.pdf') original = uploaded.object;
   }
