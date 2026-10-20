@@ -109,16 +109,10 @@ export function documentSuggestions(value: unknown): DocumentSuggestions {
       : []
     )
       .map(record)
-      .filter(
-        (line) =>
-          string(line.description) &&
-          money(line.quantity) &&
-          money(line.unit_price),
-      )
       .map((line) => ({
-        description: String(line.description),
-        quantity: String(line.quantity),
-        unit_price: String(line.unit_price),
+        description: string(line.description) ?? "",
+        quantity: money(line.quantity) ?? "",
+        unit_price: money(line.unit_price) ?? "",
       })),
     statement: {
       account_reference: string(statement.account_reference),

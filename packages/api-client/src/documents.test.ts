@@ -33,6 +33,8 @@ describe("source document review", () => {
     expect(value.statement.transactions).toHaveLength(2);
     expect(value.statement.transactions[0]?.amount).toBe("");
     expect(value.statement.transactions[1]?.amount).toBe("-25.0000");
+    const partial = documentSuggestions({ suggestions: { line_items: [{ description: "Item", quantity: "1", unit_price: 25 }] } });
+    expect(partial.line_items).toEqual([{ description: "Item", quantity: "1", unit_price: "" }]);
   });
   it("compares large invoice line totals without browser float rounding", () => {
     expect(
