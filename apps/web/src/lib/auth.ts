@@ -4,6 +4,46 @@ const tokenKey = "ledgermind.access_token";
 const verifierKey = "ledgermind.pkce_verifier";
 const stateKey = "ledgermind.oauth_state";
 const intentKey = "ledgermind.auth_intent";
+const startedKey = "ledgermind.oauth_started";
+const returnKey = "ledgermind.after_sign_in";
+const callbackLifetimeMs = 10 * 60 * 1000;
+
+function hasUnsafePathCharacter(value: string): boolean {
+  return (
+    value.includes("\\") || Array.from(value).some((character) => character.charCodeAt(0) <= 32)
+  );
+}
+
+/** Only return to the app, including its query/fragment, never to an issuer
+ * or another sign-in screen. Validate stored values again when consumed. */
+export function safeAuthReturnPath(value: string | null): string | null {
+  if (!value || !/^\/app(?:\/|$|[?#])/.test(value) || hasUnsafePathCharacter(value)) return null;
+  try {
+    const url = new URL(value, window.location.origin);
+    const decodedPath = decodeURIComponent(url.pathname);
+    if (
+      url.origin !== window.location.origin ||
+      hasUnsafePathCharacter(decodedPath) ||
+      !/^\/app(?:\/|$)/.test(decodedPath) ||
+      /^\/app\/(?:sign-in|verify-code)(?:\/|$)/.test(decodedPath)
+    )
+      return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberAuthReturnPath(value: string): void {
+  const path = safeAuthReturnPath(value);
+  if (path) sessionStorage.setItem(returnKey, path);
+}
+
+export function consumeAuthReturnPath(): string {
+  const path = safeAuthReturnPath(sessionStorage.getItem(returnKey));
+  sessionStorage.removeItem(returnKey);
+  return path ?? "/app/onboarding";
+}
 
 export function readAccessToken(): string | null {
   try {
@@ -25,9 +65,12 @@ function encode(bytes: ArrayBuffer): string {
     .replaceAll("=", "");
 }
 
-export async function beginSignIn(): Promise<void> {
+async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   const config = runtimeConfig();
-  if (!authConfigured()) return;
+  if (!authConfigured())
+    throw new Error(
+      "Single sign-on is unavailable. Ask your workspace administrator to enable it.",
+    );
   const verifier = encode(crypto.getRandomValues(new Uint8Array(32)).buffer);
   const challenge = encode(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
@@ -35,6 +78,9 @@ export async function beginSignIn(): Promise<void> {
   const state = crypto.randomUUID();
   sessionStorage.setItem(verifierKey, verifier);
   sessionStorage.setItem(stateKey, state);
+  sessionStorage.setItem(startedKey, String(Date.now()));
+  if (intent === "cloud") sessionStorage.setItem(intentKey, intent);
+  else sessionStorage.removeItem(intentKey);
   const params = new URLSearchParams({
     response_type: "code",
     client_id: config.authClientId,
@@ -49,10 +95,21 @@ export async function beginSignIn(): Promise<void> {
   window.location.assign(`${config.authIssuerUrl.replace(/\/$/, "")}/oauth/authorize?${params}`);
 }
 
-export function signOut(): void {
-  localStorage.removeItem(tokenKey);
+export function beginSignIn(): Promise<void> {
+  return startAuthorization("sign-in");
+}
+
+function clearAuthorization(): void {
   sessionStorage.removeItem(verifierKey);
   sessionStorage.removeItem(stateKey);
+  sessionStorage.removeItem(startedKey);
+  sessionStorage.removeItem(intentKey);
+}
+
+export function signOut(): void {
+  localStorage.removeItem(tokenKey);
+  clearAuthorization();
+  sessionStorage.removeItem(returnKey);
 }
 
 export function consumeCallback(): { code: string; state: string; verifier: string } | null {
@@ -60,15 +117,37 @@ export function consumeCallback(): { code: string; state: string; verifier: stri
   const code = query.get("code");
   const state = query.get("state");
   const verifier = sessionStorage.getItem(verifierKey);
-  if (!code || !state || !verifier || state !== sessionStorage.getItem(stateKey)) return null;
+  if (!state || !verifier || state !== sessionStorage.getItem(stateKey)) {
+    clearAuthorization();
+    return null;
+  }
+  const started = sessionStorage.getItem(startedKey);
+  if (
+    started &&
+    (!Number.isFinite(Number(started)) || Date.now() - Number(started) > callbackLifetimeMs)
+  ) {
+    clearAuthorization();
+    throw new Error("This sign-in has expired. Start again to get a fresh secure connection.");
+  }
+  if (query.has("error")) {
+    clearAuthorization();
+    throw new Error(
+      query.get("error") === "access_denied"
+        ? "Sign-in was cancelled. You can try again when you’re ready."
+        : "Your identity provider could not complete sign-in. Try again.",
+    );
+  }
+  if (!code) {
+    clearAuthorization();
+    return null;
+  }
   return { code, state, verifier };
 }
 
 /** Mark the in-flight sign-in as a Cloud AI connect so the callback knows
  * the resulting token authorizes `/local/cloud/connect`, not the API. */
 export async function beginCloudConnect(): Promise<void> {
-  sessionStorage.setItem(intentKey, "cloud");
-  await beginSignIn();
+  await startAuthorization("cloud");
 }
 
 export function consumeAuthIntent(): string | null {
@@ -92,9 +171,15 @@ async function exchangeToken(code: string, verifier: string): Promise<string> {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
   });
-  if (!response.ok) throw new Error(`Sign in failed (${response.status})`);
+  if (!response.ok)
+    throw new Error(
+      response.status === 400 || response.status === 401
+        ? "This sign-in has expired or was already used. Start again."
+        : "Your identity provider is unavailable. Try signing in again shortly.",
+    );
   const result = (await response.json()) as { access_token?: string };
-  if (!result.access_token) throw new Error("The identity provider returned no access token");
+  if (typeof result.access_token !== "string" || !result.access_token)
+    throw new Error("The identity provider returned no access token. Start sign-in again.");
   return result.access_token;
 }
 
@@ -103,8 +188,7 @@ async function exchangeToken(code: string, verifier: string): Promise<string> {
  * it stays the local session token. */
 export async function completeCloudConnect(code: string, verifier: string): Promise<void> {
   const token = await exchangeToken(code, verifier);
-  sessionStorage.removeItem(verifierKey);
-  sessionStorage.removeItem(stateKey);
+  clearAuthorization();
   const response = await fetch("/api/v1/local/cloud/connect", {
     method: "POST",
     headers: {
@@ -173,6 +257,32 @@ export async function disconnectCloud(): Promise<void> {
 export async function exchangeCallback(code: string, verifier: string): Promise<void> {
   const token = await exchangeToken(code, verifier);
   localStorage.setItem(tokenKey, token);
-  sessionStorage.removeItem(verifierKey);
-  sessionStorage.removeItem(stateKey);
+  clearAuthorization();
+}
+
+let callbackCompletion: { url: string; promise: Promise<string> } | null = null;
+
+/** All mounted callback consumers subscribe to the same exchange. A boolean
+ * claim loses navigation after StrictMode cleans up its first effect. */
+export function finishAuthCallback(): Promise<string> {
+  const url = window.location.href;
+  if (callbackCompletion?.url === url) return callbackCompletion.promise;
+  const promise = (async () => {
+    try {
+      const callback = consumeCallback();
+      if (!callback) throw new Error("This sign-in link is incomplete or expired. Start again.");
+      const intent = consumeAuthIntent();
+      if (intent === "cloud") {
+        await completeCloudConnect(callback.code, callback.verifier);
+        return "/app/settings";
+      }
+      await exchangeCallback(callback.code, callback.verifier);
+      return consumeAuthReturnPath();
+    } catch (error) {
+      clearAuthorization();
+      throw error;
+    }
+  })();
+  callbackCompletion = { url, promise };
+  return promise;
 }

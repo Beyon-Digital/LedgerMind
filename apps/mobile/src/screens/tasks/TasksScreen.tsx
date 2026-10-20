@@ -2,7 +2,13 @@ import React from "react";
 import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
-import { Button, EmptyState, Notice, TaskRow } from "@finops/ui-native";
+import {
+  Button,
+  EmptyState,
+  Notice,
+  RowSkeleton,
+  TaskRow,
+} from "@finops/ui-native";
 import type { IconName } from "@finops/icons";
 
 import { accountingApi, type Suggestion } from "../../lib/api";
@@ -56,11 +62,21 @@ function currencySymbol(code: string | null | undefined): string {
 
 /** Where a workflow approval row's decision lives — bills open their own
  * detail surface, payments land on the payments queue. */
-function approvalMeta(a: ApprovalRow): { title: string; icon: IconName; route: string } {
-  if (a.operation.startsWith("payments.") || a.source_kind === "payment_intents") {
+function approvalMeta(a: ApprovalRow): {
+  title: string;
+  icon: IconName;
+  route: string;
+} {
+  if (
+    a.operation.startsWith("payments.") ||
+    a.source_kind === "payment_intents"
+  ) {
     return { title: "Approve a payment", icon: "money", route: "/payments" };
   }
-  if (a.operation.startsWith("payables.bill.") || a.source_kind === "ap_bills") {
+  if (
+    a.operation.startsWith("payables.bill.") ||
+    a.source_kind === "ap_bills"
+  ) {
     return {
       title: "Approve a bill",
       icon: "receipt",
@@ -95,11 +111,34 @@ export function TasksScreen(): React.JSX.Element {
 
   return (
     <ScreenShell title="Tasks">
-      {anyError ? <Notice tone="danger">{queryError(anyError)}</Notice> : null}
+      {anyError ? (
+        <View style={{ gap: 8 }}>
+          <Notice tone="warning">
+            Some tasks couldn’t load. {queryError(anyError)}
+          </Notice>
+          <Button
+            variant="secondary"
+            onPress={() => {
+              void suggestions.refetch();
+              void approvals.refetch();
+            }}
+          >
+            Retry tasks
+          </Button>
+        </View>
+      ) : null}
+      {loading && empty ? (
+        <View accessibilityLabel="Loading tasks" style={{ gap: 10 }}>
+          <RowSkeleton />
+          <RowSkeleton />
+          <RowSkeleton />
+        </View>
+      ) : null}
       {empty && !loading && !anyError ? (
         <EmptyState
-          title="Nothing needs you right now"
-          body="When something needs a decision — a bill to approve, a bank transaction to match — it shows up here."
+          illustration="tasks"
+          title="You’re all caught up"
+          body="Bills to approve, bank transactions to match, and document reviews will appear here when they need your attention."
         />
       ) : null}
       <View style={{ gap: 10 }}>
@@ -107,7 +146,9 @@ export function TasksScreen(): React.JSX.Element {
           const meta = approvalMeta(a);
           const subtitle = [
             a.source_kind,
-            a.expires_at ? `Due ${new Date(a.expires_at).toLocaleDateString()}` : null,
+            a.expires_at
+              ? `Due ${new Date(a.expires_at).toLocaleDateString()}`
+              : null,
           ]
             .filter(Boolean)
             .join(" · ");
@@ -118,7 +159,11 @@ export function TasksScreen(): React.JSX.Element {
               title={meta.title}
               subtitle={subtitle || undefined}
               status={{ label: "Requested", tone: "warning" }}
-              amount={a.amount ? `${currencySymbol(a.currency)}${a.amount}` : undefined}
+              amount={
+                a.amount
+                  ? `${currencySymbol(a.currency)}${a.amount}`
+                  : undefined
+              }
               onPress={() => router.push(meta.route as never)}
             />
           );

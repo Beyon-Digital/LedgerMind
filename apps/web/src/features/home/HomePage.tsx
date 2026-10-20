@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, Button, MoneyText, Notice, TaskRow, Text } from "@finops/ui";
+import { Badge, Button, EmptyState, Icon, MoneyText, Notice, TaskRow, Text } from "@finops/ui";
 import { Card, ErrorState } from "../common/States";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -84,8 +84,12 @@ export function HomePage(): React.JSX.Element {
           <Text variant="heading" color="primary">
             Quick actions
           </Text>
+          <Text variant="small" color="secondary" as="p" style={{ marginTop: 4 }}>
+            Start with a sale, a receipt, or the paperwork.
+          </Text>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 14 }}>
             <Button variant="primary" size="lg" onClick={() => navigate("/app/money/invoices/new")}>
+              <Icon name="receipt" />
               Create an invoice
             </Button>
             <Button
@@ -93,6 +97,7 @@ export function HomePage(): React.JSX.Element {
               size="lg"
               onClick={() => navigate("/app/money/receipts/new")}
             >
+              <Icon name="money" />
               Record money received
             </Button>
             <Button
@@ -100,9 +105,11 @@ export function HomePage(): React.JSX.Element {
               size="lg"
               onClick={() => navigate("/app/money/documents/new")}
             >
+              <Icon name="upload" />
               Add a document
             </Button>
             <Button variant="ghost" size="lg" onClick={() => navigate("/app/ask")}>
+              <Icon name="ask" />
               Ask LedgerMind
             </Button>
           </div>
@@ -121,12 +128,28 @@ export function HomePage(): React.JSX.Element {
           </Button>
         </div>
         {suggestions.isError ? (
-          <Notice tone="warning">Couldn’t load your tasks — try again in a moment.</Notice>
+          <Notice
+            tone="warning"
+            action={
+              <Button variant="ghost" size="sm" onClick={() => void suggestions.refetch()}>
+                Retry tasks
+              </Button>
+            }
+          >
+            Your tasks couldn’t load. Refresh this list to check for decisions.
+          </Notice>
         ) : attention.length === 0 && !suggestions.isLoading ? (
           <Card>
-            <Text variant="body" color="secondary">
-              Nothing needs your decision right now.
-            </Text>
+            <EmptyState
+              illustration="tasks"
+              title="Everything is in hand"
+              body="Reviews and approvals will appear here when they need your attention."
+              action={
+                <Button variant="ghost" onClick={() => navigate("/app/money/documents/new")}>
+                  Add a document
+                </Button>
+              }
+            />
           </Card>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

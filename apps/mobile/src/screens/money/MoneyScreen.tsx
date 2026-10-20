@@ -5,6 +5,9 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Card,
+  EmptyState,
+  NIcon,
+  Skeleton,
   MoneyText,
   NText,
   Notice,
@@ -69,9 +72,19 @@ export function MoneyScreen(): React.JSX.Element {
         <Notice tone="danger">{queryError(overview.error)}</Notice>
       ) : null}
       <Card>
-        <NText variant="small" color={colors.textSecondary}>
-          Cash
-        </NText>
+        <View
+          style={{
+            flexDirection: "row",
+            gap: 8,
+            alignItems: "center",
+            marginBottom: 8,
+          }}
+        >
+          <NIcon name="bank" size={20} color={colors.accentStrong} />
+          <NText variant="small" color={colors.textSecondary}>
+            Cash
+          </NText>
+        </View>
         <MoneyText
           amount={data?.total_assets ?? "—"}
           variant="money"
@@ -171,10 +184,22 @@ export function MoneyScreen(): React.JSX.Element {
         Recent activity
       </NText>
       <Card>
-        {activity.length === 0 ? (
-          <NText variant="body" color={colors.textSecondary}>
-            No posted activity yet.
-          </NText>
+        {overview.isPending ? (
+          <Skeleton height={60} />
+        ) : activity.length === 0 && !overview.error ? (
+          <EmptyState
+            illustration="banking"
+            title="Your money story starts here"
+            body="Posted activity appears here with its source. Add your first invoice or document to begin."
+            action={
+              <Button
+                variant="secondary"
+                onPress={() => router.push("/money/documents/new" as never)}
+              >
+                Add a document
+              </Button>
+            }
+          />
         ) : (
           <View style={{ gap: 10 }}>
             {activity.slice(0, 5).map((a) => (

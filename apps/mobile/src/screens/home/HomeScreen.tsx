@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   Card,
+  EmptyState,
   MoneyText,
   NText,
   Notice,
@@ -79,6 +80,7 @@ export function HomeScreen(): React.JSX.Element {
       <View style={{ gap: 10 }}>
         <Button
           variant="primary"
+          icon="receipt"
           size="lg"
           onPress={() => router.push("/money/invoices/new" as never)}
         >
@@ -87,6 +89,7 @@ export function HomeScreen(): React.JSX.Element {
         <Button
           variant="secondary"
           size="lg"
+          icon="money"
           onPress={() => router.push("/money/receipts/new" as never)}
         >
           Record money received
@@ -94,6 +97,7 @@ export function HomeScreen(): React.JSX.Element {
         <Button
           variant="secondary"
           size="lg"
+          icon="upload"
           onPress={() => router.push("/money/documents/new" as never)}
         >
           Add a document
@@ -109,14 +113,32 @@ export function HomeScreen(): React.JSX.Element {
         ) : null}
       </View>
       {suggestions.error ? (
-        <Notice tone="warning">
-          Couldn’t load your tasks — {queryError(suggestions.error)}
-        </Notice>
+        <View style={{ gap: 8 }}>
+          <Notice tone="warning">
+            Your tasks couldn’t load. {queryError(suggestions.error)}
+          </Notice>
+          <Button
+            variant="secondary"
+            onPress={() => void suggestions.refetch()}
+          >
+            Retry tasks
+          </Button>
+        </View>
       ) : attention.length === 0 && !suggestions.isPending ? (
         <Card>
-          <NText variant="body" color={colors.textSecondary}>
-            Nothing needs your decision right now.
-          </NText>
+          <EmptyState
+            illustration="tasks"
+            title="Everything is in hand"
+            body="Reviews and approvals will appear here when they need your attention."
+            action={
+              <Button
+                variant="ghost"
+                onPress={() => router.push("/money/documents/new" as never)}
+              >
+                Add a document
+              </Button>
+            }
+          />
         </Card>
       ) : (
         attention

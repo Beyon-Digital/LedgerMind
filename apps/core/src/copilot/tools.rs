@@ -377,11 +377,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "extract_document_text",
-            description: "Extract text from an image media object (receipt, \
-                          invoice scan, statement photo) using on-device OCR. \
-                          Returns the extracted text plus the media object; \
-                          results are cached per content checksum. PDFs are \
-                          not supported.",
+            description: "Extract source text and page references from a PDF or image media object. Embedded PDF text is supported in every build; image recognition requires the bundled OCR models. Results are cached per content checksum.",
             required_scope: "media:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
@@ -1019,24 +1015,13 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let id = arg_str(args, "id")?;
-            #[cfg(feature = "ocr")]
-            {
-                let data_dir = std::env::var(crate::local::DATA_DIR_ENV)
-                    .ok()
-                    .map(std::path::PathBuf::from);
-                crate::ocr::extract_media_text(registry, ctx, backend, id, data_dir.as_deref())
-                    .await
-                    .map_err(|e| ToolError::Service(e.to_string()))
-                    .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
-            }
-            #[cfg(not(feature = "ocr"))]
-            {
-                let _ = backend;
-                let _ = id;
-                Err(ToolError::Service(
-                    "ocr support is not compiled into this build".into(),
-                ))
-            }
+            let data_dir = std::env::var(crate::local::DATA_DIR_ENV)
+                .ok()
+                .map(std::path::PathBuf::from);
+            crate::ocr::extract_media_text(registry, ctx, backend, id, data_dir.as_deref())
+                .await
+                .map_err(|error| ToolError::Service(error.to_string()))
+                .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
         }
 
         other if other.starts_with("sme.") => sme_dispatch(registry, ctx, other, args).await,

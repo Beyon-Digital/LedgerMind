@@ -92,15 +92,15 @@ Light and Dark use semantic aliases, not per-screen duplicated styling. Home and
 
 ## 5. Responsive and native rules
 
-| Surface | Reference | Behavior |
-|---|---|---|
-| Desktop web | 1440×960 | 232px sidebar, scoped context header, bounded scroll body, split review/source when legible |
-| Phone native | 390×852 | Platform status/safe area, clear workspace context, single-column content, bottom navigation on workspace screens |
-| Android | 412×892 | Same semantics with Android status treatment; system back and insets handled by native implementation |
-| Mobile web | 390×900 | Browser chrome example; no assumptions that the browser viewport equals the native safe area |
-| Tablet portrait | 1024×1366 | 88px rail; readable two-pane review where space permits |
-| Tablet landscape | 1194×834 | Same rail and proportional split; vertical body scrolling |
-| Native desktop | 1280×832 | Shared app body under minimal window chrome; keyboard/window behavior belongs to implementation |
+| Surface          | Reference | Behavior                                                                                                          |
+| ---------------- | --------- | ----------------------------------------------------------------------------------------------------------------- |
+| Desktop web      | 1440×960  | 232px sidebar, scoped context header, bounded scroll body, split review/source when legible                       |
+| Phone native     | 390×852   | Platform status/safe area, clear workspace context, single-column content, bottom navigation on workspace screens |
+| Android          | 412×892   | Same semantics with Android status treatment; system back and insets handled by native implementation             |
+| Mobile web       | 390×900   | Browser chrome example; no assumptions that the browser viewport equals the native safe area                      |
+| Tablet portrait  | 1024×1366 | 88px rail; readable two-pane review where space permits                                                           |
+| Tablet landscape | 1194×834  | Same rail and proportional split; vertical body scrolling                                                         |
+| Native desktop   | 1280×832  | Shared app body under minimal window chrome; keyboard/window behavior belongs to implementation                   |
 
 On focus/decision screens, phone navigation gives way to a back action and a sticky bottom primary decision button. Evidence/form content scrolls above it. Footer sizing must include safe-area insets and keyboard avoidance. Do not pin content under a button or scale desktop text down to fit.
 
@@ -152,3 +152,37 @@ This delivery is design-only. It does not authorize deployment, changing financi
 A screenshot match is insufficient. Verify each common path through real application code, including partial receipts, no duplicate reconciliation, independent payment approval, unknown outcomes, role denial, stale preview, locked period, offline draft and workspace switching. Server receipts and source evidence must substantiate what the UI says.
 
 Keep a single versioned design map. Update Figma node IDs and source reuse mappings when components change. A missing screen does not justify an unreviewed inline variant. Treat successful local manifest checks, prototype graph checks, browser/native integration tests and human usability outcomes as separate evidence categories.
+
+## 10. Implemented paper studio and auth extension — 20 October 2026
+
+The Figma 2.0.1 snapshot above remains historical design evidence. The current
+code adds a shared, token-based paper/ledger illustration family in
+`@finops/icons`, rendered by `Illustration` in both UI kits. Names are
+`documents`, `banking`, `welcome`, `tasks`, `ask`, `success`, and `security`;
+`width` defaults to 160px. `label` is optional: artwork next to equivalent text
+stays decorative. `EmptyState` accepts `illustration` with the same names.
+All icon public names remain stable; the new 24px drawings retain stroke inset
+and correct connected geometry at small sizes. These source-authored additions
+have no new Figma node IDs and must not be represented as Figma imports.
+
+Home, Tasks, Money, and Ask now use artwork in their empty states, concrete next
+actions, task retry affordances, and initial-load placeholders. They retain the
+existing REST client, tenant query keys, exact amount rendering, primary
+navigation, and financial approval boundary. Graphics remain quiet around live
+records, use semantic theme aliases, and contain no fictional balances.
+Artwork itself does not animate. Reduced motion disables shared loading and
+overlay animations without hiding loading status.
+
+Authentication shares a bounded brand/artwork/layout on web and corresponding
+scroll/keyboard-aware native composition. SSO remains the configured production
+method. The optional development email-code seam is probe-gated and truthfully
+labelled as sending no email. Provider cancellation and expiry, local runtime
+connection failure, and onboarding progress interruption each include a real
+recovery action. Callback exchange is deduplicated across StrictMode remounts;
+return locations are validated application paths. Setup retry resumes the
+existing operation rather than creating another workspace. See `docs/ui-spec.md`
+for the artwork, accessibility, auth-state, and responsive contracts.
+
+This extension records implementation, not a claim of a new Figma review,
+production deployment, native device validation, or completed finance cutover.
+Browser and package verification results belong in the implementation handoff.

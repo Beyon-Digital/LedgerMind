@@ -276,6 +276,18 @@ impl host::PerEntityLane for MigrationBackfill {
 /// version)` a worker may claim. Split out so tests embedders can extend
 /// rather than rewrite.
 pub fn standard_jobs(registry: Arc<DbRegistry>) -> JobBook {
+    standard_jobs_with_media(
+        registry,
+        crate::media::MediaBackend::from_env().ok().map(Arc::new),
+        None,
+    )
+}
+
+pub fn standard_jobs_with_media(
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    data_dir: Option<std::path::PathBuf>,
+) -> JobBook {
     // `enterprise::register_handlers` still owns the lane's exact
     // registrations — we lift the two bound handlers into ctx-free
     // factories (`StaticJob`), keeping one source of truth for the
@@ -323,6 +335,19 @@ pub fn standard_jobs(registry: Arc<DbRegistry>) -> JobBook {
                 as Arc<dyn JobHandler>
         })),
     );
+    if let Some(media) = media {
+        book.register(
+            crate::finance::evidence::document::EXTRACT_HANDLER,
+            1,
+            Arc::new(CtxJob(move |ctx: &ResolvedExecutionContext| {
+                Arc::new(crate::finance::evidence::document::ExtractHandler::new(
+                    ctx.clone(),
+                    media.clone(),
+                    data_dir.clone(),
+                )) as Arc<dyn JobHandler>
+            })),
+        );
+    }
     book
 }
 
@@ -348,8 +373,31 @@ pub fn standard_host(
     cfg: host::HostConfig,
     disabled_connectors: &[String],
 ) -> host::WorkerHost {
+    let jobs = standard_jobs(registry.clone());
+    compose_host(registry, cfg, disabled_connectors, jobs)
+}
+
+/// Local runtimes pin their media backend and model data directory; inherited
+/// hosted-storage variables must never redirect extraction outside the local vault.
+pub fn standard_host_with_media(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    media: Arc<crate::media::MediaBackend>,
+    data_dir: Option<std::path::PathBuf>,
+) -> host::WorkerHost {
+    let jobs = standard_jobs_with_media(registry.clone(), Some(media), data_dir);
+    compose_host(registry, cfg, disabled_connectors, jobs)
+}
+
+fn compose_host(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    jobs: JobBook,
+) -> host::WorkerHost {
     let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
-        .jobs(standard_jobs(registry.clone()))
+        .jobs(jobs)
         .inbox(standard_inbox(registry.clone()))
         // "intercompany" is the only registered outbox adapter — events
         // on channels with no adapter stay PENDING truthfully rather

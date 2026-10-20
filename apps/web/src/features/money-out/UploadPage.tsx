@@ -1,6 +1,17 @@
 import { useRef, useState } from "react";
 
-import { Button, CardShell, FormField, PageHeader, Select, Surface, Text } from "@finops/ui";
+import {
+  Button,
+  CardShell,
+  Checkbox,
+  FormField,
+  Illustration,
+  PageHeader,
+  Select,
+  Surface,
+  Text,
+} from "@finops/ui";
+import { documentApi, type MediaObject } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -25,13 +36,19 @@ export function UploadPage(): React.JSX.Element {
   const [documentType, setDocumentType] = useState<string>(DOCUMENT_TYPES[0].value);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [stage, setStage] = useState("");
+  const [assistWithAi, setAssistWithAi] = useState(false);
+  const savedMedia = useRef<MediaObject | null>(null);
 
   const upload = async () => {
     if (!file) return;
     setBusy(true);
     setNotice("");
     try {
-      const object = await accountingApi.uploadMedia(file);
+      setStage("Uploading your original document…");
+      const object = savedMedia.current ?? (await accountingApi.uploadMedia(file));
+      savedMedia.current = object;
+      setStage("Saving the document to your workspace…");
       const result = await registerEvidence(
         {
           document_type: documentType,
@@ -56,6 +73,10 @@ export function UploadPage(): React.JSX.Element {
         setNotice("Evidence registered but the receipt returned no id — open Evidence to find it.");
         return;
       }
+      setStage("Preparing extraction…");
+      // A queue failure must not make a successful upload look lost. The
+      // review screen can resume the same idempotent extraction request.
+      await documentApi.start(evidenceId, assistWithAi).catch(() => undefined);
       navigate(`/app/money/documents/${evidenceId}`);
     } catch (reason) {
       setNotice(queryError(reason));
@@ -68,7 +89,7 @@ export function UploadPage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Add a document"
-        subtitle="Recording a document is not posting it — extraction and review stay separate steps."
+        subtitle="Add a bill, receipt, or statement. We’ll extract the details for you to check."
       />
       {notice ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
@@ -80,11 +101,16 @@ export function UploadPage(): React.JSX.Element {
       <div className="lm-grid-2">
         <CardShell title="Document" subtitle="Stored in the vault, then registered as evidence">
           <div className="lm-form">
+            <Illustration name="documents" width={180} />
             <input
               ref={inputRef}
               type="file"
               hidden
-              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              accept=".pdf,image/*,.csv,.ofx,.qfx,.txt"
+              onChange={(event) => {
+                setFile(event.target.files?.[0] ?? null);
+                savedMedia.current = null;
+              }}
             />
             <FormField
               label="File"
@@ -94,13 +120,19 @@ export function UploadPage(): React.JSX.Element {
                   : "PDF, image, or statement file"
               }
             >
-              <Button variant="secondary" icon="upload" onClick={() => inputRef.current?.click()}>
+              <Button
+                variant="secondary"
+                icon="upload"
+                disabled={busy}
+                onClick={() => inputRef.current?.click()}
+              >
                 {file ? "Choose a different file" : "Choose a file"}
               </Button>
             </FormField>
             <FormField label="Document type">
               <Select
-                value={documentType}
+                aria-label="Document type" value={documentType}
+                disabled={busy || !!savedMedia.current}
                 onChange={(event) => setDocumentType(event.target.value)}
               >
                 {DOCUMENT_TYPES.map((type) => (
@@ -110,8 +142,25 @@ export function UploadPage(): React.JSX.Element {
                 ))}
               </Select>
             </FormField>
+            <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              <Checkbox
+                checked={assistWithAi}
+                onChange={(event) => setAssistWithAi(event.target.checked)}
+                disabled={busy}
+              />
+              Use configured AI for field suggestions
+            </label>
+            <Text variant="caption" color="secondary">
+              When selected, extracted document text is sent to your workspace’s configured AI
+              provider. Original files stay in the vault. You check every suggestion.
+            </Text>
+            {stage && busy ? (
+              <Text variant="small" role="status">
+                {stage}
+              </Text>
+            ) : null}
             <Button onClick={() => void upload()} loading={busy} disabled={!file}>
-              Upload and check details
+              Upload and extract details
             </Button>
           </div>
         </CardShell>
@@ -126,8 +175,8 @@ export function UploadPage(): React.JSX.Element {
                     : "No active book — the evidence registers unscoped; the bill step will ask for a book."}
               </Text>
               <Text variant="caption" color="tertiary">
-                Unknown upload outcome forbids a blind retry — a resubmitted upload replays the same
-                command key.
+                Extraction runs in the background. You can return later; nothing posts or imports
+                until you confirm.
               </Text>
             </div>
           </CardShell>

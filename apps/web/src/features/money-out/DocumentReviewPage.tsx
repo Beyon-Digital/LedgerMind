@@ -6,6 +6,7 @@ import {
   Button,
   CardShell,
   EmptyState,
+  Illustration,
   ErrorState,
   FormField,
   PageHeader,
@@ -14,6 +15,10 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
+import { billLinesMatchTotal, documentSuggestions, type DocumentLine } from "@finops/api-client";
+import { useDocumentExtraction } from "./useDocumentExtraction";
+import { DocumentSource } from "./DocumentSource";
+import { StatementReview } from "./StatementReview";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -21,10 +26,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   draftBillDocument,
-  extractMediaText,
-  getErrorDetail,
   moneyOutReads,
-  recordExtraction,
   registerBill,
   reviewExtraction,
   submissionKey,
@@ -40,22 +42,22 @@ interface ReviewDraft {
   declared_total: string;
   due_date: string;
   memo: string;
+  currency: string;
+  line_items: DocumentLine[];
   bill_id?: string;
+  touched_fields?: string[];
 }
 
-const draftKey = (evidenceId: string) => `lm.money-out.doc-review.${evidenceId}`;
+const draftKey = (evidenceId: string, tenant: string) =>
+  `lm.money-out.doc-review.${tenant}.${evidenceId}`;
 
-function loadDraft(evidenceId: string): ReviewDraft | null {
+function loadDraft(evidenceId: string, tenant: string): ReviewDraft | null {
   try {
-    const raw = window.localStorage.getItem(draftKey(evidenceId));
+    const raw = window.localStorage.getItem(draftKey(evidenceId, tenant));
     return raw ? (JSON.parse(raw) as ReviewDraft) : null;
   } catch {
     return null;
   }
-}
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 /** Scalar extracted fields render as labelled rows; everything else
@@ -101,6 +103,27 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
           The run recorded no readable fields — enter the bill details below.
         </Text>
       ) : null}
+      {Array.isArray(run.warnings)
+        ? run.warnings
+            .filter((warning): warning is string => typeof warning === "string")
+            .map((warning, index) => (
+              <Text key={index} variant="small" role="status">
+                {warning}
+              </Text>
+            ))
+        : null}
+      {Array.isArray(run.source_refs)
+        ? run.source_refs
+            .filter((source) => source && typeof source === "object" && "field" in source)
+            .map((source, index) => {
+              const ref = source as { field?: string; page?: number; quote?: string };
+              return (
+                <Text key={index} variant="caption" color="secondary">
+                  {ref.field?.replace(/_/g, " ")} · page {ref.page}: {ref.quote}
+                </Text>
+              );
+            })
+        : null}
     </div>
   );
 }
@@ -138,78 +161,98 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
 
   const [draft, setDraft] = useState<ReviewDraft>(
     () =>
-      loadDraft(evidenceId) ?? {
+      loadDraft(evidenceId, tenant) ?? {
         vendor_party_id: "",
         vendor_reference: "",
-        vendor_invoice_date: today(),
+        vendor_invoice_date: "",
         declared_total: "",
         due_date: "",
         memo: "",
+        currency: "",
+        line_items: [],
       },
   );
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [extracting, setExtracting] = useState(false);
+  const [assistWithAi, setAssistWithAi] = useState(false);
   const [notice, setNotice] = useState("");
   const dirty = useRef(false);
+  useEffect(() => {
+    setDraft(
+      loadDraft(evidenceId, tenant) ?? {
+        vendor_party_id: "",
+        vendor_reference: "",
+        vendor_invoice_date: "",
+        declared_total: "",
+        due_date: "",
+        memo: "",
+        currency: "",
+        line_items: [],
+      },
+    );
+    dirty.current = false;
+    touched.current = new Set(loadDraft(evidenceId, tenant)?.touched_fields ?? []);
+  }, [evidenceId, tenant]);
 
   // flow.offline — persist the form on this device; "saved on this device".
   useEffect(() => {
     if (!dirty.current) return;
     const timer = setTimeout(() => {
       try {
-        window.localStorage.setItem(draftKey(evidenceId), JSON.stringify(draft));
+        window.localStorage.setItem(
+          draftKey(evidenceId, tenant),
+          JSON.stringify({ ...draft, touched_fields: Array.from(touched.current) }),
+        );
         setSavedAt(new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }));
       } catch {
         /* storage unavailable — the screen still works, the draft doesn't persist */
       }
     }, 400);
     return () => clearTimeout(timer);
-  }, [draft, evidenceId]);
+  }, [draft, evidenceId, tenant]);
 
   const set = (patch: Partial<ReviewDraft>) => {
     dirty.current = true;
+    Object.keys(patch).forEach((key) => touched.current.add(key));
     setDraft((d) => ({ ...d, ...patch }));
   };
 
-  const extractNow = async () => {
-    const object_ = object.data;
-    if (!object_?.source_media_object_id) return;
-    setExtracting(true);
-    setNotice("");
-    try {
-      const media = await extractMediaText(object_.source_media_object_id);
-      const versionId = (await moneyOutReads.listEvidenceVersions(evidenceId)).versions[0]
-        ?.version_id;
-      if (!versionId) {
-        setNotice("No evidence version to attach the extraction to.");
-        return;
+  const extraction = useDocumentExtraction(
+    evidenceId,
+    tenant,
+    !!object.data && runs.isSuccess,
+    !!latestRun,
+  );
+  const fields = latestRun?.corrected_fields ?? latestRun?.extracted_fields;
+  const suggestions = useMemo(() => documentSuggestions(fields), [fields]);
+  const touched = useRef(new Set<string>());
+  useEffect(() => {
+    if (!latestRun) return;
+    setDraft((prev) => {
+      const patch: Partial<ReviewDraft> = {};
+      for (const key of [
+        "vendor_reference",
+        "vendor_invoice_date",
+        "due_date",
+        "declared_total",
+        "memo",
+        "currency",
+      ] as const) {
+        if (!prev[key] && !touched.current.has(key) && suggestions[key])
+          patch[key] = suggestions[key];
       }
-      await recordExtraction(
-        {
-          evidence_version_id: versionId,
-          parser_name: media.engine,
-          parser_version: "1",
-          status: media.text.trim() ? "COMPLETED" : "PARTIAL",
-          extracted_fields: { text: media.text },
-          source_refs: { media_object_id: object_.source_media_object_id },
-        },
-        submissionKey("extraction.record", { evidenceId, text: media.text.slice(0, 64) }),
-      );
-      await runs.refetch();
-    } catch (reason) {
-      const detail = getErrorDetail(reason);
-      setNotice(
-        /OCR_MODELS_UNAVAILABLE|not an image|UNSUPPORTED|Failed to fetch|not_found|NetworkError|Load failed/i.test(
-          detail,
-        )
-          ? "Extraction isn't available for this file — enter the bill details by hand."
-          : queryError(reason),
-      );
-    } finally {
-      setExtracting(false);
-    }
-  };
+      if (
+        !prev.line_items?.length &&
+        !touched.current.has("line_items") &&
+        suggestions.line_items.length
+      )
+        patch.line_items = suggestions.line_items;
+      return { ...prev, ...patch };
+    });
+  }, [latestRun, suggestions]);
+  const isStatement = object.data?.document_type === "BANK_STATEMENT";
+  const isBill =
+    object.data?.document_type === "SUPPLIER_BILL" || object.data?.document_type === "RECEIPT";
 
   const missingBook = !book.isLoading && !book.data;
   const canSubmit = useMemo(
@@ -218,6 +261,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       !!draft.vendor_reference.trim() &&
       !!draft.vendor_invoice_date &&
       !!draft.declared_total.trim() &&
+      billLinesMatchTotal(draft.line_items ?? [], draft.declared_total) &&
       !!book.data &&
       !busy,
     [draft, book.data, busy],
@@ -238,7 +282,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
             vendor_reference: draft.vendor_reference,
             vendor_invoice_date: draft.vendor_invoice_date,
             declared_total: draft.declared_total,
-            currency: profile.data?.functional_currency ?? "INR",
+            currency: draft.currency || profile.data?.functional_currency || "INR",
           },
           submissionKey("extraction.review", { run: latestRun.run_id, draft }),
         );
@@ -247,16 +291,18 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
         {
           party_id: draft.vendor_party_id,
           book_id: book.data,
-          currency: profile.data?.functional_currency ?? "INR",
+          currency: draft.currency || profile.data?.functional_currency || "INR",
           due_date: draft.due_date || null,
           memo: draft.memo || `Vendor bill ${draft.vendor_reference}`,
-          lines: [
-            {
-              description: draft.memo || `Vendor bill ${draft.vendor_reference}`,
-              quantity: "1",
-              unit_price: draft.declared_total,
-            },
-          ],
+          lines: draft.line_items?.length
+            ? draft.line_items
+            : [
+                {
+                  description: draft.memo || `Vendor bill ${draft.vendor_reference}`,
+                  quantity: "1.0000",
+                  unit_price: draft.declared_total,
+                },
+              ],
         },
         submissionKey("commercial.document.draft", { evidenceId, draft }),
       );
@@ -285,7 +331,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       }
       dirty.current = false;
       window.localStorage.setItem(
-        draftKey(evidenceId),
+        draftKey(evidenceId, tenant),
         JSON.stringify({ ...draft, bill_id: billId }),
       );
       const suspect =
@@ -319,15 +365,21 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
     <div className="lm-page">
       <PageHeader
         title="Check extracted details"
-        subtitle="Confirm what the vendor actually billed — the bill registers as a draft, never posted."
+        subtitle={
+          isStatement
+            ? "Check statement transactions against the original before importing into Banking."
+            : isBill
+              ? "Check the suggested details against the original. Nothing posts until you approve it."
+              : "Read and keep the original document and its extracted content."
+        }
         actions={
           savedAt ? <Badge tone="neutral">{`Saved on this device · ${savedAt}`}</Badge> : undefined
         }
       />
-      {notice ? (
+      {notice || extraction.error ? (
         <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
           <Text variant="small" color="primary">
-            {notice}
+            {notice || extraction.error}
           </Text>
         </Surface>
       ) : null}
@@ -361,6 +413,9 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                       </Text>
                     </div>
                   ))}
+                  {object.data.source_media_object_id ? (
+                    <DocumentSource mediaId={object.data.source_media_object_id} tenant={tenant} />
+                  ) : null}
                 </div>
               ) : null}
             </CardShell>
@@ -376,97 +431,214 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                 <ExtractedFields run={latestRun} />
               ) : (
                 <EmptyState
-                  icon="file"
-                  title="Nothing extracted yet"
-                  body="Run on-device OCR to pull text from the file, or enter the bill details directly."
+                  illustration="documents"
+                  title={extraction.working ? "Reading your document" : "Ready to extract"}
+                  body={
+                    extraction.working
+                      ? "You can leave this page and return. The original is saved and processing continues."
+                      : "Extraction suggestions appear here. You can also enter details from the original."
+                  }
                 />
               )}
+              {extraction.working ? (
+                <Text variant="small" role="status">
+                  {extraction.job?.state === "LEASED"
+                    ? "Extracting text and checking suggestions…"
+                    : "Waiting for the extraction worker…"}
+                </Text>
+              ) : null}
+              {runs.error ? (
+                <Text variant="small" role="alert">
+                  Extraction history could not load.{" "}
+                  <button onClick={() => void runs.refetch()}>Retry history</button>
+                </Text>
+              ) : null}
+              <label style={{ display: "flex", gap: 8, margin: "12px 0" }}>
+                <input
+                  type="checkbox"
+                  checked={assistWithAi}
+                  onChange={(e) => setAssistWithAi(e.target.checked)}
+                  disabled={extraction.working}
+                />
+                Use configured AI for field suggestions
+              </label>
+              <Text variant="caption" color="secondary">
+                When selected, extracted text is sent to your configured AI provider. Suggestions
+                always need your review.
+              </Text>
               <Button
                 variant="secondary"
-                icon="sparkles"
-                onClick={() => void extractNow()}
-                loading={extracting}
+                icon="ask"
+                onClick={() => void extraction.start(assistWithAi, true)}
+                loading={extraction.working}
                 disabled={!object.data?.source_media_object_id}
               >
-                {latestRun ? "Re-run extraction" : "Extract text on this device"}
+                {latestRun ? "Extract again" : "Extract details"}
               </Button>
             </CardShell>
           </div>
-          <CardShell title="Bill details" subtitle="Fields needing confirmation">
-            <div className="lm-form">
-              <FormField label="Vendor" required>
-                <Select
-                  value={draft.vendor_party_id}
-                  onChange={(event) => set({ vendor_party_id: event.target.value })}
-                >
-                  <option value="">Choose a vendor…</option>
-                  {(vendors.data?.contacts ?? [])
-                    .filter((contact) => contact.party_id)
-                    .map((contact) => (
-                      <option key={contact.party_id} value={contact.party_id ?? ""}>
-                        {contact.name}
-                      </option>
+          {isStatement ? (
+            <StatementReview
+              tenant={tenant}
+              key={`${tenant}:${evidenceId}`}
+              evidenceId={evidenceId}
+              runId={latestRun?.run_id}
+              fields={fields}
+              bookId={book.data ?? null}
+            />
+          ) : isBill ? (
+            <CardShell title="Bill details" subtitle="Suggested fields need your confirmation">
+              <Illustration name="documents" width={120} />
+              <div className="lm-form">
+                {suggestions.vendor_name ? (
+                  <Text variant="small" color="secondary">
+                    Vendor on source: {suggestions.vendor_name}. Choose the matching contact below.
+                  </Text>
+                ) : null}
+                <FormField label="Vendor" required>
+                  <Select
+                    aria-label="Vendor"
+                    value={draft.vendor_party_id}
+                    onChange={(event) => set({ vendor_party_id: event.target.value })}
+                  >
+                    <option value="">Choose a vendor…</option>
+                    {(vendors.data?.contacts ?? [])
+                      .filter((contact) => contact.party_id)
+                      .map((contact) => (
+                        <option key={contact.party_id} value={contact.party_id ?? ""}>
+                          {contact.name}
+                        </option>
+                      ))}
+                  </Select>
+                </FormField>
+                <div className="lm-form-grid">
+                  <FormField label="Vendor reference" required>
+                    <TextField
+                      aria-label="Vendor reference"
+                      value={draft.vendor_reference}
+                      placeholder="e.g. PPS-208"
+                      onChange={(event) => set({ vendor_reference: event.target.value })}
+                    />
+                  </FormField>
+                  <FormField label="Invoice date" required>
+                    <TextField
+                      type="date"
+                      aria-label="Invoice date"
+                      value={draft.vendor_invoice_date}
+                      onChange={(event) => set({ vendor_invoice_date: event.target.value })}
+                    />
+                  </FormField>
+                  <FormField label="Currency">
+                    <TextField
+                      aria-label="Currency"
+                      value={draft.currency || profile.data?.functional_currency || "INR"}
+                      maxLength={3}
+                      onChange={(event) => set({ currency: event.target.value.toUpperCase() })}
+                    />
+                  </FormField>
+                  <FormField
+                    label="Declared total"
+                    hint={`${profile.data?.functional_currency ?? "INR"} — exact money, four decimals`}
+                    required
+                  >
+                    <TextField
+                      aria-label="Declared total"
+                      value={draft.declared_total}
+                      placeholder="0.0000"
+                      inputMode="decimal"
+                      onChange={(event) => set({ declared_total: event.target.value })}
+                    />
+                  </FormField>
+                  <FormField label="Due date">
+                    <TextField
+                      type="date"
+                      aria-label="Due date"
+                      value={draft.due_date}
+                      onChange={(event) => set({ due_date: event.target.value })}
+                    />
+                  </FormField>
+                </div>
+                <FormField label="Memo">
+                  <TextField
+                    aria-label="Memo"
+                    value={draft.memo}
+                    placeholder="What this bill is for"
+                    onChange={(event) => set({ memo: event.target.value })}
+                  />
+                </FormField>
+                {draft.line_items?.length ? (
+                  <fieldset
+                    style={{
+                      border: "1px solid var(--lm-border-default)",
+                      borderRadius: 12,
+                      padding: 12,
+                    }}
+                  >
+                    <legend>Suggested line items</legend>
+                    {draft.line_items.map((line, index) => (
+                      <div className="lm-form" key={index}>
+                        <Text variant="caption">Line {index + 1}</Text>
+                        {(["description", "quantity", "unit_price"] as const).map((field) => (
+                          <FormField key={field} label={field.replace(/_/g, " ")}>
+                            <TextField
+                              aria-label={`Line ${index + 1} ${field}`}
+                              value={line[field]}
+                              onChange={(event) =>
+                                set({
+                                  line_items: draft.line_items.map((item, i) =>
+                                    i === index ? { ...item, [field]: event.target.value } : item,
+                                  ),
+                                })
+                              }
+                            />
+                          </FormField>
+                        ))}
+                      </div>
                     ))}
-                </Select>
-              </FormField>
-              <div className="lm-form-grid">
-                <FormField label="Vendor reference" required>
-                  <TextField
-                    value={draft.vendor_reference}
-                    placeholder="e.g. PPS-208"
-                    onChange={(event) => set({ vendor_reference: event.target.value })}
+                    <Button variant="ghost" onClick={() => set({ line_items: [] })}>
+                      Use a single line for the declared total
+                    </Button>
+                    <Text variant="caption">
+                      Check that line prices include the full amount you intend to register. Tax and
+                      posting are reviewed separately.
+                    </Text>
+                  </fieldset>
+                ) : null}
+                {missingBook ? (
+                  <ErrorState
+                    title="No active book"
+                    body="This workspace has no primary book yet — the bill can't be drafted until one exists."
                   />
-                </FormField>
-                <FormField label="Invoice date" required>
-                  <TextField
-                    type="date"
-                    value={draft.vendor_invoice_date}
-                    onChange={(event) => set({ vendor_invoice_date: event.target.value })}
-                  />
-                </FormField>
-                <FormField
-                  label="Declared total"
-                  hint={`${profile.data?.functional_currency ?? "INR"} — exact money, four decimals`}
-                  required
-                >
-                  <TextField
-                    value={draft.declared_total}
-                    placeholder="0.0000"
-                    inputMode="decimal"
-                    onChange={(event) => set({ declared_total: event.target.value })}
-                  />
-                </FormField>
-                <FormField label="Due date">
-                  <TextField
-                    type="date"
-                    value={draft.due_date}
-                    onChange={(event) => set({ due_date: event.target.value })}
-                  />
-                </FormField>
+                ) : null}
+                <div className="lm-sticky-cta">
+                  {draft.line_items?.length &&
+                  !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
+                    <Text variant="small" role="alert">
+                      Check the line items: their exact total must equal the declared total. You can
+                      use a single summary line instead.
+                    </Text>
+                  ) : null}
+                  <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
+                    Confirm details
+                  </Button>
+                  <Text variant="caption" color="tertiary">
+                    Registers the bill as a draft — approval and posting stay separate.
+                  </Text>
+                </div>
               </div>
-              <FormField label="Memo">
-                <TextField
-                  value={draft.memo}
-                  placeholder="What this bill is for"
-                  onChange={(event) => set({ memo: event.target.value })}
-                />
-              </FormField>
-              {missingBook ? (
-                <ErrorState
-                  title="No active book"
-                  body="This workspace has no primary book yet — the bill can't be drafted until one exists."
-                />
-              ) : null}
-              <div className="lm-sticky-cta">
-                <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
-                  Confirm details
-                </Button>
-                <Text variant="caption" color="tertiary">
-                  Registers the bill as a draft — approval and posting stay separate.
-                </Text>
-              </div>
-            </div>
-          </CardShell>
+            </CardShell>
+          ) : (
+            <CardShell title="Document saved" subtitle="This document is kept as evidence">
+              <Illustration name="documents" width={160} />
+              <Text variant="small">
+                Read the extracted content alongside the original. This document type does not
+                create a supplier bill.
+              </Text>
+              <Button variant="secondary" onClick={() => navigate("/app/money/evidence")}>
+                Open Documents
+              </Button>
+            </CardShell>
+          )}
         </div>
       )}
     </div>

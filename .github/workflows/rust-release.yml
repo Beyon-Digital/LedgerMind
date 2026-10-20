@@ -8,6 +8,8 @@ on:
       - 'apps/core/tests-container/**'
       - 'apps/core/proptest-regressions/**'
       - 'apps/core/migrations/**'
+      - 'scripts/fetch-ocr-models.sh'
+      - 'apps/core/build.rs'
       - 'apps/core/Cargo.toml'
       - 'apps/core/Cargo.lock'
       - 'apps/core/.cargo/**'
@@ -21,6 +23,8 @@ on:
       - 'apps/core/tests-container/**'
       - 'apps/core/proptest-regressions/**'
       - 'apps/core/migrations/**'
+      - 'scripts/fetch-ocr-models.sh'
+      - 'apps/core/build.rs'
       - 'apps/core/Cargo.toml'
       - 'apps/core/Cargo.lock'
       - 'apps/core/.cargo/**'
@@ -93,9 +97,12 @@ jobs:
         working-directory: apps/core
         run: cargo fmt --check
 
+      - name: Fetch pinned OCR models for packaged extraction
+        run: scripts/fetch-ocr-models.sh
+
       - name: Run clippy
         working-directory: apps/core
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets --features ocr -- -D warnings
 
       # HC01: counts, not just exit code — a green run with zero executed
       # tests is BLOCKED, never PASS. The wrapper parses `test result:`
@@ -105,13 +112,19 @@ jobs:
         run: >-
           python3 ../../scripts/run-suite-counted.py
           --min-executed 100 --max-ignored 0 --timeout-seconds 2400
-          -- cargo test --locked
+          -- cargo test --locked --features ocr
+
+      - name: Verify extraction route in builds without OCR
+        working-directory: apps/core
+        run: |
+          cargo test --locked --no-default-features --lib ocr::tests
+          cargo test --locked --no-default-features --lib extraction_routes_are_mounted
 
       - name: Build Linux release binaries
         working-directory: apps/core
         run: >-
           cargo build --release --locked
-          --bin core --bin core-worker
+          --bin core --bin core-worker --features ocr
           --target "${LINUX_TARGET}"
 
       - name: Stage Linux release artifacts

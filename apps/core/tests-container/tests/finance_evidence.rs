@@ -27,7 +27,16 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod ocr {
+    pub use core_lib::ocr::*;
+}
+mod document {
+    pub use core_lib::finance::evidence::document::*;
+}
 mod finance {
+    pub mod jobs {
+        pub use core_lib::finance::jobs::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }

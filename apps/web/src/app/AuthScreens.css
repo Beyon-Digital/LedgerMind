@@ -1,0 +1,70 @@
+.lm-gate.lm-auth-gate {
+  min-height: 100dvh;
+  padding: clamp(20px, 5vw, 64px) 20px;
+}
+
+.lm-gate-card.lm-auth-card {
+  width: min(100%, 464px);
+  max-width: 464px;
+  gap: 22px;
+}
+
+.lm-auth-brand,
+.lm-auth-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lm-auth-art {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.lm-auth-art svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.lm-auth-heading {
+  max-width: 38ch;
+}
+
+.lm-auth-card > a {
+  align-self: flex-start;
+}
+
+.lm-auth-demo {
+  padding-top: 20px;
+  border-top: 1px solid var(--lm-border-default);
+}
+
+@media (max-width: 480px) {
+  .lm-gate-card.lm-auth-card {
+    gap: 18px;
+    padding: 24px;
+  }
+
+  .lm-auth-art svg {
+    width: 156px;
+  }
+}
+
+/* Onboarding options share one grid row on wide layouts. At phone widths
+ * each option spans the whole grid so its copy and selection stay visible. */
+.lm-gate-card .lm-onboarding-choices > button {
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  .lm-gate-card .lm-onboarding-choices > button {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Setup selects use the same body-sized target as adjacent text fields. */
+.lm-gate-card .lm-form .fu-select {
+  min-height: var(--lm-input-h, 52px);
+  font-size: 16px;
+}

@@ -499,9 +499,9 @@ export function CopilotScreen(): React.JSX.Element {
           >
             {!selectedId ? (
               <EmptyState
-                icon="sparkles"
-                title="Ask LedgerMind anything"
-                body="Ask answers from your ledger, documents, and reports — every write waits for your approval."
+                illustration="ask"
+                title="A clearer picture of your business"
+                body="Ask a question about your money, explore a document, or prepare a next step. You review and approve every financial action."
                 action={
                   <Button
                     size="sm"

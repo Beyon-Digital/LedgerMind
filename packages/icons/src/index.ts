@@ -50,6 +50,7 @@ export const iconNames = [
 export type IconName = (typeof iconNames)[number];
 
 import { iconGlyphs } from "./glyphs";
+import { studioGlyphs } from "./studio-glyphs";
 
 const keyByName: Record<IconName, string> = {
   /* v2.0.1 canonical → glyph (design-map `atom.icon.*` adapter mapping) */
@@ -98,7 +99,15 @@ const keyByName: Record<IconName, string> = {
 };
 
 export function glyphFor(name: IconName): import("./glyphs").Glyph {
-  const glyph = iconGlyphs[keyByName[name]];
+  const glyph = studioGlyphs[keyByName[name]] ?? iconGlyphs[keyByName[name]];
   if (!glyph) throw new Error(`Unknown icon: ${name}`);
   return glyph;
 }
+
+export { illustrationArtwork } from "./illustrations";
+export type {
+  IllustrationArtwork,
+  IllustrationName,
+  IllustrationPath,
+  IllustrationTone,
+} from "./illustrations";

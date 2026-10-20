@@ -36,7 +36,9 @@ function authHeaders(): Record<string, string> {
 
 /** Raw-body upload via expo-file-system `uploadAsync` — same contract as
  * the web `rawUpload` (octet-stream + x-filename). */
-export async function uploadDocument(doc: PickedDocument): Promise<MediaObject> {
+export async function uploadDocument(
+  doc: PickedDocument,
+): Promise<MediaObject> {
   const response = await FileSystem.uploadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media`,
     doc.uri,
@@ -60,7 +62,10 @@ export async function uploadDocument(doc: PickedDocument): Promise<MediaObject> 
 
 /** Download to the cache dir and hand off to the OS share sheet. */
 export async function shareDocument(object: MediaObject): Promise<void> {
-  const name = object.original_filename ?? object.object_key.split("/").at(-1) ?? object.id;
+  const name =
+    object.original_filename ??
+    object.object_key.split("/").at(-1) ??
+    object.id;
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(object.id)}/download`,
     `${FileSystem.cacheDirectory}${name}`,
@@ -72,4 +77,22 @@ export async function shareDocument(object: MediaObject): Promise<void> {
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(download.uri, { mimeType: object.content_type });
   }
+}
+
+/** Local media GET returns bytes, not JSON metadata. Use the stable
+ * authenticated download endpoint on both local and hosted runtimes. */
+export async function shareStoredDocument(mediaId: string): Promise<void> {
+  const download = await FileSystem.downloadAsync(
+    `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(mediaId)}/download`,
+    `${FileSystem.cacheDirectory}document-${mediaId}`,
+    { headers: authHeaders() },
+  );
+  if (download.status >= 400)
+    throw new Error(`Original document could not load (${download.status}).`);
+  if (!(await Sharing.isAvailableAsync()))
+    throw new Error("Document sharing is unavailable on this device.");
+  await Sharing.shareAsync(download.uri, {
+    mimeType:
+      download.headers["Content-Type"] ?? download.headers["content-type"],
+  });
 }

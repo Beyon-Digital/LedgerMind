@@ -1,0 +1,128 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  sessionStorage.clear();
+  window.__LEDGERMIND_CONFIG__ = {
+    authIssuerUrl: "https://identity.example",
+    authClientId: "ledger-web",
+    authAudience: "ledger-api",
+  };
+});
+
+function callback(query = "code=one-use-code&state=expected"): void {
+  window.history.replaceState({}, "", `/auth/callback?${query}`);
+  sessionStorage.setItem("ledgermind.pkce_verifier", "pkce-secret");
+  sessionStorage.setItem("ledgermind.oauth_state", "expected");
+  sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));
+}
+
+describe("secure sign-in completion", () => {
+  it("shares a single-use exchange and consumes the validated return location", async () => {
+    callback();
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ access_token: "session" }));
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    auth.rememberAuthReturnPath("/app/documents?status=review#latest");
+    const first = auth.finishAuthCallback();
+    expect(auth.finishAuthCallback()).toBe(first);
+    await expect(first).resolves.toBe("/app/documents?status=review#latest");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(auth.readAccessToken()).toBe("session");
+    expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
+    expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
+  });
+
+  it.each([
+    "https://outside.example/app/home",
+    "//outside.example/app/home",
+    "/app/../auth/callback",
+    "/app/%2e%2e/auth/callback",
+    "/app/%5coutside.example",
+    "/app/sign-in",
+    "/app/verify-code?email=person",
+    "/app/home\n",
+    "/app/%broken",
+  ])("rejects unsafe or looping stored return paths: %s", async (path) => {
+    const auth = await import("./auth");
+    expect(auth.safeAuthReturnPath(path)).toBeNull();
+    sessionStorage.setItem("ledgermind.after_sign_in", path);
+    expect(auth.consumeAuthReturnPath()).toBe("/app/onboarding");
+    expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
+  });
+
+  it("connects cloud AI without replacing the local session bearer", async () => {
+    callback();
+    localStorage.setItem("ledgermind.access_token", "local-session");
+    sessionStorage.setItem("ledgermind.auth_intent", "cloud");
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ access_token: "cloud-token" }))
+      .mockResolvedValueOnce(Response.json({ connected: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await expect(auth.finishAuthCallback()).resolves.toBe("/app/settings");
+    expect(auth.readAccessToken()).toBe("local-session");
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/local/cloud/connect",
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: "Bearer local-session" }),
+        body: JSON.stringify({ token: "cloud-token" }),
+      }),
+    );
+  });
+
+  it("explains provider cancellation and clears authorization secrets", async () => {
+    callback("error=access_denied&state=expected");
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await expect(auth.finishAuthCallback()).rejects.toThrow("Sign-in was cancelled");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
+  });
+
+  it("rejects mismatched state and expired flows before exchanging", async () => {
+    callback();
+    sessionStorage.setItem("ledgermind.oauth_started", String(Date.now() - 11 * 60 * 1000));
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await expect(auth.finishAuthCallback()).rejects.toThrow("expired");
+    callback("code=other-code&state=untrusted");
+    await expect(auth.finishAuthCallback()).rejects.toThrow("incomplete or expired");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("clears failed flows and accepts a subsequent fresh callback", async () => {
+    callback();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ access_token: "new-session" }));
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await expect(auth.finishAuthCallback()).rejects.toThrow("expired or was already used");
+    callback("code=fresh-code&state=expected");
+    await expect(auth.finishAuthCallback()).resolves.toBe("/app/onboarding");
+    expect(auth.readAccessToken()).toBe("new-session");
+  });
+});
+
+describe("deployed sign-in methods", () => {
+  it("never probes the development token issuer in a production client", async () => {
+    vi.stubEnv("DEV", false);
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const emailAuth = await import("./email-auth");
+    await expect(emailAuth.devAuthAvailable()).resolves.toBe(false);
+    await expect(emailAuth.requestEmailCode("owner@example.com")).resolves.toMatchObject({
+      delivered: false,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+});

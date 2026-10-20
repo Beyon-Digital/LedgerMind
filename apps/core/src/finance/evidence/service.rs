@@ -748,3 +748,165 @@ pub async fn deletion_eligibility(
     })
     .await
 }
+
+/// Start an immutable-version-bound extraction as durable, fenced work.
+/// Reconnects and concurrent callers converge even with different transport
+/// idempotency keys. Only an explicit retry can replace a terminal failure.
+pub async fn start_extraction(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    evidence_id: Uuid,
+    assist_with_ai: bool,
+    retry: bool,
+) -> Result<Execution, CommandError> {
+    use crate::finance::jobs::{queue, types::JobState};
+    use sea_orm::ConnectionTrait;
+    let model_signature = super::document::model_signature(assist_with_ai);
+    let env = envelope(
+        ctx,
+        "evidence.extract",
+        idempotency_key,
+        serde_json::json!({
+            "evidence_id": evidence_id, "assist_with_ai": assist_with_ai, "retry": retry,
+        }),
+        Some(CommandTarget {
+            resource_kind: "evidence_object".into(),
+            resource_id: evidence_id.to_string(),
+            expected_version: None,
+        }),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let object = objects::fetch_in_scope(tx, &inv.context, evidence_id).await?;
+            if object.is_redacted() { return Err(CommandError::forbidden("evidence_redacted")); }
+            // Serializes latest-version selection and first-job creation.
+            tx.execute(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
+                "SELECT evidence_id FROM evidence_objects WHERE evidence_id = $1 FOR UPDATE", [evidence_id.into()])).await?;
+            let version = versions::latest(tx, evidence_id).await?
+                .ok_or_else(|| CommandError::not_found("evidence_version", evidence_id))?;
+            if version.media_object_id.is_none() && object.source_media_object_id.is_none() {
+                return Err(CommandError::forbidden("extraction_requires_media_object"));
+            }
+            let existing = latest_extraction_job(tx, evidence_id, Some(version.version_id), Some(assist_with_ai), Some(&model_signature)).await?;
+            let existing = if let Some(job_id) = existing {
+                queue::get(tx, job_id).await.map_err(job_command_error)?
+            } else { None };
+            let job = if let Some(job) = existing.as_ref().filter(|job| !retry || !matches!(job.state, JobState::Dead | JobState::Cancelled)) {
+                (job.job_id, true)
+            } else {
+                let retry_suffix = existing.as_ref().map(|job| job.job_id.to_string()).unwrap_or_else(|| "initial".into());
+                let input = serde_json::json!({
+                    "evidence_id": evidence_id, "evidence_version_id": version.version_id,
+                    "checksum_sha256": version.content_checksum, "parser_version": crate::ocr::PARSER_VERSION,
+                    "assist_with_ai": assist_with_ai, "model_signature": model_signature,
+                });
+                let outcome = queue::enqueue(tx, &inv.context.tenant_id(), &queue::NewJob {
+                    handler: super::document::EXTRACT_HANDLER.into(), handler_version: 1,
+                    dedupe_key: format!("extract:{}:{}:{}:{}:{retry_suffix}", version.version_id, crate::ocr::PARSER_VERSION, assist_with_ai, model_signature),
+                    input, entity_id: inv.context.entity_id(), book_id: inv.context.book_id(),
+                    command_id: Some(inv.command_id), effect_id: None, due_at: None, max_attempts: 3,
+                    correlation_id: inv.context.correlation_id().map(str::to_string),
+                    causation_id: Some(inv.command_id.to_string()),
+                }).await.map_err(job_command_error)?;
+                (outcome.job_id, outcome.deduplicated)
+            };
+            Ok(uow::succeeded(serde_json::json!({
+                "job_id": job.0, "evidence_id": evidence_id,
+                "evidence_version_id": version.version_id, "deduplicated": job.1,
+            }), vec![BusinessId {kind: "extraction_job".into(), id: job.0.to_string()}],
+                vec![effect("EXTRACTION_JOB", format!("extraction_job:{}", job.0), inv.context.book_id(), Some(job.0.to_string()))]))
+        })
+    }).await
+}
+
+fn job_command_error(error: crate::finance::jobs::JobsError) -> CommandError {
+    CommandError::new(error.code(), error.reason(), error.next_action())
+}
+
+async fn latest_extraction_job(
+    tx: &DatabaseTransaction,
+    evidence_id: Uuid,
+    version_id: Option<Uuid>,
+    assist_with_ai: Option<bool>,
+    model_signature: Option<&str>,
+) -> Result<Option<Uuid>, EvidenceError> {
+    use sea_orm::ConnectionTrait;
+    let row = tx
+        .query_one(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT job_id FROM jobs WHERE handler = $1 AND input->>'evidence_id' = $2 \
+         AND ($3::text IS NULL OR input->>'evidence_version_id' = $3) \
+         AND ($4::boolean IS NULL OR (input->>'assist_with_ai')::boolean = $4) \
+         AND ($5::text IS NULL OR (input->>'model_signature' = $5 AND input->>'parser_version' = $6)) \
+         ORDER BY created_at DESC, job_id DESC LIMIT 1",
+            [
+                super::document::EXTRACT_HANDLER.into(),
+                evidence_id.to_string().into(),
+                version_id.map(|id| id.to_string()).into(),
+                assist_with_ai.into(),
+                model_signature.map(str::to_string).into(),
+                crate::ocr::PARSER_VERSION.into(),
+            ],
+        ))
+        .await?;
+    row.map(|row| row.try_get("", "job_id").map_err(EvidenceError::from))
+        .transpose()
+}
+
+/// Scope-checked progress independent of any device's transient upload state.
+pub async fn extraction_status(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    job_id: Option<Uuid>,
+    evidence_id: Option<Uuid>,
+) -> Result<serde_json::Value, EvidenceError> {
+    let ctx_owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let job_id = match job_id {
+                Some(id) => Some(id),
+                None => {
+                    let evidence_id = evidence_id.ok_or_else(|| {
+                        EvidenceError::forbidden("job_id_or_evidence_id_required")
+                    })?;
+                    objects::fetch_in_scope(tx, &ctx_owned, evidence_id).await?;
+                    latest_extraction_job(tx, evidence_id, None, None, None).await?
+                }
+            };
+            let Some(job_id) = job_id else {
+                return Ok(serde_json::Value::Null);
+            };
+            let job = crate::finance::jobs::queue::get(tx, job_id)
+                .await
+                .map_err(|error| {
+                    EvidenceError::new(error.code(), error.reason(), error.next_action())
+                })?
+                .ok_or_else(|| EvidenceError::not_found("extraction_job", job_id))?;
+            if job.handler != super::document::EXTRACT_HANDLER
+                || job.entity_id != ctx_owned.entity_id()
+            {
+                return Err(EvidenceError::not_found("extraction_job", job_id));
+            }
+            let object_id = job
+                .input
+                .get("evidence_id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| EvidenceError::not_found("extraction_job", job_id))?;
+            objects::fetch_in_scope(tx, &ctx_owned, object_id).await?;
+            if evidence_id.is_some_and(|requested| requested != object_id) {
+                return Err(EvidenceError::not_found("extraction_job", job_id));
+            }
+            Ok(serde_json::json!({
+                "job_id": job_id, "evidence_id": object_id,
+                "evidence_version_id": job.input.get("evidence_version_id"),
+                "state": job.state.as_str(), "attempts": job.attempts,
+                "assist_with_ai": job.input.get("assist_with_ai"),
+                "run_id": job.result.as_ref().and_then(|result| result.get("run_id")),
+                "last_error_code": job.last_error_code, "last_error_reason": job.last_error_reason,
+            }))
+        })
+    })
+    .await
+}

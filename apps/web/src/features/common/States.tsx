@@ -1,5 +1,11 @@
 import { ApiError } from "@finops/api-client";
-import { Button, Surface, Text } from "@finops/ui";
+import {
+  Button,
+  EmptyState as SharedEmptyState,
+  Surface,
+  Text,
+  type IllustrationName,
+} from "@finops/ui";
 
 /** Shared padded panel — the surface card used across v2 screens
  * (radius-20, 1px border, 20px padding). */
@@ -109,20 +115,16 @@ export function EmptyState({
   title,
   body,
   action,
+  illustration,
 }: {
   title: string;
   body: string;
   action?: React.ReactNode;
+  illustration?: IllustrationName;
 }): React.JSX.Element {
   return (
     <Card>
-      <Text variant="heading" color="primary" as="h2">
-        {title}
-      </Text>
-      <Text variant="body" color="secondary" as="p" style={{ marginTop: 6 }}>
-        {body}
-      </Text>
-      {action ? <div style={{ marginTop: 14 }}>{action}</div> : null}
+      <SharedEmptyState title={title} body={body} action={action} illustration={illustration} />
     </Card>
   );
 }

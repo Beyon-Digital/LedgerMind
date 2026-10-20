@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -11,19 +11,27 @@ import {
   FormField,
   ListRow,
   NText,
+  NSwitch,
+  Illustration,
   Surface,
   TextField,
   useTheme,
 } from "@finops/ui-native";
 
+import {
+  billLinesMatchTotal,
+  documentSuggestions,
+  type DocumentLine,
+} from "@finops/api-client";
+import { shareStoredDocument } from "../../lib/documents";
+import { useDocumentExtraction } from "./useDocumentExtraction";
+import { StatementReview } from "./StatementReview";
 import { accountingApi } from "../../lib/api";
 import { usePrimaryBook } from "../../lib/finance";
 import {
   draftBillDocument,
-  extractMediaText,
   getErrorDetail,
   moneyOutReads,
-  recordExtraction,
   registerBill,
   reviewExtraction,
   submissionKey,
@@ -41,7 +49,10 @@ interface ReviewDraft {
   declared_total: string;
   due_date: string;
   memo: string;
+  currency: string;
+  line_items: DocumentLine[];
   bill_id?: string;
+  touched_fields?: string[];
 }
 
 const EMPTY_DRAFT: ReviewDraft = {
@@ -51,10 +62,12 @@ const EMPTY_DRAFT: ReviewDraft = {
   declared_total: "",
   due_date: "",
   memo: "",
+  currency: "",
+  line_items: [],
 };
 
-const draftKey = (evidenceId: string) =>
-  `lm.money-out.doc-review.${evidenceId}`;
+const draftKey = (evidenceId: string, tenant: string) =>
+  `lm.money-out.doc-review.${tenant}.${evidenceId}`;
 
 /** screen.document-review — "Check extracted details" + flow.offline's
  * local-draft leg. The draft persists to AsyncStorage on every keystroke —
@@ -66,7 +79,6 @@ export function DocumentReviewScreen(): React.JSX.Element {
   const { id: raw } = useLocalSearchParams<{ id: string }>();
   const evidenceId = decodeURIComponent(raw ?? "");
   const tenant = useActiveTenant();
-  const queryClient = useQueryClient();
   const book = usePrimaryBook();
 
   const object = useQuery({
@@ -78,17 +90,6 @@ export function DocumentReviewScreen(): React.JSX.Element {
     ],
     queryFn: () => moneyOutReads.getEvidenceObject(evidenceId),
     staleTime: stale.feed,
-  });
-  const versions = useQuery({
-    queryKey: [
-      ...workspaceKeys.tenant(tenant),
-      "money-out",
-      "evidence-versions",
-      evidenceId,
-    ],
-    queryFn: () => moneyOutReads.listEvidenceVersions(evidenceId),
-    staleTime: stale.feed,
-    enabled: !!object.data,
   });
   const runs = useQuery({
     queryKey: [
@@ -117,31 +118,48 @@ export function DocumentReviewScreen(): React.JSX.Element {
   const [hydrated, setHydrated] = useState(false);
   const [busy, setBusy] = useState<"" | "extract" | "confirm">("");
   const [notice, setNotice] = useState("");
+  const [assistWithAi, setAssistWithAi] = useState(false);
+  const touched = useRef(new Set<string>());
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // flow.offline — hydrate the on-device draft once.
   useEffect(() => {
     let cancelled = false;
-    void AsyncStorage.getItem(draftKey(evidenceId)).then((stored) => {
-      if (cancelled) return;
-      if (stored) {
-        try {
-          const parsed = JSON.parse(stored) as {
-            draft?: ReviewDraft;
-            savedAt?: string;
-          };
-          if (parsed.draft) setDraft({ ...EMPTY_DRAFT, ...parsed.draft });
-          if (parsed.savedAt) setSavedAt(parsed.savedAt);
-        } catch {
-          /* corrupt draft — start clean */
+    setHydrated(false);
+    setDraft(EMPTY_DRAFT);
+    touched.current.clear();
+    void AsyncStorage.getItem(draftKey(evidenceId, tenant))
+      .then((stored) => {
+        if (cancelled) return;
+        if (stored) {
+          try {
+            const parsed = JSON.parse(stored) as {
+              draft?: ReviewDraft;
+              savedAt?: string;
+            };
+            if (parsed.draft) {
+              setDraft({ ...EMPTY_DRAFT, ...parsed.draft });
+              touched.current = new Set(parsed.draft.touched_fields ?? []);
+            }
+            if (parsed.savedAt) setSavedAt(parsed.savedAt);
+          } catch {
+            /* corrupt draft — start clean */
+          }
         }
-      }
-      setHydrated(true);
-    });
+        setHydrated(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNotice(
+            "Saved draft could not load. Check the original before entering details.",
+          );
+          setHydrated(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [evidenceId]);
+  }, [evidenceId, tenant]);
 
   // flow.offline — debounce-persist every edit; "saved on this device" is the
   // designed copy for the offline draft leg.
@@ -151,15 +169,23 @@ export function DocumentReviewScreen(): React.JSX.Element {
     saveTimer.current = setTimeout(() => {
       const stamp = new Date().toISOString();
       void AsyncStorage.setItem(
-        draftKey(evidenceId),
-        JSON.stringify({ draft, savedAt: stamp }),
-      );
-      setSavedAt(stamp);
+        draftKey(evidenceId, tenant),
+        JSON.stringify({
+          draft: { ...draft, touched_fields: Array.from(touched.current) },
+          savedAt: stamp,
+        }),
+      )
+        .then(() => setSavedAt(stamp))
+        .catch(() =>
+          setNotice(
+            "This device could not save your draft. Keep this screen open until you finish.",
+          ),
+        );
     }, 400);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [draft, hydrated, evidenceId]);
+  }, [draft, hydrated, evidenceId, tenant]);
 
   const vendorOptions = useMemo(
     () =>
@@ -180,66 +206,54 @@ export function DocumentReviewScreen(): React.JSX.Element {
     return missing;
   }, [draft]);
 
-  const refreshEvidence = async () => {
-    await queryClient.invalidateQueries({
-      queryKey: [
-        ...workspaceKeys.tenant(tenant),
-        "money-out",
-        "evidence",
-        evidenceId,
-      ],
+  const extraction = useDocumentExtraction(
+    evidenceId,
+    tenant,
+    !!object.data && runs.isSuccess && hydrated,
+    !!latestRun,
+  );
+  const fields = latestRun?.corrected_fields ?? latestRun?.extracted_fields;
+  const suggestions = useMemo(() => documentSuggestions(fields), [fields]);
+  useEffect(() => {
+    if (!hydrated || !latestRun) return;
+    setDraft((prev) => {
+      const patch: Partial<ReviewDraft> = {};
+      for (const key of [
+        "vendor_reference",
+        "vendor_invoice_date",
+        "due_date",
+        "declared_total",
+        "memo",
+        "currency",
+      ] as const) {
+        if (!prev[key] && !touched.current.has(key) && suggestions[key])
+          patch[key] = suggestions[key];
+      }
+      if (
+        !prev.line_items?.length &&
+        !touched.current.has("line_items") &&
+        suggestions.line_items.length
+      )
+        patch.line_items = suggestions.line_items;
+      return { ...prev, ...patch };
     });
-    await queryClient.invalidateQueries({
-      queryKey: [
-        ...workspaceKeys.tenant(tenant),
-        "money-out",
-        "evidence-runs",
-        evidenceId,
-      ],
-    });
-    await runs.refetch();
+  }, [hydrated, latestRun, suggestions]);
+  const set = (patch: Partial<ReviewDraft>) => {
+    Object.keys(patch).forEach((key) => touched.current.add(key));
+    setDraft((prev) => ({ ...prev, ...patch }));
   };
-
-  const extractNow = async () => {
-    const mediaId = object.data?.source_media_object_id;
-    if (!mediaId) {
-      setNotice(
-        "This document has no media object attached — extraction can't run.",
-      );
-      return;
-    }
-    setBusy("extract");
-    setNotice("");
+  const isStatement = object.data?.document_type === "BANK_STATEMENT";
+  const isBill =
+    object.data?.document_type === "SUPPLIER_BILL" ||
+    object.data?.document_type === "RECEIPT";
+  const openOriginal = async () => {
     try {
-      const extracted = await extractMediaText(mediaId);
-      const version = versions.data?.versions?.[0];
-      if (!version) throw new Error("No evidence version to record against");
-      await recordExtraction(
-        {
-          evidence_version_id: version.version_id,
-          parser_name: extracted.engine || "ocrs",
-          parser_version: "1",
-          status: extracted.text.trim() ? "COMPLETED" : "PARTIAL",
-          extracted_fields: { text: extracted.text },
-          warnings: extracted.cached ? ["result served from cache"] : [],
-        },
-        submissionKey("extraction.record", { version: version.version_id }),
-      );
-      await refreshEvidence();
+      if (object.data?.source_media_object_id)
+        await shareStoredDocument(object.data.source_media_object_id);
     } catch (reason) {
-      const detail = getErrorDetail(reason);
-      setNotice(
-        /OCR_MODELS_UNAVAILABLE|not an image|UNSUPPORTED|Failed to fetch|not_found|NetworkError|Load failed/i.test(
-          detail,
-        )
-          ? "Extraction isn't available for this file — enter the bill details by hand."
-          : detail,
-      );
-    } finally {
-      setBusy("");
+      setNotice(getErrorDetail(reason));
     }
   };
-
   const confirm = async () => {
     if (!book.data || !draft.vendor_party_id) return;
     setBusy("confirm");
@@ -255,10 +269,11 @@ export function DocumentReviewScreen(): React.JSX.Element {
             declared_total: draft.declared_total,
             memo: draft.memo,
           },
-          submissionKey("extraction.review", { run: latestRun.run_id }),
+          submissionKey("extraction.review", { run: latestRun.run_id, draft }),
         );
       }
-      const currency = entity.data?.functional_currency ?? "INR";
+      const currency =
+        draft.currency || entity.data?.functional_currency || "INR";
       const drafted = await draftBillDocument(
         {
           party_id: draft.vendor_party_id,
@@ -266,18 +281,20 @@ export function DocumentReviewScreen(): React.JSX.Element {
           currency,
           due_date: draft.due_date || null,
           memo: draft.memo || draft.vendor_reference,
-          lines: [
-            {
-              description:
-                draft.memo || draft.vendor_reference || "Supplier bill",
-              quantity: "1.0000",
-              unit_price: draft.declared_total,
-            },
-          ],
+          lines: draft.line_items?.length
+            ? draft.line_items
+            : [
+                {
+                  description:
+                    draft.memo || draft.vendor_reference || "Supplier bill",
+                  quantity: "1.0000",
+                  unit_price: draft.declared_total,
+                },
+              ],
         },
         submissionKey("commercial.document.draft", {
           evidenceId,
-          ref: draft.vendor_reference,
+          draft,
         }),
       );
       const header = drafted.receipt.result as { header_id?: string };
@@ -290,7 +307,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
         },
         submissionKey("payables.bill.register", {
           evidenceId,
-          ref: draft.vendor_reference,
+          draft,
         }),
       );
       const bill = registered.receipt.result as {
@@ -332,17 +349,19 @@ export function DocumentReviewScreen(): React.JSX.Element {
   return (
     <ScreenShell title="Check extracted details">
       <NText variant="body" color={colors.textSecondary}>
-        Check what the document says — nothing registers until you confirm.
+        {isStatement
+          ? "Check statement transactions against the original before importing into Banking."
+          : "Check the suggested details against the original. Nothing posts automatically."}
       </NText>
       {savedAt ? (
         <Badge tone="neutral">
           Saved on this device · {shortDate(savedAt)}
         </Badge>
       ) : null}
-      {notice ? (
+      {notice || extraction.error ? (
         <Surface tone="secondary" bordered={false} style={{ padding: 12 }}>
           <NText variant="small" color={colors.textPrimary}>
-            {notice}
+            {notice || extraction.error}
           </NText>
         </Surface>
       ) : null}
@@ -365,14 +384,47 @@ export function DocumentReviewScreen(): React.JSX.Element {
             ))}
           </>
         ) : null}
+        {object.data?.source_media_object_id ? (
+          <Button
+            variant="secondary"
+            icon="document"
+            onPress={() => void openOriginal()}
+          >
+            Open original document
+          </Button>
+        ) : null}
+        <Illustration
+          name={isStatement ? "banking" : "documents"}
+          width={150}
+        />
+        {extraction.working ? (
+          <NText accessibilityLiveRegion="polite">
+            {extraction.job?.state === "LEASED"
+              ? "Extracting text and suggestions…"
+              : "Waiting for the extraction worker…"}{" "}
+            You can return later.
+          </NText>
+        ) : null}
+        <FormField
+          label="Use configured AI for suggestions"
+          hint="Extracted document text is sent to your configured AI provider when enabled."
+        >
+          <NSwitch
+            value={assistWithAi}
+            onValueChange={(value) => {
+              if (!extraction.working) setAssistWithAi(value);
+            }}
+          />
+        </FormField>
         <Button
           variant="secondary"
-          icon="sparkles"
-          onPress={() => void extractNow()}
-          loading={busy === "extract"}
+          icon="ask"
+          onPress={() => void extraction.start(assistWithAi, true)}
+          loading={extraction.working}
+          disabled={extraction.working || !object.data?.source_media_object_id}
           block
         >
-          {latestRun ? "Re-run extraction" : "Extract details"}
+          {latestRun ? "Extract again" : "Extract details"}
         </Button>
       </CardShell>
       {latestRun ? (
@@ -383,12 +435,63 @@ export function DocumentReviewScreen(): React.JSX.Element {
           <NText variant="small" color={colors.textSecondary} numberOfLines={6}>
             {(latestRun.extracted_fields as { text?: string })?.text?.slice(
               0,
-              400,
+              4000,
             ) || "No text extracted."}
           </NText>
+          {Array.isArray(latestRun.warnings)
+            ? latestRun.warnings
+                .filter(
+                  (warning): warning is string => typeof warning === "string",
+                )
+                .map((warning, index) => (
+                  <NText
+                    key={index}
+                    variant="small"
+                    accessibilityLiveRegion="polite"
+                  >
+                    {warning}
+                  </NText>
+                ))
+            : null}
+          {Array.isArray(latestRun.source_refs)
+            ? latestRun.source_refs
+                .filter(
+                  (source) =>
+                    source && typeof source === "object" && "field" in source,
+                )
+                .map((source, index) => {
+                  const ref = source as {
+                    field?: string;
+                    page?: number;
+                    quote?: string;
+                  };
+                  return (
+                    <NText key={index} variant="caption">
+                      {ref.field?.replace(/_/g, " ")} · page {ref.page}:{" "}
+                      {ref.quote}
+                    </NText>
+                  );
+                })
+            : null}
         </CardShell>
       ) : null}
-      {alreadyRegistered ? (
+      {isStatement ? (
+        <StatementReview
+          tenant={tenant}
+          key={`${tenant}:${evidenceId}`}
+          evidenceId={evidenceId}
+          runId={latestRun?.run_id}
+          fields={fields}
+          bookId={book.data ?? null}
+        />
+      ) : !isBill ? (
+        <CardShell title="Document saved">
+          <NText>
+            The original and extracted content stay available as evidence. This
+            document type does not create a supplier bill.
+          </NText>
+        </CardShell>
+      ) : alreadyRegistered ? (
         <CardShell
           title="Already registered"
           subtitle="This document produced a bill"
@@ -408,6 +511,12 @@ export function DocumentReviewScreen(): React.JSX.Element {
           title="Details to check"
           subtitle="Edited fields go back as your review"
         >
+          {suggestions.vendor_name ? (
+            <NText variant="small">
+              Vendor on source: {suggestions.vendor_name}. Choose the matching
+              contact.
+            </NText>
+          ) : null}
           <FormField
             label="Vendor"
             hint="Required — vendors from your contacts"
@@ -419,9 +528,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
                 value: v.partyId,
                 label: v.name,
               }))}
-              onChange={(partyId) =>
-                setDraft((prev) => ({ ...prev, vendor_party_id: partyId }))
-              }
+              onChange={(partyId) => set({ vendor_party_id: partyId })}
             />
             {vendorOptions.length === 0 ? (
               <NText variant="caption" color={colors.textTertiary}>
@@ -431,20 +538,26 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Vendor reference" hint="Invoice number as printed">
             <TextField
+              accessibilityLabel="Vendor reference"
               value={draft.vendor_reference}
               placeholder="INV-0001"
-              onChangeText={(text) =>
-                setDraft((prev) => ({ ...prev, vendor_reference: text }))
-              }
+              onChangeText={(text) => set({ vendor_reference: text })}
             />
           </FormField>
           <FormField label="Invoice date" hint="Required">
             <DateField
               value={draft.vendor_invoice_date}
               placeholder="Pick the invoice date"
-              onChange={(iso) =>
-                setDraft((prev) => ({ ...prev, vendor_invoice_date: iso }))
+              onChange={(iso) => set({ vendor_invoice_date: iso })}
+            />
+          </FormField>
+          <FormField label="Currency">
+            <TextField
+              value={
+                draft.currency || entity.data?.functional_currency || "INR"
               }
+              maxLength={3}
+              onChangeText={(value) => set({ currency: value.toUpperCase() })}
             />
           </FormField>
           <FormField
@@ -452,12 +565,11 @@ export function DocumentReviewScreen(): React.JSX.Element {
             hint="The total as printed — backend validates the math"
           >
             <TextField
+              accessibilityLabel="Declared total"
               value={draft.declared_total}
               placeholder="0.00"
               keyboardType="decimal-pad"
-              onChangeText={(text) =>
-                setDraft((prev) => ({ ...prev, declared_total: text }))
-              }
+              onChangeText={(text) => set({ declared_total: text })}
             />
           </FormField>
           <FormField label="Due date" hint="Optional">
@@ -465,20 +577,60 @@ export function DocumentReviewScreen(): React.JSX.Element {
               value={draft.due_date}
               placeholder="Pick a due date"
               required={false}
-              onChange={(iso) =>
-                setDraft((prev) => ({ ...prev, due_date: iso }))
-              }
+              onChange={(iso) => set({ due_date: iso })}
             />
           </FormField>
           <FormField label="Memo">
             <TextField
+              accessibilityLabel="Memo"
               value={draft.memo}
               placeholder="What is this bill for?"
-              onChangeText={(text) =>
-                setDraft((prev) => ({ ...prev, memo: text }))
-              }
+              onChangeText={(text) => set({ memo: text })}
             />
           </FormField>
+          {draft.line_items?.length ? (
+            <CardShell title="Suggested line items">
+              {draft.line_items.map((line, index) => (
+                <CardShell key={index} title={`Line ${index + 1}`}>
+                  {(["description", "quantity", "unit_price"] as const).map(
+                    (field) => (
+                      <FormField key={field} label={field.replace(/_/g, " ")}>
+                        <TextField
+                          accessibilityLabel={`Line ${index + 1} ${field}`}
+                          value={line[field]}
+                          keyboardType={
+                            field === "description" ? "default" : "decimal-pad"
+                          }
+                          onChangeText={(value) =>
+                            set({
+                              line_items: draft.line_items.map((item, i) =>
+                                i === index
+                                  ? { ...item, [field]: value }
+                                  : item,
+                              ),
+                            })
+                          }
+                        />
+                      </FormField>
+                    ),
+                  )}
+                </CardShell>
+              ))}
+              <Button
+                variant="secondary"
+                onPress={() => set({ line_items: [] })}
+              >
+                Use a single line for the total
+              </Button>
+            </CardShell>
+          ) : null}
+          {!billLinesMatchTotal(draft.line_items ?? [], draft.declared_total) &&
+          draft.declared_total ? (
+            <NText accessibilityRole="alert">
+              Check the line items: their exact total must equal the declared
+              total.
+            </NText>
+          ) : null}
           {missingRequired.length > 0 ? (
             <NText variant="caption" color={colors.warningDefault}>
               Still needed to register: {missingRequired.join(", ")}.
@@ -487,7 +639,12 @@ export function DocumentReviewScreen(): React.JSX.Element {
           <Button
             onPress={() => void confirm()}
             loading={busy === "confirm"}
-            disabled={missingRequired.length > 0 || !book.data}
+            disabled={
+              missingRequired.length > 0 ||
+              !book.data ||
+              !hydrated ||
+              !billLinesMatchTotal(draft.line_items ?? [], draft.declared_total)
+            }
             block
           >
             Confirm and register the bill

@@ -105,8 +105,7 @@ export function AskPage(): React.JSX.Element {
   // — pull it the moment the stream goes terminal (or the polled run status
   // does, covering a dropped stream).
   const settled =
-    stream.terminal ||
-    !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
+    stream.terminal || !!(run.data?.run?.status && TERMINAL_RUN_STATUSES.has(run.data.run.status));
   useEffect(() => {
     if (!settled || !selectedId) return;
     const t = activeTenantId() ?? "default";
@@ -460,9 +459,9 @@ export function AskPage(): React.JSX.Element {
         </button>
         {!selectedId ? (
           <EmptyState
-            icon="sparkles"
-            title="Ask LedgerMind anything"
-            body="Ask answers from your ledger, documents, and reports — every write waits for your approval."
+            illustration="ask"
+            title="A clearer picture of your business"
+            body="Ask a question about your money, explore a document, or prepare a next step. You review and approve every financial action."
             action={
               <Button size="sm" onClick={newChat} loading={createConversation.isPending}>
                 New conversation

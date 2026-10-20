@@ -27,7 +27,8 @@ export async function rawUpload(
     options,
   );
   const body = (await response.json()) as { object?: MediaObject };
-  if (!body.object) throw new ApiError(response.status, "server", "Upload returned no object.");
+  if (!body.object)
+    throw new ApiError(response.status, "server", "Upload returned no object.");
   return body.object;
 }
 
@@ -37,7 +38,7 @@ export async function rawUpload(
 export async function downloadRaw(
   id: string,
   options: CallOptions = {},
-): Promise<{ bytes: ArrayBuffer; name: string }> {
+): Promise<{ bytes: ArrayBuffer; name: string; contentType: string }> {
   const response = await rawRequest(
     `/api/v1/media/${encodeURIComponent(id)}/download`,
     {},
@@ -45,5 +46,10 @@ export async function downloadRaw(
   );
   const disposition = response.headers.get("content-disposition") ?? "";
   const match = /filename="?([^";]+)"?/.exec(disposition);
-  return { bytes: await response.arrayBuffer(), name: match?.[1] ?? "download" };
+  return {
+    bytes: await response.arrayBuffer(),
+    name: match?.[1] ?? "download",
+    contentType:
+      response.headers.get("content-type") ?? "application/octet-stream",
+  };
 }

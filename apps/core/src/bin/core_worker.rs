@@ -154,6 +154,9 @@ async fn check_readiness(registry: &DbRegistry, ws: &WorkerSettings) -> i32 {
 
 #[tokio::main]
 async fn main() {
+    // Optional AI field suggestions use the same configured dsir provider.
+    let _ = core_lib::copilot::lm::bind_from_env_lenient().await;
+
     let args: Vec<String> = std::env::args().collect();
     let once = args.iter().any(|a| a == "--once");
     let readiness = args.iter().any(|a| a == "--check-readiness");

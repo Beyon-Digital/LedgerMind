@@ -11,6 +11,22 @@ export type { CallOptions, StreamedResponse } from "./http";
 export { accountingApi } from "./accounting";
 export type { TenantsPayload } from "./accounting";
 export { rawUpload, downloadRaw } from "./upload";
+export {
+  documentApi,
+  documentSuggestions,
+  extractionError,
+  statementCsv,
+  statementCsvMapping,
+  importReviewedStatement,
+  billLinesMatchTotal,
+} from "./documents";
+export type {
+  ExtractionJob,
+  DocumentLine,
+  DocumentSuggestions,
+  StatementTransaction,
+  StatementSource,
+} from "./documents";
 export { copilotApi } from "./copilot";
 export { SseFrameParser, subscribeRunEvents } from "./sse";
 export type { RunEventHandlers } from "./sse";

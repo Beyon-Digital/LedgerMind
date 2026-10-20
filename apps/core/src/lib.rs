@@ -17,7 +17,6 @@ pub mod ledger;
 pub mod local;
 pub mod mcp;
 pub mod media;
-#[cfg(feature = "ocr")]
 pub mod ocr;
 pub mod realtime;
 pub mod render;

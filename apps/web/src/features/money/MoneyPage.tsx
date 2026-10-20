@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { Button, MoneyText, Text } from "@finops/ui";
+import { Button, EmptyState, Icon, MoneyText, Skeleton, Text } from "@finops/ui";
 import { rollupJournalLines, scaledMoney } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -53,6 +53,7 @@ export function MoneyPage(): React.JSX.Element {
     <div className="lm-page">
       <div className="lm-grid-3">
         <MoneyCard
+          icon="bank"
           label="Cash"
           amount={displayMoney(data?.total_assets)}
           caption="Balances across accounts"
@@ -60,6 +61,7 @@ export function MoneyPage(): React.JSX.Element {
           cta="Bank activity"
         />
         <MoneyCard
+          icon="receipt"
           label="Customers owe you"
           amount={displayMoney(data?.receivables)}
           caption={`${receivableCount} open`}
@@ -67,6 +69,7 @@ export function MoneyPage(): React.JSX.Element {
           cta="See what's coming in"
         />
         <MoneyCard
+          icon="document"
           label="You owe suppliers"
           amount={displayMoney(data?.payables)}
           caption={`${payableCount} open`}
@@ -111,10 +114,19 @@ export function MoneyPage(): React.JSX.Element {
           Recent activity
         </Text>
         <Card>
-          {activity.length === 0 ? (
-            <Text variant="body" color="secondary">
-              No posted activity yet. Journals you post appear here with their source.
-            </Text>
+          {overview.isLoading ? (
+            <Skeleton height={64} />
+          ) : activity.length === 0 ? (
+            <EmptyState
+              illustration="banking"
+              title="Your money story starts here"
+              body="Posted activity appears here with its source. Add your first invoice or document to begin."
+              action={
+                <Button variant="secondary" onClick={() => navigate("/app/money/documents/new")}>
+                  Add a document
+                </Button>
+              }
+            />
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {activity.slice(0, 6).map((a) => (
@@ -146,12 +158,14 @@ export function MoneyPage(): React.JSX.Element {
 }
 
 function MoneyCard({
+  icon,
   label,
   amount,
   caption,
   href,
   cta,
 }: {
+  icon: "bank" | "receipt" | "document";
   label: string;
   amount: string;
   caption: string;
@@ -160,9 +174,20 @@ function MoneyCard({
 }): React.JSX.Element {
   return (
     <Card>
-      <Text variant="small" color="secondary">
-        {label}
-      </Text>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          color: "var(--lm-accent-strong)",
+          marginBottom: 12,
+        }}
+      >
+        <Icon name={icon} size={20} />
+        <Text variant="small" color="secondary">
+          {label}
+        </Text>
+      </div>
       <MoneyText amount={amount} variant="title" style={{ display: "block", marginTop: 6 }} />
       <Text variant="small" color="tertiary" style={{ marginTop: 4 }}>
         {caption}
@@ -173,7 +198,7 @@ function MoneyCard({
         onClick={() => navigate(href)}
         style={{ marginTop: 12, paddingLeft: 0 }}
       >
-        {cta} →
+        {cta} <Icon name="chevron" size={14} />
       </Button>
     </Card>
   );

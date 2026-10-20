@@ -72,8 +72,8 @@ export function readAccessToken(): string | null {
 /** Persist a token issued outside the OIDC exchange (the dev-auth
  * `/dev/token` email-code seam) — same slot + notify as `exchangeCode`. */
 export async function acceptToken(token: string): Promise<void> {
-  cachedToken = token;
   await store.set(token);
+  cachedToken = token;
   emit();
 }
 
@@ -146,23 +146,49 @@ export function authRequestConfig(): {
 
 /** Exchange the authorization code for the access token and persist it in
  * SecureStore. */
-export async function exchangeCode(
-  request: AuthSession.AuthRequest,
+type CodeRequest = Pick<AuthSession.AuthRequest, "codeVerifier">;
+const exchanges = new WeakMap<CodeRequest, Map<string, Promise<void>>>();
+
+/** Share code exchanges across effect remounts. Codes are single-use, while
+ * every still-mounted consumer must receive the same completion. */
+export function exchangeCode(
+  request: CodeRequest,
   code: string,
 ): Promise<void> {
+  let codes = exchanges.get(request);
+  if (!codes) {
+    codes = new Map();
+    exchanges.set(request, codes);
+  }
+  const existing = codes.get(code);
+  if (existing) return existing;
+  const completion = exchangeAndPersistCode(request, code);
+  codes.set(code, completion);
+  return completion;
+}
+
+async function exchangeAndPersistCode(
+  request: CodeRequest,
+  code: string,
+): Promise<void> {
+  if (!code || !request.codeVerifier)
+    throw new Error("This sign-in is incomplete or expired. Start again.");
   const config = runtimeConfig();
   const tokenResponse = await AuthSession.exchangeCodeAsync(
     {
       clientId: config.authClientId!,
       code,
       redirectUri: redirectUri(),
-      extraParams: request.codeVerifier
-        ? { code_verifier: request.codeVerifier }
-        : {},
+      extraParams: {
+        code_verifier: request.codeVerifier,
+        ...(config.authAudience ? { resource: config.authAudience } : {}),
+      },
     },
     discovery(),
   );
-  cachedToken = tokenResponse.accessToken;
-  await store.set(tokenResponse.accessToken);
-  emit();
+  if (!tokenResponse.accessToken)
+    throw new Error(
+      "The identity provider returned no session. Try signing in again.",
+    );
+  await acceptToken(tokenResponse.accessToken);
 }
