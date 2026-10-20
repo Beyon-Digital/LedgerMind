@@ -6,6 +6,8 @@ PDF/image decoding runs in a disposable child of the trusted runtime executable,
 
 The shared platform-neutral client owns job requests, result interpretation, exact line-total checks and an explicit signed-amount CSV mapping. TanStack queries poll active jobs and stop at terminal states. Web/native review screens choose bill, statement or general-document behavior from authoritative document type. Original files remain accessible. A reviewed statement goes through the existing stage/parse/commit banking import; large derived CSVs retain links to the source evidence and extraction run.
 
+Bill confirmation saves the reviewed form and its resolved currency before the first mutation. A missing currency waits for an explicit value or the workspace profile; it is never guessed. Late profile or extraction results cannot change an already-confirmed retry payload. Accepted bill and prepared import receipts are persisted before the next command so a lost response resumes the same operation.
+
 Shared vector artwork follows ledger paper, source documents and banking activity, with one violet focal accent. Existing financial typography and semantic status colors remain. Auth retains OIDC PKCE and local session bootstrap, using a shared callback promise rather than a one-way effect flag. Internal return paths are validated and expired/cancelled flows provide explicit retry.
 
 Verification separates unit/contract tests, database worker proof, packaged-runtime proof and rendered UI review. Fixture screenshots demonstrate layout only, never configured-provider or real-database success.

@@ -354,6 +354,19 @@ function DocumentReviewBody({
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setBusy("confirm");
     setNotice("");
+    // Confirmed empty fields must survive late extraction and receipt retries.
+    for (const field of [
+      "vendor_party_id",
+      "vendor_reference",
+      "vendor_invoice_date",
+      "declared_total",
+      "due_date",
+      "memo",
+      "currency",
+      "line_items",
+    ]) {
+      touched.current.add(field);
+    }
     const confirmed = {
       ...draft,
       currency,

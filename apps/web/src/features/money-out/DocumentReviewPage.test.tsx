@@ -248,35 +248,72 @@ describe("document review against the shared REST transport", () => {
     expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("USD");
   });
 
-  it("persists the confirmed currency across an unknown draft outcome, profile refresh, and remount", async () => {
+  it("preserves confirmed fields across an unknown draft outcome, late suggestions, profile refresh, and remount", async () => {
     failDraft = true;
-    runs = [
-      run({
-        suggestions: {
-          vendor_reference: "PPS-208",
-          vendor_invoice_date: "2026-10-01",
-          declared_total: "1000.0000",
-        },
-      }),
-    ];
+    runs = [];
+    jobState = "QUEUED";
     const first = mount();
     await screen.findByRole("option", { name: "Paper Supply" });
     fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
       target: { value: "vendor-1" },
     });
+    fireEvent.change(screen.getByRole("textbox", { name: "Vendor reference" }), {
+      target: { value: "PPS-208" },
+    });
+    fireEvent.change(screen.getByLabelText("Invoice date"), {
+      target: { value: "2026-10-01" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Declared total" }), {
+      target: { value: "1000.0000" },
+    });
     const confirm = screen.getByRole("button", { name: "Confirm details" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Draft response lost");
+    expect(await screen.findByText(/Draft response lost/)).toBeVisible();
     expect(
       JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
-    ).toMatchObject({ currency: "INR" });
+    ).toMatchObject({
+      currency: "INR",
+      touched_fields: expect.arrayContaining([
+        "vendor_party_id",
+        "vendor_reference",
+        "vendor_invoice_date",
+        "declared_total",
+        "currency",
+        "memo",
+        "due_date",
+        "line_items",
+      ]),
+    });
+    runs = [
+      run({
+        text: "Late extracted source",
+        suggestions: {
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+          currency: "USD",
+          memo: "Late suggested memo",
+          due_date: "2026-11-01",
+          line_items: [{ description: "Late line", quantity: "1", unit_price: "1000.0000" }],
+        },
+      }),
+    ];
+    jobState = "SUCCEEDED";
     await act(async () => {
       first.client.setQueryData([...workspaceKeys.tenant(TENANT), "money-out", "entity-profile"], {
         functional_currency: "USD",
       });
+      first.client.setQueryData(
+        [...workspaceKeys.tenant(TENANT), "money-out", "extraction-runs", EVIDENCE],
+        { runs, next_cursor: null },
+      );
     });
+    expect(await screen.findByText("Late extracted source")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("INR");
+    expect(screen.getByRole("textbox", { name: "Memo" })).toHaveValue("");
+    expect(screen.getByLabelText("Due date")).toHaveValue("");
+    expect(screen.queryByRole("textbox", { name: "Line 1 description" })).not.toBeInTheDocument();
     first.unmount();
     profileResponse = Promise.resolve(read({ functional_currency: "USD" }));
     failDraft = false;
@@ -286,7 +323,7 @@ describe("document review against the shared REST transport", () => {
       expect(screen.getByRole("button", { name: "Confirm details" })).toBeEnabled(),
     );
     fireEvent.click(screen.getByRole("button", { name: "Confirm details" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Bill registration interrupted");
+    expect(await screen.findByText(/Bill registration interrupted/)).toBeVisible();
     const draftCommands = requests
       .filter(({ path }) => path.endsWith("/commands/commercial.document.draft"))
       .map(({ init }) => JSON.parse(String(init.body)));
@@ -298,7 +335,13 @@ describe("document review against the shared REST transport", () => {
     expect(screen.getByRole("textbox", { name: "Currency" })).toBeDisabled();
     expect(
       JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
-    ).toMatchObject({ header_id: "header-accepted", currency: "INR" });
+    ).toMatchObject({
+      header_id: "header-accepted",
+      currency: "INR",
+      memo: "",
+      due_date: "",
+      line_items: [],
+    });
   });
 
   it("remounts the scoped bill review when evidence changes so accepted fields and source cannot carry over", async () => {
