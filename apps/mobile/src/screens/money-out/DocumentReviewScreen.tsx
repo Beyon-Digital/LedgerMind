@@ -231,6 +231,7 @@ function DocumentReviewBody({
   );
   const latestRun = runs.data?.runs?.[0] ?? null;
   const alreadyRegistered = draft.bill_id ?? "";
+  const currency = draft.currency || entity.data?.functional_currency || "";
 
   const missingRequired = useMemo(() => {
     const missing: string[] = [];
@@ -238,8 +239,9 @@ function DocumentReviewBody({
     if (!draft.vendor_reference.trim()) missing.push("vendor reference");
     if (!draft.vendor_invoice_date.trim()) missing.push("invoice date");
     if (!draft.declared_total.trim()) missing.push("declared total");
+    if (!currency) missing.push("currency");
     return missing;
-  }, [draft]);
+  }, [draft, currency]);
 
   const extraction = useDocumentExtraction(
     evidenceId,
@@ -348,10 +350,15 @@ function DocumentReviewBody({
     }
   };
   const confirm = async () => {
-    if (!hydrated || !book.data || !draft.vendor_party_id) return;
+    if (!hydrated || !book.data || !draft.vendor_party_id || !currency) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setBusy("confirm");
     setNotice("");
+    const confirmed = {
+      ...draft,
+      currency,
+      touched_fields: Array.from(touched.current),
+    };
     const identity = {
       evidenceId,
       book_id: book.data,
@@ -359,16 +366,14 @@ function DocumentReviewBody({
       vendor_reference: draft.vendor_reference,
       vendor_invoice_date: draft.vendor_invoice_date,
       declared_total: draft.declared_total,
-      currency: draft.currency || entity.data?.functional_currency || "INR",
+      currency: confirmed.currency,
       due_date: draft.due_date,
       memo: draft.memo,
       line_items: draft.line_items ?? [],
     };
     try {
-      await saveDraft({
-        ...draft,
-        touched_fields: Array.from(touched.current),
-      });
+      await saveDraft(confirmed);
+      setDraft(confirmed);
       if (
         !draft.header_id &&
         sourceRun &&
@@ -385,8 +390,7 @@ function DocumentReviewBody({
               vendor_reference: draft.vendor_reference,
               vendor_invoice_date: draft.vendor_invoice_date,
               declared_total: draft.declared_total,
-              currency:
-                draft.currency || entity.data?.functional_currency || "INR",
+              currency: confirmed.currency,
               due_date: draft.due_date,
               memo: draft.memo,
               line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
@@ -399,15 +403,13 @@ function DocumentReviewBody({
         );
         setDraft((prev) => ({ ...prev, reviewed_run_id: sourceRun.run_id }));
       }
-      const currency =
-        draft.currency || entity.data?.functional_currency || "INR";
       const drafted = draft.header_id
         ? null
         : await draftBillDocument(
             {
               party_id: draft.vendor_party_id,
               book_id: book.data,
-              currency,
+              currency: confirmed.currency,
               due_date: draft.due_date || null,
               memo: draft.memo || draft.vendor_reference,
               lines: draft.line_items?.length
@@ -428,7 +430,7 @@ function DocumentReviewBody({
         (drafted?.receipt.result as { header_id?: string } | null)?.header_id;
       if (!headerId) throw new Error("Draft returned no header id.");
       const prepared = {
-        ...draft,
+        ...confirmed,
         header_id: headerId,
         reviewed_run_id: draft.reviewed_run_id ?? sourceRun?.run_id,
       };
@@ -714,18 +716,23 @@ function DocumentReviewBody({
               onChange={(iso) => set({ vendor_invoice_date: iso })}
             />
           </FormField>
-          <FormField label="Currency">
+          <FormField
+            label="Currency"
+            hint={
+              !currency
+                ? "Enter the document currency or wait for the workspace currency."
+                : undefined
+            }
+          >
             <TextField
               editable={hydrated && !busy && !draft.header_id}
-              value={
-                draft.currency || entity.data?.functional_currency || "INR"
-              }
+              value={currency}
               maxLength={3}
               onChangeText={(value) => set({ currency: value.toUpperCase() })}
             />
           </FormField>
           <FormField
-            label={`Declared total (${entity.data?.functional_currency ?? "INR"})`}
+            label={`Declared total${currency ? ` (${currency})` : ""}`}
             hint="The total as printed — backend validates the math"
           >
             <TextField

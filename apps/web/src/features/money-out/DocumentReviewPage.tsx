@@ -302,6 +302,7 @@ function DocumentReviewBody({
     });
   }, [sourceRun, sourceSuggestions]);
 
+  const currency = draft.currency || profile.data?.functional_currency || "";
   const missingBook = !book.isLoading && !book.data;
   const canSubmit = useMemo(
     () =>
@@ -309,18 +310,20 @@ function DocumentReviewBody({
       !!draft.vendor_reference.trim() &&
       !!draft.vendor_invoice_date &&
       !!draft.declared_total.trim() &&
+      !!currency &&
       billLinesMatchTotal(draft.line_items ?? [], draft.declared_total) &&
       !!book.data &&
       !busy,
-    [draft, book.data, busy],
+    [draft, currency, book.data, busy],
   );
 
   const confirm = async () => {
-    if (!book.data) return;
+    if (!book.data || !currency) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     dirty.current = false;
     setBusy(true);
     setNotice("");
+    const confirmed = { ...draft, currency, touched_fields: Array.from(touched.current) };
     const identity = {
       evidenceId,
       book_id: book.data,
@@ -328,16 +331,14 @@ function DocumentReviewBody({
       vendor_reference: draft.vendor_reference,
       vendor_invoice_date: draft.vendor_invoice_date,
       declared_total: draft.declared_total,
-      currency: draft.currency || profile.data?.functional_currency || "INR",
+      currency: confirmed.currency,
       due_date: draft.due_date,
       memo: draft.memo,
       line_items: draft.line_items ?? [],
     };
     try {
-      window.localStorage.setItem(
-        draftKey(evidenceId, tenant),
-        JSON.stringify({ ...draft, touched_fields: Array.from(touched.current) }),
-      );
+      window.localStorage.setItem(draftKey(evidenceId, tenant), JSON.stringify(confirmed));
+      setDraft(confirmed);
       // The single-shot human review — corrected fields echo what the user
       // confirmed so the extraction stays honest next to its source.
       if (
@@ -354,7 +355,7 @@ function DocumentReviewBody({
             vendor_reference: draft.vendor_reference,
             vendor_invoice_date: draft.vendor_invoice_date,
             declared_total: draft.declared_total,
-            currency: draft.currency || profile.data?.functional_currency || "INR",
+            currency: confirmed.currency,
             due_date: draft.due_date,
             memo: draft.memo,
             line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
@@ -369,7 +370,7 @@ function DocumentReviewBody({
             {
               party_id: draft.vendor_party_id,
               book_id: book.data,
-              currency: draft.currency || profile.data?.functional_currency || "INR",
+              currency: confirmed.currency,
               due_date: draft.due_date || null,
               memo: draft.memo || `Vendor bill ${draft.vendor_reference}`,
               lines: draft.line_items?.length
@@ -388,7 +389,7 @@ function DocumentReviewBody({
         draft.header_id ?? (doc?.receipt.result as { header_id?: string } | null)?.header_id;
       if (!headerId) throw new Error("Draft returned no header id.");
       const prepared = {
-        ...draft,
+        ...confirmed,
         header_id: headerId,
         reviewed_run_id: draft.reviewed_run_id ?? sourceRun?.run_id,
       };
@@ -658,18 +659,25 @@ function DocumentReviewBody({
                       onChange={(event) => set({ vendor_invoice_date: event.target.value })}
                     />
                   </FormField>
-                  <FormField label="Currency">
+                  <FormField
+                    label="Currency"
+                    hint={
+                      !currency
+                        ? "Enter the document currency or wait for the workspace currency."
+                        : undefined
+                    }
+                  >
                     <TextField
                       disabled={busy || !!draft.header_id}
                       aria-label="Currency"
-                      value={draft.currency || profile.data?.functional_currency || "INR"}
+                      value={currency}
                       maxLength={3}
                       onChange={(event) => set({ currency: event.target.value.toUpperCase() })}
                     />
                   </FormField>
                   <FormField
                     label="Declared total"
-                    hint={`${profile.data?.functional_currency ?? "INR"} — exact money, four decimals`}
+                    hint={`${currency ? `${currency} — ` : ""}exact money, four decimals`}
                     required
                   >
                     <TextField

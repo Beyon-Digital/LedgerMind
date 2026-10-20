@@ -75,6 +75,8 @@ let jobError: number | null;
 let sourceError: number | null;
 let jobState: "QUEUED" | "SUCCEEDED";
 let failRegistration: boolean;
+let failDraft: boolean;
+let profileResponse: Promise<Response> | undefined;
 let clients: QueryClient[];
 let requests: { path: string; init: RequestInit }[];
 
@@ -100,6 +102,8 @@ beforeEach(() => {
   });
   window.history.replaceState({}, "", "/app/money/documents/review");
   failRegistration = false;
+  failDraft = false;
+  profileResponse = undefined;
   object = evidence();
   runs = [run()];
   pinnedRun = undefined;
@@ -116,7 +120,8 @@ beforeEach(() => {
       const path = new URL(String(input)).pathname;
       requests.push({ path, init });
       if (path.endsWith("/context/active_primary_book")) return read("book-1");
-      if (path.endsWith("/context/get_entity_profile")) return read({ functional_currency: "INR" });
+      if (path.endsWith("/context/get_entity_profile"))
+        return profileResponse ?? read({ functional_currency: "INR" });
       if (path.endsWith("/evidence/get_object")) return read(object);
       if (path.endsWith("/evidence/list_extraction_runs")) return read({ runs, next_cursor: null });
       if (path.endsWith("/evidence/get_extraction_run")) return read(pinnedRun ?? runs[0] ?? null);
@@ -163,8 +168,11 @@ beforeEach(() => {
       if (path.endsWith("/download")) return json({ error: "Source missing" }, sourceError ?? 404);
       if (path.endsWith("/commands/extraction.review"))
         return json({ receipt: { result: {} }, effects: [] });
-      if (path.endsWith("/commands/commercial.document.draft"))
+      if (path.endsWith("/commands/commercial.document.draft")) {
+        if (failDraft) throw new TypeError("Draft response lost");
         return json({ receipt: { result: { header_id: "header-accepted" } }, effects: [] });
+      }
+      if (path.includes("/outcomes/commercial.document.draft/")) return json({ found: false });
       if (path.endsWith("/commands/payables.bill.register"))
         return failRegistration
           ? json(
@@ -203,6 +211,96 @@ function mount() {
 }
 
 describe("document review against the shared REST transport", () => {
+  it("waits for a known currency before confirming instead of guessing while the profile loads", async () => {
+    let resolveProfile!: (response: Response) => void;
+    profileResponse = new Promise((resolve) => {
+      resolveProfile = resolve;
+    });
+    runs = [
+      run({
+        suggestions: {
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+        },
+      }),
+    ];
+    mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Declared total" })).toHaveValue("1000.0000"),
+    );
+    const confirm = screen.getByRole("button", { name: "Confirm details" });
+    expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("");
+    expect(confirm).toBeDisabled();
+    expect(
+      requests.filter(
+        ({ path }) =>
+          path.endsWith("/commands/commercial.document.draft") ||
+          path.endsWith("/commands/extraction.review"),
+      ),
+    ).toHaveLength(0);
+    await act(async () => resolveProfile(read({ functional_currency: "USD" })));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("USD");
+  });
+
+  it("persists the confirmed currency across an unknown draft outcome, profile refresh, and remount", async () => {
+    failDraft = true;
+    runs = [
+      run({
+        suggestions: {
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+        },
+      }),
+    ];
+    const first = mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    const confirm = screen.getByRole("button", { name: "Confirm details" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Draft response lost");
+    expect(
+      JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
+    ).toMatchObject({ currency: "INR" });
+    await act(async () => {
+      first.client.setQueryData([...workspaceKeys.tenant(TENANT), "money-out", "entity-profile"], {
+        functional_currency: "USD",
+      });
+    });
+    expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("INR");
+    first.unmount();
+    profileResponse = Promise.resolve(read({ functional_currency: "USD" }));
+    failDraft = false;
+    failRegistration = true;
+    mount();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Confirm details" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm details" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Bill registration interrupted");
+    const draftCommands = requests
+      .filter(({ path }) => path.endsWith("/commands/commercial.document.draft"))
+      .map(({ init }) => JSON.parse(String(init.body)));
+    expect(draftCommands).toHaveLength(3);
+    expect(draftCommands[0]).toEqual(draftCommands[1]);
+    expect(draftCommands[0]).toEqual(draftCommands[2]);
+    expect(draftCommands[2].payload.currency).toBe("INR");
+    expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("INR");
+    expect(screen.getByRole("textbox", { name: "Currency" })).toBeDisabled();
+    expect(
+      JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
+    ).toMatchObject({ header_id: "header-accepted", currency: "INR" });
+  });
+
   it("remounts the scoped bill review when evidence changes so accepted fields and source cannot carry over", async () => {
     runs = [
       run({
