@@ -10,7 +10,7 @@ services:
     build:
       context: ./apps/core
       dockerfile: Dockerfile
-    environment:
+    environment: &core-runtime-environment
       GLOBAL_CATALOG_HOST: host.docker.internal
       GLOBAL_CATALOG_PORT: "5432"
       GLOBAL_CATALOG_DB: global_catalog
@@ -68,7 +68,8 @@ services:
   # The supervised finance worker (HC05): the `core-worker` binary ships in
   # the same image, so the service only re-points the entrypoint. It polls
   # jobs/inbox/effects rows FOR UPDATE SKIP LOCKED across every provisioned
-  # tenant. Same database envs as `core`; FINANCE_WORKER_PRINCIPAL_ID must
+  # tenant. Shares `core` runtime envs and media volume so extraction can
+  # read uploaded originals. FINANCE_WORKER_PRINCIPAL_ID must
   # name a global_catalog.service_principals row
   # (identity::register_service_principal) or the unit fails config load.
   # Modes: supervised loop (default), `--once`, `--check-readiness`.
@@ -80,16 +81,7 @@ services:
     depends_on:
       - core
     environment:
-      GLOBAL_CATALOG_HOST: host.docker.internal
-      GLOBAL_CATALOG_PORT: "5432"
-      GLOBAL_CATALOG_DB: global_catalog
-      GLOBAL_CATALOG_USER: postgres
-      GLOBAL_CATALOG_PASSWORD: postgres
-      TENANT_POOL_HOST: host.docker.internal
-      TENANT_POOL_PORT: "5432"
-      TENANT_POOL_DB: tenant_pool
-      TENANT_POOL_USER: postgres
-      TENANT_POOL_PASSWORD: postgres
+      <<: *core-runtime-environment
       # Required — the service_principals row this worker claims jobs as.
       # Empty => the unit exits at boot naming this variable.
       FINANCE_WORKER_PRINCIPAL_ID: ${FINANCE_WORKER_PRINCIPAL_ID:-}
@@ -98,6 +90,8 @@ services:
       # production-safe): FINANCE_WORKER_{POLL_MS,CLAIM_LIMIT,LEASE_MS,
       # MAX_INFLIGHT,HEARTBEAT_MS,TENANT_REFRESH_MS,TENANTS,
       # DISABLED_CONNECTORS,READY_MAX_AGE_MS}.
+    volumes:
+      - ledgermind-media:/var/lib/ledgermind/media
     restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
