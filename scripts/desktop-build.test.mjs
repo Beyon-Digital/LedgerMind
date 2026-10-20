@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { resetBundleOutput, resolveTarget, targets, verifyInputs } from './desktop-build.mjs';
+import { desktopBuildEnvironment, resetBundleOutput, resolveTarget, targets, verifyInputs } from './desktop-build.mjs';
 import { collectArtifacts, releaseVersion, verifyArtifacts, verifyRemoteRelease } from './desktop-artifacts.mjs';
 
 const source = 'a'.repeat(40);
@@ -31,6 +31,26 @@ test('target selection obeys explicit target and rejects unsupported or ambiguou
   assert.throws(() => resolveTarget(['--target'], undefined, targets['linux-x86_64']));
   assert.throws(() => resolveTarget(['--target', targets['linux-x86_64'], '--target', targets['macos-x86_64']], undefined, ''));
   assert.throws(() => resolveTarget([], undefined, 'aarch64-unknown-linux-gnu'));
+});
+
+test('empty optional Apple secrets cannot trigger certificate import or notarization in PR builds', () => {
+  const source = Object.freeze({
+    APPLE_CERTIFICATE: '', APPLE_CERTIFICATE_PASSWORD: '',
+    APPLE_SIGNING_IDENTITY: '-', APPLE_ID: '', APPLE_PASSWORD: '', APPLE_TEAM_ID: '',
+    CARGO_BUILD_TARGET: targets['macos-aarch64'],
+  });
+  const environment = desktopBuildEnvironment(source);
+  assert.deepEqual(environment, { APPLE_SIGNING_IDENTITY: '-', CARGO_BUILD_TARGET: targets['macos-aarch64'] });
+  assert.equal(source.APPLE_CERTIFICATE, '', 'The parent environment must remain untouched');
+});
+
+test('release signing passes supplied credential bytes and identity through unchanged', () => {
+  const source = {
+    APPLE_CERTIFICATE: 'fixture-pkcs12-bytes', APPLE_CERTIFICATE_PASSWORD: ' fixture password ',
+    APPLE_SIGNING_IDENTITY: 'Developer ID Application: Fixture',
+    APPLE_ID: 'fixture@example.invalid', APPLE_PASSWORD: 'fixture-app-password', APPLE_TEAM_ID: 'FIXTURE',
+  };
+  assert.deepEqual(desktopBuildEnvironment(source), source);
 });
 
 test('a missing, empty, or wrong-target sidecar cannot pass the build shim', (t) => {
