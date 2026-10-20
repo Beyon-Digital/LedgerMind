@@ -1966,8 +1966,14 @@ async fn uploaded_pdf_extracts_through_the_canonical_durable_worker() {
     .await
     .unwrap();
     let stop = AtomicBool::new(false);
-    let book =
-        jobs::compose::standard_jobs_with_media(fx.harness.registry.clone(), Some(backend), None);
+    let book = jobs::compose::standard_jobs_with_media_and_host(
+        fx.harness.registry.clone(),
+        Some(backend),
+        None,
+        Some(std::path::PathBuf::from(env!(
+            "CARGO_BIN_EXE_extraction_test_host"
+        ))),
+    );
     let report = jobs::run_jobs_dispatch_once(
         &DispatchScope {
             registry: &fx.harness.registry,
@@ -2021,6 +2027,31 @@ async fn uploaded_pdf_extracts_through_the_canonical_durable_worker() {
     )
     .await;
     assert_eq!(list["data"]["runs"].as_array().unwrap().len(), 1);
+
+    // A completed partial run must be retryable after provider/model recovery;
+    // each explicit retry gets a new canonical command key and generation.
+    let (_, retry) = cmd(
+        &fx,
+        "evidence.extract",
+        "extract-explicit-retry",
+        json!({"evidence_id": evidence_id, "retry": true}),
+    )
+    .await;
+    let retry_job_id = retry["receipt"]["result"]["job_id"]
+        .as_str()
+        .expect("retry job id");
+    assert_ne!(retry_job_id, job_id, "{retry}");
+    let (_, concurrent_retry) = cmd(
+        &fx,
+        "evidence.extract",
+        "extract-retry-reconnect",
+        json!({"evidence_id": evidence_id, "retry": true}),
+    )
+    .await;
+    assert_eq!(
+        concurrent_retry["receipt"]["result"]["job_id"],
+        retry_job_id
+    );
 
     let other = fx.harness.pool_tenant("v2extract-other").await;
     fx.harness.pool_conn().await.execute_unprepared(&format!(

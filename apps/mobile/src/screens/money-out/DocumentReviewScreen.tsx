@@ -20,6 +20,7 @@ import {
 
 import {
   billLinesMatchTotal,
+  commandIdempotencyKey,
   documentSuggestions,
   type DocumentLine,
 } from "@finops/api-client";
@@ -34,7 +35,6 @@ import {
   moneyOutReads,
   registerBill,
   reviewExtraction,
-  submissionKey,
 } from "../../lib/money-out";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
@@ -52,6 +52,8 @@ interface ReviewDraft {
   currency: string;
   line_items: DocumentLine[];
   bill_id?: string;
+  header_id?: string;
+  reviewed_run_id?: string;
   touched_fields?: string[];
 }
 
@@ -217,6 +219,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
   useEffect(() => {
     if (!hydrated || !latestRun) return;
     setDraft((prev) => {
+      if (prev.header_id) return prev;
       const patch: Partial<ReviewDraft> = {};
       for (const key of [
         "vendor_reference",
@@ -239,6 +242,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     });
   }, [hydrated, latestRun, suggestions]);
   const set = (patch: Partial<ReviewDraft>) => {
+    if (draft.header_id) return;
     Object.keys(patch).forEach((key) => touched.current.add(key));
     setDraft((prev) => ({ ...prev, ...patch }));
   };
@@ -258,8 +262,24 @@ export function DocumentReviewScreen(): React.JSX.Element {
     if (!book.data || !draft.vendor_party_id) return;
     setBusy("confirm");
     setNotice("");
+    const identity = {
+      evidenceId,
+      book_id: book.data,
+      party_id: draft.vendor_party_id,
+      vendor_reference: draft.vendor_reference,
+      vendor_invoice_date: draft.vendor_invoice_date,
+      declared_total: draft.declared_total,
+      currency: draft.currency || entity.data?.functional_currency || "INR",
+      due_date: draft.due_date,
+      memo: draft.memo,
+      line_items: draft.line_items ?? [],
+    };
     try {
-      if (latestRun && !latestRun.review_decision) {
+      if (
+        latestRun &&
+        !latestRun.review_decision &&
+        draft.reviewed_run_id !== latestRun.run_id
+      ) {
         await reviewExtraction(
           latestRun.run_id,
           "CORRECTED",
@@ -269,45 +289,63 @@ export function DocumentReviewScreen(): React.JSX.Element {
             declared_total: draft.declared_total,
             memo: draft.memo,
           },
-          submissionKey("extraction.review", { run: latestRun.run_id, draft }),
+          commandIdempotencyKey("document.extraction.review", {
+            run: latestRun.run_id,
+            identity,
+          }),
         );
+        setDraft((prev) => ({ ...prev, reviewed_run_id: latestRun.run_id }));
       }
       const currency =
         draft.currency || entity.data?.functional_currency || "INR";
-      const drafted = await draftBillDocument(
-        {
-          party_id: draft.vendor_party_id,
-          book_id: book.data,
-          currency,
-          due_date: draft.due_date || null,
-          memo: draft.memo || draft.vendor_reference,
-          lines: draft.line_items?.length
-            ? draft.line_items
-            : [
-                {
-                  description:
-                    draft.memo || draft.vendor_reference || "Supplier bill",
-                  quantity: "1.0000",
-                  unit_price: draft.declared_total,
-                },
-              ],
-        },
-        submissionKey("commercial.document.draft", {
-          evidenceId,
-          draft,
-        }),
+      const drafted = draft.header_id
+        ? null
+        : await draftBillDocument(
+            {
+              party_id: draft.vendor_party_id,
+              book_id: book.data,
+              currency,
+              due_date: draft.due_date || null,
+              memo: draft.memo || draft.vendor_reference,
+              lines: draft.line_items?.length
+                ? draft.line_items
+                : [
+                    {
+                      description:
+                        draft.memo || draft.vendor_reference || "Supplier bill",
+                      quantity: "1.0000",
+                      unit_price: draft.declared_total,
+                    },
+                  ],
+            },
+            commandIdempotencyKey("document.bill.draft", identity),
+          );
+      const headerId =
+        draft.header_id ??
+        (drafted?.receipt.result as { header_id?: string } | null)?.header_id;
+      if (!headerId) throw new Error("Draft returned no header id.");
+      const prepared = {
+        ...draft,
+        header_id: headerId,
+        reviewed_run_id: latestRun?.run_id,
+      };
+      setDraft(prepared);
+      await AsyncStorage.setItem(
+        draftKey(evidenceId, tenant),
+        JSON.stringify({ draft: prepared, savedAt: new Date().toISOString() }),
       );
-      const header = drafted.receipt.result as { header_id?: string };
       const registered = await registerBill(
         {
-          header_id: header.header_id ?? "",
+          header_id: headerId,
           vendor_reference: draft.vendor_reference,
           vendor_invoice_date: draft.vendor_invoice_date,
           evidence_id: evidenceId,
         },
-        submissionKey("payables.bill.register", {
+        commandIdempotencyKey("document.bill.register", {
+          headerId,
+          vendor_reference: draft.vendor_reference,
+          vendor_invoice_date: draft.vendor_invoice_date,
           evidenceId,
-          draft,
         }),
       );
       const bill = registered.receipt.result as {
@@ -317,11 +355,24 @@ export function DocumentReviewScreen(): React.JSX.Element {
         suspect_of_bill_id?: string | null;
       };
       const billId = bill.bill?.bill_id ?? "";
-      setDraft((prev) => ({ ...prev, bill_id: billId }));
+      if (!billId) {
+        setNotice(
+          "The bill was registered against an existing record. Check the bills list.",
+        );
+        router.push("/money/bills" as never);
+        return;
+      }
+      const completed = { ...prepared, bill_id: billId };
+      setDraft(completed);
+      await AsyncStorage.setItem(
+        draftKey(evidenceId, tenant),
+        JSON.stringify({ draft: completed, savedAt: new Date().toISOString() }),
+      );
       const flagged =
         bill.duplicate_conflict ||
         bill.suspect_of_bill_id ||
-        bill.duplicate_of_bill_id;
+        bill.duplicate_of_bill_id ||
+        bill.bill?.duplicate_state === "SUSPECT";
       router.push(
         (flagged
           ? `/money/bills/${billId}/duplicate`
@@ -522,6 +573,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
             hint="Required — vendors from your contacts"
           >
             <FieldPicker
+              disabled={!!busy || !!draft.header_id}
               value={draft.vendor_party_id}
               placeholder="Choose a vendor"
               options={vendorOptions.map((v) => ({
@@ -538,6 +590,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Vendor reference" hint="Invoice number as printed">
             <TextField
+              editable={!busy && !draft.header_id}
               accessibilityLabel="Vendor reference"
               value={draft.vendor_reference}
               placeholder="INV-0001"
@@ -546,6 +599,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Invoice date" hint="Required">
             <DateField
+              disabled={!!busy || !!draft.header_id}
               value={draft.vendor_invoice_date}
               placeholder="Pick the invoice date"
               onChange={(iso) => set({ vendor_invoice_date: iso })}
@@ -553,6 +607,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Currency">
             <TextField
+              editable={!busy && !draft.header_id}
               value={
                 draft.currency || entity.data?.functional_currency || "INR"
               }
@@ -565,6 +620,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
             hint="The total as printed — backend validates the math"
           >
             <TextField
+              editable={!busy && !draft.header_id}
               accessibilityLabel="Declared total"
               value={draft.declared_total}
               placeholder="0.00"
@@ -574,6 +630,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Due date" hint="Optional">
             <DateField
+              disabled={!!busy || !!draft.header_id}
               value={draft.due_date}
               placeholder="Pick a due date"
               required={false}
@@ -582,6 +639,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Memo">
             <TextField
+              editable={!busy && !draft.header_id}
               accessibilityLabel="Memo"
               value={draft.memo}
               placeholder="What is this bill for?"
@@ -596,6 +654,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
                     (field) => (
                       <FormField key={field} label={field.replace(/_/g, " ")}>
                         <TextField
+                          editable={!busy && !draft.header_id}
                           accessibilityLabel={`Line ${index + 1} ${field}`}
                           value={line[field]}
                           keyboardType={
@@ -647,7 +706,9 @@ export function DocumentReviewScreen(): React.JSX.Element {
             }
             block
           >
-            Confirm and register the bill
+            {draft.header_id
+              ? "Finish bill registration"
+              : "Confirm and register the bill"}
           </Button>
           <NText variant="caption" color={colors.textTertiary}>
             Recording is not sending — the bill registers as a draft you still

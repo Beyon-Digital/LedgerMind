@@ -288,6 +288,17 @@ pub fn standard_jobs_with_media(
     media: Option<Arc<crate::media::MediaBackend>>,
     data_dir: Option<std::path::PathBuf>,
 ) -> JobBook {
+    standard_jobs_with_media_and_host(registry, media, data_dir, None)
+}
+
+/// Explicit trusted host for embeddings/tests that do not run the service
+/// executable. Production always reuses its own extraction-only entrypoint.
+pub fn standard_jobs_with_media_and_host(
+    registry: Arc<DbRegistry>,
+    media: Option<Arc<crate::media::MediaBackend>>,
+    data_dir: Option<std::path::PathBuf>,
+    trusted_parser_host: Option<std::path::PathBuf>,
+) -> JobBook {
     // `enterprise::register_handlers` still owns the lane's exact
     // registrations — we lift the two bound handlers into ctx-free
     // factories (`StaticJob`), keeping one source of truth for the
@@ -340,11 +351,14 @@ pub fn standard_jobs_with_media(
             crate::finance::evidence::document::EXTRACT_HANDLER,
             1,
             Arc::new(CtxJob(move |ctx: &ResolvedExecutionContext| {
-                Arc::new(crate::finance::evidence::document::ExtractHandler::new(
-                    ctx.clone(),
-                    media.clone(),
-                    data_dir.clone(),
-                )) as Arc<dyn JobHandler>
+                Arc::new(
+                    crate::finance::evidence::document::ExtractHandler::new(
+                        ctx.clone(),
+                        media.clone(),
+                        data_dir.clone(),
+                    )
+                    .with_parser_host(trusted_parser_host.clone()),
+                ) as Arc<dyn JobHandler>
             })),
         );
     }

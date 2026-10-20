@@ -11,12 +11,12 @@ import {
   Surface,
   Text,
 } from "@finops/ui";
-import { documentApi, type MediaObject } from "@finops/api-client";
+import { commandIdempotencyKey, documentApi, type MediaObject } from "@finops/api-client";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
-import { registerEvidence, submissionKey, type EvidenceObject } from "./api";
+import { registerEvidence, type EvidenceObject } from "./api";
 
 // Backend `valid_document_type` only accepts UPPER_SNAKE tokens.
 const DOCUMENT_TYPES = [
@@ -60,7 +60,7 @@ export function UploadPage(): React.JSX.Element {
           book_id: book.data ?? null,
           detail: { original_filename: object.original_filename ?? file.name },
         },
-        submissionKey("evidence.register", {
+        commandIdempotencyKey("document.evidence.register", {
           media: object.id,
           checksum: object.checksum_sha256,
           documentType,
@@ -131,7 +131,8 @@ export function UploadPage(): React.JSX.Element {
             </FormField>
             <FormField label="Document type">
               <Select
-                aria-label="Document type" value={documentType}
+                aria-label="Document type"
+                value={documentType}
                 disabled={busy || !!savedMedia.current}
                 onChange={(event) => setDocumentType(event.target.value)}
               >

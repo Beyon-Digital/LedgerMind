@@ -760,7 +760,7 @@ pub async fn start_extraction(
     assist_with_ai: bool,
     retry: bool,
 ) -> Result<Execution, CommandError> {
-    use crate::finance::jobs::{queue, types::JobState};
+    use crate::finance::jobs::queue;
     use sea_orm::ConnectionTrait;
     let model_signature = super::document::model_signature(assist_with_ai);
     let env = envelope(
@@ -792,7 +792,7 @@ pub async fn start_extraction(
             let existing = if let Some(job_id) = existing {
                 queue::get(tx, job_id).await.map_err(job_command_error)?
             } else { None };
-            let job = if let Some(job) = existing.as_ref().filter(|job| !retry || !matches!(job.state, JobState::Dead | JobState::Cancelled)) {
+            let job = if let Some(job) = existing.as_ref().filter(|job| !retry || !job.state.is_terminal()) {
                 (job.job_id, true)
             } else {
                 let retry_suffix = existing.as_ref().map(|job| job.job_id.to_string()).unwrap_or_else(|| "initial".into());

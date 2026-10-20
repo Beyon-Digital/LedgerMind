@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useRouter } from "expo-router";
 
 import {
@@ -13,10 +13,10 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { documentApi } from "@finops/api-client";
-import { pickDocument, uploadDocument } from "../../lib/documents";
+import { commandIdempotencyKey, documentApi, type MediaObject } from "@finops/api-client";
+import { pickDocument, uploadDocument, type PickedDocument } from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
-import { registerEvidence, submissionKey } from "../../lib/money-out";
+import { registerEvidence } from "../../lib/money-out";
 import { ScreenShell } from "../../components/shell";
 
 const DOCUMENT_TYPES = [
@@ -40,30 +40,33 @@ export function UploadScreen(): React.JSX.Element {
   const [pickedName, setPickedName] = useState("");
   const [assistWithAi, setAssistWithAi] = useState(false);
   const [stage, setStage] = useState("");
+  const pending = useRef<{ picked: PickedDocument; media?: MediaObject; bookId: string | null; documentType: string } | null>(null);
 
   const upload = async () => {
     if (busy) return;
-    const picked = await pickDocument();
+    const picked = pending.current?.picked ?? await pickDocument();
     if (!picked) return;
+    pending.current ??= { picked, bookId: book.data ?? null, documentType };
     setPickedName(picked.name);
     setBusy(true);
     setNotice("");
     try {
       setStage("Uploading the original…");
-      const media = await uploadDocument(picked);
+      const media = pending.current.media ?? await uploadDocument(picked);
+      pending.current.media = media;
       setStage("Saving to your workspace…");
       const registered = await registerEvidence(
         {
-          document_type: documentType,
+          document_type: pending.current.documentType,
           source_media_object_id: media.id,
           source_bucket: media.bucket,
           source_object_key: media.object_key,
           checksum_sha256: media.checksum_sha256,
           size_bytes: media.size_bytes,
-          book_id: book.data ?? null,
+          book_id: pending.current.bookId,
           detail: { original_filename: media.original_filename ?? picked.name },
         },
-        submissionKey("evidence.register", {
+        commandIdempotencyKey("document.evidence.register", {
           media: media.id,
           checksum: media.checksum_sha256,
         }),
@@ -106,7 +109,9 @@ export function UploadScreen(): React.JSX.Element {
               label: type.label,
             }))}
             value={documentType}
-            onChange={setDocumentType}
+            onChange={(value) => {
+              if (!busy && !pending.current) setDocumentType(value);
+            }}
           />
         </FormField>
         <FormField
@@ -128,8 +133,9 @@ export function UploadScreen(): React.JSX.Element {
           disabled={busy}
           block
         >
-          {pickedName ? "Pick again & upload" : "Pick a file"}
+          {pending.current ? "Retry saving this document" : "Pick a file"}
         </Button>
+        {pending.current && !busy ? <Button variant="secondary" onPress={() => { pending.current = null; setPickedName(""); setNotice(""); }}>Choose a different file</Button> : null}
       </CardShell>
       <CardShell
         title="Recording to"

@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import react from "@vitejs/plugin-react";
@@ -13,6 +15,8 @@ import { defineConfig } from "vitest/config";
  * the `test` script completes with a zero exit code on a clean checkout
  * (Requirement 2.1), passing when no test files exist yet.
  */
+const packageRequire = createRequire(import.meta.url);
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -21,14 +25,16 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
-      react: fileURLToPath(new URL("./node_modules/react", import.meta.url)),
-      "react-dom": fileURLToPath(new URL("./node_modules/react-dom", import.meta.url)),
+      react: dirname(packageRequire.resolve("react/package.json")),
+      "react-dom": dirname(packageRequire.resolve("react-dom/package.json")),
     },
   },
   test: {
     // Transform the hoisted package so its React imports honor the web
     // aliases instead of Node resolving the native React at workspace root.
-    server: { deps: { inline: ["@tanstack/react-query", "react-markdown"] } },
+    server: {
+      deps: { inline: ["@tanstack/react-query", "@tanstack/react-table", "react-markdown"] },
+    },
     environment: "jsdom",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],

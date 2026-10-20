@@ -9,6 +9,7 @@ pub mod auth;
 pub mod config;
 pub mod copilot;
 pub mod db;
+pub mod document_process;
 pub mod errors;
 pub mod finance;
 pub mod graphql;

@@ -76,6 +76,7 @@ pub struct ExtractHandler {
     ctx: ResolvedExecutionContext,
     backend: Arc<MediaBackend>,
     data_dir: Option<PathBuf>,
+    trusted_parser_host: Option<PathBuf>,
 }
 
 impl ExtractHandler {
@@ -88,7 +89,15 @@ impl ExtractHandler {
             ctx,
             backend,
             data_dir,
+            trusted_parser_host: None,
         }
+    }
+
+    /// Explicit embedding seam for test hosts; never derived from document
+    /// inputs or an environment executable override.
+    pub fn with_parser_host(mut self, trusted_parser_host: Option<PathBuf>) -> Self {
+        self.trusted_parser_host = trusted_parser_host;
+        self
     }
 }
 
@@ -227,20 +236,31 @@ impl JobHandler for ExtractHandler {
                     "source bytes changed; upload the document again",
                 ));
             }
-            let data_dir = self.data_dir.clone();
-            let mut document = tokio::task::spawn_blocking(move || {
-                ocr::extract_document_bytes(data_dir.as_deref(), &content_type, &bytes)
-            })
-            .await
-            .map_err(|_| permanent("DOCUMENT_INVALID", "document parser could not complete"))?
+            let mut document = if let Some(host) = self.trusted_parser_host.clone() {
+                crate::document_process::extract_document_with_host(
+                    self.data_dir.clone(),
+                    content_type,
+                    bytes,
+                    host,
+                )
+                .await
+            } else {
+                crate::document_process::extract_document(
+                    self.data_dir.clone(),
+                    content_type,
+                    bytes,
+                )
+                .await
+            }
             .map_err(ocr_failure)?;
             let assist = job
                 .input
                 .get("assist_with_ai")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let (mut suggestions, mut sources) =
+            let (mut suggestions, mut sources, local_warnings) =
                 local_suggestions(&document, &object.document_type);
+            document.warnings.extend(local_warnings);
             let mut model_name = None;
             let mut model_version = None;
             if assist && !document.text.trim().is_empty() {
@@ -299,6 +319,7 @@ fn ocr_failure(error: ocr::OcrError) -> Failure {
         ocr::OcrError::Unsupported(reason) => permanent("UNSUPPORTED_MEDIA_TYPE", reason),
         ocr::OcrError::Invalid(reason) => permanent("DOCUMENT_INVALID", reason),
         ocr::OcrError::Limit(reason) => permanent("DOCUMENT_LIMIT_EXCEEDED", reason),
+        ocr::OcrError::Timeout(reason) => permanent("DOCUMENT_TIMEOUT", reason),
         _ => retryable("DOCUMENT_EXTRACTION_FAILED", "Text extraction could not complete; retry this document."),
     }
 }
@@ -547,6 +568,9 @@ fn validated_field(
         "declared_total" | "opening_balance" | "closing_balance" | "amount" | "debit"
         | "credit" | "quantity" | "unit_price" => {
             let decimal = parse_exact_decimal(value)?;
+            if matches!(last, "debit" | "credit") && !direction_is_grounded(quote, last) {
+                return None;
+            }
             if !numeric_tokens(quote)
                 .iter()
                 .any(|token| parse_exact_decimal(token) == Some(decimal))
@@ -561,7 +585,7 @@ fn validated_field(
         }
         "vendor_invoice_date" | "due_date" | "period_start" | "period_end" | "date" => {
             let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-            if !quote.contains(value) {
+            if !source_dates(quote).contains(&date) {
                 return None;
             }
             date.format("%Y-%m-%d").to_string()
@@ -632,13 +656,87 @@ fn numeric_tokens(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn local_suggestions(document: &DocumentText, document_type: &str) -> (Value, Vec<Value>) {
+fn direction_is_grounded(quote: &str, direction: &str) -> bool {
+    let words: Vec<_> = quote
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let debit = words
+        .iter()
+        .any(|word| matches!(word.as_str(), "debit" | "dr"));
+    let credit = words
+        .iter()
+        .any(|word| matches!(word.as_str(), "credit" | "cr"));
+    match direction {
+        "debit" => debit && !credit,
+        "credit" => credit && !debit,
+        _ => false,
+    }
+}
+
+/// Normalize only dates whose order is determined by the source itself.
+/// Numeric 10/11/2026 remains unresolved because the document locale is unknown.
+fn source_dates(quote: &str) -> Vec<chrono::NaiveDate> {
+    let normalized = quote.replace(',', " ");
+    let words: Vec<_> = normalized
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut dates = Vec::new();
+    for word in &words {
+        let parts: Vec<_> = word.split(['-', '/', '.']).collect();
+        if parts.len() != 3
+            || !parts
+                .iter()
+                .all(|part| part.bytes().all(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let parts_n: Option<Vec<u32>> = parts.iter().map(|part| part.parse().ok()).collect();
+        let Some(numbers) = parts_n else {
+            continue;
+        };
+        let (year, month, day) = if parts[0].len() == 4 {
+            (numbers[0], numbers[1], numbers[2])
+        } else if parts[2].len() == 4 && (numbers[0] > 12 || numbers[0] == numbers[1]) {
+            (numbers[2], numbers[1], numbers[0])
+        } else if parts[2].len() == 4 && numbers[1] > 12 {
+            (numbers[2], numbers[0], numbers[1])
+        } else {
+            continue;
+        };
+        if let Some(date) = i32::try_from(year)
+            .ok()
+            .and_then(|year| chrono::NaiveDate::from_ymd_opt(year, month, day))
+        {
+            dates.push(date);
+        }
+    }
+    for window in words.windows(3) {
+        let candidate = window.join(" ");
+        for format in ["%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"] {
+            if let Ok(date) = chrono::NaiveDate::parse_from_str(&candidate, format) {
+                dates.push(date);
+            }
+        }
+    }
+    dates.sort();
+    dates.dedup();
+    dates
+}
+
+fn local_suggestions(
+    document: &DocumentText,
+    document_type: &str,
+) -> (Value, Vec<Value>, Vec<String>) {
     // Only explicitly labeled, unambiguous source facts are filled without a
     // provider. Complex tables and locale-dependent dates remain for review.
     let is_statement = document_type.to_ascii_uppercase().contains("STATEMENT");
     let mut suggestions = Map::new();
     let mut statement = Map::new();
     let mut sources = Vec::new();
+    let mut warnings = Vec::new();
     for page in &document.pages {
         for line in page.text.lines() {
             let Some((label, raw)) = line.split_once(':') else {
@@ -669,15 +767,43 @@ fn local_suggestions(document: &DocumentText, document_type: &str) -> (Value, Ve
                 field,
                 "declared_total" | "statement.opening_balance" | "statement.closing_balance"
             ) {
-                numeric_tokens(raw)
+                let mut values: Vec<_> = numeric_tokens(raw)
                     .into_iter()
-                    .find_map(|token| parse_exact_decimal(token).map(|_| token))
-                    .unwrap_or("")
+                    .filter_map(parse_exact_decimal)
+                    .collect();
+                values.sort();
+                values.dedup();
+                if values.len() == 1 {
+                    values[0].to_string()
+                } else {
+                    warnings.push(format!(
+                        "Page {}: {} has no single unambiguous amount; fill it from the source.",
+                        page.page, label
+                    ));
+                    String::new()
+                }
+            } else if matches!(
+                field,
+                "vendor_invoice_date"
+                    | "due_date"
+                    | "statement.period_start"
+                    | "statement.period_end"
+            ) {
+                let dates = source_dates(raw);
+                if dates.len() == 1 {
+                    dates[0].format("%Y-%m-%d").to_string()
+                } else {
+                    warnings.push(format!(
+                        "Page {}: {} is ambiguous; verify the date from the source.",
+                        page.page, label
+                    ));
+                    String::new()
+                }
             } else {
-                raw
+                raw.to_string()
             };
             if let Some(value) = validated_field(
-                Some(&Value::String(raw_value.into())),
+                Some(&Value::String(raw_value)),
                 field,
                 &[source],
                 &document.pages,
@@ -694,7 +820,7 @@ fn local_suggestions(document: &DocumentText, document_type: &str) -> (Value, Ve
     if !statement.is_empty() {
         suggestions.insert("statement".into(), Value::Object(statement));
     }
-    (Value::Object(suggestions), sources)
+    (Value::Object(suggestions), sources, warnings)
 }
 
 fn arithmetic_warnings(suggestions: &Value) -> Vec<String> {
@@ -776,11 +902,12 @@ mod tests {
             warnings: vec![],
             engine: "pdf".into(),
         };
-        let (suggestions, refs) = local_suggestions(&document, "SUPPLIER_BILL");
+        let (suggestions, refs, warnings) = local_suggestions(&document, "SUPPLIER_BILL");
         assert_eq!(suggestions["vendor_name"], "Acme");
         assert_eq!(suggestions["declared_total"], "1250.5000");
         assert_eq!(suggestions["vendor_invoice_date"], "2026-10-20");
         assert_eq!(refs.len(), 3);
+        assert!(warnings.is_empty());
         assert!(local_suggestions(&document, "BANK_STATEMENT")
             .0
             .get("vendor_name")
@@ -809,5 +936,65 @@ mod tests {
     fn fake_page_and_modified_quote_cannot_ground_suggestions() {
         let raw = json!({"suggestions":{"declared_total":"999.00"},"sources":[{"field":"declared_total","page":2,"quote":"USD 999.00"}]});
         assert_eq!(validate_suggestions(&raw, &pages()).0, json!({}));
+    }
+
+    #[test]
+    fn credit_quote_cannot_be_reinterpreted_as_debit() {
+        for quote in ["Credit 20.00", "Debit Credit 20.00", "20.00"] {
+            let pages = vec![ExtractedPage {
+                page: 1,
+                text: quote.into(),
+                method: "embedded_text".into(),
+            }];
+            let raw = json!({"suggestions":{"statement":{"transactions":[{"debit":"20.00"}]}},"sources":[{"field":"statement.transactions.0.debit","page":1,"quote":quote}]});
+            let (result, _) = validate_suggestions(&raw, &pages);
+            assert!(result["statement"]["transactions"][0]
+                .get("amount")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn source_dates_normalize_only_unambiguous_orders() {
+        for text in [
+            "20/10/2026",
+            "10/20/2026",
+            "2026/10/20",
+            "20 October 2026",
+            "Oct 20, 2026",
+        ] {
+            let pages = vec![ExtractedPage {
+                page: 1,
+                text: text.into(),
+                method: "embedded_text".into(),
+            }];
+            let raw = json!({"suggestions":{"vendor_invoice_date":"2026-10-20"},"sources":[{"field":"vendor_invoice_date","page":1,"quote":text}]});
+            assert_eq!(
+                validate_suggestions(&raw, &pages).0["vendor_invoice_date"],
+                "2026-10-20",
+                "{text}"
+            );
+        }
+        assert!(source_dates("10/11/2026").is_empty());
+        assert!(source_dates("31/02/2026").is_empty());
+    }
+
+    #[test]
+    fn local_totals_with_multiple_amounts_stay_unresolved() {
+        let text = "Total: 100 + 5\nInvoice date: 10/11/2026";
+        let document = DocumentText {
+            text: text.into(),
+            pages: vec![ExtractedPage {
+                page: 1,
+                text: text.into(),
+                method: "embedded_text".into(),
+            }],
+            warnings: vec![],
+            engine: "pdf".into(),
+        };
+        let (suggestions, _, warnings) = local_suggestions(&document, "SUPPLIER_BILL");
+        assert!(suggestions.get("declared_total").is_none());
+        assert!(suggestions.get("vendor_invoice_date").is_none());
+        assert_eq!(warnings.len(), 2);
     }
 }

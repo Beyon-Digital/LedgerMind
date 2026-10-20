@@ -1089,12 +1089,18 @@ async fn extract_media_text(
         Err(crate::ocr::OcrError::Encrypted) => error_with_field(
             StatusCode::UNPROCESSABLE_ENTITY,
             "DOCUMENT_ENCRYPTED",
-            "Upload an unlocked PDF copy".into(),
+            "Upload an unlocked PDF copy",
             None,
         ),
         Err(crate::ocr::OcrError::Limit(m)) => error_with_field(
             StatusCode::PAYLOAD_TOO_LARGE,
             "DOCUMENT_LIMIT_EXCEEDED",
+            m,
+            None,
+        ),
+        Err(crate::ocr::OcrError::Timeout(m)) => error_with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DOCUMENT_TIMEOUT",
             m,
             None,
         ),

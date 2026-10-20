@@ -1,7 +1,11 @@
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+
+const packageRequire = createRequire(import.meta.url);
 
 export default defineConfig({
   plugins: [react()],
@@ -11,8 +15,8 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
-      react: fileURLToPath(new URL("./node_modules/react", import.meta.url)),
-      "react-dom": fileURLToPath(new URL("./node_modules/react-dom", import.meta.url)),
+      react: dirname(packageRequire.resolve("react/package.json")),
+      "react-dom": dirname(packageRequire.resolve("react-dom/package.json")),
     },
   },
   server: {

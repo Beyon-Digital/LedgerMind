@@ -49,6 +49,7 @@ pub enum OcrError {
     Unsupported(String),
     Invalid(String),
     Limit(String),
+    Timeout(String),
     Encrypted,
     /// Models are neither bundled nor operator-provided.
     ModelsUnavailable(String),
@@ -66,6 +67,7 @@ impl std::fmt::Display for OcrError {
             OcrError::Unsupported(m) => write!(f, "unsupported document type: {m}"),
             OcrError::Invalid(m) => write!(f, "invalid document: {m}"),
             OcrError::Limit(m) => write!(f, "document processing limit: {m}"),
+            OcrError::Timeout(m) => write!(f, "document processing deadline: {m}"),
             OcrError::Encrypted => write!(f, "password-protected PDF; upload an unlocked copy"),
             OcrError::ModelsUnavailable(m) => write!(f, "ocr models unavailable: {m}"),
             OcrError::Media(e) => write!(f, "{e}"),
@@ -295,11 +297,7 @@ pub async fn extract_media_text(
     let (object, bytes) = media::download(registry, ctx, backend, media_id).await?;
     let content_type = object.content_type.clone();
     let data_dir = data_dir.map(Path::to_path_buf);
-    let document = tokio::task::spawn_blocking(move || {
-        extract_document_bytes(data_dir.as_deref(), &content_type, &bytes)
-    })
-    .await
-    .map_err(|_| OcrError::Engine("extraction worker failed".into()))??;
+    let document = crate::document_process::extract_document(data_dir, content_type, bytes).await?;
     let text = document.text;
     let sidecar = Sidecar {
         engine: document.engine.clone(),
@@ -347,7 +345,7 @@ pub struct ExtractedPage {
     pub method: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocumentText {
     pub text: String,
     pub pages: Vec<ExtractedPage>,
@@ -375,6 +373,9 @@ pub fn extract_document_bytes(
         ));
     }
     let text = extract_image_text(data_dir, bytes)?;
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(OcrError::Limit("maximum extracted text is 512 KiB".into()));
+    }
     Ok(finish_document(
         vec![ExtractedPage {
             page: 1,
@@ -415,13 +416,17 @@ fn extract_pdf(data_dir: Option<&Path>, bytes: &[u8]) -> Result<DocumentText, Oc
                 .push("Processing time limit reached; remaining pages need manual review.".into());
             break;
         }
-        let mut text = String::new();
+        let mut output_text = BoundedText::new(MAX_TEXT_BYTES - text_bytes, started);
         // The library can encounter malformed objects. Isolate parser panics
         // to this document, never to the worker process.
         let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut output = pdf_extract::PlainTextOutput::new(&mut text);
+            let mut output = pdf_extract::PlainTextOutput::new(&mut output_text);
             pdf_extract::output_doc_page(&doc, &mut output, *number)
         }));
+        if let Some(error) = output_text.failure {
+            return Err(error);
+        }
+        let mut text = output_text.text;
         let embedded_ok = matches!(parsed, Ok(Ok(())))
             && text.trim().chars().filter(|c| c.is_alphanumeric()).count() >= 3;
         let method = if embedded_ok {
@@ -464,6 +469,52 @@ fn extract_pdf(data_dir: Option<&Path>, bytes: &[u8]) -> Result<DocumentText, Oc
         "pdf-extract"
     };
     Ok(finish_document(pages, warnings, engine))
+}
+
+/// Refuse oversized parser writes before allocating the complete page. The
+/// process supervisor also enforces the deadline when a parser never writes.
+struct BoundedText {
+    text: String,
+    max_bytes: usize,
+    started: std::time::Instant,
+    failure: Option<OcrError>,
+}
+
+impl BoundedText {
+    fn new(max_bytes: usize, started: std::time::Instant) -> Self {
+        Self {
+            text: String::new(),
+            max_bytes,
+            started,
+            failure: None,
+        }
+    }
+}
+
+impl std::fmt::Write for BoundedText {
+    fn write_str(&mut self, value: &str) -> std::fmt::Result {
+        if self.started.elapsed().as_secs() >= MAX_PROCESSING_SECONDS {
+            self.failure = Some(OcrError::Timeout(
+                "split this document into smaller files and retry".into(),
+            ));
+            return Err(std::fmt::Error);
+        }
+        if value.len() > self.max_bytes.saturating_sub(self.text.len()) {
+            self.failure = Some(OcrError::Limit(
+                "maximum extracted text is 512 KiB; split this document and retry".into(),
+            ));
+            return Err(std::fmt::Error);
+        }
+        self.text.push_str(value);
+        Ok(())
+    }
+}
+
+impl<'a> pdf_extract::ConvertToFmt for &'a mut BoundedText {
+    type Writer = &'a mut BoundedText;
+    fn convert(self) -> Self::Writer {
+        self
+    }
 }
 
 #[cfg(feature = "ocr")]
@@ -616,6 +667,10 @@ mod tests {
         let text = rasterized_page_text(None, &bytes, 0).unwrap();
         assert!(text.to_ascii_uppercase().contains("INVOICE"), "{text}");
         assert!(text.contains("1200"), "{text}");
+        let scanned = include_bytes!("../tests/fixtures/documents/invoice-scan.pdf");
+        let document = extract_document_bytes(None, "application/pdf", scanned).unwrap();
+        assert_eq!(document.pages[0].method, "ocr");
+        assert!(document.text.contains("1200"), "{}", document.text);
     }
 
     #[cfg(not(feature = "ocr"))]

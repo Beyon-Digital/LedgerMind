@@ -72,6 +72,7 @@ let runs: ExtractionRun[];
 let jobError: number | null;
 let sourceError: number | null;
 let jobState: "QUEUED" | "SUCCEEDED";
+let failRegistration: boolean;
 let clients: QueryClient[];
 let requests: { path: string; init: RequestInit }[];
 
@@ -95,6 +96,8 @@ beforeEach(() => {
     tenant_mappings: [{ tenant_id: TENANT }],
     active_tenant_context: TENANT,
   });
+  window.history.replaceState({}, "", "/app/money/documents/review");
+  failRegistration = false;
   object = evidence();
   runs = [run()];
   jobError = null;
@@ -132,6 +135,22 @@ beforeEach(() => {
             });
       }
       if (path.endsWith("/download")) return json({ error: "Source missing" }, sourceError ?? 404);
+      if (path.endsWith("/commands/extraction.review"))
+        return json({ receipt: { result: {} }, effects: [] });
+      if (path.endsWith("/commands/commercial.document.draft"))
+        return json({ receipt: { result: { header_id: "header-accepted" } }, effects: [] });
+      if (path.endsWith("/commands/payables.bill.register"))
+        return failRegistration
+          ? json(
+              {
+                error: {
+                  code: "REGISTRATION_INTERRUPTED",
+                  reason: "Bill registration interrupted",
+                },
+              },
+              400,
+            )
+          : json({ receipt: { result: { bill: { bill_id: "bill-1" } } }, effects: [] });
       if (path.endsWith("/commands/commercial.contacts.import"))
         return json({ receipt: { result: {} }, effects: [] });
       throw new Error(`Unexpected transport call: ${path}`);
@@ -285,5 +304,54 @@ describe("document review against the shared REST transport", () => {
       expect(screen.getByRole("textbox", { name: "Declared total" })).toHaveValue("4.0000"),
     );
     expect(screen.getByRole("textbox", { name: "Vendor reference" })).toHaveValue("");
+  });
+  it("reuses the accepted bill header after registration fails without redrafting or repeating review", async () => {
+    failRegistration = true;
+    runs = [
+      run({
+        suggestions: {
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+          currency: "INR",
+        },
+      }),
+    ];
+    mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    const confirm = screen.getByRole("button", { name: "Confirm details" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Bill registration interrupted");
+    expect(screen.getByRole("textbox", { name: "Vendor reference" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Declared total" })).toBeDisabled();
+    expect(
+      JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
+    ).toMatchObject({ header_id: "header-accepted", reviewed_run_id: "run-1" });
+    failRegistration = false;
+    fireEvent.click(screen.getByRole("button", { name: "Finish bill registration" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+    const commands = (operation: string) =>
+      requests
+        .filter((request) => request.path.endsWith(`/commands/${operation}`))
+        .map(
+          (request) =>
+            JSON.parse(String(request.init.body)) as {
+              idempotency_key: string;
+              payload: Record<string, unknown>;
+            },
+        );
+    expect(commands("commercial.document.draft")).toHaveLength(1);
+    expect(commands("extraction.review")).toHaveLength(1);
+    const registrations = commands("payables.bill.register");
+    expect(registrations).toHaveLength(2);
+    expect(registrations[0]?.payload).toMatchObject({
+      header_id: "header-accepted",
+      evidence_id: EVIDENCE,
+    });
+    expect(registrations[0]).toEqual(registrations[1]);
   });
 });

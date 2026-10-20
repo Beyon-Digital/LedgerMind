@@ -13,8 +13,15 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn main() {
+    if let Some(code) = core_lib::document_process::maybe_run_worker() {
+        std::process::exit(code);
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

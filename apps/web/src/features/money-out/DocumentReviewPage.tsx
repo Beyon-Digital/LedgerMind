@@ -15,7 +15,12 @@ import {
   Text,
   TextField,
 } from "@finops/ui";
-import { billLinesMatchTotal, documentSuggestions, type DocumentLine } from "@finops/api-client";
+import {
+  billLinesMatchTotal,
+  commandIdempotencyKey,
+  documentSuggestions,
+  type DocumentLine,
+} from "@finops/api-client";
 import { useDocumentExtraction } from "./useDocumentExtraction";
 import { DocumentSource } from "./DocumentSource";
 import { StatementReview } from "./StatementReview";
@@ -29,7 +34,6 @@ import {
   moneyOutReads,
   registerBill,
   reviewExtraction,
-  submissionKey,
   type ExtractionRun,
 } from "./api";
 
@@ -45,6 +49,8 @@ interface ReviewDraft {
   currency: string;
   line_items: DocumentLine[];
   bill_id?: string;
+  header_id?: string;
+  reviewed_run_id?: string;
   touched_fields?: string[];
 }
 
@@ -212,6 +218,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   }, [draft, evidenceId, tenant]);
 
   const set = (patch: Partial<ReviewDraft>) => {
+    if (draft.header_id) return;
     dirty.current = true;
     Object.keys(patch).forEach((key) => touched.current.add(key));
     setDraft((d) => ({ ...d, ...patch }));
@@ -229,6 +236,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   useEffect(() => {
     if (!latestRun) return;
     setDraft((prev) => {
+      if (prev.header_id) return prev;
       const patch: Partial<ReviewDraft> = {};
       for (const key of [
         "vendor_reference",
@@ -271,10 +279,22 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
     if (!book.data) return;
     setBusy(true);
     setNotice("");
+    const identity = {
+      evidenceId,
+      book_id: book.data,
+      party_id: draft.vendor_party_id,
+      vendor_reference: draft.vendor_reference,
+      vendor_invoice_date: draft.vendor_invoice_date,
+      declared_total: draft.declared_total,
+      currency: draft.currency || profile.data?.functional_currency || "INR",
+      due_date: draft.due_date,
+      memo: draft.memo,
+      line_items: draft.line_items ?? [],
+    };
     try {
       // The single-shot human review — corrected fields echo what the user
       // confirmed so the extraction stays honest next to its source.
-      if (latestRun && !reviewDone) {
+      if (latestRun && !reviewDone && draft.reviewed_run_id !== latestRun.run_id) {
         await reviewExtraction(
           latestRun.run_id,
           "CORRECTED",
@@ -284,30 +304,37 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
             declared_total: draft.declared_total,
             currency: draft.currency || profile.data?.functional_currency || "INR",
           },
-          submissionKey("extraction.review", { run: latestRun.run_id, draft }),
+          commandIdempotencyKey("document.extraction.review", { run: latestRun.run_id, identity }),
         );
+        setDraft((prev) => ({ ...prev, reviewed_run_id: latestRun.run_id }));
       }
-      const doc = await draftBillDocument(
-        {
-          party_id: draft.vendor_party_id,
-          book_id: book.data,
-          currency: draft.currency || profile.data?.functional_currency || "INR",
-          due_date: draft.due_date || null,
-          memo: draft.memo || `Vendor bill ${draft.vendor_reference}`,
-          lines: draft.line_items?.length
-            ? draft.line_items
-            : [
-                {
-                  description: draft.memo || `Vendor bill ${draft.vendor_reference}`,
-                  quantity: "1.0000",
-                  unit_price: draft.declared_total,
-                },
-              ],
-        },
-        submissionKey("commercial.document.draft", { evidenceId, draft }),
-      );
-      const headerId = (doc.receipt.result as { header_id?: string } | null)?.header_id;
+      const doc = draft.header_id
+        ? null
+        : await draftBillDocument(
+            {
+              party_id: draft.vendor_party_id,
+              book_id: book.data,
+              currency: draft.currency || profile.data?.functional_currency || "INR",
+              due_date: draft.due_date || null,
+              memo: draft.memo || `Vendor bill ${draft.vendor_reference}`,
+              lines: draft.line_items?.length
+                ? draft.line_items
+                : [
+                    {
+                      description: draft.memo || `Vendor bill ${draft.vendor_reference}`,
+                      quantity: "1.0000",
+                      unit_price: draft.declared_total,
+                    },
+                  ],
+            },
+            commandIdempotencyKey("document.bill.draft", identity),
+          );
+      const headerId =
+        draft.header_id ?? (doc?.receipt.result as { header_id?: string } | null)?.header_id;
       if (!headerId) throw new Error("Draft returned no header id.");
+      const prepared = { ...draft, header_id: headerId, reviewed_run_id: latestRun?.run_id };
+      setDraft(prepared);
+      window.localStorage.setItem(draftKey(evidenceId, tenant), JSON.stringify(prepared));
       const registration = await registerBill(
         {
           header_id: headerId,
@@ -315,7 +342,12 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
           vendor_invoice_date: draft.vendor_invoice_date,
           evidence_id: evidenceId,
         },
-        submissionKey("payables.bill.register", { headerId, draft }),
+        commandIdempotencyKey("document.bill.register", {
+          headerId,
+          vendor_reference: draft.vendor_reference,
+          vendor_invoice_date: draft.vendor_invoice_date,
+          evidenceId,
+        }),
       );
       const payload = registration.receipt.result as {
         bill?: { bill_id?: string; duplicate_state?: string };
@@ -497,6 +529,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                 ) : null}
                 <FormField label="Vendor" required>
                   <Select
+                    disabled={busy || !!draft.header_id}
                     aria-label="Vendor"
                     value={draft.vendor_party_id}
                     onChange={(event) => set({ vendor_party_id: event.target.value })}
@@ -514,6 +547,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                 <div className="lm-form-grid">
                   <FormField label="Vendor reference" required>
                     <TextField
+                      disabled={busy || !!draft.header_id}
                       aria-label="Vendor reference"
                       value={draft.vendor_reference}
                       placeholder="e.g. PPS-208"
@@ -522,6 +556,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                   </FormField>
                   <FormField label="Invoice date" required>
                     <TextField
+                      disabled={busy || !!draft.header_id}
                       type="date"
                       aria-label="Invoice date"
                       value={draft.vendor_invoice_date}
@@ -530,6 +565,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                   </FormField>
                   <FormField label="Currency">
                     <TextField
+                      disabled={busy || !!draft.header_id}
                       aria-label="Currency"
                       value={draft.currency || profile.data?.functional_currency || "INR"}
                       maxLength={3}
@@ -542,6 +578,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                     required
                   >
                     <TextField
+                      disabled={busy || !!draft.header_id}
                       aria-label="Declared total"
                       value={draft.declared_total}
                       placeholder="0.0000"
@@ -551,6 +588,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                   </FormField>
                   <FormField label="Due date">
                     <TextField
+                      disabled={busy || !!draft.header_id}
                       type="date"
                       aria-label="Due date"
                       value={draft.due_date}
@@ -560,6 +598,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                 </div>
                 <FormField label="Memo">
                   <TextField
+                    disabled={busy || !!draft.header_id}
                     aria-label="Memo"
                     value={draft.memo}
                     placeholder="What this bill is for"
@@ -581,6 +620,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                         {(["description", "quantity", "unit_price"] as const).map((field) => (
                           <FormField key={field} label={field.replace(/_/g, " ")}>
                             <TextField
+                              disabled={busy || !!draft.header_id}
                               aria-label={`Line ${index + 1} ${field}`}
                               value={line[field]}
                               onChange={(event) =>
@@ -610,6 +650,12 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                     body="This workspace has no primary book yet — the bill can't be drafted until one exists."
                   />
                 ) : null}
+                {draft.header_id ? (
+                  <Text variant="small" role="status">
+                    The draft bill is saved. Retry confirmation to finish registration with the same
+                    draft.
+                  </Text>
+                ) : null}
                 <div className="lm-sticky-cta">
                   {draft.line_items?.length &&
                   !billLinesMatchTotal(draft.line_items, draft.declared_total) ? (
@@ -619,7 +665,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                     </Text>
                   ) : null}
                   <Button onClick={() => void confirm()} loading={busy} disabled={!canSubmit}>
-                    Confirm details
+                    {draft.header_id ? "Finish bill registration" : "Confirm details"}
                   </Button>
                   <Text variant="caption" color="tertiary">
                     Registers the bill as a draft — approval and posting stay separate.

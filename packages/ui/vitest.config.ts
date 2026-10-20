@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
@@ -9,9 +11,21 @@ import { defineConfig } from "vitest/config";
  * registers jest-dom matchers and per-test cleanup. Kept intentionally small
  * and additive so sibling test tasks can share the same toolchain.
  */
+const packageRequire = createRequire(import.meta.url);
+
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    dedupe: ["react", "react-dom"],
+    alias: {
+      react: dirname(packageRequire.resolve("react/package.json")),
+      "react-dom": dirname(packageRequire.resolve("react-dom/package.json")),
+    },
+  },
   test: {
+    // Root React 19 belongs to native. Transform hoisted web renderers so
+    // every hook and JSX element uses this package's React 18 instance.
+    server: { deps: { inline: ["@tanstack/react-table", "react-markdown"] } },
     environment: "jsdom",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
