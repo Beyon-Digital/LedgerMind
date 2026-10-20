@@ -1,0 +1,507 @@
+<!doctype html>
+<!-- Local adapter template; deliberately excluded from the production web bundle. -->
+<html lang="en" data-lm-ui="document-extraction-ux">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Welcome back | LedgerMind</title>
+    <script>
+      try {
+        const choice = localStorage.getItem("ledgermind.theme");
+        document.documentElement.dataset.theme =
+          choice === "dark" ||
+          (choice !== "light" &&
+            matchMedia("(prefers-color-scheme: dark)").matches)
+            ? "dark"
+            : "light";
+      } catch (_) {}
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        --base: #f7f9fc;
+        --paper: #fff;
+        --soft: #f4f2ff;
+        --ink: #212121;
+        --muted: #596474;
+        --line: #dce1e9;
+        --accent: #5d54db;
+        --on-accent: #fff;
+        --error: #b42318;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        background: var(--base);
+        color: var(--ink);
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --base: #151b24;
+        --paper: #1c2430;
+        --soft: #272e3a;
+        --ink: #f5f6fa;
+        --muted: #bac3d1;
+        --line: #394353;
+        --accent: #b9b1ff;
+        --on-accent: #212121;
+        --error: #fda29b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      input {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 4px;
+      }
+      .page {
+        max-width: 1160px;
+        margin: 0 auto;
+        padding: 36px 40px;
+      }
+      .masthead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        font-size: 19px;
+        font-weight: 650;
+        letter-spacing: -0.55px;
+      }
+      .brand-mark {
+        width: 38px;
+        height: 38px;
+        color: var(--accent);
+      }
+      .preview {
+        padding: 7px 11px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 550;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 1.08fr 1fr;
+        align-items: center;
+        min-height: calc(100svh - 180px);
+        gap: 92px;
+        padding: 36px 0;
+      }
+      .story {
+        padding: 0 30px 0 2px;
+      }
+      .art {
+        display: block;
+        width: 310px;
+        max-width: 100%;
+        margin: 0 0 24px -24px;
+      }
+      .story h2 {
+        margin: 0;
+        font-size: clamp(34px, 3.9vw, 47px);
+        line-height: 1.13;
+        letter-spacing: -1.8px;
+        font-weight: 620;
+      }
+      .story p {
+        margin: 22px 0 0;
+        max-width: 35ch;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1.7;
+      }
+      .entry {
+        padding: 40px;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 22px;
+      }
+      .lock {
+        display: grid;
+        place-items: center;
+        width: 46px;
+        height: 46px;
+        margin-bottom: 26px;
+        border-radius: 13px;
+        color: var(--accent);
+        background: var(--soft);
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: 30px;
+        letter-spacing: -1px;
+        line-height: 1.2;
+        font-weight: 650;
+      }
+      .intro {
+        margin: 0;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1.6;
+      }
+      form {
+        margin-top: 30px;
+      }
+      label {
+        display: block;
+        margin-bottom: 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .password {
+        display: flex;
+        align-items: center;
+        border: 1px solid var(--muted);
+        border-radius: 11px;
+        background: var(--paper);
+      }
+      .password:focus-within {
+        outline: 3px solid var(--soft);
+        border-color: var(--accent);
+      }
+      input {
+        width: 100%;
+        min-width: 0;
+        padding: 15px 14px;
+        border: 0;
+        border-radius: 11px;
+        background: transparent;
+        color: var(--ink);
+        font-size: 16px;
+      }
+      input:focus {
+        outline: 0;
+      }
+      .reveal {
+        flex-shrink: 0;
+        min-width: 56px;
+        min-height: 44px;
+        margin-right: 6px;
+        padding: 10px 8px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .submit {
+        width: 100%;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+        min-height: 52px;
+        margin-top: 18px;
+        padding: 14px;
+        border: 0;
+        border-radius: 11px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font-size: 15px;
+        font-weight: 650;
+        transition: opacity 140ms ease;
+      }
+      .submit:hover {
+        opacity: 0.92;
+      }
+      .submit:disabled {
+        cursor: wait;
+        opacity: 0.65;
+      }
+      #login-error {
+        margin: 14px 0 0;
+        color: var(--error);
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      #login-error:empty {
+        display: none;
+      }
+      .explanation {
+        margin: 24px 0 0;
+        padding-top: 22px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      .footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 20px;
+        border-top: 1px solid var(--line);
+        padding-top: 20px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      .footer p {
+        margin: 0;
+      }
+      details {
+        max-width: 420px;
+      }
+      summary {
+        cursor: pointer;
+      }
+      details p {
+        padding-top: 10px;
+      }
+      @media (max-width: 850px) {
+        main {
+          gap: 36px;
+        }
+        .story {
+          padding-right: 0;
+        }
+        .entry {
+          padding: 32px;
+        }
+      }
+      @media (max-width: 640px) {
+        .page {
+          padding: 24px 20px;
+        }
+        .brand {
+          font-size: 18px;
+        }
+        main {
+          display: block;
+          min-height: auto;
+          padding: 28px 0 36px;
+        }
+        .story {
+          display: none;
+        }
+        .entry {
+          max-width: 440px;
+          margin: 0 auto;
+          padding: 28px 24px;
+          border-radius: 18px;
+        }
+        .lock {
+          margin-bottom: 22px;
+        }
+        .footer {
+          flex-direction: column;
+          gap: 8px;
+        }
+        h1 {
+          font-size: 29px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition: none !important;
+          scroll-behavior: auto !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="masthead">
+        <div class="brand">
+          <svg
+            class="brand-mark"
+            viewBox="0 0 38 38"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="1"
+              y="1"
+              width="36"
+              height="36"
+              rx="11"
+              fill="var(--soft)"
+            />
+            <path
+              d="M12 10v18h15M17 10v12h10M22 10v6h5"
+              stroke="currentColor"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>LedgerMind</span>
+        </div>
+        <span class="preview">Local preview</span>
+      </header>
+      <main>
+        <section class="story" aria-labelledby="story-heading">
+          <!-- Static welcome artwork from @finops/icons, available before app authentication. -->
+          <svg
+            class="art"
+            viewBox="0 0 240 180"
+            fill="none"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M28 149H212M42 155H75M182 155H198"
+              stroke="var(--line)"
+              stroke-width="1.5"
+            />
+            <path
+              d="M41 53Q81 41 120 57Q159 41 199 53V138Q159 126 120 142Q81 126 41 138Z"
+              fill="var(--paper)"
+              stroke="var(--muted)"
+              stroke-width="1.5"
+            />
+            <path
+              d="M120 57V142M56 68Q81 61 104 69M56 81H101M56 94H89M56 115H103M136 81H183M136 94H168M136 115H181"
+              stroke="var(--line)"
+              stroke-width="1.5"
+            />
+            <path
+              d="M132 40L143 51L169 24"
+              stroke="var(--accent)"
+              stroke-width="4"
+            />
+            <path
+              d="M72 24H84M78 18V30M206 90H218M212 84V96M29 128V145H56"
+              stroke="var(--accent)"
+              stroke-width="1.5"
+              opacity=".6"
+            />
+          </svg>
+          <h2 id="story-heading">Your books,<br />in one place.</h2>
+          <p>
+            Review documents, organise your accounts, and keep decisions
+            connected to their source.
+          </p>
+        </section>
+        <section class="entry" aria-labelledby="login-heading">
+          <div class="lock" aria-hidden="true">
+            <svg
+              width="23"
+              height="23"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M7 10V7a5 5 0 0 1 10 0v3M6 10h12v10H6zM12 14v2" />
+            </svg>
+          </div>
+          <h1 id="login-heading">Welcome back</h1>
+          <p class="intro">Open your local LedgerMind workspace.</p>
+          <form method="post" action="/__test_auth/login">
+            <label for="code">Test workspace password</label>
+            <div class="password">
+              <input
+                id="code"
+                name="code"
+                type="password"
+                autocomplete="current-password"
+                aria-describedby="preview-explanation login-error"
+                required
+              />
+              <button
+                class="reveal"
+                type="button"
+                aria-controls="code"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+            <button class="submit" type="submit">Open workspace</button>
+            <p id="login-error" role="alert" aria-live="polite"></p>
+          </form>
+          <p class="explanation" id="preview-explanation">
+            This preview uses your existing mock password. Email and SSO sign-in
+            are not connected.
+          </p>
+        </section>
+      </main>
+      <footer class="footer">
+        <p>Documents, banking, and the work ahead.</p>
+        <details>
+          <summary>About this local preview</summary>
+          <p>
+            Only isolated test databases are connected. Use synthetic data. HTTP
+            on this LAN is unencrypted. Sessions expire after 20 minutes and end
+            when the adapter restarts.
+          </p>
+        </details>
+      </footer>
+    </div>
+    <script>
+      const input = document.getElementById("code");
+      const reveal = document.querySelector(".reveal");
+      reveal.addEventListener("click", () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        reveal.textContent = show ? "Hide" : "Show";
+        reveal.setAttribute(
+          "aria-label",
+          show ? "Hide password" : "Show password",
+        );
+        reveal.setAttribute("aria-pressed", String(show));
+      });
+      document
+        .querySelector("form")
+        .addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const button = form.querySelector('[type="submit"]');
+          const error = document.getElementById("login-error");
+          button.disabled = true;
+          button.textContent = "Opening workspace…";
+          error.textContent = "";
+          input.removeAttribute("aria-invalid");
+          try {
+            const response = await fetch(form.action, {
+              method: "POST",
+              mode: "cors",
+              credentials: "same-origin",
+              body: new URLSearchParams(new FormData(form)),
+            });
+            if (response.ok) {
+              const target = location.pathname.startsWith("/app/")
+                ? location.pathname + location.search + location.hash
+                : "/app/home";
+              location.assign(target);
+              return;
+            }
+            const result = await response.json();
+            error.textContent =
+              result.error || "Could not open the workspace. Try again.";
+            input.setAttribute("aria-invalid", "true");
+          } catch (_) {
+            error.textContent =
+              "Could not reach the local workspace. Try again.";
+          } finally {
+            button.disabled = false;
+            button.textContent = "Open workspace";
+          }
+        });
+    </script>
+  </body>
+</html>

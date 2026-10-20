@@ -165,3 +165,10 @@ reuses the existing operation and preserves the submitted payload's idempotency
 identity. Local connection recovery explains reopening the desktop connection
 and provides a pending-aware retry action. Artwork and copy must never imply
 that an unavailable connection or incomplete setup has succeeded.
+
+The optional local development adapter has a separate pre-authentication page.
+Its `scripts/local-preview-login.html` template uses the shared ledger artwork,
+theme colors and accessible controls, with an explicit local-preview label.
+It retains the existing test-password form and returns to the requested internal
+app route after login. The template is installed only into local preview builds;
+it is not a deployed email/SSO method or part of the production web bundle.
