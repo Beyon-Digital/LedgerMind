@@ -193,29 +193,80 @@ afterEach(() => {
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
-  const view = render(
+  const review = (evidenceId = EVIDENCE) => (
     <QueryClientProvider client={client}>
-      <DocumentReviewPage evidenceId={EVIDENCE} />
-    </QueryClientProvider>,
+      <DocumentReviewPage evidenceId={evidenceId} />
+    </QueryClientProvider>
   );
-  return { ...view, client };
+  const view = render(review());
+  return { ...view, client, reviewEvidence: (id: string) => view.rerender(review(id)) };
 }
 
 describe("document review against the shared REST transport", () => {
+  it("remounts the scoped bill review when evidence changes so accepted fields and source cannot carry over", async () => {
+    runs = [
+      run({
+        text: "First source",
+        suggestions: { vendor_reference: "FIRST-REF", declared_total: "100.0000" },
+      }),
+    ];
+    localStorage.setItem(
+      `lm.money-out.doc-review.${TENANT}.${EVIDENCE}`,
+      JSON.stringify({
+        header_id: "first-header",
+        reviewed_run_id: "run-1",
+        vendor_party_id: "vendor-1",
+        vendor_reference: "FIRST-REF",
+        vendor_invoice_date: "2026-10-01",
+        declared_total: "100.0000",
+        currency: "INR",
+        due_date: "",
+        memo: "",
+        line_items: [],
+      }),
+    );
+    const view = mount();
+    expect(await screen.findByText("First source")).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Vendor reference" })).toBeDisabled();
+    object = { ...evidence(), evidence_id: "evidence-next" };
+    runs = [
+      {
+        ...run({
+          text: "Second source",
+          suggestions: { vendor_reference: "SECOND-REF", declared_total: "200.0000" },
+        }),
+        evidence_id: "evidence-next",
+        run_id: "run-next",
+        evidence_version_id: "version-next",
+      },
+    ];
+    view.reviewEvidence("evidence-next");
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Vendor reference" })).toHaveValue("SECOND-REF"),
+    );
+    expect(screen.getByRole("textbox", { name: "Vendor reference" })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Declared total" })).toHaveValue("200.0000");
+    expect(screen.getByText("Second source")).toBeVisible();
+    expect(screen.queryByText("First source")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Finish bill registration" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("keeps an accepted draft's source on its reviewed run when a newer extraction exists", async () => {
     const reviewedMedia = "22222222-2222-2222-2222-222222222222";
     const newerMedia = "33333333-3333-3333-3333-333333333333";
     object = { ...evidence(), source_media_object_id: ORIGINAL_MEDIA };
     runs = [
       {
-        ...run(),
+        ...run({ text: "Newer source text", suggestions: { vendor_name: "Newer supplier" } }),
         run_id: "run-newer",
         evidence_version_id: "version-newer",
         source_refs: [{ page: 1, media_id: newerMedia }],
       },
     ];
     pinnedRun = {
-      ...run(),
+      ...run({ text: "Reviewed source text", suggestions: { vendor_name: "Reviewed supplier" } }),
       run_id: "run-reviewed",
       evidence_version_id: "version-reviewed",
       source_refs: [{ page: 1, media_id: reviewedMedia }],
@@ -244,6 +295,9 @@ describe("document review against the shared REST transport", () => {
       { timeout: 5000 },
     );
     const downloads = requests.filter((request) => request.path.endsWith("/download"));
+    expect(await screen.findByText("Reviewed source text")).toBeVisible();
+    expect(screen.getByText(/Vendor on source: Reviewed supplier/)).toBeVisible();
+    expect(screen.queryByText("Newer source text")).not.toBeInTheDocument();
     expect(downloads.length).toBeGreaterThan(0);
     expect(downloads.every((request) => request.path.endsWith(`/${reviewedMedia}/download`))).toBe(
       true,
@@ -256,6 +310,64 @@ describe("document review against the shared REST transport", () => {
     expect(
       JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
     ).toMatchObject({ reviewed_run_id: "run-reviewed" });
+  });
+
+  it("shows the pinned statement's source text and balances rather than a newer extraction's metadata", async () => {
+    object = { ...evidence("BANK_STATEMENT"), source_media_object_id: ORIGINAL_MEDIA };
+    runs = [
+      {
+        ...run({
+          text: "Newer statement text",
+          suggestions: {
+            statement: {
+              account_reference: "Newer account",
+              opening_balance: "900.0000",
+              period_start: "2026-10-01",
+            },
+          },
+        }),
+        run_id: "run-newer",
+        evidence_version_id: "version-newer",
+      },
+    ];
+    pinnedRun = {
+      ...run({
+        text: "Reviewed statement text",
+        suggestions: {
+          statement: {
+            account_reference: "Reviewed account",
+            opening_balance: "12.0000",
+            period_start: "2026-09-01",
+          },
+        },
+      }),
+      run_id: "run-reviewed",
+      evidence_version_id: "version-reviewed",
+    };
+    localStorage.setItem(
+      `lm.statement-review.${TENANT}.${EVIDENCE}`,
+      JSON.stringify({
+        runId: "run-reviewed",
+        accountId: "bank-1",
+        rows: [
+          {
+            date: "2026-09-01",
+            description: "Reviewed row",
+            reference: "REF",
+            amount: "-1.5000",
+            currency: "INR",
+          },
+        ],
+      }),
+    );
+    mount();
+    expect(await screen.findByText("Reviewed statement text")).toBeVisible();
+    expect(await screen.findByText("Account on source: Reviewed account")).toBeVisible();
+    expect(screen.getByText("Opening balance: 12.0000")).toBeVisible();
+    expect(screen.getByText(/Period: 2026-09-01/)).toBeVisible();
+    expect(screen.queryByText("Newer statement text")).not.toBeInTheDocument();
+    expect(screen.queryByText("Opening balance: 900.0000")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Transaction 1 amount" })).toHaveValue("-1.5000");
   });
 
   it("routes a bank statement to transaction review even when suggestions contain bill fields", async () => {

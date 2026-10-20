@@ -141,6 +141,18 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
  * registration — never a posting. */
 export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): React.JSX.Element {
   const tenant = useActiveTenant();
+  return (
+    <DocumentReviewBody key={`${tenant}:${evidenceId}`} evidenceId={evidenceId} tenant={tenant} />
+  );
+}
+
+function DocumentReviewBody({
+  evidenceId,
+  tenant,
+}: {
+  evidenceId: string;
+  tenant: string;
+}): React.JSX.Element {
   const book = usePrimaryBook();
   const object = useQuery({
     queryKey: [...workspaceKeys.tenant(tenant), "money-out", "evidence", evidenceId],
@@ -164,7 +176,6 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   });
 
   const latestRun = runs.data?.runs[0] ?? null;
-  const reviewDone = latestRun?.review_decision != null;
 
   const [draft, setDraft] = useState<ReviewDraft>(
     () =>
@@ -235,33 +246,8 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
     !!latestRun,
   );
   const fields = latestRun?.corrected_fields ?? latestRun?.extracted_fields;
-  const suggestions = useMemo(() => documentSuggestions(fields), [fields]);
   const touched = useRef(new Set<string>());
-  useEffect(() => {
-    if (!latestRun) return;
-    setDraft((prev) => {
-      if (prev.header_id) return prev;
-      const patch: Partial<ReviewDraft> = {};
-      for (const key of [
-        "vendor_reference",
-        "vendor_invoice_date",
-        "due_date",
-        "declared_total",
-        "memo",
-        "currency",
-      ] as const) {
-        if (!prev[key] && !touched.current.has(key) && suggestions[key])
-          patch[key] = suggestions[key];
-      }
-      if (
-        !prev.line_items?.length &&
-        !touched.current.has("line_items") &&
-        suggestions.line_items.length
-      )
-        patch.line_items = suggestions.line_items;
-      return { ...prev, ...patch };
-    });
-  }, [latestRun, suggestions]);
+
   const isStatement = object.data?.document_type === "BANK_STATEMENT";
   const isBill =
     object.data?.document_type === "SUPPLIER_BILL" || object.data?.document_type === "RECEIPT";
@@ -282,7 +268,39 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
     enabled: !!sourceRunId && sourceRunId !== latestRun?.run_id,
     staleTime: Infinity,
   });
-  const sourceRun = sourceRunId && sourceRunId !== latestRun?.run_id ? pinnedRun.data : latestRun;
+  const sourceRun =
+    isStatement && latestRun && !statementRunId
+      ? undefined
+      : sourceRunId && sourceRunId !== latestRun?.run_id
+        ? pinnedRun.data
+        : latestRun;
+  const sourceFields = sourceRun?.corrected_fields ?? sourceRun?.extracted_fields;
+  const sourceSuggestions = useMemo(() => documentSuggestions(sourceFields), [sourceFields]);
+  useEffect(() => {
+    if (!sourceRun) return;
+    setDraft((prev) => {
+      if (prev.header_id) return prev;
+      const patch: Partial<ReviewDraft> = {};
+      for (const key of [
+        "vendor_reference",
+        "vendor_invoice_date",
+        "due_date",
+        "declared_total",
+        "memo",
+        "currency",
+      ] as const) {
+        if (!prev[key] && !touched.current.has(key) && sourceSuggestions[key])
+          patch[key] = sourceSuggestions[key];
+      }
+      if (
+        !prev.line_items?.length &&
+        !touched.current.has("line_items") &&
+        sourceSuggestions.line_items.length
+      )
+        patch.line_items = sourceSuggestions.line_items;
+      return { ...prev, ...patch };
+    });
+  }, [sourceRun, sourceSuggestions]);
 
   const missingBook = !book.isLoading && !book.data;
   const canSubmit = useMemo(
@@ -324,14 +342,14 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       // confirmed so the extraction stays honest next to its source.
       if (
         !draft.header_id &&
-        latestRun &&
-        !reviewDone &&
-        draft.reviewed_run_id !== latestRun.run_id
+        sourceRun &&
+        sourceRun.review_decision == null &&
+        draft.reviewed_run_id !== sourceRun.run_id
       ) {
         await reviewExtraction(
-          latestRun.run_id,
+          sourceRun.run_id,
           "CORRECTED",
-          reviewedDocumentFields(fields, {
+          reviewedDocumentFields(sourceFields, {
             vendor_party_id: draft.vendor_party_id,
             vendor_reference: draft.vendor_reference,
             vendor_invoice_date: draft.vendor_invoice_date,
@@ -341,9 +359,9 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
             memo: draft.memo,
             line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
           }),
-          commandIdempotencyKey("document.extraction.review", { run: latestRun.run_id, identity }),
+          commandIdempotencyKey("document.extraction.review", { run: sourceRun.run_id, identity }),
         );
-        setDraft((prev) => ({ ...prev, reviewed_run_id: latestRun.run_id }));
+        setDraft((prev) => ({ ...prev, reviewed_run_id: sourceRun.run_id }));
       }
       const doc = draft.header_id
         ? null
@@ -372,7 +390,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       const prepared = {
         ...draft,
         header_id: headerId,
-        reviewed_run_id: draft.reviewed_run_id ?? latestRun?.run_id,
+        reviewed_run_id: draft.reviewed_run_id ?? sourceRun?.run_id,
       };
       setDraft(prepared);
       window.localStorage.setItem(draftKey(evidenceId, tenant), JSON.stringify(prepared));
@@ -516,21 +534,33 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
             <CardShell
               title="Extracted fields"
               subtitle={
-                latestRun
-                  ? `${latestRun.parser_name} · ${latestRun.status.toLowerCase()}${reviewDone ? " · reviewed" : ""}`
-                  : "No extraction run recorded yet"
+                sourceRun
+                  ? `${sourceRun.parser_name} · ${sourceRun.status.toLowerCase()}${sourceRun.review_decision != null ? " · reviewed" : ""}`
+                  : sourceRunId
+                    ? "Loading reviewed extraction…"
+                    : "No extraction run recorded yet"
               }
             >
-              {latestRun ? (
-                <ExtractedFields run={latestRun} />
+              {sourceRun ? (
+                <ExtractedFields run={sourceRun} />
               ) : (
                 <EmptyState
                   illustration="documents"
-                  title={extraction.working ? "Reading your document" : "Ready to extract"}
+                  title={
+                    sourceRunId
+                      ? pinnedRun.error
+                        ? "Reviewed extraction unavailable"
+                        : "Loading reviewed extraction"
+                      : extraction.working
+                        ? "Reading your document"
+                        : "Ready to extract"
+                  }
                   body={
-                    extraction.working
-                      ? "You can leave this page and return. The original is saved and processing continues."
-                      : "Extraction suggestions appear here. You can also enter details from the original."
+                    sourceRunId
+                      ? "Load the reviewed extraction to see its source details. Your draft is saved."
+                      : extraction.working
+                        ? "You can leave this page and return. The original is saved and processing continues."
+                        : "Extraction suggestions appear here. You can also enter details from the original."
                   }
                 />
               )}
@@ -580,14 +610,16 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
               fields={fields}
               bookId={book.data ?? null}
               onSourceRunChange={setStatementRunId}
+              source={sourceRun ? { runId: sourceRun.run_id, fields: sourceFields } : undefined}
             />
           ) : isBill ? (
             <CardShell title="Bill details" subtitle="Suggested fields need your confirmation">
               <Illustration name="documents" width={120} />
               <div className="lm-form">
-                {suggestions.vendor_name ? (
+                {sourceSuggestions.vendor_name ? (
                   <Text variant="small" color="secondary">
-                    Vendor on source: {suggestions.vendor_name}. Choose the matching contact below.
+                    Vendor on source: {sourceSuggestions.vendor_name}. Choose the matching contact
+                    below.
                   </Text>
                 ) : null}
                 <FormField label="Vendor" required>

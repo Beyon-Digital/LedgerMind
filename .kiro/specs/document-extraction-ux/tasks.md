@@ -6,7 +6,7 @@
 - [x] Implement shared illustrations, icon refinements and accessible feedback states.
 - [x] Repair callback/session recovery and configured-method auth UX.
 - [ ] Verify targeted tests, real database/worker behavior, rendered layouts and packaged-build contracts.
-- [ ] Rebase/integrate PR #138 and resolve overlapping changes with independent checks.
+- [x] Rebase/integrate PR #138 and resolve overlapping changes with independent checks.
 
 ## Progress log
 
@@ -22,3 +22,5 @@
 - Integrated PR #138 locally and pushed native PostgreSQL-path and Apple-signing fixes back to its source branch. Its macOS ARM bundle passes; remaining native/DB jobs and the merge are pending.
 - Independent review corrected complete confirmed-field persistence, upload payload pinning, exact-version source lookup, destination locking during imports and accepted/prepared receipt ordering against delayed autosaves. Canonical version rows, rather than caller-authored extraction references, select the source file.
 - Clean-install CI at `9db217f` passes web 175, API client 16 and shared UI 13 tests, plus web lint/types and shared package types. Final source-binding/retry regressions and backend/native acceptance remain in progress; no production deployment is claimed.
+- PR #138 merged normally into main as `4e2a824b11eb94a3ad7d09c5366b7c8628aa2f87` after a fresh no-op rebase and exact-head checks: core 211 tests/11 suites, PostgreSQL 666 tests/72 suites, zero failures/ignored, and all four native runtime/installer targets. Draft #139 now targets main.
+- Final Android production export succeeds with 2,060 modules, 27 assets and a 5.1MB Hermes bundle. Focused document/statement/upload regressions pass 17 cases; native queue/share regressions pass seven cases. The final source-display regression and latest-head backend/native CI are still required before acceptance.

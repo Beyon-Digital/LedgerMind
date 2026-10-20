@@ -87,11 +87,27 @@ const draftKey = (evidenceId: string, tenant: string) =>
  * "saved on this device" stays honest because nothing reaches the ledger
  * until Confirm runs the command chain. */
 export function DocumentReviewScreen(): React.JSX.Element {
-  const { colors } = useTheme();
-  const router = useRouter();
   const { id: raw } = useLocalSearchParams<{ id: string }>();
   const evidenceId = decodeURIComponent(raw ?? "");
   const tenant = useActiveTenant();
+  return (
+    <DocumentReviewBody
+      key={`${tenant}:${evidenceId}`}
+      evidenceId={evidenceId}
+      tenant={tenant}
+    />
+  );
+}
+
+function DocumentReviewBody({
+  evidenceId,
+  tenant,
+}: {
+  evidenceId: string;
+  tenant: string;
+}): React.JSX.Element {
+  const { colors } = useTheme();
+  const router = useRouter();
   const book = usePrimaryBook();
 
   const object = useQuery({
@@ -232,32 +248,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     !!latestRun,
   );
   const fields = latestRun?.corrected_fields ?? latestRun?.extracted_fields;
-  const suggestions = useMemo(() => documentSuggestions(fields), [fields]);
-  useEffect(() => {
-    if (!hydrated || !latestRun) return;
-    setDraft((prev) => {
-      if (prev.header_id) return prev;
-      const patch: Partial<ReviewDraft> = {};
-      for (const key of [
-        "vendor_reference",
-        "vendor_invoice_date",
-        "due_date",
-        "declared_total",
-        "memo",
-        "currency",
-      ] as const) {
-        if (!prev[key] && !touched.current.has(key) && suggestions[key])
-          patch[key] = suggestions[key];
-      }
-      if (
-        !prev.line_items?.length &&
-        !touched.current.has("line_items") &&
-        suggestions.line_items.length
-      )
-        patch.line_items = suggestions.line_items;
-      return { ...prev, ...patch };
-    });
-  }, [hydrated, latestRun, suggestions]);
+
   const set = (patch: Partial<ReviewDraft>) => {
     if (!hydrated || draft.header_id) return;
     Object.keys(patch).forEach((key) => touched.current.add(key));
@@ -296,9 +287,43 @@ export function DocumentReviewScreen(): React.JSX.Element {
     staleTime: Infinity,
   });
   const sourceRun =
-    sourceRunId && sourceRunId !== latestRun?.run_id
-      ? pinnedRun.data
-      : latestRun;
+    !hydrated || (isStatement && latestRun && !statementRunId)
+      ? undefined
+      : sourceRunId && sourceRunId !== latestRun?.run_id
+        ? pinnedRun.data
+        : latestRun;
+  const sourceSuggestions = useMemo(
+    () =>
+      documentSuggestions(
+        sourceRun?.corrected_fields ?? sourceRun?.extracted_fields,
+      ),
+    [sourceRun],
+  );
+  useEffect(() => {
+    if (!hydrated || !sourceRun) return;
+    setDraft((prev) => {
+      if (prev.header_id) return prev;
+      const patch: Partial<ReviewDraft> = {};
+      for (const key of [
+        "vendor_reference",
+        "vendor_invoice_date",
+        "due_date",
+        "declared_total",
+        "memo",
+        "currency",
+      ] as const) {
+        if (!prev[key] && !touched.current.has(key) && sourceSuggestions[key])
+          patch[key] = sourceSuggestions[key];
+      }
+      if (
+        !prev.line_items?.length &&
+        !touched.current.has("line_items") &&
+        sourceSuggestions.line_items.length
+      )
+        patch.line_items = sourceSuggestions.line_items;
+      return { ...prev, ...patch };
+    });
+  }, [hydrated, sourceRun, sourceSuggestions]);
   const openOriginal = async () => {
     try {
       if (
@@ -346,30 +371,33 @@ export function DocumentReviewScreen(): React.JSX.Element {
       });
       if (
         !draft.header_id &&
-        latestRun &&
-        !latestRun.review_decision &&
-        draft.reviewed_run_id !== latestRun.run_id
+        sourceRun &&
+        !sourceRun.review_decision &&
+        draft.reviewed_run_id !== sourceRun.run_id
       ) {
         await reviewExtraction(
-          latestRun.run_id,
+          sourceRun.run_id,
           "CORRECTED",
-          reviewedDocumentFields(fields, {
-            vendor_party_id: draft.vendor_party_id,
-            vendor_reference: draft.vendor_reference,
-            vendor_invoice_date: draft.vendor_invoice_date,
-            declared_total: draft.declared_total,
-            currency:
-              draft.currency || entity.data?.functional_currency || "INR",
-            due_date: draft.due_date,
-            memo: draft.memo,
-            line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
-          }),
+          reviewedDocumentFields(
+            sourceRun.corrected_fields ?? sourceRun.extracted_fields,
+            {
+              vendor_party_id: draft.vendor_party_id,
+              vendor_reference: draft.vendor_reference,
+              vendor_invoice_date: draft.vendor_invoice_date,
+              declared_total: draft.declared_total,
+              currency:
+                draft.currency || entity.data?.functional_currency || "INR",
+              due_date: draft.due_date,
+              memo: draft.memo,
+              line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
+            },
+          ),
           commandIdempotencyKey("document.extraction.review", {
-            run: latestRun.run_id,
+            run: sourceRun.run_id,
             identity,
           }),
         );
-        setDraft((prev) => ({ ...prev, reviewed_run_id: latestRun.run_id }));
+        setDraft((prev) => ({ ...prev, reviewed_run_id: sourceRun.run_id }));
       }
       const currency =
         draft.currency || entity.data?.functional_currency || "INR";
@@ -402,7 +430,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
       const prepared = {
         ...draft,
         header_id: headerId,
-        reviewed_run_id: draft.reviewed_run_id ?? latestRun?.run_id,
+        reviewed_run_id: draft.reviewed_run_id ?? sourceRun?.run_id,
       };
       setDraft(prepared);
       await saveDraft(prepared);
@@ -558,19 +586,19 @@ export function DocumentReviewScreen(): React.JSX.Element {
           {latestRun ? "Extract again" : "Extract details"}
         </Button>
       </CardShell>
-      {latestRun ? (
+      {sourceRun ? (
         <CardShell
           title="Extraction"
-          subtitle={`${latestRun.parser_name} ${latestRun.parser_version} · ${latestRun.status}`}
+          subtitle={`${sourceRun.parser_name} ${sourceRun.parser_version} · ${sourceRun.status}`}
         >
           <NText variant="small" color={colors.textSecondary} numberOfLines={6}>
-            {(latestRun.extracted_fields as { text?: string })?.text?.slice(
+            {(sourceRun.extracted_fields as { text?: string })?.text?.slice(
               0,
               4000,
             ) || "No text extracted."}
           </NText>
-          {Array.isArray(latestRun.warnings)
-            ? latestRun.warnings
+          {Array.isArray(sourceRun.warnings)
+            ? sourceRun.warnings
                 .filter(
                   (warning): warning is string => typeof warning === "string",
                 )
@@ -584,8 +612,8 @@ export function DocumentReviewScreen(): React.JSX.Element {
                   </NText>
                 ))
             : null}
-          {Array.isArray(latestRun.source_refs)
-            ? latestRun.source_refs
+          {Array.isArray(sourceRun.source_refs)
+            ? sourceRun.source_refs
                 .filter(
                   (source) =>
                     source && typeof source === "object" && "field" in source,
@@ -643,10 +671,10 @@ export function DocumentReviewScreen(): React.JSX.Element {
           title="Details to check"
           subtitle="Edited fields go back as your review"
         >
-          {suggestions.vendor_name ? (
+          {sourceSuggestions.vendor_name ? (
             <NText variant="small">
-              Vendor on source: {suggestions.vendor_name}. Choose the matching
-              contact.
+              Vendor on source: {sourceSuggestions.vendor_name}. Choose the
+              matching contact.
             </NText>
           ) : null}
           <FormField

@@ -19,6 +19,7 @@ export function StatementReview({
   fields,
   bookId,
   onSourceRunChange,
+  source,
 }: {
   evidenceId: string;
   tenant?: string;
@@ -26,6 +27,7 @@ export function StatementReview({
   fields: unknown;
   bookId: string | null;
   onSourceRunChange?: (runId: string | undefined) => void;
+  source?: { runId: string; fields: unknown };
 }) {
   const storageKey = `lm.statement-review.${tenant ?? "default"}.${evidenceId}`;
   const [saved] = useState(() => {
@@ -42,7 +44,6 @@ export function StatementReview({
     }
   });
   const [prepared, setPrepared] = useState<StatementSource | undefined>(saved?.prepared);
-  const suggestions = documentSuggestions(fields);
   const [rows, setRows] = useState<StatementTransaction[]>(saved?.rows ?? []);
   const [accountId, setAccountId] = useState(saved?.accountId ?? "");
   const [reviewed, setReviewed] = useState(false);
@@ -52,6 +53,9 @@ export function StatementReview({
   const [importId, setImportId] = useState(saved?.importId ?? "");
   const [dirty, setDirty] = useState(!!saved?.rows?.length);
   const [sourceRun, setSourceRun] = useState(saved?.runId ?? runId);
+  const suggestions = documentSuggestions(
+    source && source.runId === sourceRun ? source.fields : undefined,
+  );
   useEffect(() => onSourceRunChange?.(sourceRun), [onSourceRunChange, sourceRun]);
   const accounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(),
