@@ -28,7 +28,7 @@ export default defineConfig({
   test: {
     // Transform the hoisted package so its React imports honor the web
     // aliases instead of Node resolving the native React at workspace root.
-    server: { deps: { inline: ["@tanstack/react-query"] } },
+    server: { deps: { inline: ["@tanstack/react-query", "react-markdown"] } },
     environment: "jsdom",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],

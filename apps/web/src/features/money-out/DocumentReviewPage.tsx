@@ -100,7 +100,7 @@ function ExtractedFields({ run }: { run: ExtractionRun }): React.JSX.Element {
       ) : null}
       {scalars.length === 0 && !text ? (
         <Text variant="small" color="tertiary">
-          The run recorded no readable fields — enter the bill details below.
+          No readable fields were found. Check the original document or retry extraction.
         </Text>
       ) : null}
       {Array.isArray(run.warnings)
@@ -369,7 +369,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
           isStatement
             ? "Check statement transactions against the original before importing into Banking."
             : isBill
-              ? "Check the suggested details against the original. Nothing posts until you approve it."
+              ? "Check suggestions against the original. Confirming creates a draft bill."
               : "Read and keep the original document and its extracted content."
         }
         actions={
