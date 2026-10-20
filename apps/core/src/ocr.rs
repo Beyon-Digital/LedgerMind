@@ -369,7 +369,8 @@ pub fn extract_document_bytes(
     if content_type.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-") {
         return extract_pdf(data_dir, bytes);
     }
-    if !content_type.to_ascii_lowercase().starts_with("image/") {
+    if !content_type.to_ascii_lowercase().starts_with("image/") && !supported_image_signature(bytes)
+    {
         return Err(OcrError::Unsupported(
             "upload a PDF, PNG, JPEG, WebP, BMP, TIFF or GIF".into(),
         ));
@@ -387,6 +388,21 @@ pub fn extract_document_bytes(
         vec![],
         "ocrs",
     ))
+}
+
+/// Legacy uploads and native pickers can store a generic MIME type. Only
+/// known bounded image signatures select the decoder; decoding still verifies
+/// the complete format and enforces image allocation/pixel limits.
+fn supported_image_signature(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        || bytes.starts_with(b"BM")
+        || [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+            .iter()
+            .any(|magic| bytes.starts_with(*magic))
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
 }
 
 fn extract_pdf(data_dir: Option<&Path>, bytes: &[u8]) -> Result<DocumentText, OcrError> {
@@ -644,6 +660,37 @@ mod tests {
         assert_eq!(result.pages.len(), 1);
         assert_eq!(result.pages[0].page, 1);
         assert_eq!(result.pages[0].method, "embedded_text");
+    }
+
+    #[test]
+    fn supported_image_signatures_work_with_generic_stored_mime_types() {
+        for bytes in [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            &b"\xff\xd8\xff"[..],
+            &b"RIFF0000WEBP"[..],
+            &b"BM"[..],
+            &b"II*\0"[..],
+            &b"MM\0*"[..],
+            &b"GIF87a"[..],
+            &b"GIF89a"[..],
+        ] {
+            assert!(supported_image_signature(bytes));
+        }
+        assert!(!supported_image_signature(b"ordinary unsupported file"));
+        let bytes = include_bytes!("../tests/fixtures/documents/invoice-scan.png");
+        #[cfg(not(feature = "ocr"))]
+        assert!(matches!(
+            extract_document_bytes(None, "application/octet-stream", bytes),
+            Err(OcrError::ModelsUnavailable(_))
+        ));
+        #[cfg(all(feature = "ocr", ledgermind_ocr_models))]
+        {
+            let document = extract_document_bytes(None, "application/octet-stream", bytes).unwrap();
+            assert_eq!(document.pages[0].method, "ocr");
+            assert!(document.text.contains("1200"), "{}", document.text);
+        }
+        #[cfg(all(feature = "ocr", not(ledgermind_ocr_models)))]
+        let _ = bytes;
     }
 
     #[test]

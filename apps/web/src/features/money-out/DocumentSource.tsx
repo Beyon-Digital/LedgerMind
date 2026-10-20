@@ -76,9 +76,10 @@ function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; te
         Loading the original document…
       </Text>
     );
+  const mime = source.data.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   return (
     <div style={{ display: "grid", gap: 12 }}>
-      {source.data.contentType === "application/pdf" ? (
+      {mime === "application/pdf" ? (
         <object
           data={url}
           type="application/pdf"
@@ -88,7 +89,7 @@ function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; te
         >
           <Text variant="small">Use Download original to view this PDF.</Text>
         </object>
-      ) : /^image\/(png|jpeg|webp|gif|bmp)$/.test(source.data.contentType) ? (
+      ) : /^image\/(png|jpeg|webp|gif|bmp)$/.test(mime) ? (
         <img
           src={url}
           alt="Original uploaded document"

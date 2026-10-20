@@ -37,18 +37,19 @@ export async function checkDocumentRuntime(origin, headers, previous) {
   let original;
   for (const [filename, contentType, expected] of [
     ['invoice.pdf', 'application/pdf', 'INV-104'],
-    ['invoice-scan.png', 'image/png', '1200'],
+    // Existing vault objects/native picks can have generic MIME metadata.
+    ['invoice-scan.png', 'application/octet-stream', '1200'],
     ['invoice-scan.pdf', 'application/pdf', '1200'],
   ]) {
     const bytes = await readFile(new URL(`../apps/core/tests/fixtures/documents/${filename}`, import.meta.url));
     const uploaded = await request('/api/v1/media', {
       method: 'POST', headers: { 'content-type': contentType, 'x-filename': filename }, body: bytes,
     });
-    const extracted = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
+    const { extraction: extracted } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
     assert.ok(extracted.text.includes(expected), `${filename} must extract its source text`);
     assert.equal(extracted.pages[0].page, 1);
     assert.equal(extracted.pages[0].method, filename === 'invoice.pdf' ? 'embedded_text' : 'ocr');
-    const cached = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
+    const { extraction: cached } = await request(`/api/v1/media/${uploaded.object.id}/extract`, { method: 'POST' });
     assert.equal(cached.cached, true, 'The second extraction must use the tenant sidecar cache');
     if (filename === 'invoice.pdf') original = uploaded.object;
   }

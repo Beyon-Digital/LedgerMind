@@ -7,7 +7,6 @@ import React, {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import {
   Badge,
@@ -33,6 +32,10 @@ import {
   type DocumentLine,
 } from "@finops/api-client";
 import { shareStoredDocument } from "../../lib/documents";
+import {
+  readDocumentDraft,
+  writeDocumentDraft,
+} from "../../lib/document-drafts";
 import { useDocumentExtraction } from "./useDocumentExtraction";
 import { StatementReview } from "./StatementReview";
 import { accountingApi } from "../../lib/api";
@@ -131,19 +134,12 @@ export function DocumentReviewScreen(): React.JSX.Element {
   const [assistWithAi, setAssistWithAi] = useState(false);
   const touched = useRef(new Set<string>());
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const storageQueue = useRef<Promise<void>>(Promise.resolve());
   const saveDraft = useCallback(
     (next: ReviewDraft, stamp = new Date().toISOString()) => {
-      const write = storageQueue.current
-        .catch(() => undefined)
-        .then(() =>
-          AsyncStorage.setItem(
-            draftKey(evidenceId, tenant),
-            JSON.stringify({ draft: next, savedAt: stamp }),
-          ),
-        );
-      storageQueue.current = write;
-      return write;
+      return writeDocumentDraft(
+        draftKey(evidenceId, tenant),
+        JSON.stringify({ draft: next, savedAt: stamp }),
+      );
     },
     [evidenceId, tenant],
   );
@@ -154,7 +150,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     setHydrated(false);
     setDraft(EMPTY_DRAFT);
     touched.current.clear();
-    void AsyncStorage.getItem(draftKey(evidenceId, tenant))
+    void readDocumentDraft(draftKey(evidenceId, tenant))
       .then((stored) => {
         if (cancelled) return;
         if (stored) {
@@ -263,7 +259,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     });
   }, [hydrated, latestRun, suggestions]);
   const set = (patch: Partial<ReviewDraft>) => {
-    if (draft.header_id) return;
+    if (!hydrated || draft.header_id) return;
     Object.keys(patch).forEach((key) => touched.current.add(key));
     setDraft((prev) => ({ ...prev, ...patch }));
   };
@@ -327,7 +323,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     }
   };
   const confirm = async () => {
-    if (!book.data || !draft.vendor_party_id) return;
+    if (!hydrated || !book.data || !draft.vendor_party_id) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setBusy("confirm");
     setNotice("");
@@ -658,7 +654,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
             hint="Required — vendors from your contacts"
           >
             <FieldPicker
-              disabled={!!busy || !!draft.header_id}
+              disabled={!hydrated || !!busy || !!draft.header_id}
               value={draft.vendor_party_id}
               placeholder="Choose a vendor"
               options={vendorOptions.map((v) => ({
@@ -675,7 +671,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Vendor reference" hint="Invoice number as printed">
             <TextField
-              editable={!busy && !draft.header_id}
+              editable={hydrated && !busy && !draft.header_id}
               accessibilityLabel="Vendor reference"
               value={draft.vendor_reference}
               placeholder="INV-0001"
@@ -684,7 +680,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Invoice date" hint="Required">
             <DateField
-              disabled={!!busy || !!draft.header_id}
+              disabled={!hydrated || !!busy || !!draft.header_id}
               value={draft.vendor_invoice_date}
               placeholder="Pick the invoice date"
               onChange={(iso) => set({ vendor_invoice_date: iso })}
@@ -692,7 +688,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Currency">
             <TextField
-              editable={!busy && !draft.header_id}
+              editable={hydrated && !busy && !draft.header_id}
               value={
                 draft.currency || entity.data?.functional_currency || "INR"
               }
@@ -705,7 +701,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
             hint="The total as printed — backend validates the math"
           >
             <TextField
-              editable={!busy && !draft.header_id}
+              editable={hydrated && !busy && !draft.header_id}
               accessibilityLabel="Declared total"
               value={draft.declared_total}
               placeholder="0.00"
@@ -715,7 +711,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Due date" hint="Optional">
             <DateField
-              disabled={!!busy || !!draft.header_id}
+              disabled={!hydrated || !!busy || !!draft.header_id}
               value={draft.due_date}
               placeholder="Pick a due date"
               required={false}
@@ -724,7 +720,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           </FormField>
           <FormField label="Memo">
             <TextField
-              editable={!busy && !draft.header_id}
+              editable={hydrated && !busy && !draft.header_id}
               accessibilityLabel="Memo"
               value={draft.memo}
               placeholder="What is this bill for?"
@@ -739,7 +735,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
                     (field) => (
                       <FormField key={field} label={field.replace(/_/g, " ")}>
                         <TextField
-                          editable={!busy && !draft.header_id}
+                          editable={hydrated && !busy && !draft.header_id}
                           accessibilityLabel={`Line ${index + 1} ${field}`}
                           value={line[field]}
                           keyboardType={

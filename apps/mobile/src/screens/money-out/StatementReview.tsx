@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import {
@@ -22,6 +21,10 @@ import { listCashAccounts } from "../../lib/payments";
 import { workspaceKeys } from "../../lib/query";
 import { FieldPicker } from "../money/shared";
 import { DateField } from "../../components/date-field";
+import {
+  readDocumentDraft,
+  writeDocumentDraft,
+} from "../../lib/document-drafts";
 
 export function StatementReview({
   evidenceId,
@@ -40,14 +43,9 @@ export function StatementReview({
 }) {
   const storageKey = `lm.statement-review.${tenant ?? "default"}.${evidenceId}`;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const storageQueue = useRef<Promise<void>>(Promise.resolve());
   const saveReview = useCallback(
     (snapshot: string) => {
-      const write = storageQueue.current
-        .catch(() => undefined)
-        .then(() => AsyncStorage.setItem(storageKey, snapshot));
-      storageQueue.current = write;
-      return write;
+      return writeDocumentDraft(storageKey, snapshot);
     },
     [storageKey],
   );
@@ -74,7 +72,7 @@ export function StatementReview({
   });
   useEffect(() => {
     let cancelled = false;
-    void AsyncStorage.getItem(storageKey)
+    void readDocumentDraft(storageKey)
       .then((raw) => {
         if (cancelled || !raw) return;
         try {

@@ -1,6 +1,7 @@
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
+import { documentContentType, documentFileExtension } from "@finops/api-client";
 
 import type { MediaObject } from "./api";
 import { readAccessToken } from "./auth";
@@ -47,7 +48,7 @@ export async function uploadDocument(
       uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
       headers: {
         ...authHeaders(),
-        "content-type": doc.mimeType ?? "application/octet-stream",
+        "content-type": documentContentType(doc.name, doc.mimeType),
         "x-filename": doc.name,
       },
     },
@@ -81,18 +82,35 @@ export async function shareDocument(object: MediaObject): Promise<void> {
 
 /** Local media GET returns bytes, not JSON metadata. Use the stable
  * authenticated download endpoint on both local and hosted runtimes. */
+let sourceDownloadSequence = 0;
 export async function shareStoredDocument(mediaId: string): Promise<void> {
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      mediaId,
+    )
+  )
+    throw new Error("Original document id is invalid.");
+  const cacheBase = `${FileSystem.cacheDirectory}document-${mediaId}-${Date.now()}-${++sourceDownloadSequence}`;
   const download = await FileSystem.downloadAsync(
     `${runtimeConfig().apiBaseUrl}/api/v1/media/${encodeURIComponent(mediaId)}/download`,
-    `${FileSystem.cacheDirectory}document-${mediaId}`,
+    cacheBase,
     { headers: authHeaders() },
   );
   if (download.status >= 400)
     throw new Error(`Original document could not load (${download.status}).`);
   if (!(await Sharing.isAvailableAsync()))
     throw new Error("Document sharing is unavailable on this device.");
-  await Sharing.shareAsync(download.uri, {
-    mimeType:
-      download.headers["Content-Type"] ?? download.headers["content-type"],
-  });
+  const disposition =
+    download.headers["Content-Disposition"] ??
+    download.headers["content-disposition"] ??
+    "";
+  const name = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? "";
+  const mimeType = documentContentType(
+    name,
+    download.headers["Content-Type"] ?? download.headers["content-type"],
+  );
+  const extension = documentFileExtension(mimeType);
+  const uri = extension ? `${cacheBase}${extension}` : download.uri;
+  if (extension) await FileSystem.moveAsync({ from: download.uri, to: uri });
+  await Sharing.shareAsync(uri, { mimeType });
 }

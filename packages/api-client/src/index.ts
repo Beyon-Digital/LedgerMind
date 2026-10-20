@@ -10,7 +10,12 @@ export { requestJson, apiFetch } from "./http";
 export type { CallOptions, StreamedResponse } from "./http";
 export { accountingApi } from "./accounting";
 export type { TenantsPayload } from "./accounting";
-export { rawUpload, downloadRaw } from "./upload";
+export {
+  rawUpload,
+  downloadRaw,
+  documentContentType,
+  documentFileExtension,
+} from "./upload";
 export {
   documentApi,
   documentSuggestions,
