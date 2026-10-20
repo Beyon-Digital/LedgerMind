@@ -132,16 +132,8 @@ impl PackDescriptor {
 }
 
 fn validate_date(field: &str, value: &str) -> Result<(), PackError> {
-    // Lexicographic validation of a YYYY-MM-DD shape — the value is only ever
-    // compared as a string, never parsed into a calendar type.
-    let ok = value.len() == 10
-        && value.bytes().enumerate().all(|(i, b)| {
-            if i == 4 || i == 7 {
-                b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        });
+    let ok = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .is_ok_and(|d| d.format("%Y-%m-%d").to_string() == value);
     if !ok {
         return Err(PackError(format!("{field} '{value}' is not YYYY-MM-DD")));
     }
@@ -231,6 +223,14 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
             if let Some(d) = &t.effective_to {
                 validate_date("effective_to", d)?;
             }
+            if let (Some(from), Some(to)) = (&t.effective_from, &t.effective_to) {
+                if from > to {
+                    return Err(PackError(format!(
+                        "pack {}: code '{code}' has an inverted effective window",
+                        pack.pack_id
+                    )));
+                }
+            }
             if t.components.is_empty() {
                 return Err(PackError(format!(
                     "pack {}: code '{code}' has no components",
@@ -290,6 +290,9 @@ pub fn materialize(
     account_map: &HashMap<String, String>,
     document_date: Option<&str>,
 ) -> Result<Vec<TaxCodeSpec>, PackError> {
+    if let Some(d) = document_date {
+        validate_date("document_date", d)?;
+    }
     let spec = pack.jurisdiction(jurisdiction).ok_or_else(|| {
         PackError(format!(
             "pack {} has no jurisdiction '{jurisdiction}'",
@@ -456,6 +459,13 @@ mod tests {
               {"code":"C","name":"c","effective_from":"not-a-date",
                "components":[{"name":"T","rate":"1","account_role":"R"}]}]}]}"#;
         assert!(parse_pack(bad).is_err());
+        assert!(validate_date("effective_from", "2026-02-30").is_err());
+        assert!(validate_date("effective_from", "2026-2-01").is_err());
+        assert!(materialize(pk, "GB", &HashMap::new(), Some("2026-99-99")).is_err());
+        let mut inverted = pk.clone();
+        inverted.jurisdictions[0].codes[0].effective_from = Some("2026-12-01".into());
+        inverted.jurisdictions[0].codes[0].effective_to = Some("2026-01-01".into());
+        assert!(validate_pack(&inverted).is_err());
     }
 
     use proptest::prelude::*;

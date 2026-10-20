@@ -1,0 +1,143 @@
+LedgerMind CI and runtime evidence — 18 October 2026
+Canonical handoff: ../handoff.html
+PR: https://github.com/Beyon-Digital/LedgerMind/pull/138
+First CI revision: 4d908b407e97c384335c8473b9f58115cb13cfdc
+Baseline: e51c70818ee831eb9de9b0c813bb549bfa73bc7d
+
+This snapshot distinguishes the first PR CI attempt from later local corrections.
+A successful local correction does not complete the native or full Docker gates.
+No production migration, merge, installer publication, or release was performed.
+
+V-02 / V-03 / V-04 — DESKTOP CONTRACTS: SUCCESS
+Run: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869
+Job: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869/job/117589651114
+Executed results: 16 desktop tests; 9 Python deadline/process tests; 4 sidecar
+path tests; 141 web tests; 9 API-client tests; 13 shared UI tests. Typechecks and
+lint passed. Local production Vite build also passed (see local-checks.txt).
+
+V-01 / V-05 — RUST CORE: SUCCESS
+Run: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458831
+Job: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458831/job/117589651237
+Counted execution: 11 suites; 211 passed; 0 failed; 0 ignored.
+Strict Clippy and Linux release binaries passed in this job.
+The separate local tax module run passed 44 tests (see local-checks.txt).
+
+V-06 — COMPLETE DOCKER POSTGRESQL SUITE: FIRST ATTEMPT FAILED; RERUN PENDING
+Job: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458831/job/117589651405
+The first test binary failed on the canonical effect comparison. The initial
+command outcome has created_at:null; replay reads the persisted effect timestamp.
+The minimal local test correction normalizes only that timestamp and preserves
+all other equality assertions. This is not recorded as a full-suite pass.
+Required gate: the entire counted container suite, at least 500 executed tests,
+zero ignored. No skip flag or compiled-only target counts as acceptance.
+
+V-06 / V-07 — LOCAL BUNDLED POSTGRESQL AND MOUNTED TAX API SMOKE: PASS
+Runtime: current Rust working source, debug binary, built with
+--locked --offline --features local-bundled,ocr; latest production web assets.
+Execution: non-root process; isolated synthetic workspace and financial values.
+CANONICAL REPOSITORY SCRIPT RERUN: PASS, EXIT 0
+Exact executed command from the repository working directory:
+
+runuser -u nobody -- env LD_LIBRARY_PATH=/tmp/ledgermind-ossp-package/root/usr/lib/x86_64-linux-gnu node scripts/smoke-desktop-runtime.mjs x86_64-unknown-linux-gnu
+
+The repository script now imports scripts/smoke-desktop-tax.mjs and preserves
+the tax assertions and stable summary comparison before and after restart.
+The tax module is byte-identical to the proven temporary check. The accepted
+local rerun uses the repository scripts; it has no temporary-wrapper dependency.
+Authentication tokens are neither logged nor persisted. The LD_LIBRARY_PATH
+above points to the isolated Ubuntu UUID library extraction used in this run.
+
+Source log: /tmp/ledgermind-canonical-runtime-smoke.log
+Exact extracted output:
+Desktop and tax API runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.
+
+Earlier observation: the same assertions first passed through
+/tmp/ledgermind-combined-runtime-smoke.mjs, importing the temporary tax module.
+Its source log is /tmp/ledgermind-combined-runtime-smoke.log. The canonical
+repository-script rerun above supersedes that temporary invocation as the
+repeatable harness. Both observations are local; full CI acceptance is pending.
+
+Executed assertions covered:
+- Bundled PostgreSQL extraction, migrations, OCR capability, SPA, local auth,
+  canonical finance reads, and capability responses.
+- Draft profile revisions 1 and 2, exact plugin/calculator versions, sources,
+  persisted metadata, snapshot digests, and historical revision reads.
+- Exact synthetic tax amounts 7.1250 and 9.2500 on a base of 100.0000;
+  gross amounts 107.1250 and 109.2500. These are test values, not statutory rates.
+- Original receipt replay, timestamp-aware effect equality, stale-version
+  conflict, and no extra revision from replay or conflict.
+- Immutable revision-1 preview after saving revision 2; out-of-period rejection.
+- Owned-stdin EOF shutdown and reopen of the same database directory.
+
+V-07 — FIRST NATIVE MATRIX ATTEMPT: NOT ACCEPTED
+macOS ARM: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869/job/117589981278
+Linux: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869/job/117589981293
+macOS Intel: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869/job/117589981303
+Windows: https://github.com/Beyon-Digital/LedgerMind/actions/runs/39098458869/job/117589981265
+All four jobs compiled and staged, then runtime smoke failed with ZIP end-of-central-
+directory errors: the Zonky ZIP extractor was selected for the Theseus tar.gz
+archive. The local-bundled provider selection is corrected; the actual non-root
+local smoke above subsequently passed. Native installer acceptance is pending.
+
+V-07.LINUX — REQUIRED UUID RUNTIME DEPENDENCY: IDENTIFIED AND ADDRESSED
+The real Linux runtime failed CREATE EXTENSION uuid-ossp when
+libossp-uuid.so.16 was absent. Package/runtime dependencies now include it.
+For the isolated local PASS above, the library came from the official signed
+Ubuntu package libossp-uuid16_1.6.2-1.5build13_amd64.deb, extracted only under
+/tmp/ledgermind-ossp-package/root. No host package installation was performed.
+The native package/runtime gates still need to verify installed behavior.
+
+V-07.MACOS — ACTUAL PINNED ARCHIVE STATIC AUDIT: PASS WITH macOS 15.0 FLOOR
+Archive release: https://github.com/theseus-rs/postgresql-binaries/releases/tag/18.6.0
+Pinned checksum source: scripts/fetch-pg-archive.sh
+Apple Silicon SHA256: a257bcdb8aa3301a13d6a5bcec48f8c9517045b7cbae71e50788b2615539e95b
+Intel x86-64 SHA256: f8918fbe747e0d79bda58ad8f8afcf23ac384b847ff3af18856f0825ba54b031
+Both downloaded archives matched these repository-pinned hashes.
+
+Scope per architecture: bin/postgres, bin/initdb, bin/pg_ctl,
+lib/uuid-ossp.dylib, lib/pgcrypto.dylib, and the recursively referenced bundled
+libpq.5.dylib, libssl.3.dylib, and libcrypto.3.dylib (eight files total).
+The actual required extension suffix is .dylib, so the old top-level relocation
+pass covers these modules; a source-level .so omission does not establish a
+failure in this shipped scope.
+
+Both architectures: zero unresolved non-system loads; zero non-system absolute
+or Homebrew load names; zero @rpath loads; zero LC_RPATH entries. All bundled
+references use @loader_path/../lib/<filename>. uuid-ossp loads only system
+libSystem; pgcrypto uses bundled libcrypto plus system zlib and libSystem.
+Every audited file declares LC_BUILD_VERSION minos=15.0.0. PostgreSQL files use
+SDK 15.5.0; OpenSSL files use SDK 15.4.0. The macOS package floor is set to 15.0.
+This was static inspection on Linux, not native macOS execution or signing proof.
+Full measured load commands and archive hashes: postgres-macos-dependencies.json
+Temporary read-only reproducer: /tmp/ledgermind-macho-audit.py
+
+V-07.WINDOWS — UPDATED PACKAGING: VERIFICATION PENDING NEXT CI
+The initial 18 October static dependency audit identified these missing DLLs:
+MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll.
+Evidence: postgres-windows-dependencies.json (static inspection, not execution).
+The follow-up pins Tauri CLI 2.12.3, shell 2.12.4, and build 2.7.3; it enables
+bundleVCRuntime for MSI/NSIS and supplies trusted app directories only through
+the sidecar child PATH. Six sidecar/path tests, locked Cargo metadata, rustfmt,
+CLI schema validation, and actionlint passed locally. GTK/WebKit development
+packages are absent locally, so native shell compilation remains in CI.
+Updated packaging and sidecar child-process lookup require verification in the
+next CI run. No successful native Windows runtime/installer claim is made here.
+
+V-09 / T-08 — REVIEW DELIVERY: COMPLETE
+PR #138 is open at the first CI revision recorded above. The canonical handoff
+and evidence preserve completed implementation, actual results, initial failures,
+local corrections, and outstanding gates. T-07 remains in progress. T-03 has
+executed real database smoke; complete database acceptance is still pending.
+
+REMAINING ACCEPTANCE
+- Rerun the full counted Docker PostgreSQL suite after the timestamp assertion fix.
+- Complete all four native runtime and installer jobs after packaging corrections.
+- Verify signing/notarization on the intended release path and exact source revision.
+- Keep release publication gated on the complete accepted installer set.
+
+V-09 — CANONICAL HANDOFF STATUS REFRESH: STRUCTURAL CHECKS PASSED
+57 unique IDs; 13 valid internal links; 4 existing evidence destinations;
+8 acyclic task definitions. All six embedded screenshots and the inline CSS
+match their pre-update hashes. No external resources are required to render.
+Only text, anchors, task dependencies, evidence links, and self-containment were
+rechecked. Existing visual evidence was retained; no broad visual retest ran.

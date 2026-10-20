@@ -859,6 +859,20 @@ fn registration_country(jurisdiction: &str) -> String {
         .to_string()
 }
 
+/// Explicit registration ownership takes precedence over a shared pack id.
+/// Pack-only rows are the historical, unregistered provenance form.
+fn owns_resolved_code(
+    row_pack: Option<&str>,
+    row_registration: Option<&str>,
+    pack_id: &str,
+    registration_id: &str,
+) -> bool {
+    match row_registration {
+        Some(owner) => owner == registration_id,
+        None => row_pack == Some(pack_id),
+    }
+}
+
 /// Resolve which of the tenant's materialized codes apply to a supply —
 /// asks each active registration's provider. `registration_id`/`jurisdiction`
 /// narrow the set; both absent ⇒ all active registrations answer.
@@ -940,8 +954,17 @@ pub async fn resolve_tax(
     let mut out = Vec::new();
     for reg in selected {
         let Some(prov) = provider::provider(&reg.pack_id) else {
-            continue;
+            return Err(TaxError::NotFound(format!(
+                "pack '{}' is not available",
+                reg.pack_id
+            )));
         };
+        if prov.descriptor().version != reg.pack_version {
+            return Err(TaxError::Conflict(format!(
+                "registration '{}' is pinned to {} but the bundled provider is {}; review and upgrade before resolving",
+                reg.id, reg.pack_version, prov.descriptor().version
+            )));
+        }
         let rctx = ResolveContext {
             home_country: Some(registration_country(&reg.jurisdiction)),
             home_region: req
@@ -955,10 +978,12 @@ pub async fn resolve_tax(
         };
         for mut code in prov.resolve(&reg.jurisdiction, &rctx) {
             code.available = match code_owners.get(&code.code) {
-                Some((row_pack, row_reg)) => {
-                    row_reg.as_deref() == Some(reg.id.as_str())
-                        || (row_pack.is_some() && row_pack.as_deref() == Some(reg.pack_id.as_str()))
-                }
+                Some((row_pack, row_reg)) => owns_resolved_code(
+                    row_pack.as_deref(),
+                    row_reg.as_deref(),
+                    &reg.pack_id,
+                    &reg.id,
+                ),
                 None => false,
             };
             out.push(ResolveRow {
@@ -974,6 +999,29 @@ pub async fn resolve_tax(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_pack_does_not_override_another_registration_owner() {
+        assert!(!owns_resolved_code(
+            Some("pack"),
+            Some("other"),
+            "pack",
+            "selected"
+        ));
+        assert!(owns_resolved_code(
+            Some("pack"),
+            Some("selected"),
+            "pack",
+            "selected"
+        ));
+        assert!(owns_resolved_code(Some("pack"), None, "pack", "selected"));
+        assert!(!owns_resolved_code(
+            Some("other-pack"),
+            None,
+            "pack",
+            "selected"
+        ));
+    }
 
     #[test]
     fn registration_country_uses_the_jurisdiction_country() {

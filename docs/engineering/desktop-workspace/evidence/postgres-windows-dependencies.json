@@ -1,0 +1,1038 @@
+{
+  "schema_version": 1,
+  "audited_at_utc": "2026-10-18",
+  "source_release": "https://github.com/theseus-rs/postgresql-binaries/releases/tag/18.6.0",
+  "method": "Read-only PE import-table inspection with GNU objdump of the checksum-pinned PostgreSQL 18.6.0 archive; requested startup and UUID/crypto extension dependency closure only.",
+  "native_execution": false,
+  "observations": {
+    "archive": "/tmp/ledgermind-windows-pg-audit/postgresql-18.6.0-x86_64-pc-windows-msvc.tar.gz",
+    "sha256": "7da44c2dbcda3b49688ea08ce8cf99cfe677adf565f53a9145bf9002c74db7d5",
+    "size": 54068902,
+    "roots": [
+      "bin/postgres.exe",
+      "bin/initdb.exe",
+      "bin/pg_ctl.exe",
+      "lib/uuid-ossp.dll",
+      "lib/pgcrypto.dll"
+    ],
+    "reader": "GNU objdump (GNU Binutils for Ubuntu) 2.42",
+    "files": {
+      "bin/postgres.exe": {
+        "sha256": "af5b897cb69c9ce692a4a15ecd022b540db85db1add0f66d2b9f0697be2451a0",
+        "size": 10266624,
+        "machine": "0x8664",
+        "imports": {
+          "WS2_32.dll": {
+            "type": "windows_system"
+          },
+          "icuuc77.dll": {
+            "type": "archive",
+            "path": "bin/icuuc77.dll"
+          },
+          "icuin77.dll": {
+            "type": "archive",
+            "path": "bin/icuin77.dll"
+          },
+          "WLDAP32.dll": {
+            "type": "windows_system"
+          },
+          "libintl-9.dll": {
+            "type": "archive",
+            "path": "bin/libintl-9.dll"
+          },
+          "libxml2.dll": {
+            "type": "archive",
+            "path": "bin/libxml2.dll"
+          },
+          "liblz4.dll": {
+            "type": "archive",
+            "path": "bin/liblz4.dll"
+          },
+          "libssl-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libssl-3-x64.dll"
+          },
+          "libcrypto-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libcrypto-3-x64.dll"
+          },
+          "libzstd.dll": {
+            "type": "archive",
+            "path": "bin/libzstd.dll"
+          },
+          "Secur32.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-locale-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-multibyte-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/initdb.exe": {
+        "sha256": "68195f0c6f22694660ba86d914ae8c74bcd38e71eb342f98e065b1962311142e",
+        "size": 246784,
+        "machine": "0x8664",
+        "imports": {
+          "libpq.dll": {
+            "type": "archive",
+            "path": "bin/libpq.dll"
+          },
+          "WS2_32.dll": {
+            "type": "windows_system"
+          },
+          "libintl-9.dll": {
+            "type": "archive",
+            "path": "bin/libintl-9.dll"
+          },
+          "icuuc77.dll": {
+            "type": "archive",
+            "path": "bin/icuuc77.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-locale-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/pg_ctl.exe": {
+        "sha256": "552049183df455921657c8e498e9745e8508bf77d2c2e5cb9c21b2cbdc798822",
+        "size": 133120,
+        "machine": "0x8664",
+        "imports": {
+          "libpq.dll": {
+            "type": "archive",
+            "path": "bin/libpq.dll"
+          },
+          "libintl-9.dll": {
+            "type": "archive",
+            "path": "bin/libintl-9.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-locale-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "lib/uuid-ossp.dll": {
+        "sha256": "a0c41e523f3420e56cad47b507273d8af3ee544f035585d184bb0d121a997bce",
+        "size": 49664,
+        "machine": "0x8664",
+        "imports": {
+          "postgres.exe": {
+            "type": "archive",
+            "path": "bin/postgres.exe"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "lib/pgcrypto.dll": {
+        "sha256": "b0451545a9797a0e4819d5884f82f2443a11841635e5b7ca97ca40a210d366ca",
+        "size": 212480,
+        "machine": "0x8664",
+        "imports": {
+          "libcrypto-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libcrypto-3-x64.dll"
+          },
+          "postgres.exe": {
+            "type": "archive",
+            "path": "bin/postgres.exe"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/icuuc77.dll": {
+        "sha256": "465ac249e54de36640d85e084e0039acc4f518eda7ee4a9bbee2826ab5c46829",
+        "size": 2562560,
+        "machine": "0x8664",
+        "imports": {
+          "icudt77.dll": {
+            "type": "archive",
+            "path": "bin/icudt77.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "MSVCP140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "VCRUNTIME140_1.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/icuin77.dll": {
+        "sha256": "e825807402d86307574c88e54ded5845d06b57e010b58b7975a2ab2d07ca7f6a",
+        "size": 3571200,
+        "machine": "0x8664",
+        "imports": {
+          "icuuc77.dll": {
+            "type": "archive",
+            "path": "bin/icuuc77.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "MSVCP140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "VCRUNTIME140_1.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libintl-9.dll": {
+        "sha256": "1125ac8dc0c4f5c3ed4712e0d8ad29474099fcb55bb0e563a352ce9d03ef1d78",
+        "size": 475769,
+        "machine": "0x8664",
+        "imports": {
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "msvcrt.dll": {
+            "type": "windows_system"
+          },
+          "libwinpthread-1.dll": {
+            "type": "archive",
+            "path": "bin/libwinpthread-1.dll"
+          },
+          "libiconv-2.dll": {
+            "type": "archive",
+            "path": "bin/libiconv-2.dll"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libxml2.dll": {
+        "sha256": "fa13b5d8bdc8254a6a7f0bc9b26331fa6badf096334bb912e7dc6928206a74a0",
+        "size": 1230848,
+        "machine": "0x8664",
+        "imports": {
+          "bcrypt.dll": {
+            "type": "windows_system"
+          },
+          "zlib1.dll": {
+            "type": "archive",
+            "path": "bin/zlib1.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/liblz4.dll": {
+        "sha256": "096af775241b3bd4b1c3d79c83b103bb8f02da54ec4cd76c5d49eef61a68ad01",
+        "size": 128000,
+        "machine": "0x8664",
+        "imports": {
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libssl-3-x64.dll": {
+        "sha256": "45041ed336e6658ac796424431eb8b22c08e5a51982155bf94d727a5442dfba7",
+        "size": 1313792,
+        "machine": "0x8664",
+        "imports": {
+          "libcrypto-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libcrypto-3-x64.dll"
+          },
+          "WS2_32.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libcrypto-3-x64.dll": {
+        "sha256": "e864c2b31452d84892e885adfc07f151964bc9065134f7254b47194db253eaf7",
+        "size": 5708800,
+        "machine": "0x8664",
+        "imports": {
+          "WS2_32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "CRYPT32.dll": {
+            "type": "windows_system"
+          },
+          "USER32.dll": {
+            "type": "windows_system"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libzstd.dll": {
+        "sha256": "287e7e474961e8886a3d961e2c07da647a7ac8d60d97023545f3a3ecf604daba",
+        "size": 727040,
+        "machine": "0x8664",
+        "imports": {
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libpq.dll": {
+        "sha256": "3ea95c110fa0c24bfa52206bc6cdb3c23b9ae70c6416e67e22ac1d6ed5ea8690",
+        "size": 384512,
+        "machine": "0x8664",
+        "imports": {
+          "WS2_32.dll": {
+            "type": "windows_system"
+          },
+          "libintl-9.dll": {
+            "type": "archive",
+            "path": "bin/libintl-9.dll"
+          },
+          "Secur32.dll": {
+            "type": "windows_system"
+          },
+          "WLDAP32.dll": {
+            "type": "windows_system"
+          },
+          "libssl-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libssl-3-x64.dll"
+          },
+          "libcrypto-3-x64.dll": {
+            "type": "archive",
+            "path": "bin/libcrypto-3-x64.dll"
+          },
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "SHELL32.dll": {
+            "type": "windows_system"
+          },
+          "ADVAPI32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-math-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-locale-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-filesystem-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/icudt77.dll": {
+        "sha256": "26c6b5923c814dab36caeabd19ea7b8006786c80215dae270c8444cb528ed3bf",
+        "size": 31898624,
+        "machine": "0x8664",
+        "imports": {},
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libwinpthread-1.dll": {
+        "sha256": "ffe2d56375bb4e8bdee9037df6befc5016ddd8871d0d85027314dd5792f8fdc9",
+        "size": 52736,
+        "machine": "0x8664",
+        "imports": {
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "msvcrt.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/libiconv-2.dll": {
+        "sha256": "6095b3fad19fff040aeae05865c28fdeb455526fca109c3216f6ca737af60249",
+        "size": 1441525,
+        "machine": "0x8664",
+        "imports": {
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-environment-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-locale-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-private-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-time-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-utility-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      },
+      "bin/zlib1.dll": {
+        "sha256": "890afa7a17fb66308e0026631070409138b157ef2773c0a41d22a76943f7aedf",
+        "size": 91648,
+        "machine": "0x8664",
+        "imports": {
+          "KERNEL32.dll": {
+            "type": "windows_system"
+          },
+          "VCRUNTIME140.dll": {
+            "type": "unresolved",
+            "other_archive_candidates": []
+          },
+          "api-ms-win-crt-stdio-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-heap-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-convert-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-string-l1-1-0.dll": {
+            "type": "windows_system"
+          },
+          "api-ms-win-crt-runtime-l1-1-0.dll": {
+            "type": "windows_system"
+          }
+        },
+        "delay_import_rva": "0000000000000000",
+        "delay_import_size": "00000000"
+      }
+    },
+    "missing_non_os": {
+      "MSVCP140.dll": [
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll"
+      ],
+      "VCRUNTIME140.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/liblz4.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/zlib1.dll"
+      ],
+      "VCRUNTIME140_1.dll": [
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll"
+      ]
+    },
+    "os_imports": {
+      "ADVAPI32.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "bin/icuuc77.dll",
+        "bin/libintl-9.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll"
+      ],
+      "CRYPT32.dll": [
+        "bin/libcrypto-3-x64.dll"
+      ],
+      "KERNEL32.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libintl-9.dll",
+        "bin/libxml2.dll",
+        "bin/liblz4.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libzstd.dll",
+        "bin/libpq.dll",
+        "bin/libwinpthread-1.dll",
+        "bin/libiconv-2.dll",
+        "bin/zlib1.dll"
+      ],
+      "SHELL32.dll": [
+        "bin/libpq.dll"
+      ],
+      "Secur32.dll": [
+        "bin/postgres.exe",
+        "bin/libpq.dll"
+      ],
+      "USER32.dll": [
+        "bin/libcrypto-3-x64.dll"
+      ],
+      "WLDAP32.dll": [
+        "bin/postgres.exe",
+        "bin/libpq.dll"
+      ],
+      "WS2_32.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll"
+      ],
+      "api-ms-win-crt-convert-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/zlib1.dll"
+      ],
+      "api-ms-win-crt-environment-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll"
+      ],
+      "api-ms-win-crt-filesystem-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "bin/libxml2.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll"
+      ],
+      "api-ms-win-crt-heap-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/liblz4.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll",
+        "bin/zlib1.dll"
+      ],
+      "api-ms-win-crt-locale-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll"
+      ],
+      "api-ms-win-crt-math-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/libpq.dll"
+      ],
+      "api-ms-win-crt-multibyte-l1-1-0.dll": [
+        "bin/postgres.exe"
+      ],
+      "api-ms-win-crt-private-l1-1-0.dll": [
+        "bin/libiconv-2.dll"
+      ],
+      "api-ms-win-crt-runtime-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/liblz4.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll",
+        "bin/zlib1.dll"
+      ],
+      "api-ms-win-crt-stdio-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll",
+        "bin/zlib1.dll"
+      ],
+      "api-ms-win-crt-string-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/icuin77.dll",
+        "bin/libxml2.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll",
+        "bin/zlib1.dll"
+      ],
+      "api-ms-win-crt-time-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "bin/initdb.exe",
+        "bin/pg_ctl.exe",
+        "lib/uuid-ossp.dll",
+        "lib/pgcrypto.dll",
+        "bin/icuuc77.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll"
+      ],
+      "api-ms-win-crt-utility-l1-1-0.dll": [
+        "bin/postgres.exe",
+        "lib/uuid-ossp.dll",
+        "bin/icuuc77.dll",
+        "bin/libxml2.dll",
+        "bin/libssl-3-x64.dll",
+        "bin/libcrypto-3-x64.dll",
+        "bin/libpq.dll",
+        "bin/libiconv-2.dll"
+      ],
+      "bcrypt.dll": [
+        "bin/libxml2.dll"
+      ],
+      "msvcrt.dll": [
+        "bin/libintl-9.dll",
+        "bin/libwinpthread-1.dll"
+      ]
+    },
+    "nonzero_delay_imports": [],
+    "vc_runtime_named_archive_members": []
+  }
+}

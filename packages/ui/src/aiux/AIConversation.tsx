@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, type JSX, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type JSX,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { AIContextBar } from "./AIContextBar";
 import { AIApproval } from "./AIApproval";
 import { AIArtifactPreview } from "./AIArtifactPreview";
@@ -43,6 +51,12 @@ export interface AIConversationProps {
   customNodes?: Readonly<Record<string, AiuxCustomNodeComponent>> | undefined;
   /** Presentation mode (plan §14): `fullscreen` fills its container. */
   mode?: AIConversationMode | undefined;
+  /** Optional host chrome. Null omits the built-in conversation header. */
+  header?: ReactNode;
+  /** Optional host composer, retaining the same feed, tools and approval renderer. */
+  composer?: ReactNode;
+  /** Host guidance for a new conversation, before any message or activity exists. */
+  emptyState?: ReactNode;
 }
 
 const ARTICLE_SELECTOR = ".aiux-msg";
@@ -79,6 +93,9 @@ export function AIConversation({
   onAction,
   customNodes,
   mode = "fullscreen",
+  header,
+  composer,
+  emptyState,
 }: AIConversationProps): JSX.Element {
   // `useAiuxSession` must run unconditionally — it is a hook.
   const resolvedById = useAiuxSession(sessionId);
@@ -95,6 +112,9 @@ export function AIConversation({
       onAction={onAction}
       customNodes={customNodes}
       mode={mode}
+      header={header}
+      composer={composer}
+      emptyState={emptyState}
     />
   );
 }
@@ -130,6 +150,9 @@ function AIConversationLive({
   onAction,
   customNodes,
   mode,
+  header,
+  composer,
+  emptyState,
 }: {
   session: AiuxSessionLike;
 } & Omit<AIConversationProps, "session" | "sessionId">): JSX.Element {
@@ -236,14 +259,18 @@ function AIConversationLive({
         style={themeCssVars(theme)}
         {...drop.props}
       >
-        <header className="aiux-header">
-          <h2 className="aiux-header__title">{title}</h2>
-          {running ? (
-            <span className="aiux-header__status" role="status">
-              Working…
-            </span>
-          ) : null}
-        </header>
+        {header !== undefined ? (
+          header
+        ) : (
+          <header className="aiux-header">
+            <h2 className="aiux-header__title">{title}</h2>
+            {running ? (
+              <span className="aiux-header__status" role="status">
+                Working…
+              </span>
+            ) : null}
+          </header>
+        )}
 
         <AIContextBar entities={contextEntities} />
 
@@ -258,9 +285,9 @@ function AIConversationLive({
           onKeyDown={onFeedKeyDown}
           onScroll={onFeedScroll}
         >
-          {(snapshot.messages ?? []).length === 0 && !hasActivity ? (
-            <p className="aiux-empty">No messages yet.</p>
-          ) : null}
+          {(snapshot.messages ?? []).length === 0 && !hasActivity
+            ? (emptyState ?? <p className="aiux-empty">No messages yet.</p>)
+            : null}
           {(snapshot.messages ?? []).map((message) => (
             <AIMessage key={message.id} message={message} />
           ))}
@@ -288,11 +315,16 @@ function AIConversationLive({
           </div>
         ) : null}
 
-        <AIComposer
-          onAction={onAction}
-          attachmentsEnabled={attachmentsEnabled}
-          placeholder="Message…"
-        />
+        {composer !== undefined ? (
+          composer
+        ) : (
+          <AIComposer
+            onAction={onAction}
+            attachmentsEnabled={attachmentsEnabled}
+            placeholder="Message…"
+            disabled={running}
+          />
+        )}
       </div>
     </AiuxRenderContext.Provider>
   );

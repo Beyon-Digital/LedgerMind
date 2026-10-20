@@ -12,6 +12,7 @@
 
 pub mod compute;
 pub mod pack;
+pub mod profile;
 pub mod provider;
 pub mod registrations;
 pub mod service;

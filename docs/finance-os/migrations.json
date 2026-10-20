@@ -10,8 +10,8 @@
     "tenant_template": {
       "registry_file": "apps/core/migrations/tenant_template/src/lib.rs",
       "convention": "mYYYYMMDD_NNNNNN_<name> (tenant counter)",
-      "highest_allocated": "m20261004_000151_create_finance_agent_enterprise",
-      "next_unallocated": "000152",
+      "highest_allocated": "m20261018_000154_create_tax_profile_revisions",
+      "next_unallocated": "000155",
       "allocations": [
         {
           "id": "m20261003_000133_create_finance_psp_connectors",
@@ -126,6 +126,27 @@
           "task": "A03",
           "allocated_by": "controller",
           "date": "2026-10-04"
+        },
+        {
+          "id": "m20261005_000152_create_worker_heartbeats",
+          "task": "HC05",
+          "allocated_by": "controller",
+          "date": "2026-10-05",
+          "note": "Reconciled from migrations already present at e51c70818ee831eb9de9b0c813bb549bfa73bc7d; applied migration unchanged."
+        },
+        {
+          "id": "m20261005_000153_posting_line_keyset_indexes",
+          "task": "HC09",
+          "allocated_by": "controller",
+          "date": "2026-10-05",
+          "note": "Reconciled from migrations already present at e51c70818ee831eb9de9b0c813bb549bfa73bc7d; applied migration unchanged."
+        },
+        {
+          "id": "m20261018_000154_create_tax_profile_revisions",
+          "task": "T-03",
+          "allocated_by": "controller",
+          "date": "2026-10-18",
+          "handoff": "docs/engineering/desktop-workspace/handoff.html#T-03"
         }
       ]
     }
@@ -410,12 +431,35 @@
       "task": "A03",
       "allocated_at": "2026-10-04",
       "integrated_sha": null
+    },
+    {
+      "id": "m20261005_000152_create_worker_heartbeats",
+      "registry": "tenant_template",
+      "task": "HC05",
+      "allocated_at": "2026-10-05",
+      "integrated_sha": null,
+      "baseline_verified_sha": "e51c70818ee831eb9de9b0c813bb549bfa73bc7d"
+    },
+    {
+      "id": "m20261005_000153_posting_line_keyset_indexes",
+      "registry": "tenant_template",
+      "task": "HC09",
+      "allocated_at": "2026-10-05",
+      "integrated_sha": null,
+      "baseline_verified_sha": "e51c70818ee831eb9de9b0c813bb549bfa73bc7d"
+    },
+    {
+      "id": "m20261018_000154_create_tax_profile_revisions",
+      "registry": "tenant_template",
+      "task": "T-03",
+      "allocated_at": "2026-10-18",
+      "integrated_sha": null
     }
   ],
   "allocation_record_shape": {
     "id": "mYYYYMMDD_NNNNNN_<name>",
     "registry": "global_catalog|tenant_template",
-    "task": "P##/C##/K##/O##/E##/X##/A##/R##",
+    "task": "P##/C##/K##/O##/E##/X##/A##/R##/HC## or a canonical feature-handoff task ID",
     "allocated_at": "YYYY-MM-DD",
     "integrated_sha": null
   }

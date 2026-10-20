@@ -542,12 +542,9 @@ async fn init_data_plane(
 /// Boot the embedded engine + data plane. Idempotent: a data dir that was
 /// used before resumes with its existing PG cluster and media store.
 pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
-    let data_dir = options
-        .data_dir
-        .clone()
-        .unwrap_or_else(super::data_dir)
-        .canonicalize()
-        .unwrap_or_else(|_| options.data_dir.clone().unwrap_or_else(super::data_dir));
+    let data_dir = super::postgres_paths::canonical_data_dir(
+        options.data_dir.clone().unwrap_or_else(super::data_dir),
+    );
     std::fs::create_dir_all(&data_dir)?;
     // Propagate the resolved dir so MCP/copilot tool paths (e.g. OCR model
     // materialization) share it even when it came from --data-dir rather
@@ -556,7 +553,6 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
     let media_root = data_dir.join("media");
     std::fs::create_dir_all(&media_root)?;
     std::fs::create_dir_all(data_dir.join("pg"))?;
-    std::fs::create_dir_all(data_dir.join("pg/socket"))?;
 
     // HC10-H (F-2) — claim the data dir, then reap any postmaster orphaned
     // by a crash so THIS boot is the first-attempt success. The guard
@@ -592,20 +588,41 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .installation_dir(pg_dir.join("install"))
             .data_dir(pg_dir.join("data"))
             .password_file(pg_dir.join(".pgpass"))
-            .socket_dir(pg_dir.join("socket"))
             .config("listen_addresses", "127.0.0.1")
-            // Zonky's repo URL resolves to the maven provider — binaries come
-            // from repo1.maven.org, so no GitHub API token or rate limit.
-            .releases_url("https://github.com/zonkyio/embedded-postgres-binaries")
+            // Every embedded client uses loopback TCP. A socket beneath a
+            // long macOS temp/user directory exceeds sockaddr_un.sun_path;
+            // leaving PostgreSQL's default socket enabled is unnecessary.
+            .config("unix_socket_directories", "")
+            // The URL also selects the extractor, even when bytes are bundled.
+            // Desktop builds embed Theseus tar.gz archives; the download-on-
+            // first-run CLI uses Zonky's Maven-hosted ZIP/JAR archives.
+            .releases_url(if cfg!(feature = "local-bundled") {
+                postgresql_archive::configuration::theseus::URL
+            } else {
+                postgresql_archive::configuration::zonky::URL
+            })
             .build(),
     );
     tracing::info!(data_dir = %data_dir.display(), port = pg_port, "starting embedded postgres");
     pg.setup()
         .await
         .map_err(|e| LocalError::Postgres(format!("setup failed: {e}")))?;
-    pg.start()
-        .await
-        .map_err(|e| LocalError::Postgres(format!("start failed: {e}")))?;
+    pg.start().await.map_err(|e| {
+        // pg_ctl only says "Examine the log output" on startup failure.
+        // Include the server's bounded startup log before smoke cleanup
+        // removes the temporary cluster, so native CI retains the cause.
+        let detail = (|| -> std::io::Result<String> {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut log = std::fs::File::open(pg_dir.join("data/start.log"))?;
+            let length = log.metadata()?.len();
+            log.seek(SeekFrom::Start(length.saturating_sub(8192)))?;
+            let mut tail = Vec::new();
+            log.take(8192).read_to_end(&mut tail)?;
+            Ok(String::from_utf8_lossy(&tail).into_owned())
+        })()
+        .unwrap_or_default();
+        LocalError::Postgres(format!("start failed: {e}\n{detail}"))
+    })?;
 
     // `postgresql_embedded` initdb's only ever creates the bootstrap
     // superuser; the pool credentials therefore use `postgres` + our
@@ -859,7 +876,8 @@ fn clear_server_file(data_dir: &Path) {
     let _ = std::fs::remove_file(data_dir.join("server.json"));
 }
 
-/// Boot + serve until SIGTERM/SIGINT, then stop the embedded engine.
+/// Boot + serve until SIGTERM/SIGINT or a managed desktop parent's EOF,
+/// then stop the worker and embedded engine in order.
 pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
     let mut runtime = boot(options).await?;
     // Bind AFTER boot so a failed boot never leaves a half-open port, and so
@@ -976,9 +994,115 @@ async fn shutdown_signal() {
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
+    // Only the desktop shell opts into pipe ownership. A normal terminal or
+    // headless server must keep running when its stdin happens to be closed.
+    let managed_parent = std::env::var("LEDGERMIND_PARENT_STDIN").as_deref() == Ok("1");
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+        _ = parent_stdin_closed(managed_parent) => {},
     }
     tracing::info!("local shutdown signal received");
+}
+
+async fn parent_stdin_closed(enabled: bool) {
+    if !enabled {
+        return std::future::pending::<()>().await;
+    }
+    let _ = parent_eof_signal(std::io::stdin()).await;
+}
+
+fn parent_eof_signal<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (closed, receiver) = tokio::sync::oneshot::channel();
+    // Stdin reads block and cannot be cancelled on every platform. Use a
+    // dedicated OS thread, not Tokio's blocking pool: a Ctrl-C shutdown must
+    // not wait for the async runtime to join a still-open stdin read.
+    std::thread::spawn(move || {
+        let mut buffer = [0; 64];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "desktop parent pipe closed with an error");
+                    break;
+                }
+            }
+        }
+        let _ = closed.send(());
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod parent_shutdown_tests {
+    use super::{parent_eof_signal, parent_stdin_closed};
+    use std::io::{Error, ErrorKind, Read};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct HeldPipe(mpsc::Receiver<()>);
+
+    impl Read for HeldPipe {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(()) => {
+                    buffer[0] = 1;
+                    Ok(1)
+                }
+                Err(_) => Ok(0),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_parent_shutdown_waits_for_eof_without_blocking_tokio() {
+        let (parent, pipe) = mpsc::channel();
+        let mut closed = parent_eof_signal(HeldPipe(pipe));
+        parent.send(()).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut closed)
+            .await
+            .is_err());
+        drop(parent);
+        tokio::time::timeout(Duration::from_secs(1), closed)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_cli_stdin_does_not_request_shutdown() {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), parent_stdin_closed(false))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_parent_read_does_not_request_shutdown() {
+        struct InterruptedRead(bool, HeldPipe);
+        impl Read for InterruptedRead {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    Err(Error::from(ErrorKind::Interrupted))
+                } else {
+                    self.1.read(buffer)
+                }
+            }
+        }
+        let (parent, pipe) = mpsc::channel();
+        let mut closed = parent_eof_signal(InterruptedRead(true, HeldPipe(pipe)));
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut closed)
+            .await
+            .is_err());
+        drop(parent);
+        tokio::time::timeout(Duration::from_secs(1), closed)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

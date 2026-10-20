@@ -1,5 +1,53 @@
 # Design — Tax Packs (plugin taxation)
 
+## Canonical draft profiles — 18 October 2026
+
+The v1 design below is historical. The new setup flow uses the existing Rust
+finance authorization and command unit of work, with a small adapter over
+the existing exact decimal tax calculator. No second accounting engine or
+legacy financial route is introduced.
+
+| Boundary | Contract |
+|---|---|
+| Catalog | `GET /api/v2/finance/reads/tax/catalog?country=GB&entity_kind=COMPANY&as_of=2026-10-18` |
+| Saved profile | `GET /api/v2/finance/reads/tax/profile`, optional `version` |
+| Exact preview | `GET /api/v2/finance/reads/tax/preview?profile_version=1&code=EXAMPLE&amount=100.0000&document_date=2026-10-18`, optional `mode` |
+| Append draft | `POST /api/v2/finance/commands/tax.profile.save`, canonical `{idempotency_key,payload}` |
+| Client | `packages/api-client/src/tax-v2.ts`; wrapped reads and same-key command recovery |
+| Copilot | Read-only profile, catalog and revision-pinned preview in the canonical shared tool registry |
+
+Reads use the normal `{ok:true,data:...}` envelope. Profile reads return
+`data.profile`, which is null before setup; commands return the standard
+receipt/effects. Catalog `can_configure` reflects `tax:write` plus
+`entity:manage`. A taxpayer kind is an accounting context, never an
+authorization role.
+
+`tax/profile/catalog.rs` validates country, jurisdiction, dates and the
+allowlisted plugin/version, then captures validated tax-code definitions.
+Bundled descriptor provenance is labeled `bundled:...`; it does not pretend
+to be an official legal source. User-provided source references remain
+unverified references for review. `custom-rules@1` is structured percentage
+data, not executable plugin code or a statutory income-tax engine.
+
+Tenant migration `m20261018_000154_create_tax_profile_revisions` stores the
+snapshot at `(entity_id,version)`, its SHA-256 digest, creator and command ID.
+SQL triggers reject update, delete and truncate; the migration is forward
+only. The command locks the entity profile anchor before checking the latest
+revision, appends the new revision and writes its receipt/effect/audit in the
+same canonical transaction. Replay precedes catalog resolution, so existing
+receipts survive later bundle upgrades.
+
+Preview reads a specific immutable revision in a repeatable read-only tenant
+transaction, verifies its digest and calculator version, checks profile and
+rule date windows, and delegates to `compute_tax_str`. Exact money remains
+four-decimal strings end to end. The UI and Copilot can review a draft
+calculation without activating a registration or writing financial rows.
+
+Existing tax resolution also now rejects stale provider versions until a
+reviewed registration upgrade, and checks registration ownership before
+marking resolved codes available. Tax posting snapshots retain rate, price
+treatment, document date, rule provenance and calculator version.
+
 ## Architecture
 
 ```

@@ -1652,7 +1652,11 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
     assert_eq!(body["state"], "SUCCEEDED", "{body}");
 
     // Before import: the legacy CUSTOMER row lists unmapped.
-    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["ok"], true);
     let items = body["data"]["items"].as_array().expect("items array");
@@ -1686,7 +1690,11 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
     assert_eq!(body["state"], "SUCCEEDED", "{body}");
 
     // …and they re-list mapped, editable via party.update.
-    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let items = body["data"]["items"].as_array().expect("items array");
     let ada = items
@@ -1712,7 +1720,11 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-    let (status, body) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER").await;
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let items = body["data"]["items"].as_array().expect("items array");
     let ada = items
@@ -1723,7 +1735,11 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
 
     // Cursor paging: limit=1 emits a next_cursor that resumes after the
     // first row — no overlap, no drop.
-    let (status, page1) = get(&fx, "/api/v2/finance/reads/commercial/list_contacts?limit=1").await;
+    let (status, page1) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?limit=1",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{page1}");
     assert_eq!(page1["data"]["items"].as_array().unwrap().len(), 1);
     let cursor = page1["data"]["next_cursor"].as_str().expect("cursor");
@@ -1800,7 +1816,11 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
     assert_eq!(data["money_out"], "1700.0000", "{data}");
     assert_eq!(data["chart"].as_array().expect("chart").len(), 10);
     assert_eq!(
-        data["activity"].as_array().expect("activity").first().unwrap()["description"],
+        data["activity"]
+            .as_array()
+            .expect("activity")
+            .first()
+            .unwrap()["description"],
         "first sale"
     );
 
@@ -1852,4 +1872,162 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["data"]["total_debits"], "0.0000", "{body}");
+}
+
+/// Real mounted tax journey: exact draft rules, immutable revisions,
+/// optimistic concurrency, replay, explicit scope gates and tenant isolation.
+#[tokio::test]
+async fn v2_tax_profiles_are_exact_versioned_drafts_and_isolated() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2-tax-profile").await else {
+        return;
+    };
+    let (status, body) = get(&fx, "/api/v2/finance/reads/tax/profile").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["data"]["profile"].is_null());
+    let (status, catalog) = get(
+        &fx,
+        "/api/v2/finance/reads/tax/catalog?country=GB&entity_kind=PERSONAL&as_of=2026-06-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert_eq!(catalog["data"]["income_tax_available"], false);
+    assert_eq!(catalog["data"]["filing_available"], false);
+
+    let input = json!({
+        "country":"GB", "entity_kind":"COMPANY", "period_start":"2026-01-01", "period_end":"2026-12-31",
+        "plugin_id":"custom-rules", "plugin_version":"1", "expected_version":0,
+        "source_refs":["test-fixture:percentage-only"],
+        "custom_codes":[{"code":"EXAMPLE", "name":"Test fixture only", "jurisdiction":"GB", "inclusive":false,
+            "components":[{"name":"Example", "rate":"7.125", "account_number":"2000"}]}]
+    });
+    let (status, saved) = cmd(&fx, "tax.profile.save", "tax-profile-1", input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["receipt"]["result"]["profile"]["version"], 1);
+    assert_eq!(saved["receipt"]["result"]["profile"]["status"], "DRAFT");
+    let (status, replay) = cmd(&fx, "tax.profile.save", "tax-profile-1", input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    assert_eq!(replay["receipt"], saved["receipt"]);
+    let saved_effects = saved["effects"].as_array().expect("saved effects");
+    let replayed_effects = replay["effects"].as_array().expect("replayed effects");
+    assert_eq!(saved_effects.len(), 1);
+    assert_eq!(replayed_effects.len(), 1);
+    // Canonical effect insertion returns its derived fields immediately;
+    // replay also reads the database-generated timestamp. Compare every
+    // effect field after normalizing only that read-back metadata.
+    let mut replayed_effect = replayed_effects[0].clone();
+    assert!(
+        replayed_effect["created_at"].is_string(),
+        "{replayed_effect}"
+    );
+    replayed_effect["created_at"] = saved_effects[0]["created_at"].clone();
+    assert_eq!(replayed_effect, saved_effects[0]);
+    let (status, conflict) = cmd(
+        &fx,
+        "tax.profile.save",
+        "tax-profile-conflict",
+        input.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["error"]["code"], "VERSION_CONFLICT");
+
+    let preview_uri = "/api/v2/finance/reads/tax/preview?profile_version=1&code=EXAMPLE&amount=100.0000&document_date=2026-06-01";
+    let (status, first) = get(&fx, preview_uri).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["data"]["calculation"]["tax_amount"], "7.1250");
+    assert_eq!(first["data"]["requires_review"], true);
+    let mut next = input.clone();
+    next["expected_version"] = json!(1);
+    next["custom_codes"][0]["components"][0]["rate"] = json!("9.25");
+    let (status, revised) = cmd(&fx, "tax.profile.save", "tax-profile-2", next).await;
+    assert_eq!(status, StatusCode::OK, "{revised}");
+    assert_eq!(revised["receipt"]["result"]["profile"]["version"], 2);
+    let (_, historical) = get(&fx, preview_uri).await;
+    assert_eq!(
+        historical, first,
+        "new rules must not change an old preview"
+    );
+    let (_, current) = get(
+        &fx,
+        &preview_uri.replace("profile_version=1", "profile_version=2"),
+    )
+    .await;
+    assert_eq!(current["data"]["calculation"]["tax_amount"], "9.2500");
+    let (status, _) = get(&fx, &preview_uri.replace("2026-06-01", "2027-01-01")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The migration and service preserve revisions and leave active financial
+    // configuration untouched. An SQL rewrite of retained history fails.
+    let pool = fx.harness.pool_conn().await;
+    assert!(pool
+        .execute_unprepared(&format!(
+            "UPDATE {} SET snapshot_digest=repeat('0',64) WHERE version=1",
+            fx.tenant.table("tax_profile_revisions")
+        ))
+        .await
+        .is_err());
+    let (_, codes) = get(&fx, "/api/v2/finance/reads/core/book_head").await;
+    assert!(codes["data"].is_object());
+    let row = pool.query_one(sea_orm::Statement::from_string(sea_orm::DbBackend::Postgres,
+        format!("SELECT (SELECT COUNT(*) FROM {})::bigint AS profiles, (SELECT COUNT(*) FROM {})::bigint AS codes, (SELECT COUNT(*) FROM {})::bigint AS postings",
+            fx.tenant.table("tax_profile_revisions"),fx.tenant.table("tax_codes"),fx.tenant.table("book_journal_lines")))).await.unwrap().unwrap();
+    assert_eq!(row.try_get::<i64>("", "profiles").unwrap(), 2);
+    assert_eq!(row.try_get::<i64>("", "codes").unwrap(), 0);
+    assert_eq!(row.try_get::<i64>("", "postings").unwrap(), 0);
+
+    // Same person, another authorized tenant: saved tax context is not shared.
+    let tenant_b = fx.harness.pool_tenant("tax-profile-other").await;
+    pool.execute_unprepared(&format!(
+        "INSERT INTO {} (base_currency,country,fiscal_year_start_month,business_type) VALUES ('USD','US',1,'service')",
+        tenant_b.table("workspace_preferences"))).await.unwrap();
+    fx.harness.catalog_exec(&format!(
+        "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) VALUES ('{}','{}','COMPANY_OWNER',ARRAY['workspace:read','workspace:write','ledger:read','tax:read','tax:write']::text[])",
+        fx.owner, tenant_b.tenant_id)).await;
+    let mapped_b = identity::map_existing_tenant(&fx.harness.registry, tenant_b.tenant_id)
+        .await
+        .unwrap();
+    let token_b = mint(fx.owner, &tenant_b, OWNER_PLUS);
+    let (status, other) = request(
+        &fx.router,
+        "GET",
+        "/api/v2/finance/reads/tax/profile",
+        Some(&token_b),
+        Some(mapped_b.entity_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert!(other["data"]["profile"].is_null());
+    let (status, denied) = request(
+        &fx.router,
+        "GET",
+        preview_uri,
+        Some(&token_b),
+        Some(fx.entity_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+    assert_eq!(denied["error"]["code"], "RESOURCE_NOT_FOUND");
+
+    // Taxpayer kind never grants owner configuration privileges.
+    fx.harness.catalog_exec(&format!(
+        "UPDATE global_catalog.entity_memberships SET role='DATA_ENTRY', authorization_version=authorization_version+1 WHERE entity_id='{}' AND user_id='{}'",
+        fx.entity_id, fx.owner)).await;
+    let mut forbidden = input;
+    forbidden["expected_version"] = json!(2);
+    forbidden["entity_kind"] = json!("PERSONAL");
+    let (status, _) = cmd(&fx, "tax.profile.save", "tax-profile-forbidden", forbidden).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    fx.harness.catalog_exec(&format!(
+        "UPDATE global_catalog.entity_memberships SET granted_scopes=ARRAY['ledger:read']::text[], authorization_version=authorization_version+1 WHERE entity_id='{}' AND user_id='{}'",
+        fx.entity_id, fx.owner)).await;
+    let (status, _) = get(&fx, "/api/v2/finance/reads/tax/profile").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = get(&fx, preview_uri).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

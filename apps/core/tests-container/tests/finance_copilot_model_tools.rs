@@ -38,6 +38,84 @@ fn sme_names(specs: &[ToolSpec]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The real durable run consumes the same saved tax revision and exact
+/// preview as v2. Advisory tax assistance stages no mutation or filing.
+#[tokio::test]
+async fn durable_tax_run_reads_profile_and_previews_pinned_rules() {
+    let Some(fx) = sup::sme_support::fixture("tax-profile-copilot").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let spec = serde_json::from_value(json!({
+        "country":"GB", "entity_kind":"COMPANY", "period_start":"2026-01-01", "period_end":"2026-12-31",
+        "plugin_id":"custom-rules", "plugin_version":"1", "expected_version":0,
+        "source_refs":["test-fixture:percentage-only"],
+        "custom_codes":[{"code":"EXAMPLE", "name":"Test fixture only", "jurisdiction":"GB", "inclusive":false,
+            "components":[{"name":"Example", "rate":"7.125", "account_number":"2300"}]}]
+    })).unwrap();
+    core_lib::tax::profile::save_profile(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "tax-copilot-setup",
+        spec,
+    )
+    .await
+    .unwrap();
+    let visible = capabilities::tools_for(&fx.harness.registry, RunMode::Analyze, &ctx).await;
+    for tool in core_lib::tax::profile::copilot::TOOLS {
+        assert!(visible
+            .iter()
+            .any(|s| s.name == *tool && s.effect == ToolEffect::ReadOnly));
+    }
+    let (_engine, run) = sup::drive(&fx, &ctx, vec![
+        AssistantContent::tool_call("profile", "get_tax_profile", json!({})),
+        AssistantContent::tool_call("preview", "preview_profile_tax", json!({
+            "profile_version":1,"code":"EXAMPLE","amount":"100.0000","document_date":"2026-06-01"
+        })),
+        AssistantContent::text("The saved draft calculation requires review."),
+    ], sup::req("analyze", "Read my saved tax context and preview the example rule.")).await;
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    let profile = sup::tool_call_result(&fx, run.id, "get_tax_profile")
+        .await
+        .unwrap();
+    let preview = sup::tool_call_result(&fx, run.id, "preview_profile_tax")
+        .await
+        .unwrap();
+    assert_eq!(profile["profile"]["entity_kind"], "COMPANY");
+    assert_eq!(profile["profile"]["status"], "DRAFT");
+    assert_eq!(profile["filing_available"], false);
+    assert_eq!(preview["preview"]["calculation"]["tax_amount"], "7.1250");
+    assert_eq!(
+        preview["preview"]["snapshot_digest"],
+        profile["profile"]["snapshot_digest"]
+    );
+    assert_eq!(preview["citation"], profile["citation"]);
+    assert_eq!(
+        count_where(&fx, "ai_write_proposals", &format!("run_id='{}'", run.id)).await,
+        0
+    );
+
+    // Scope removal affects model visibility as well as direct invocation.
+    let no_tax = sup::owner_tctx(&fx, &["copilot:write", "ledger:read"]);
+    let visible = capabilities::tools_for(&fx.harness.registry, RunMode::Analyze, &no_tax).await;
+    assert!(!visible
+        .iter()
+        .any(|s| core_lib::tax::profile::copilot::is_tool(s.name)));
+    let invocation = tools::invoke(
+        &fx.harness.registry,
+        &no_tax,
+        "get_tax_profile",
+        json!({}),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!invocation.invoked);
+}
+
 // ---------------------------------------------------------------------------
 // Advertised == invocable (per-context canonical gate)
 // ---------------------------------------------------------------------------

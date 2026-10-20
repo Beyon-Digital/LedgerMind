@@ -389,6 +389,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "simulation_scenarios",
             "tax_codes",
             "tax_postings",
+            "tax_profile_revisions",
             "temporal_snapshot_manifests",
             "tenant_documents",
             "tenant_tax_registrations",

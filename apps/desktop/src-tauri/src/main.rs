@@ -21,6 +21,8 @@ use std::{
 
 use tauri::{Manager, RunEvent};
 
+mod sidecar_path;
+
 /// How long to wait for the sidecar to report a listening port before showing
 /// a failure page in the window.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -60,13 +62,9 @@ fn target_triple() -> String {
     }
 }
 
-/// Candidates for the bundled sidecar: alongside the executable and under the
-/// resource dir (bundler layouts differ per platform). In a dev workspace
-/// (no bundled binaries) the caller falls back to PATH.
-fn sidecar_candidates(app: &tauri::AppHandle) -> Vec<PathBuf> {
-    let name = format!("ledgermind-local-{}", target_triple());
-    let exe = std::env::consts::EXE_EXTENSION;
-    let name = if exe.is_empty() { name } else { format!("{name}.{exe}") };
+/// Roots for the bundled sidecar: alongside the executable and under the
+/// resource dir (bundler layouts differ per platform).
+fn sidecar_roots(app: &tauri::AppHandle) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(dir) = exe_path.parent() {
@@ -77,7 +75,7 @@ fn sidecar_candidates(app: &tauri::AppHandle) -> Vec<PathBuf> {
         roots.push(res.clone());
         roots.push(res.join("binaries"));
     }
-    roots.into_iter().map(|r| r.join(&name)).collect()
+    roots
 }
 
 /// Spawn the bundled sidecar; in a dev workspace fall back to a
@@ -94,14 +92,35 @@ fn spawn_local(app: &tauri::AppHandle, data_dir: &std::path::Path) -> Result<Sid
         args.push(web.to_string_lossy().to_string());
     }
 
-    let binary = sidecar_candidates(app)
-        .into_iter()
-        .find(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("ledgermind-local"));
+    let roots = sidecar_roots(app);
+    let binary = sidecar_path::find(&roots, &target_triple(), std::env::consts::EXE_EXTENSION);
+    // An installed release must use its own verified runtime, never an
+    // unrelated executable from PATH. Keep PATH convenient for local dev.
+    #[cfg(debug_assertions)]
+    let binary = binary.unwrap_or_else(|| PathBuf::from("ledgermind-local"));
+    #[cfg(not(debug_assertions))]
+    let binary = binary.ok_or_else(|| {
+        "The bundled LedgerMind runtime is missing. Reinstall the desktop application.".to_string()
+    })?;
 
-    let mut child = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    command
         .args(&args)
-        .stderr(std::process::Stdio::piped())
+        .env("LEDGERMIND_PARENT_STDIN", "1")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // PostgreSQL is extracted under app data, away from the VC runtime
+        // DLLs installed beside this executable by both NSIS and MSI. Only
+        // this child and its descendants inherit the trusted bundle paths.
+        let path = sidecar_path::runtime_search_path(&roots, std::env::var_os("PATH").as_deref())
+            .map_err(|error| format!("configure bundled runtime library path: {error}"))?;
+        command.env("PATH", path);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", binary.display()))?;
 
@@ -153,7 +172,7 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(&server_file) {
-            if let Some(file) = serde_json::from_str::<serde_json::Value>(&text).ok() {
+            if let Ok(file) = serde_json::from_str::<serde_json::Value>(&text) {
                 // A stale server.json from a crashed run could name a reused
                 // port — only trust the record our own sidecar published.
                 let from_this_sidecar = file
@@ -169,7 +188,11 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
                     // Give the listener a beat to accept connections before we
                     // hand the URL to the webview.
                     if std::net::TcpStream::connect(
-                        origin.trim_start_matches("http://").split('/').next().unwrap_or(""),
+                        origin
+                            .trim_start_matches("http://")
+                            .split('/')
+                            .next()
+                            .unwrap_or(""),
                     )
                     .is_ok()
                     {
@@ -189,32 +212,55 @@ fn navigate_when_ready(app: tauri::AppHandle, data_dir: PathBuf) {
     }
 }
 
-/// Ask the sidecar to exit on its own (SIGTERM on unix) so it can shut the
-/// embedded Postgres down cleanly; a SIGKILL orphan would leave the engine
-/// mid-transaction. Windows has no graceful stdlib signal — kill() there is
-/// TerminateProcess, which the sidecar's next-boot recovery handles.
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => return false,
+        }
+    }
+}
+
+/// Closing the shell's owned stdin pipe requests graceful shutdown on every
+/// OS, including Windows. The runtime drains its worker before stopping PG.
+/// Bounded OS termination remains a fallback for an unresponsive sidecar.
 fn stop_sidecar(child: &mut Child) {
+    drop(child.stdin.take());
+    if wait_for_exit(child, Duration::from_secs(15)) {
+        return;
+    }
     #[cfg(unix)]
     {
-        use std::io::ErrorKind;
         let sent = unsafe { libc::kill(child.id() as i32, libc::SIGTERM) } == 0;
-        if sent {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    Ok(None) => break,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
+        if sent && wait_for_exit(child, Duration::from_secs(3)) {
+            return;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(mut taskkill) = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            if !wait_for_exit(&mut taskkill, Duration::from_secs(5)) {
+                let _ = taskkill.kill();
+                let _ = wait_for_exit(&mut taskkill, Duration::from_secs(2));
             }
         }
     }
     let _ = child.kill();
-    let _ = child.wait();
+    if !wait_for_exit(child, Duration::from_secs(5)) {
+        eprintln!("the local runtime did not exit after forced termination");
+    }
 }
 
 fn main() {
@@ -253,9 +299,15 @@ fn main() {
                     if let Some(mut child) = guard.take() {
                         stop_sidecar(&mut child);
                     }
-                    if let Some(drain) = sidecar.drain.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    if let Some(drain) = sidecar
+                        .drain
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
                     {
-                        let _ = drain.join();
+                        if drain.is_finished() {
+                            let _ = drain.join();
+                        }
                     }
                 }
             }
