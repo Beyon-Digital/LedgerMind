@@ -585,6 +585,9 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .username(&username)
             .password(&password)
             .temporary(false)
+            // Fresh Windows clusters can exceed the crate's five-second
+            // command default while initdb initializes the bundled files.
+            .timeout(Some(std::time::Duration::from_secs(60)))
             .installation_dir(pg_dir.join("install"))
             .data_dir(pg_dir.join("data"))
             .password_file(pg_dir.join(".pgpass"))
