@@ -10,6 +10,7 @@ import type { EvidenceObject, ExtractionRun } from "./api";
 
 const TENANT = "tenant-document-review";
 const EVIDENCE = "evidence-document-review";
+const ORIGINAL_MEDIA = "11111111-1111-1111-1111-111111111111";
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const read = (data: unknown) => json({ ok: true, data });
@@ -69,6 +70,7 @@ function run(
 
 let object: EvidenceObject;
 let runs: ExtractionRun[];
+let pinnedRun: ExtractionRun | undefined;
 let jobError: number | null;
 let sourceError: number | null;
 let jobState: "QUEUED" | "SUCCEEDED";
@@ -100,6 +102,7 @@ beforeEach(() => {
   failRegistration = false;
   object = evidence();
   runs = [run()];
+  pinnedRun = undefined;
   jobError = null;
   sourceError = null;
   jobState = "SUCCEEDED";
@@ -116,6 +119,29 @@ beforeEach(() => {
       if (path.endsWith("/context/get_entity_profile")) return read({ functional_currency: "INR" });
       if (path.endsWith("/evidence/get_object")) return read(object);
       if (path.endsWith("/evidence/list_extraction_runs")) return read({ runs, next_cursor: null });
+      if (path.endsWith("/evidence/get_extraction_run")) return read(pinnedRun);
+      if (path.endsWith("/evidence/list_versions"))
+        return read({
+          versions: [
+            ...(pinnedRun
+              ? [
+                  {
+                    version_id: pinnedRun.evidence_version_id,
+                    evidence_id: EVIDENCE,
+                    media_object_id: "22222222-2222-2222-2222-222222222222",
+                    content_checksum: "reviewed",
+                  },
+                ]
+              : []),
+            {
+              version_id: "version-1",
+              evidence_id: EVIDENCE,
+              media_object_id: object.source_media_object_id,
+              content_checksum: object.checksum_sha256,
+            },
+          ],
+          next_cursor: null,
+        });
       if (path.endsWith("/commercial/list_contacts"))
         return read({
           items: [{ party_id: "vendor-1", name: "Paper Supply", kind: "VENDOR" }],
@@ -176,6 +202,62 @@ function mount() {
 }
 
 describe("document review against the shared REST transport", () => {
+  it("keeps an accepted draft's source on its reviewed run when a newer extraction exists", async () => {
+    const reviewedMedia = "22222222-2222-2222-2222-222222222222";
+    const newerMedia = "33333333-3333-3333-3333-333333333333";
+    object = { ...evidence(), source_media_object_id: ORIGINAL_MEDIA };
+    runs = [
+      {
+        ...run(),
+        run_id: "run-newer",
+        evidence_version_id: "version-newer",
+        source_refs: [{ page: 1, media_id: newerMedia }],
+      },
+    ];
+    pinnedRun = {
+      ...run(),
+      run_id: "run-reviewed",
+      evidence_version_id: "version-reviewed",
+      source_refs: [{ page: 1, media_id: reviewedMedia }],
+    };
+    localStorage.setItem(
+      `lm.money-out.doc-review.${TENANT}.${EVIDENCE}`,
+      JSON.stringify({
+        header_id: "accepted-header",
+        reviewed_run_id: "run-reviewed",
+        vendor_party_id: "vendor-1",
+        vendor_reference: "MANUAL",
+        vendor_invoice_date: "2026-10-01",
+        declared_total: "100.0000",
+        currency: "INR",
+        due_date: "",
+        memo: "",
+        line_items: [],
+      }),
+    );
+    mount();
+    await waitFor(
+      () =>
+        expect(
+          requests.some((request) => request.path.endsWith(`/${reviewedMedia}/download`)),
+        ).toBe(true),
+      { timeout: 5000 },
+    );
+    const downloads = requests.filter((request) => request.path.endsWith("/download"));
+    expect(downloads.length).toBeGreaterThan(0);
+    expect(downloads.every((request) => request.path.endsWith(`/${reviewedMedia}/download`))).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Finish bill registration" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+    expect(requests.some((request) => request.path.endsWith("/commands/extraction.review"))).toBe(
+      false,
+    );
+    expect(
+      JSON.parse(localStorage.getItem(`lm.money-out.doc-review.${TENANT}.${EVIDENCE}`) ?? "null"),
+    ).toMatchObject({ reviewed_run_id: "run-reviewed" });
+  });
+
   it("routes a bank statement to transaction review even when suggestions contain bill fields", async () => {
     object = evidence("BANK_STATEMENT");
     runs = [
@@ -221,7 +303,7 @@ describe("document review against the shared REST transport", () => {
   });
 
   it("keeps review usable when downloading the original returns 404 and offers a real retry", async () => {
-    object = { ...evidence(), source_media_object_id: "media-1" };
+    object = { ...evidence(), source_media_object_id: ORIGINAL_MEDIA };
     sourceError = 404;
     mount();
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -305,6 +387,98 @@ describe("document review against the shared REST transport", () => {
     );
     expect(screen.getByRole("textbox", { name: "Vendor reference" })).toHaveValue("");
   });
+  it("retains complete confirmed bill fields and source data when another device opens the review", async () => {
+    failRegistration = true;
+    runs = [
+      run({
+        text: "Original invoice source",
+        pages: [{ page: 1, text: "Source line and total" }],
+        suggestions: {
+          vendor_name: "Paper Supply",
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "9007199254740993.1234",
+          currency: "INR",
+          line_items: [
+            {
+              description: "Suggested description",
+              quantity: "2",
+              unit_price: "4503599627370496.5617",
+            },
+          ],
+        },
+      }),
+    ];
+    const first = mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Line 1 description" })).toHaveValue(
+        "Suggested description",
+      ),
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Vendor reference" }), {
+      target: { value: "MANUAL-REF" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Currency" }), {
+      target: { value: "USD" },
+    });
+    fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2026-11-01" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Memo" }), {
+      target: { value: "Confirmed memo" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Line 1 description" }), {
+      target: { value: "Confirmed source line" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm details" }));
+    await screen.findByRole("alert");
+    const review = requests.find((request) => request.path.endsWith("/commands/extraction.review"));
+    const corrected = (
+      JSON.parse(String(review?.init.body)) as {
+        payload: { corrected_fields: ExtractionRun["extracted_fields"] };
+      }
+    ).payload.corrected_fields;
+    expect(corrected).toMatchObject({
+      text: "Original invoice source",
+      pages: [{ page: 1, text: "Source line and total" }],
+      suggestions: {
+        vendor_name: "Paper Supply",
+        vendor_party_id: "vendor-1",
+        vendor_reference: "MANUAL-REF",
+        vendor_invoice_date: "2026-10-01",
+        declared_total: "9007199254740993.1234",
+        currency: "USD",
+        due_date: "2026-11-01",
+        memo: "Confirmed memo",
+        line_items: [
+          {
+            description: "Confirmed source line",
+            quantity: "2",
+            unit_price: "4503599627370496.5617",
+          },
+        ],
+      },
+    });
+    first.unmount();
+    localStorage.clear();
+    runs = [{ ...runs[0]!, corrected_fields: corrected, review_decision: "CORRECTED" }];
+    mount();
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Vendor reference" })).toHaveValue("MANUAL-REF"),
+    );
+    expect(screen.getByRole("textbox", { name: "Line 1 description" })).toHaveValue(
+      "Confirmed source line",
+    );
+    expect(screen.getByRole("textbox", { name: "Line 1 unit_price" })).toHaveValue(
+      "4503599627370496.5617",
+    );
+    expect(screen.getByRole("textbox", { name: "Currency" })).toHaveValue("USD");
+    expect(screen.getByLabelText("Due date")).toHaveValue("2026-11-01");
+    expect(screen.getByText("Original invoice source")).toBeVisible();
+  });
+
   it("reuses the accepted bill header after registration fails without redrafting or repeating review", async () => {
     failRegistration = true;
     runs = [

@@ -13,8 +13,16 @@ import {
   useTheme,
 } from "@finops/ui-native";
 
-import { commandIdempotencyKey, documentApi, type MediaObject } from "@finops/api-client";
-import { pickDocument, uploadDocument, type PickedDocument } from "../../lib/documents";
+import {
+  commandIdempotencyKey,
+  documentApi,
+  type MediaObject,
+} from "@finops/api-client";
+import {
+  pickDocument,
+  uploadDocument,
+  type PickedDocument,
+} from "../../lib/documents";
 import { usePrimaryBook } from "../../lib/finance";
 import { registerEvidence } from "../../lib/money-out";
 import { ScreenShell } from "../../components/shell";
@@ -40,19 +48,27 @@ export function UploadScreen(): React.JSX.Element {
   const [pickedName, setPickedName] = useState("");
   const [assistWithAi, setAssistWithAi] = useState(false);
   const [stage, setStage] = useState("");
-  const pending = useRef<{ picked: PickedDocument; media?: MediaObject; bookId: string | null; documentType: string } | null>(null);
+  const inFlight = useRef(false);
+  const pending = useRef<{
+    picked: PickedDocument;
+    media?: MediaObject;
+    bookId: string | null;
+    documentType: string;
+  } | null>(null);
+  const recordingBook = pending.current ? pending.current.bookId : book.data;
 
   const upload = async () => {
-    if (busy) return;
-    const picked = pending.current?.picked ?? await pickDocument();
-    if (!picked) return;
-    pending.current ??= { picked, bookId: book.data ?? null, documentType };
-    setPickedName(picked.name);
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setNotice("");
     try {
+      const picked = pending.current?.picked ?? (await pickDocument());
+      if (!picked) return;
+      pending.current ??= { picked, bookId: book.data ?? null, documentType };
+      setPickedName(picked.name);
       setStage("Uploading the original…");
-      const media = pending.current.media ?? await uploadDocument(picked);
+      const media = pending.current.media ?? (await uploadDocument(picked));
       pending.current.media = media;
       setStage("Saving to your workspace…");
       const registered = await registerEvidence(
@@ -80,6 +96,7 @@ export function UploadScreen(): React.JSX.Element {
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Upload failed.");
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
@@ -135,11 +152,22 @@ export function UploadScreen(): React.JSX.Element {
         >
           {pending.current ? "Retry saving this document" : "Pick a file"}
         </Button>
-        {pending.current && !busy ? <Button variant="secondary" onPress={() => { pending.current = null; setPickedName(""); setNotice(""); }}>Choose a different file</Button> : null}
+        {pending.current && !busy ? (
+          <Button
+            variant="secondary"
+            onPress={() => {
+              pending.current = null;
+              setPickedName("");
+              setNotice("");
+            }}
+          >
+            Choose a different file
+          </Button>
+        ) : null}
       </CardShell>
       <CardShell
         title="Recording to"
-        subtitle={`Book ${book.data ? `${book.data.slice(0, 8)}…` : "unassigned"} — evidence stays immutable once recorded.`}
+        subtitle={`Book ${recordingBook ? `${recordingBook.slice(0, 8)}…` : "unassigned"} — evidence stays immutable once recorded.`}
       >
         <NText variant="caption" color={colors.textTertiary}>
           The document lands in the vault first; you check the details before

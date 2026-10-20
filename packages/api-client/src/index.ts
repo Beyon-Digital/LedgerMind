@@ -14,6 +14,7 @@ export { rawUpload, downloadRaw } from "./upload";
 export {
   documentApi,
   documentSuggestions,
+  reviewedDocumentFields,
   extractionError,
   statementCsv,
   statementCsvMapping,
@@ -23,6 +24,7 @@ export {
 export type {
   ExtractionJob,
   DocumentLine,
+  DocumentSourceBinding,
   DocumentSuggestions,
   StatementTransaction,
   StatementSource,

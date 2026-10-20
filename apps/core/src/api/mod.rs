@@ -1104,6 +1104,12 @@ async fn extract_media_text(
             m,
             None,
         ),
+        Err(crate::ocr::OcrError::Busy(m)) => error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DOCUMENT_PROCESSOR_BUSY",
+            m,
+            None,
+        ),
         Err(crate::ocr::OcrError::Media(e)) => media_error(e),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

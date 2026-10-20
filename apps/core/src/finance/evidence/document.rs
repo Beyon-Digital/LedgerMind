@@ -320,6 +320,7 @@ fn ocr_failure(error: ocr::OcrError) -> Failure {
         ocr::OcrError::Invalid(reason) => permanent("DOCUMENT_INVALID", reason),
         ocr::OcrError::Limit(reason) => permanent("DOCUMENT_LIMIT_EXCEEDED", reason),
         ocr::OcrError::Timeout(reason) => permanent("DOCUMENT_TIMEOUT", reason),
+        ocr::OcrError::Busy(reason) => retryable("DOCUMENT_PROCESSOR_BUSY", reason),
         _ => retryable("DOCUMENT_EXTRACTION_FAILED", "Text extraction could not complete; retry this document."),
     }
 }
@@ -571,13 +572,13 @@ fn validated_field(
             if matches!(last, "debit" | "credit") && !direction_is_grounded(quote, last) {
                 return None;
             }
-            if !numeric_tokens(quote)
-                .iter()
-                .any(|token| parse_exact_decimal(token) == Some(decimal))
-            {
+            if !numeric_tokens(quote).iter().any(|token| {
+                parse_exact_decimal(token) == Some(decimal)
+                    && (last != "amount" || token.starts_with(['-', '+', '(']))
+            }) {
                 return None;
             }
-            if last == "quantity" || last == "unit_price" {
+            if last == "quantity" {
                 decimal.to_string()
             } else {
                 crate::render::format_money(&decimal)
@@ -894,6 +895,20 @@ mod tests {
         assert!(parse_exact_decimal("1,25").is_none());
         assert!(parse_exact_decimal("1.23456").is_none());
     }
+
+    #[test]
+    fn line_item_prices_use_canonical_four_place_money() {
+        let pages = vec![ExtractedPage {
+            page: 1,
+            text: "Unit price: 12.50".into(),
+            method: "embedded_text".into(),
+        }];
+        let raw = json!({"suggestions":{"line_items":[{"unit_price":"12.50"} ]},"sources":[{"field":"line_items.0.unit_price","page":1,"quote":"Unit price: 12.50"}]});
+        assert_eq!(
+            validate_suggestions(&raw, &pages).0["line_items"][0]["unit_price"],
+            "12.5000"
+        );
+    }
     #[test]
     fn local_labeled_fields_are_advisory_and_exact() {
         let document = DocumentText {
@@ -952,6 +967,20 @@ mod tests {
                 .get("amount")
                 .is_none());
         }
+    }
+
+    #[test]
+    fn unsigned_source_amount_cannot_acquire_an_invented_positive_sign() {
+        let pages = vec![ExtractedPage {
+            page: 1,
+            text: "Payment 20.00".into(),
+            method: "embedded_text".into(),
+        }];
+        let raw = json!({"suggestions":{"statement":{"transactions":[{"amount":"+20.00"}]}},"sources":[{"field":"statement.transactions.0.amount","page":1,"quote":"Payment 20.00"}]});
+        let (result, _) = validate_suggestions(&raw, &pages);
+        assert!(result["statement"]["transactions"][0]
+            .get("amount")
+            .is_none());
     }
 
     #[test]

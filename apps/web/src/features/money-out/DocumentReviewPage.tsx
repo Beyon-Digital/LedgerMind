@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -19,6 +19,7 @@ import {
   billLinesMatchTotal,
   commandIdempotencyKey,
   documentSuggestions,
+  reviewedDocumentFields,
   type DocumentLine,
 } from "@finops/api-client";
 import { useDocumentExtraction } from "./useDocumentExtraction";
@@ -183,6 +184,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   const [assistWithAi, setAssistWithAi] = useState(false);
   const [notice, setNotice] = useState("");
   const dirty = useRef(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     setDraft(
       loadDraft(evidenceId, tenant) ?? {
@@ -204,6 +206,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   useEffect(() => {
     if (!dirty.current) return;
     const timer = setTimeout(() => {
+      if (!dirty.current) return;
       try {
         window.localStorage.setItem(
           draftKey(evidenceId, tenant),
@@ -214,6 +217,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
         /* storage unavailable — the screen still works, the draft doesn't persist */
       }
     }, 400);
+    saveTimer.current = timer;
     return () => clearTimeout(timer);
   }, [draft, evidenceId, tenant]);
 
@@ -261,6 +265,24 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
   const isStatement = object.data?.document_type === "BANK_STATEMENT";
   const isBill =
     object.data?.document_type === "SUPPLIER_BILL" || object.data?.document_type === "RECEIPT";
+  const sourceIdentity = `${tenant}:${evidenceId}`;
+  const [statementSource, setStatementSource] = useState<{ identity: string; runId?: string }>();
+  const statementRunId =
+    statementSource?.identity === sourceIdentity ? statementSource.runId : undefined;
+  const setStatementRunId = useCallback(
+    (runId: string | undefined) => {
+      setStatementSource({ identity: `${tenant}:${evidenceId}`, runId });
+    },
+    [tenant, evidenceId],
+  );
+  const sourceRunId = isStatement ? statementRunId : draft.reviewed_run_id;
+  const pinnedRun = useQuery({
+    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "source-run", sourceRunId],
+    queryFn: ({ signal }) => moneyOutReads.getExtractionRun(sourceRunId!, { signal }),
+    enabled: !!sourceRunId && sourceRunId !== latestRun?.run_id,
+    staleTime: Infinity,
+  });
+  const sourceRun = sourceRunId && sourceRunId !== latestRun?.run_id ? pinnedRun.data : latestRun;
 
   const missingBook = !book.isLoading && !book.data;
   const canSubmit = useMemo(
@@ -277,6 +299,8 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
 
   const confirm = async () => {
     if (!book.data) return;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    dirty.current = false;
     setBusy(true);
     setNotice("");
     const identity = {
@@ -292,18 +316,31 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       line_items: draft.line_items ?? [],
     };
     try {
+      window.localStorage.setItem(
+        draftKey(evidenceId, tenant),
+        JSON.stringify({ ...draft, touched_fields: Array.from(touched.current) }),
+      );
       // The single-shot human review — corrected fields echo what the user
       // confirmed so the extraction stays honest next to its source.
-      if (latestRun && !reviewDone && draft.reviewed_run_id !== latestRun.run_id) {
+      if (
+        !draft.header_id &&
+        latestRun &&
+        !reviewDone &&
+        draft.reviewed_run_id !== latestRun.run_id
+      ) {
         await reviewExtraction(
           latestRun.run_id,
           "CORRECTED",
-          {
+          reviewedDocumentFields(fields, {
+            vendor_party_id: draft.vendor_party_id,
             vendor_reference: draft.vendor_reference,
             vendor_invoice_date: draft.vendor_invoice_date,
             declared_total: draft.declared_total,
             currency: draft.currency || profile.data?.functional_currency || "INR",
-          },
+            due_date: draft.due_date,
+            memo: draft.memo,
+            line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
+          }),
           commandIdempotencyKey("document.extraction.review", { run: latestRun.run_id, identity }),
         );
         setDraft((prev) => ({ ...prev, reviewed_run_id: latestRun.run_id }));
@@ -332,7 +369,11 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
       const headerId =
         draft.header_id ?? (doc?.receipt.result as { header_id?: string } | null)?.header_id;
       if (!headerId) throw new Error("Draft returned no header id.");
-      const prepared = { ...draft, header_id: headerId, reviewed_run_id: latestRun?.run_id };
+      const prepared = {
+        ...draft,
+        header_id: headerId,
+        reviewed_run_id: draft.reviewed_run_id ?? latestRun?.run_id,
+      };
       setDraft(prepared);
       window.localStorage.setItem(draftKey(evidenceId, tenant), JSON.stringify(prepared));
       const registration = await registerBill(
@@ -445,8 +486,29 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
                       </Text>
                     </div>
                   ))}
-                  {object.data.source_media_object_id ? (
-                    <DocumentSource mediaId={object.data.source_media_object_id} tenant={tenant} />
+                  {(object.data.source_media_object_id ||
+                    Array.isArray(sourceRun?.source_refs) ||
+                    (!latestRun && extraction.job?.evidence_version_id)) &&
+                  (!isStatement || !latestRun || statementRunId) &&
+                  (!sourceRunId || sourceRun) ? (
+                    <DocumentSource
+                      binding={{
+                        evidenceId,
+                        evidenceVersionId:
+                          sourceRun?.evidence_version_id ??
+                          (!latestRun ? extraction.job?.evidence_version_id : undefined),
+                        sourceRefs: sourceRun?.source_refs,
+                        originalMediaId: object.data.source_media_object_id,
+                        originalChecksum: object.data.checksum_sha256,
+                      }}
+                      tenant={tenant}
+                    />
+                  ) : null}
+                  {pinnedRun.error ? (
+                    <Text role="alert">
+                      The reviewed extraction source could not load.{" "}
+                      <button onClick={() => void pinnedRun.refetch()}>Retry source</button>
+                    </Text>
                   ) : null}
                 </div>
               ) : null}
@@ -517,6 +579,7 @@ export function DocumentReviewPage({ evidenceId }: { evidenceId: string }): Reac
               runId={latestRun?.run_id}
               fields={fields}
               bookId={book.data ?? null}
+              onSourceRunChange={setStatementRunId}
             />
           ) : isBill ? (
             <CardShell title="Bill details" subtitle="Suggested fields need your confirmation">

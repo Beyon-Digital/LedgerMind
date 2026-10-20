@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
@@ -29,17 +29,35 @@ export function StatementReview({
   runId,
   fields,
   bookId,
+  onSourceRunChange,
 }: {
   evidenceId: string;
   tenant?: string;
   runId?: string;
   fields: unknown;
   bookId: string | null;
+  onSourceRunChange?: (runId: string | undefined) => void;
 }) {
   const storageKey = `lm.statement-review.${tenant ?? "default"}.${evidenceId}`;
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const storageQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveReview = useCallback(
+    (snapshot: string) => {
+      const write = storageQueue.current
+        .catch(() => undefined)
+        .then(() => AsyncStorage.setItem(storageKey, snapshot));
+      storageQueue.current = write;
+      return write;
+    },
+    [storageKey],
+  );
+  const submitting = useRef(false);
   const [prepared, setPrepared] = useState<StatementSource>();
   const [hydrated, setHydrated] = useState(false);
   const [sourceRun, setSourceRun] = useState(runId);
+  useEffect(() => {
+    if (hydrated) onSourceRunChange?.(sourceRun);
+  }, [hydrated, onSourceRunChange, sourceRun]);
   const router = useRouter();
   const { colors } = useTheme();
   const [rows, setRows] = useState<StatementTransaction[]>([]);
@@ -96,10 +114,9 @@ export function StatementReview({
     }
   }, [fields, dirty, hydrated, runId]);
   useEffect(() => {
-    if (!hydrated || !rows.length) return;
+    if (!hydrated || !rows.length || busy || submitting.current) return;
     const timer = setTimeout(() => {
-      void AsyncStorage.setItem(
-        storageKey,
+      void saveReview(
         JSON.stringify({
           rows,
           accountId,
@@ -113,8 +130,18 @@ export function StatementReview({
         ),
       );
     }, 400);
+    saveTimer.current = timer;
     return () => clearTimeout(timer);
-  }, [hydrated, rows, accountId, importId, sourceRun, storageKey, prepared]);
+  }, [
+    hydrated,
+    rows,
+    accountId,
+    importId,
+    sourceRun,
+    saveReview,
+    prepared,
+    busy,
+  ]);
   const patch = (
     index: number,
     field: keyof StatementTransaction,
@@ -127,33 +154,40 @@ export function StatementReview({
     );
   };
   const submit = async () => {
-    if (!sourceRun || !bookId || !reviewed) return;
+    if (!sourceRun || !bookId || !reviewed || submitting.current) return;
+    submitting.current = true;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
     setBusy(true);
     setError("");
     try {
-      setImportId(
-        await importReviewedStatement({
-          evidenceId,
-          runId: sourceRun,
-          bankAccountId: accountId,
-          bookId,
-          rows,
-          prepared,
-          onPrepared: async (source) => {
-            await AsyncStorage.setItem(
-              storageKey,
-              JSON.stringify({
-                rows,
-                accountId,
-                importId,
-                runId: sourceRun,
-                prepared: source,
-              }),
-            );
-            setPrepared(source);
-          },
-        }),
+      const snapshot = { rows, accountId, importId, runId: sourceRun };
+      let savedSource = prepared;
+      await saveReview(JSON.stringify({ ...snapshot, prepared: savedSource }));
+      const id = await importReviewedStatement({
+        evidenceId,
+        runId: sourceRun,
+        bankAccountId: accountId,
+        bookId,
+        rows,
+        prepared,
+        onPrepared: async (source) => {
+          savedSource = source;
+          await saveReview(
+            JSON.stringify({
+              rows,
+              accountId,
+              importId,
+              runId: sourceRun,
+              prepared: source,
+            }),
+          );
+          setPrepared(source);
+        },
+      });
+      await saveReview(
+        JSON.stringify({ ...snapshot, importId: id, prepared: savedSource }),
       );
+      setImportId(id);
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -161,6 +195,7 @@ export function StatementReview({
           : "Import did not finish. Your review is still here.",
       );
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -225,6 +260,7 @@ export function StatementReview({
           ))}
           <FormField label="Import to bank account">
             <FieldPicker
+              disabled={busy || !!importId}
               value={accountId}
               placeholder="Choose a bank account"
               options={(accounts.data ?? [])
@@ -234,6 +270,7 @@ export function StatementReview({
                   label: `${a.cash_key} · ${a.currency}`,
                 }))}
               onChange={(value) => {
+                if (busy || importId) return;
                 setAccountId(value);
                 setReviewed(false);
               }}

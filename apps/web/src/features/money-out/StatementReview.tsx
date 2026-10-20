@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   documentSuggestions,
@@ -18,12 +18,14 @@ export function StatementReview({
   runId,
   fields,
   bookId,
+  onSourceRunChange,
 }: {
   evidenceId: string;
   tenant?: string;
   runId?: string;
   fields: unknown;
   bookId: string | null;
+  onSourceRunChange?: (runId: string | undefined) => void;
 }) {
   const storageKey = `lm.statement-review.${tenant ?? "default"}.${evidenceId}`;
   const [saved] = useState(() => {
@@ -45,10 +47,12 @@ export function StatementReview({
   const [accountId, setAccountId] = useState(saved?.accountId ?? "");
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState("");
   const [importId, setImportId] = useState(saved?.importId ?? "");
   const [dirty, setDirty] = useState(!!saved?.rows?.length);
   const [sourceRun, setSourceRun] = useState(saved?.runId ?? runId);
+  useEffect(() => onSourceRunChange?.(sourceRun), [onSourceRunChange, sourceRun]);
   const accounts = useQuery({
     queryKey: workspaceKeys.cashAccounts(),
     queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
@@ -60,7 +64,7 @@ export function StatementReview({
     setSourceRun(runId);
   }, [fields, dirty, runId]);
   useEffect(() => {
-    if (!rows.length) return;
+    if (!rows.length || busy || submitting.current) return;
     try {
       localStorage.setItem(
         storageKey,
@@ -71,17 +75,21 @@ export function StatementReview({
         "This device could not save the statement review. Keep this screen open until you finish.",
       );
     }
-  }, [rows, accountId, importId, sourceRun, storageKey, prepared]);
+  }, [rows, accountId, importId, sourceRun, storageKey, prepared, busy]);
   const patch = (index: number, field: keyof StatementTransaction, value: string) => {
     setDirty(true);
     setReviewed(false);
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, [field]: value } : row)));
   };
   const submit = async () => {
-    if (!sourceRun || !bookId || !reviewed) return;
+    if (!sourceRun || !bookId || !reviewed || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     setError("");
     try {
+      const snapshot = { rows, accountId, importId, runId: sourceRun };
+      let savedSource = prepared;
+      localStorage.setItem(storageKey, JSON.stringify({ ...snapshot, prepared: savedSource }));
       statementCsv(rows);
       const id = await importReviewedStatement({
         evidenceId,
@@ -91,6 +99,7 @@ export function StatementReview({
         rows,
         prepared,
         onPrepared: (source) => {
+          savedSource = source;
           localStorage.setItem(
             storageKey,
             JSON.stringify({ rows, accountId, importId, runId: sourceRun, prepared: source }),
@@ -98,6 +107,10 @@ export function StatementReview({
           setPrepared(source);
         },
       });
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ ...snapshot, importId: id, prepared: savedSource }),
+      );
       setImportId(id);
     } catch (reason) {
       setError(
@@ -106,6 +119,7 @@ export function StatementReview({
           : "The statement could not be imported. Your review is still here.",
       );
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };

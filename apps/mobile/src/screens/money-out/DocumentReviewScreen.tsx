@@ -1,4 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -22,6 +28,8 @@ import {
   billLinesMatchTotal,
   commandIdempotencyKey,
   documentSuggestions,
+  documentApi,
+  reviewedDocumentFields,
   type DocumentLine,
 } from "@finops/api-client";
 import { shareStoredDocument } from "../../lib/documents";
@@ -123,6 +131,22 @@ export function DocumentReviewScreen(): React.JSX.Element {
   const [assistWithAi, setAssistWithAi] = useState(false);
   const touched = useRef(new Set<string>());
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const storageQueue = useRef<Promise<void>>(Promise.resolve());
+  const saveDraft = useCallback(
+    (next: ReviewDraft, stamp = new Date().toISOString()) => {
+      const write = storageQueue.current
+        .catch(() => undefined)
+        .then(() =>
+          AsyncStorage.setItem(
+            draftKey(evidenceId, tenant),
+            JSON.stringify({ draft: next, savedAt: stamp }),
+          ),
+        );
+      storageQueue.current = write;
+      return write;
+    },
+    [evidenceId, tenant],
+  );
 
   // flow.offline — hydrate the on-device draft once.
   useEffect(() => {
@@ -166,16 +190,13 @@ export function DocumentReviewScreen(): React.JSX.Element {
   // flow.offline — debounce-persist every edit; "saved on this device" is the
   // designed copy for the offline draft leg.
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || busy === "confirm") return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
       const stamp = new Date().toISOString();
-      void AsyncStorage.setItem(
-        draftKey(evidenceId, tenant),
-        JSON.stringify({
-          draft: { ...draft, touched_fields: Array.from(touched.current) },
-          savedAt: stamp,
-        }),
+      void saveDraft(
+        { ...draft, touched_fields: Array.from(touched.current) },
+        stamp,
       )
         .then(() => setSavedAt(stamp))
         .catch(() =>
@@ -187,7 +208,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [draft, hydrated, evidenceId, tenant]);
+  }, [draft, hydrated, saveDraft, busy]);
 
   const vendorOptions = useMemo(
     () =>
@@ -250,16 +271,64 @@ export function DocumentReviewScreen(): React.JSX.Element {
   const isBill =
     object.data?.document_type === "SUPPLIER_BILL" ||
     object.data?.document_type === "RECEIPT";
+  const sourceIdentity = `${tenant}:${evidenceId}`;
+  const [statementSource, setStatementSource] = useState<{
+    identity: string;
+    runId?: string;
+  }>();
+  const statementRunId =
+    statementSource?.identity === sourceIdentity
+      ? statementSource.runId
+      : undefined;
+  const setStatementRunId = useCallback(
+    (runId: string | undefined) => {
+      setStatementSource({ identity: `${tenant}:${evidenceId}`, runId });
+    },
+    [tenant, evidenceId],
+  );
+  const sourceRunId = isStatement ? statementRunId : draft.reviewed_run_id;
+  const pinnedRun = useQuery({
+    queryKey: [
+      ...workspaceKeys.tenant(tenant),
+      "money-out",
+      "source-run",
+      sourceRunId,
+    ],
+    queryFn: ({ signal }) =>
+      moneyOutReads.getExtractionRun(sourceRunId!, { signal }),
+    enabled: !!sourceRunId && sourceRunId !== latestRun?.run_id,
+    staleTime: Infinity,
+  });
+  const sourceRun =
+    sourceRunId && sourceRunId !== latestRun?.run_id
+      ? pinnedRun.data
+      : latestRun;
   const openOriginal = async () => {
     try {
-      if (object.data?.source_media_object_id)
-        await shareStoredDocument(object.data.source_media_object_id);
+      if (
+        !object.data ||
+        (isStatement && !!latestRun && !statementRunId) ||
+        (sourceRunId && !sourceRun)
+      )
+        return;
+      await shareStoredDocument(
+        await documentApi.sourceMedia({
+          evidenceId,
+          evidenceVersionId:
+            sourceRun?.evidence_version_id ??
+            (!latestRun ? extraction.job?.evidence_version_id : undefined),
+          sourceRefs: sourceRun?.source_refs,
+          originalMediaId: object.data.source_media_object_id,
+          originalChecksum: object.data.checksum_sha256,
+        }),
+      );
     } catch (reason) {
       setNotice(getErrorDetail(reason));
     }
   };
   const confirm = async () => {
     if (!book.data || !draft.vendor_party_id) return;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
     setBusy("confirm");
     setNotice("");
     const identity = {
@@ -275,7 +344,12 @@ export function DocumentReviewScreen(): React.JSX.Element {
       line_items: draft.line_items ?? [],
     };
     try {
+      await saveDraft({
+        ...draft,
+        touched_fields: Array.from(touched.current),
+      });
       if (
+        !draft.header_id &&
         latestRun &&
         !latestRun.review_decision &&
         draft.reviewed_run_id !== latestRun.run_id
@@ -283,12 +357,17 @@ export function DocumentReviewScreen(): React.JSX.Element {
         await reviewExtraction(
           latestRun.run_id,
           "CORRECTED",
-          {
+          reviewedDocumentFields(fields, {
+            vendor_party_id: draft.vendor_party_id,
             vendor_reference: draft.vendor_reference,
             vendor_invoice_date: draft.vendor_invoice_date,
             declared_total: draft.declared_total,
+            currency:
+              draft.currency || entity.data?.functional_currency || "INR",
+            due_date: draft.due_date,
             memo: draft.memo,
-          },
+            line_items: (draft.line_items ?? []).map((line) => ({ ...line })),
+          }),
           commandIdempotencyKey("document.extraction.review", {
             run: latestRun.run_id,
             identity,
@@ -327,13 +406,10 @@ export function DocumentReviewScreen(): React.JSX.Element {
       const prepared = {
         ...draft,
         header_id: headerId,
-        reviewed_run_id: latestRun?.run_id,
+        reviewed_run_id: draft.reviewed_run_id ?? latestRun?.run_id,
       };
       setDraft(prepared);
-      await AsyncStorage.setItem(
-        draftKey(evidenceId, tenant),
-        JSON.stringify({ draft: prepared, savedAt: new Date().toISOString() }),
-      );
+      await saveDraft(prepared);
       const registered = await registerBill(
         {
           header_id: headerId,
@@ -364,10 +440,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
       }
       const completed = { ...prepared, bill_id: billId };
       setDraft(completed);
-      await AsyncStorage.setItem(
-        draftKey(evidenceId, tenant),
-        JSON.stringify({ draft: completed, savedAt: new Date().toISOString() }),
-      );
+      await saveDraft(completed);
       const flagged =
         bill.duplicate_conflict ||
         bill.suspect_of_bill_id ||
@@ -435,13 +508,24 @@ export function DocumentReviewScreen(): React.JSX.Element {
             ))}
           </>
         ) : null}
-        {object.data?.source_media_object_id ? (
+        {object.data?.source_media_object_id ||
+        Array.isArray(sourceRun?.source_refs) ||
+        (!latestRun && extraction.job?.evidence_version_id) ? (
           <Button
             variant="secondary"
             icon="document"
             onPress={() => void openOriginal()}
+            disabled={
+              (isStatement && !!latestRun && !statementRunId) ||
+              (!!sourceRunId && !sourceRun)
+            }
           >
             Open original document
+          </Button>
+        ) : null}
+        {pinnedRun.error ? (
+          <Button variant="secondary" onPress={() => void pinnedRun.refetch()}>
+            Retry reviewed source
           </Button>
         ) : null}
         <Illustration
@@ -534,6 +618,7 @@ export function DocumentReviewScreen(): React.JSX.Element {
           runId={latestRun?.run_id}
           fields={fields}
           bookId={book.data ?? null}
+          onSourceRunChange={setStatementRunId}
         />
       ) : !isBill ? (
         <CardShell title="Document saved">

@@ -2,6 +2,7 @@ import { ApiError } from "./errors";
 import { requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { financeV2Api, unwrapV2Read } from "./finance-v2";
+import type { JsonRecord, JsonValue } from "./finance-v2";
 import { commandIdempotencyKey } from "./idempotency";
 import { rawUpload } from "./upload";
 import type { MediaObject } from "./types";
@@ -21,6 +22,78 @@ export interface DocumentLine {
   description: string;
   quantity: string;
   unit_price: string;
+}
+
+export interface DocumentSourceBinding {
+  evidenceId: string;
+  evidenceVersionId?: string | null;
+  sourceRefs?: unknown;
+  originalMediaId?: string | null;
+  originalChecksum?: string | null;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const sourceUnavailable = () =>
+  new Error(
+    "The source for this extraction version is unavailable. Reopen Documents or retry; a different version will not be shown.",
+  );
+
+/** Resolve the immutable source the run actually read. Provenance fields
+ * can be caller-authored; only the canonical version establishes its media. */
+async function sourceMedia(
+  binding: DocumentSourceBinding,
+  options: CallOptions = {},
+): Promise<string> {
+  if (!binding.evidenceVersionId) {
+    if (binding.originalMediaId && UUID.test(binding.originalMediaId))
+      return binding.originalMediaId;
+    throw sourceUnavailable();
+  }
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  for (let page = 0; page < 20; page += 1) {
+    const params = new URLSearchParams({
+      evidence_id: binding.evidenceId,
+      limit: "100",
+    });
+    if (cursor) params.set("cursor", cursor);
+    const result = unwrapV2Read<{
+      versions: {
+        version_id: string;
+        evidence_id: string;
+        media_object_id: string | null;
+        content_checksum: string;
+      }[];
+      next_cursor: string | null;
+    }>(
+      await requestJson(
+        `/api/v2/finance/reads/evidence/list_versions?${params}`,
+        {},
+        options,
+      ),
+    );
+    const version = result.versions.find(
+      (row) =>
+        row.version_id === binding.evidenceVersionId &&
+        row.evidence_id === binding.evidenceId,
+    );
+    if (version) {
+      if (version.media_object_id && UUID.test(version.media_object_id))
+        return version.media_object_id;
+      if (
+        !version.media_object_id &&
+        version.content_checksum === binding.originalChecksum &&
+        binding.originalMediaId &&
+        UUID.test(binding.originalMediaId)
+      )
+        return binding.originalMediaId;
+      throw sourceUnavailable();
+    }
+    if (!result.next_cursor || seen.has(result.next_cursor)) break;
+    cursor = result.next_cursor;
+    seen.add(cursor);
+  }
+  throw sourceUnavailable();
 }
 
 export interface StatementTransaction {
@@ -139,6 +212,24 @@ export function documentSuggestions(value: unknown): DocumentSuggestions {
   };
 }
 
+/** A human correction overlays suggestions while retaining the source text,
+ * page data, and other extraction metadata for review on another device. */
+export function reviewedDocumentFields(
+  value: JsonValue | undefined,
+  confirmed: JsonRecord,
+): JsonRecord {
+  const fields =
+    value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const suggestions = fields.suggestions;
+  const prior =
+    suggestions &&
+    typeof suggestions === "object" &&
+    !Array.isArray(suggestions)
+      ? suggestions
+      : fields;
+  return { ...fields, suggestions: { ...prior, ...confirmed } };
+}
+
 export function extractionError(reason: unknown): string {
   if (reason instanceof ApiError) {
     if (reason.status === 404)
@@ -156,6 +247,7 @@ export function extractionError(reason: unknown): string {
 }
 
 export const documentApi = {
+  sourceMedia,
   start: async (
     evidenceId: string,
     assistWithAi: boolean,

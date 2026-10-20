@@ -136,7 +136,7 @@ try {
   const reopened = await checkRuntime(runtime);
   assert.deepEqual(reopened, first, 'Relaunch must preserve the same local tenant and user');
   await stopRuntime(runtime, true);
-  console.log('Desktop and tax API runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
+  console.log('Desktop runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, PDF/image/scan extraction, durable extraction worker, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
 } finally {
   if (runtime && !runtime.exited) await stopRuntime(runtime);
   await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });

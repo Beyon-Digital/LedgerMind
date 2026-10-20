@@ -17,6 +17,142 @@ afterEach(() => {
 });
 
 describe("source document review", () => {
+  it("uses the canonical appended version instead of a different UUID in caller-authored provenance", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              versions: [
+                {
+                  version_id: "version-appended",
+                  evidence_id: "evidence",
+                  media_object_id: "22222222-2222-2222-2222-222222222222",
+                  content_checksum: "appended",
+                },
+              ],
+              next_cursor: null,
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    configureClientEnvironment({
+      apiBaseUrl: "https://example.invalid",
+      getAccessToken: () => "test",
+      getTenantId: () => "a",
+      fetchImpl,
+    });
+    await expect(
+      documentApi.sourceMedia({
+        evidenceId: "evidence",
+        evidenceVersionId: "version-appended",
+        originalMediaId: "11111111-1111-1111-1111-111111111111",
+        sourceRefs: [
+          { page: 1, media_id: "33333333-3333-3333-3333-333333333333" },
+        ],
+      }),
+    ).resolves.toBe("22222222-2222-2222-2222-222222222222");
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("follows canonical version pages for a legacy run instead of displaying the newest or original source", async () => {
+    const urls: string[] = [];
+    configureClientEnvironment({
+      apiBaseUrl: "https://example.invalid",
+      getAccessToken: () => "test",
+      getTenantId: () => "a",
+      fetchImpl: vi.fn(async (url) => {
+        urls.push(String(url));
+        const second =
+          new URL(String(url)).searchParams.get("cursor") === "next-page";
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: second
+              ? {
+                  versions: [
+                    {
+                      version_id: "version-reviewed",
+                      evidence_id: "evidence",
+                      media_object_id: "22222222-2222-2222-2222-222222222222",
+                      content_checksum: "reviewed",
+                    },
+                  ],
+                  next_cursor: null,
+                }
+              : {
+                  versions: [
+                    {
+                      version_id: "version-newest",
+                      evidence_id: "evidence",
+                      media_object_id: "33333333-3333-3333-3333-333333333333",
+                      content_checksum: "newest",
+                    },
+                  ],
+                  next_cursor: "next-page",
+                },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+    await expect(
+      documentApi.sourceMedia({
+        evidenceId: "evidence",
+        evidenceVersionId: "version-reviewed",
+        originalMediaId: "11111111-1111-1111-1111-111111111111",
+        originalChecksum: "original",
+      }),
+    ).resolves.toBe("22222222-2222-2222-2222-222222222222");
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[1]!).searchParams.get("cursor")).toBe("next-page");
+  });
+
+  it("refuses an unavailable version binding or malformed media id instead of opening a different original", async () => {
+    configureClientEnvironment({
+      apiBaseUrl: "https://example.invalid",
+      getAccessToken: () => "test",
+      getTenantId: () => "a",
+      fetchImpl: vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                versions: [
+                  {
+                    version_id: "version-reviewed",
+                    evidence_id: "evidence",
+                    media_object_id: null,
+                    content_checksum: "appended",
+                  },
+                ],
+                next_cursor: null,
+              },
+            }),
+            { status: 200 },
+          ),
+      ),
+    });
+    await expect(
+      documentApi.sourceMedia({
+        evidenceId: "evidence",
+        evidenceVersionId: "version-reviewed",
+        sourceRefs: [{ media_id: "../../other-source" }],
+        originalMediaId: "11111111-1111-1111-1111-111111111111",
+        originalChecksum: "original",
+      }),
+    ).rejects.toThrow("source for this extraction version is unavailable");
+    await expect(
+      documentApi.sourceMedia({
+        evidenceId: "evidence",
+        originalMediaId: "media-not-a-uuid",
+      }),
+    ).rejects.toThrow("source for this extraction version is unavailable");
+  });
+
   it("does not turn AI numeric amounts into exact money or drop uncertain transactions", () => {
     const value = documentSuggestions({
       suggestions: {
@@ -33,8 +169,14 @@ describe("source document review", () => {
     expect(value.statement.transactions).toHaveLength(2);
     expect(value.statement.transactions[0]?.amount).toBe("");
     expect(value.statement.transactions[1]?.amount).toBe("-25.0000");
-    const partial = documentSuggestions({ suggestions: { line_items: [{ description: "Item", quantity: "1", unit_price: 25 }] } });
-    expect(partial.line_items).toEqual([{ description: "Item", quantity: "1", unit_price: "" }]);
+    const partial = documentSuggestions({
+      suggestions: {
+        line_items: [{ description: "Item", quantity: "1", unit_price: 25 }],
+      },
+    });
+    expect(partial.line_items).toEqual([
+      { description: "Item", quantity: "1", unit_price: "" },
+    ]);
   });
   it("compares large invoice line totals without browser float rounding", () => {
     expect(
@@ -97,19 +239,17 @@ describe("source document review", () => {
       apiBaseUrl: "https://example.invalid",
       getAccessToken: () => "test",
       getTenantId: () => "a",
-      fetchImpl: vi
-        .fn()
-        .mockResolvedValue(
-          new Response(
-            JSON.stringify({
-              error: {
-                code: "OCR_MODELS_UNAVAILABLE",
-                message: "Models unavailable",
-              },
-            }),
-            { status: 503 },
-          ),
+      fetchImpl: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "OCR_MODELS_UNAVAILABLE",
+              message: "Models unavailable",
+            },
+          }),
+          { status: 503 },
         ),
+      ),
     });
     await expect(
       requestJson("/api/v1/media/x/extract", { method: "POST" }),

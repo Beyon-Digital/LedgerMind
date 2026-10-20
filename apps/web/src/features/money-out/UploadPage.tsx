@@ -39,6 +39,8 @@ export function UploadPage(): React.JSX.Element {
   const [stage, setStage] = useState("");
   const [assistWithAi, setAssistWithAi] = useState(false);
   const savedMedia = useRef<MediaObject | null>(null);
+  const savedRegistration = useRef<Parameters<typeof registerEvidence>[0] | null>(null);
+  const recordingBook = savedRegistration.current ? savedRegistration.current.book_id : book.data;
 
   const upload = async () => {
     if (!file) return;
@@ -49,21 +51,22 @@ export function UploadPage(): React.JSX.Element {
       const object = savedMedia.current ?? (await accountingApi.uploadMedia(file));
       savedMedia.current = object;
       setStage("Saving the document to your workspace…");
+      savedRegistration.current ??= {
+        document_type: documentType,
+        source_media_object_id: object.id,
+        source_bucket: object.bucket,
+        source_object_key: object.object_key,
+        checksum_sha256: object.checksum_sha256,
+        size_bytes: object.size_bytes,
+        book_id: book.data ?? null,
+        detail: { original_filename: object.original_filename ?? file.name },
+      };
       const result = await registerEvidence(
-        {
-          document_type: documentType,
-          source_media_object_id: object.id,
-          source_bucket: object.bucket,
-          source_object_key: object.object_key,
-          checksum_sha256: object.checksum_sha256,
-          size_bytes: object.size_bytes,
-          book_id: book.data ?? null,
-          detail: { original_filename: object.original_filename ?? file.name },
-        },
+        savedRegistration.current,
         commandIdempotencyKey("document.evidence.register", {
           media: object.id,
           checksum: object.checksum_sha256,
-          documentType,
+          documentType: savedRegistration.current.document_type,
         }),
       );
       const evidenceId = (result.receipt.result as { evidence_id?: string } | null)?.evidence_id as
@@ -110,6 +113,7 @@ export function UploadPage(): React.JSX.Element {
               onChange={(event) => {
                 setFile(event.target.files?.[0] ?? null);
                 savedMedia.current = null;
+                savedRegistration.current = null;
               }}
             />
             <FormField
@@ -169,10 +173,10 @@ export function UploadPage(): React.JSX.Element {
           <CardShell title="Recording to" subtitle="The workspace identity stamped on the evidence">
             <div className="lm-form">
               <Text variant="small" color="secondary">
-                {book.isLoading
+                {book.isLoading && !savedRegistration.current
                   ? "Resolving the active book…"
-                  : book.data
-                    ? `Primary book · ${book.data.slice(0, 8)}…`
+                  : recordingBook
+                    ? `Primary book · ${recordingBook.slice(0, 8)}…`
                     : "No active book — the evidence registers unscoped; the bill step will ask for a book."}
               </Text>
               <Text variant="caption" color="tertiary">

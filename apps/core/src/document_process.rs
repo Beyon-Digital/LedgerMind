@@ -61,6 +61,10 @@ fn timeout_error() -> OcrError {
     )
 }
 
+fn busy_error() -> OcrError {
+    OcrError::Busy("Document processing is at capacity; try again shortly.".into())
+}
+
 fn process_error() -> OcrError {
     OcrError::Engine("The isolated document processor could not complete; retry extraction.".into())
 }
@@ -113,15 +117,9 @@ pub async fn extract_document_with_host(
     if !trusted_host.is_absolute() || !trusted_host.is_file() {
         return Err(process_error());
     }
-    let permit = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(deadline),
-        PROCESS_SLOTS.acquire(),
-    )
-    .await
-    .map_err(|_| timeout_error())?
-    .map_err(|_| process_error())?;
+    let permit = acquire_slot(deadline).await?;
     if Instant::now() >= deadline {
-        return Err(timeout_error());
+        return Err(busy_error());
     }
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -134,6 +132,18 @@ pub async fn extract_document_with_host(
     })
     .await
     .map_err(|_| process_error())?
+}
+
+async fn acquire_slot(
+    deadline: Instant,
+) -> Result<tokio::sync::SemaphorePermit<'static>, OcrError> {
+    tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        PROCESS_SLOTS.acquire(),
+    )
+    .await
+    .map_err(|_| busy_error())?
+    .map_err(|_| process_error())
 }
 
 fn validate_header(header: &RequestHeader) -> Result<(), OcrError> {
@@ -246,7 +256,7 @@ fn supervise(
     deadline: Instant,
 ) -> Result<DocumentText, OcrError> {
     if Instant::now() >= deadline {
-        return Err(timeout_error());
+        return Err(busy_error());
     }
     command
         .stdin(Stdio::piped())
@@ -464,6 +474,32 @@ impl<W: Write> Write for BoundedWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn capacity_wait_expires_as_retryable_busy_without_starting_a_parser() {
+        let held = PROCESS_SLOTS.acquire_many(2).await.unwrap();
+        assert!(matches!(
+            acquire_slot(Instant::now() + Duration::from_millis(30)).await,
+            Err(OcrError::Busy(_))
+        ));
+        drop(held);
+        assert!(acquire_slot(Instant::now() + Duration::from_secs(1))
+            .await
+            .is_ok());
+    }
+
+    #[test]
+    fn exhausted_blocking_pool_budget_is_busy_before_any_child_starts() {
+        assert!(matches!(
+            supervise(
+                Command::new("must-not-start"),
+                vec![],
+                vec![],
+                Instant::now()
+            ),
+            Err(OcrError::Busy(_))
+        ));
+    }
 
     #[test]
     fn worker_protocol_classifies_corrupt_pdf_without_raw_parser_details() {

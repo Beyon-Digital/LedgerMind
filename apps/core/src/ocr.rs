@@ -50,6 +50,7 @@ pub enum OcrError {
     Invalid(String),
     Limit(String),
     Timeout(String),
+    Busy(String),
     Encrypted,
     /// Models are neither bundled nor operator-provided.
     ModelsUnavailable(String),
@@ -68,6 +69,7 @@ impl std::fmt::Display for OcrError {
             OcrError::Invalid(m) => write!(f, "invalid document: {m}"),
             OcrError::Limit(m) => write!(f, "document processing limit: {m}"),
             OcrError::Timeout(m) => write!(f, "document processing deadline: {m}"),
+            OcrError::Busy(m) => write!(f, "document processor busy: {m}"),
             OcrError::Encrypted => write!(f, "password-protected PDF; upload an unlocked copy"),
             OcrError::ModelsUnavailable(m) => write!(f, "ocr models unavailable: {m}"),
             OcrError::Media(e) => write!(f, "{e}"),
@@ -147,7 +149,7 @@ fn model_paths(data_dir: Option<&Path>) -> Result<(PathBuf, PathBuf), OcrError> 
             materialize_model(&base, &rec, EMBEDDED_RECOGNITION)
                 .map_err(|e| OcrError::Storage(format!("materialize {RECOGNITION_MODEL}: {e}")))?;
         }
-        return Ok((det, rec));
+        Ok((det, rec))
     }
     #[cfg(not(ledgermind_ocr_models))]
     {

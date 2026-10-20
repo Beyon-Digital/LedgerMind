@@ -224,12 +224,14 @@ describe("statement review through the canonical shared importer", () => {
   });
 
   it("pins reviewed rows and their original extraction run when late suggestions arrive", async () => {
-    const view = mount();
+    const onSourceRunChange = vi.fn();
+    const view = mount({ onSourceRunChange });
     await selectAccountAndReview();
     view.rerenderReview({ fields: fields("44.0000"), runId: "run-later" });
     expect(screen.getByRole("textbox", { name: "Transaction 1 amount" })).toHaveValue(
       "9007199254740993.1234",
     );
+    expect(onSourceRunChange).toHaveBeenLastCalledWith("run-1");
     fireEvent.click(screen.getByRole("button", { name: "Import reviewed transactions" }));
     await screen.findByRole("button", { name: "Open Banking" });
     expect(commands[0]!.payload).toMatchObject({ mapping: { extraction_run_id: "run-1" } });

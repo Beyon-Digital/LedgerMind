@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { downloadRaw } from "@finops/api-client";
+import { documentApi, downloadRaw, type DocumentSourceBinding } from "@finops/api-client";
 import { Button, Text } from "@finops/ui";
 
-export function DocumentSource({ mediaId, tenant }: { mediaId: string; tenant: string }) {
+export function DocumentSource({
+  binding,
+  tenant,
+}: {
+  binding: DocumentSourceBinding;
+  tenant: string;
+}) {
   const [expanded, setExpanded] = useState(() => window.matchMedia("(min-width: 768px)").matches);
   useEffect(() => {
     const media = window.matchMedia("(min-width: 768px)");
@@ -11,18 +17,35 @@ export function DocumentSource({ mediaId, tenant }: { mediaId: string; tenant: s
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
-  return <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-    <summary style={{ cursor: "pointer", padding: "12px 0", color: "var(--lm-accent-strong)" }}>View original document</summary>
-    {expanded ? <SourceContent mediaId={mediaId} tenant={tenant} /> : null}
-  </details>;
+  return (
+    <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary style={{ cursor: "pointer", padding: "12px 0", color: "var(--lm-accent-strong)" }}>
+        View original document
+      </summary>
+      {expanded ? (
+        <SourceContent
+          key={`${binding.evidenceId}:${binding.evidenceVersionId ?? "original"}`}
+          binding={binding}
+          tenant={tenant}
+        />
+      ) : null}
+    </details>
+  );
 }
 
-function SourceContent({ mediaId, tenant }: { mediaId: string; tenant: string }) {
+function SourceContent({ binding, tenant }: { binding: DocumentSourceBinding; tenant: string }) {
   const [url, setUrl] = useState("");
   const source = useQuery({
-    queryKey: ["lm", tenant, "document-source", mediaId],
+    queryKey: [
+      "lm",
+      tenant,
+      "document-source",
+      binding.evidenceId,
+      binding.evidenceVersionId ?? "original",
+      binding.originalMediaId,
+    ],
     queryFn: async ({ signal }) => {
-      return downloadRaw(mediaId, { signal });
+      return downloadRaw(await documentApi.sourceMedia(binding, { signal }), { signal });
     },
     staleTime: Infinity,
     gcTime: 60_000,
@@ -40,6 +63,7 @@ function SourceContent({ mediaId, tenant }: { mediaId: string; tenant: string })
       <div>
         <Text variant="small" role="alert">
           The original could not load. Your review is still available.
+          {source.error instanceof Error ? ` ${source.error.message}` : ""}
         </Text>
         <Button variant="secondary" onClick={() => void source.refetch()}>
           Retry original
