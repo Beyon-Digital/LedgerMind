@@ -10,4 +10,8 @@ Bill confirmation saves the reviewed form and its resolved currency before the f
 
 Shared vector artwork follows ledger paper, source documents and banking activity, with one violet focal accent. Existing financial typography and semantic status colors remain. Auth retains OIDC PKCE and local session bootstrap, using a shared callback promise rather than a one-way effect flag. Internal return paths are validated and expired/cancelled flows provide explicit retry.
 
+Hosted API and worker deployments share the media backend, container/root and persistent files. Compose inherits one runtime environment for both services. Existing tenant schemas must receive pending template migrations before enabling new dependent features: startup bootstrap upgrades the seed tenant only. The canonical reusable upgrade function is `db::apply_tenant_template`, which validates the schema and applies pending migrations with transaction-local routing. Applied history is never rewritten or advanced without successful DDL.
+
+Local deterministic suggestions recognize only explicit labeled facts. Complex statement tables require a configured provider and user opt-in; a `mock` provider is development plumbing. Successful text extraction does not imply transaction rows were reconstructed. Original-document acceptance records text/page counts separately from structured suggestion counts, and never posts/imports financial data.
+
 Verification separates unit/contract tests, database worker proof, packaged-runtime proof and rendered UI review. Fixture screenshots demonstrate layout only, never configured-provider or real-database success.
