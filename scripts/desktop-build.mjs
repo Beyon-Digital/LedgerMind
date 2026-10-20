@@ -53,6 +53,21 @@ export function resetBundleOutput(tauriDir, target, debug = false) {
   });
 }
 
+/** GitHub exports unavailable optional secrets as empty strings. Tauri
+ * treats a present APPLE_CERTIFICATE as a request to import a PKCS#12 file,
+ * even when its value is empty. Keep explicit ad-hoc signing and all supplied
+ * credential bytes, but omit unavailable options from the child process. */
+export function desktopBuildEnvironment(environment) {
+  const result = { ...environment };
+  for (const name of [
+    'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY',
+    'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID',
+  ]) {
+    if (result[name] === '') delete result[name];
+  }
+  return result;
+}
+
 export function build() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const desktop = join(root, 'apps', 'desktop');
@@ -72,7 +87,7 @@ export function build() {
     cwd: desktop,
     stdio: 'inherit',
     env: {
-      ...process.env,
+      ...desktopBuildEnvironment(process.env),
       CARGO_INCREMENTAL: '0',
       CARGO_TARGET_DIR: join(desktop, 'src-tauri', 'target'),
     },
