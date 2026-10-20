@@ -2,15 +2,15 @@
 name = "ledgermind-desktop"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.90"
 description = "LedgerMind desktop shell — embeds the local core runtime"
 license = "MIT"
 
 [build-dependencies]
-tauri-build = { version = "2.5", features = [] }
+tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
-tauri = { version = "2.9", features = [] }
+tauri = { version = "=2.12.4", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

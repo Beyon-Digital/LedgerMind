@@ -7,6 +7,7 @@ import {
   type AiuxTheme,
   type ContextEntity,
   type Message,
+  type Tool,
 } from "@finops/ui/aiux";
 import type { ContextRef, CopilotMessage, CopilotRunEvent, RunStatus } from "../../lib/copilot-api";
 
@@ -28,7 +29,7 @@ export function messageText(content: unknown): string {
  * call so a tool renders as a single row with its latest status. */
 function eventTool(
   event: CopilotRunEvent,
-): { key: string; name: string; meta?: string; done: boolean } | null {
+): { key: string; name: string; meta?: string; status: Tool["status"] } | null {
   if (!event.event_type.includes("tool")) return null;
   const data = (event.data ?? {}) as Record<string, unknown>;
   const name =
@@ -45,8 +46,12 @@ function eventTool(
         : name;
   const meta =
     typeof data.duration_ms === "number" ? `${Math.round(data.duration_ms)}ms` : undefined;
-  const done = /completed|finished|done|failed|succeeded/i.test(event.event_type);
-  return { key, name, meta, done };
+  const status = /failed|error/i.test(event.event_type)
+    ? "failed"
+    : /completed|finished|done|succeeded/i.test(event.event_type)
+      ? "completed"
+      : "running";
+  return { key, name, meta, status };
 }
 
 /** A staged write surfaces on the event stream — pull the proposal id out
@@ -165,20 +170,31 @@ export function toSnapshot(args: {
   // they render where they happened. Once the durable assistant message for
   // this run exists, the canonical record wins and the synthetic drops.
   const durableForRun = liveRunId
-    ? messages.some((m) => m.run_id === liveRunId && m.role !== "user")
+    ? messages.some(
+        (m) =>
+          m.run_id === liveRunId && m.role === "assistant" && messageText(m.content).trim() !== "",
+      )
     : false;
-  const toolsByCall = new Map<string, { name: string; done: boolean }>();
+  const toolsByCall = new Map<string, { name: string; status: Tool["status"] }>();
   for (const tool of streamEvents.map(eventTool)) {
     if (!tool) continue;
     toolsByCall.set(tool.key, {
       name: tool.meta ? `${tool.name} · ${tool.meta}` : tool.name,
-      done: tool.done,
+      status: tool.status,
     });
   }
-  const tools = [...toolsByCall.entries()].map(([key, tool]) => ({
+  const tools: Tool[] = [...toolsByCall.entries()].map(([key, tool]) => ({
     id: `${liveRunId}-tool-${key}`,
     name: tool.name,
-    status: (tool.done || streamTerminal ? "completed" : "running") as "completed" | "running",
+    status: tool.status === "running" && streamTerminal ? "failed" : tool.status,
+    ...(tool.status === "running" && streamTerminal
+      ? {
+          error: {
+            code: "TOOL_COMPLETION_UNCONFIRMED",
+            message: "Tool completion was not confirmed before this response ended.",
+          },
+        }
+      : {}),
   }));
   const streamText = streamEvents
     .filter((e) => /delta|token/i.test(e.event_type))
@@ -196,7 +212,8 @@ export function toSnapshot(args: {
     let markdown = streamText;
     let status: Message["status"] = running ? "streaming" : "complete";
     if (cancelled) {
-      markdown = "Stopped before it changed anything — nothing was posted.";
+      markdown =
+        "Response stopped. Check the conversation and any approved changes for their recorded outcome.";
       status = "cancelled";
     } else if (failed) {
       markdown = `Ask couldn't finish this run — ${runErrorText(runError)}`;
@@ -255,8 +272,8 @@ export const lmAiuxTheme: AiuxTheme = {
     foreground: "var(--lm-text-primary)",
     surface: "var(--lm-surface-primary)",
     surfaceElevated: "var(--lm-surface-secondary)",
-    userSurface: "var(--lm-accent-subtle, var(--lm-surface-secondary))",
-    assistantSurface: "var(--lm-surface-secondary)",
+    userSurface: "var(--lm-surface-secondary)",
+    assistantSurface: "var(--lm-surface-primary)",
     accent: "var(--lm-accent-default)",
     accentForeground: "var(--lm-accent-contrast, #fff)",
     muted: "var(--lm-text-tertiary)",

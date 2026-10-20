@@ -57,7 +57,7 @@ pub struct TaxComponentSpec {
 
 /// Create input for a tax code (Req 3.1 body shape). `id` and `is_active`
 /// are server-managed and not part of the request contract.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaxCodeSpec {
     pub code: String,

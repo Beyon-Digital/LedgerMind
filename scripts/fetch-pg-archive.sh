@@ -16,10 +16,22 @@
 set -euo pipefail
 
 PG_VERSION="${POSTGRESQL_VERSION:-=18.6.0}"
-PG_VERSION="${PG_VERSION#=}"           # strip the exact-req marker
+# Hashes below belong to one exact release. A caret/range or a different
+# version must never silently pair with the 18.6.0 checksums/cache.
+if [[ "$PG_VERSION" != '=18.6.0' ]]; then
+  echo "unsupported POSTGRESQL_VERSION '$PG_VERSION': the desktop archive and checksums are pinned to =18.6.0" >&2
+  exit 1
+fi
+PG_VERSION="${PG_VERSION#=}"
 BASE="https://github.com/theseus-rs/postgresql-binaries/releases/download/${PG_VERSION}"
-TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
-CACHE="$HOME/.theseus/postgresql"
+TRIPLE="${CARGO_BUILD_TARGET:-$(rustc --print host-tuple)}"
+# postgresql_embedded uses USERPROFILE on Windows, which need not be the
+# same directory as Git Bash's HOME. Seed the cache Rust actually reads.
+if [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && -n "${USERPROFILE:-}" ]]; then
+  CACHE="$(cygpath -u "$USERPROFILE")/.theseus/postgresql"
+else
+  CACHE="$HOME/.theseus/postgresql"
+fi
 ARCHIVE="$CACHE/postgresql-${PG_VERSION}-${TRIPLE}.tar.gz"
 
 # Pinned sha256 per target (from the release's published .sha256 assets) so a
@@ -58,7 +70,12 @@ if [[ -f "$ARCHIVE" ]]; then
 fi
 
 echo "get  $BASE/postgresql-${PG_VERSION}-${TRIPLE}.tar.gz -> $ARCHIVE"
-curl -fsSL --retry 3 -o "$ARCHIVE.tmp" "$BASE/postgresql-${PG_VERSION}-${TRIPLE}.tar.gz"
-sha256check "$EXPECTED" "$ARCHIVE.tmp"
+trap 'rm -f "$ARCHIVE.tmp"' EXIT
+curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 600 \
+  -o "$ARCHIVE.tmp" "$BASE/postgresql-${PG_VERSION}-${TRIPLE}.tar.gz"
+if ! sha256check "$EXPECTED" "$ARCHIVE.tmp"; then
+  echo "checksum mismatch for PostgreSQL $PG_VERSION ($TRIPLE)" >&2
+  exit 1
+fi
 mv "$ARCHIVE.tmp" "$ARCHIVE"
 echo "done — local-bundled builds will embed postgresql-${PG_VERSION}-${TRIPLE}"

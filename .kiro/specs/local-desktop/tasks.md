@@ -64,3 +64,7 @@
   0600 on `pg/.pgpass` (written 0644 by the zonky crate) and on any
   pre-existing secret files from older data dirs, called after
   `init_data_plane` in `boot`.
+
+## 18 October 2026 — Desktop build and lifecycle continuation
+
+Progress: the [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) is the canonical task and verification record for this continuation (T-02, T-07). Implementation and local checks are recorded separately from pending native/real-PostgreSQL acceptance. This pointer does not update the independent hard-cutover program ledger or claim unexecuted release proof.

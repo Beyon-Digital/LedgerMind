@@ -39,10 +39,10 @@ export function rememberAuthReturnPath(value: string): void {
   if (path) sessionStorage.setItem(returnKey, path);
 }
 
-export function consumeAuthReturnPath(): string {
+export function consumeAuthReturnPath(fallback = "/app/onboarding"): string {
   const path = safeAuthReturnPath(sessionStorage.getItem(returnKey));
   sessionStorage.removeItem(returnKey);
-  return path ?? "/app/onboarding";
+  return path ?? safeAuthReturnPath(fallback) ?? "/app/onboarding";
 }
 
 export function readAccessToken(): string | null {

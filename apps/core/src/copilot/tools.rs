@@ -208,7 +208,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "compute_tax",
-            description: "Dry-run a tax computation against a stored code.",
+            description: "Dry-run a tax computation against an active stored code. For a saved country/entity draft profile, read get_tax_profile and use preview_profile_tax with its pinned revision.",
             required_scope: "tax:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(
@@ -426,6 +426,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             ),
         });
     }
+    specs.extend(crate::tax::profile::copilot::specs());
     specs
 }
 
@@ -1022,6 +1023,10 @@ async fn dispatch(
                 .await
                 .map_err(|error| ToolError::Service(error.to_string()))
                 .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
+        }
+
+        other if crate::tax::profile::copilot::is_tool(other) => {
+            crate::tax::profile::copilot::invoke(registry, ctx, other, args).await
         }
 
         other if other.starts_with("sme.") => sme_dispatch(registry, ctx, other, args).await,

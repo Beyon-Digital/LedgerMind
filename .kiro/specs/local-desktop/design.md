@@ -97,3 +97,7 @@ context → `result.result` serialized as MCP content.
 | `apps/web/src/lib/{auth,runtime-config}.ts`, `app.tsx` | desktop session + cloud card |
 | `apps/desktop/` | Tauri 2 shell |
 | `scripts/fetch-ocr-models.sh` | pinned model fetcher |
+
+## 18 October 2026 — Desktop build and lifecycle continuation
+
+The [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) contains the current system boundaries, data contracts, rationale (D-02, D-05), and inspected UI references. It preserves the existing canonical Finance OS runtime and shared web/desktop SPA. Earlier sections remain historical context where the dated continuation replaces a design decision.

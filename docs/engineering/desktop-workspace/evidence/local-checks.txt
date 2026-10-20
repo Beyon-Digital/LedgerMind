@@ -1,0 +1,72 @@
+LedgerMind local verification — 18 October 2026
+Baseline: e51c70818ee831eb9de9b0c813bb549bfa73bc7d plus the accompanying review changes.
+This is extracted command output. Commands and limitations are in ../handoff.html.
+Historical pre-CI snapshot: compiled targets below are not executed database proofs. Later CI and the executed bundled PostgreSQL/tax API smoke are recorded in ci-checks.txt; full Docker/native acceptance remains pending.
+
+V-01
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 08s
+test result: ok. 141 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.96s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+run-suite-counted: suites=11 executed=211 (passed=211 failed=0) ignored=0 rc=0 elapsed=144s
+FINANCE-GATE-PASS
+
+V-01.tax
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 24s
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 97 filtered out; finished in 0.90s
+
+V-02
+ Test Files  15 passed (15)
+      Tests  141 passed (141)
+   Duration  6.44s (transform 1.81s, setup 2.35s, collect 5.72s, tests 6.82s, environment 6.96s, prepare 1.38s)
+
+V-02.build
+✓ built in 3.14s
+
+V-03.client
+ Test Files  2 passed (2)
+      Tests  9 passed (9)
+   Duration  538ms (transform 248ms, setup 0ms, collect 479ms, tests 24ms, environment 0ms, prepare 144ms)
+
+V-03.ui
+ Test Files  4 passed (4)
+      Tests  13 passed (13)
+   Duration  4.50s (transform 213ms, setup 537ms, collect 598ms, tests 4.37s, environment 1.33s, prepare 270ms)
+
+V-04.packaging
+ℹ tests 16
+ℹ pass 16
+ℹ fail 0
+ℹ skipped 0
+
+V-04.deadline
+Ran 9 tests in 2.398s
+OK
+
+V-05.core-clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 01s
+
+V-05.local
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 12s
+
+V-05.shutdown
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 59s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.03s
+
+V-06.compile
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 32s
+  Executable tests/api_v2_surface.rs (../../target/debug/deps/api_v2_surface-1cd6384f79997770)
+  Executable tests/copilot_evals.rs (../../target/debug/deps/copilot_evals-04afc5452019e48b)
+  Executable tests/finance_copilot_model_tools.rs (../../target/debug/deps/finance_copilot_model_tools-b86939f9535eaf58)
+  Executable tests/schema_diff.rs (../../target/debug/deps/schema_diff-2407cf00a885f043)
+
+V-06.clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 27s

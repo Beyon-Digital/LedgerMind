@@ -126,6 +126,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   switch (path) {
     case "/app":
     case "/app/":
+      return <Redirect to="/app/ask" />;
     case "/app/home":
       return <HomePage />;
     case "/app/tasks":

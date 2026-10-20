@@ -260,3 +260,6 @@ environment-gated sandbox smoke tests cover them before release.
 | Proposal-before-write | Autonomous tool mutation | Preserves advisory-only invariant | R9, R12 |
 | Tenant-owned provider accounts | Shared platform merchant | Avoids marketplace fund flow and settlement scope | R7 |
 
+## 18 October 2026 — Copilot workspace continuation
+
+The [canonical implementation handoff](../../../docs/engineering/desktop-workspace/handoff.html) contains the current system boundaries, data contracts, rationale (D-01, D-02, D-06), and inspected UI references. It preserves the existing canonical Finance OS runtime and shared web/desktop SPA. Earlier sections remain historical context where the dated continuation replaces a design decision.

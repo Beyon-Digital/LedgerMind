@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": [
+          "libossp-uuid16",
+          "libzstd1",
+          "liblz4-1",
+          "libxml2",
+          "libssl3",
+          "libgssapi-krb5-2",
+          "zlib1g"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "libossp-uuid.so.16()(64bit)",
+          "libzstd.so.1()(64bit)",
+          "liblz4.so.1()(64bit)",
+          "libxml2.so.2()(64bit)",
+          "libssl.so.3()(64bit)",
+          "libcrypto.so.3()(64bit)",
+          "libgssapi_krb5.so.2()(64bit)",
+          "libz.so.1()(64bit)"
+        ]
+      },
+      "appimage": {
+        "files": {
+          "/usr/lib/libossp-uuid.so.16": "/usr/lib/x86_64-linux-gnu/libossp-uuid.so.16",
+          "/usr/lib/libzstd.so.1": "/usr/lib/x86_64-linux-gnu/libzstd.so.1",
+          "/usr/lib/liblz4.so.1": "/usr/lib/x86_64-linux-gnu/liblz4.so.1",
+          "/usr/lib/libxml2.so.2": "/usr/lib/x86_64-linux-gnu/libxml2.so.2",
+          "/usr/lib/libssl.so.3": "/usr/lib/x86_64-linux-gnu/libssl.so.3",
+          "/usr/lib/libcrypto.so.3": "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+          "/usr/lib/libgssapi_krb5.so.2": "/usr/lib/x86_64-linux-gnu/libgssapi_krb5.so.2",
+          "/usr/lib/libz.so.1": "/usr/lib/x86_64-linux-gnu/libz.so.1",
+          "/usr/share/doc/ledgermind/third-party/libossp-uuid16.copyright": "/usr/share/doc/libossp-uuid16/copyright",
+          "/usr/share/doc/ledgermind/third-party/libzstd1.copyright": "/usr/share/doc/libzstd1/copyright",
+          "/usr/share/doc/ledgermind/third-party/liblz4-1.copyright": "/usr/share/doc/liblz4-1/copyright",
+          "/usr/share/doc/ledgermind/third-party/libxml2.copyright": "/usr/share/doc/libxml2/copyright",
+          "/usr/share/doc/ledgermind/third-party/libssl3.copyright": "/usr/share/doc/libssl3/copyright",
+          "/usr/share/doc/ledgermind/third-party/libgssapi-krb5-2.copyright": "/usr/share/doc/libgssapi-krb5-2/copyright",
+          "/usr/share/doc/ledgermind/third-party/zlib1g.copyright": "/usr/share/doc/zlib1g/copyright",
+          "/usr/share/common-licenses": "/usr/share/common-licenses"
+        }
+      }
+    }
+  }
+}

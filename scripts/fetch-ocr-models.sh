@@ -36,8 +36,13 @@ fetch_model() {
     rm -f "$dest"
   fi
   echo "get  $BASE/$name.rten -> $dest"
-  curl -fsSL --retry 3 -o "$dest.tmp" "$BASE/$name.rten"
-  sha256check "$expected" "$dest.tmp"
+  curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 --max-time 600 \
+    -o "$dest.tmp" "$BASE/$name.rten"
+  if ! sha256check "$expected" "$dest.tmp"; then
+    rm -f "$dest.tmp"
+    echo "checksum mismatch for OCR model $name" >&2
+    return 1
+  fi
   mv "$dest.tmp" "$dest"
 }
 

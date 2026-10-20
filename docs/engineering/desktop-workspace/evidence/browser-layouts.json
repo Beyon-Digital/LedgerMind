@@ -1,0 +1,104 @@
+{
+  "fixtureOnly": true,
+  "source": "http://127.0.0.1:4173",
+  "viewport": {
+    "desktop": "1440x1000",
+    "phone": "390x844"
+  },
+  "checks": [
+    {
+      "label": "desktop Copilot light",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "outliers": []
+    },
+    {
+      "label": "desktop Copilot dark",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "outliers": []
+    },
+    {
+      "label": "tax profile desktop",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "outliers": []
+    },
+    {
+      "label": "tax review desktop",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "outliers": []
+    },
+    {
+      "label": "saved tax profile desktop",
+      "width": 1440,
+      "document": 1440,
+      "body": 1440,
+      "outliers": []
+    },
+    {
+      "label": "phone Copilot light",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "outliers": []
+    },
+    {
+      "label": "phone navigation",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "outliers": []
+    },
+    {
+      "label": "phone tax setup",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "outliers": []
+    },
+    {
+      "label": "phone tax dark",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "outliers": []
+    },
+    {
+      "label": "phone Copilot dark",
+      "width": 390,
+      "document": 390,
+      "body": 390,
+      "outliers": []
+    }
+  ],
+  "desktopMutations": [
+    {
+      "path": "/api/v1/copilot/conversations",
+      "kind": "intercepted isolated fixture"
+    },
+    {
+      "path": "/api/v1/copilot/conversations/preview-created/runs",
+      "kind": "intercepted isolated fixture"
+    },
+    {
+      "path": "/api/v2/finance/commands/tax.profile.save",
+      "kind": "intercepted isolated fixture"
+    }
+  ],
+  "screenshots": [
+    "copilot-desktop-light.png",
+    "copilot-desktop-dark.png",
+    "copilot-phone.png",
+    "copilot-phone-navigation.png",
+    "tax-setup-desktop.png",
+    "tax-saved-desktop.png"
+  ],
+  "pageErrors": [],
+  "unexpectedNetwork": []
+}

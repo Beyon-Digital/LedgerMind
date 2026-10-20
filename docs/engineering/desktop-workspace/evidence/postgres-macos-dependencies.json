@@ -1,0 +1,883 @@
+{
+  "schema_version": 1,
+  "audited_at_utc": "2026-10-18",
+  "source_release": "https://github.com/theseus-rs/postgresql-binaries/releases/tag/18.6.0",
+  "method": "Read-only Mach-O load-command and minimum-OS inspection of checksum-pinned PostgreSQL 18.6.0 archives; requested startup and UUID/crypto extension dependency closure only.",
+  "native_execution": false,
+  "observations": [
+    {
+      "target": "aarch64-apple-darwin",
+      "archive": "/tmp/ledgermind-pg-18.6.0-aarch64-apple-darwin.tar.gz",
+      "sha256": "a257bcdb8aa3301a13d6a5bcec48f8c9517045b7cbae71e50788b2615539e95b",
+      "bytes": 13081312,
+      "requested_roots": [
+        "bin/postgres",
+        "bin/initdb",
+        "bin/pg_ctl",
+        "lib/uuid-ossp.dylib",
+        "lib/pgcrypto.dylib"
+      ],
+      "extension_suffix": ".dylib",
+      "audited_file_count": 8,
+      "maximum_declared_macos": "15.0.0",
+      "nodes": [
+        {
+          "path": "bin/initdb",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 2,
+          "ncmds": 19,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libpq.5.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "bin/pg_ctl",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 2,
+          "ncmds": 18,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "bin/postgres",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 2,
+          "ncmds": 22,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libxml2.2.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libssl.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libz.1.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "lib/libcrypto.3.dylib",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 6,
+          "ncmds": 16,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.4.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libcrypto.3.dylib"
+        },
+        {
+          "path": "lib/libpq.5.dylib",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 6,
+          "ncmds": 18,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libssl.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libpq.5.dylib"
+        },
+        {
+          "path": "lib/libssl.3.dylib",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 6,
+          "ncmds": 17,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.4.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libssl.3.dylib"
+        },
+        {
+          "path": "lib/pgcrypto.dylib",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 8,
+          "ncmds": 17,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libz.1.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "lib/uuid-ossp.dylib",
+          "arch": "arm64",
+          "cpu_subtype": 0,
+          "filetype": 8,
+          "ncmds": 14,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        }
+      ],
+      "edges": [
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libxml2.2.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libxml2.2.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libssl.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libssl.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libz.1.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libz.1.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/initdb",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libpq.5.dylib",
+          "status": "bundled",
+          "resolved": "lib/libpq.5.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/initdb",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/pg_ctl",
+          "executable_context": "bin/pg_ctl",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/uuid-ossp.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libz.1.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libz.1.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libcrypto.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libssl.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libssl.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libcrypto.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        }
+      ],
+      "unresolved": [],
+      "non_system_absolute_loads": [],
+      "rpath_loads": [],
+      "homebrew_rpaths": []
+    },
+    {
+      "target": "x86_64-apple-darwin",
+      "archive": "/tmp/ledgermind-pg-18.6.0-x86_64-apple-darwin.tar.gz",
+      "sha256": "f8918fbe747e0d79bda58ad8f8afcf23ac384b847ff3af18856f0825ba54b031",
+      "bytes": 13435995,
+      "requested_roots": [
+        "bin/postgres",
+        "bin/initdb",
+        "bin/pg_ctl",
+        "lib/uuid-ossp.dylib",
+        "lib/pgcrypto.dylib"
+      ],
+      "extension_suffix": ".dylib",
+      "audited_file_count": 8,
+      "maximum_declared_macos": "15.0.0",
+      "nodes": [
+        {
+          "path": "bin/initdb",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 2,
+          "ncmds": 19,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libpq.5.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "bin/pg_ctl",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 2,
+          "ncmds": 18,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "bin/postgres",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 2,
+          "ncmds": 22,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libxml2.2.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libssl.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libz.1.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "lib/libcrypto.3.dylib",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 6,
+          "ncmds": 16,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.4.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libcrypto.3.dylib"
+        },
+        {
+          "path": "lib/libpq.5.dylib",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 6,
+          "ncmds": 18,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libssl.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libpq.5.dylib"
+        },
+        {
+          "path": "lib/libssl.3.dylib",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 6,
+          "ncmds": 17,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.4.0"
+            }
+          ],
+          "dylib_id": "@loader_path/../lib/libssl.3.dylib"
+        },
+        {
+          "path": "lib/pgcrypto.dylib",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 8,
+          "ncmds": 17,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "@loader_path/../lib/libcrypto.3.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libz.1.dylib"
+            },
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        },
+        {
+          "path": "lib/uuid-ossp.dylib",
+          "arch": "x86_64",
+          "cpu_subtype": 3,
+          "filetype": 8,
+          "ncmds": 14,
+          "dependencies": [
+            {
+              "command": "LC_LOAD_DYLIB",
+              "name": "/usr/lib/libSystem.B.dylib"
+            }
+          ],
+          "rpaths": [],
+          "versions": [
+            {
+              "command": "LC_BUILD_VERSION",
+              "platform": 1,
+              "minos": "15.0.0",
+              "sdk": "15.5.0"
+            }
+          ],
+          "dylib_id": null
+        }
+      ],
+      "edges": [
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libxml2.2.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libxml2.2.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libssl.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libssl.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libz.1.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libz.1.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/postgres",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/initdb",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libpq.5.dylib",
+          "status": "bundled",
+          "resolved": "lib/libpq.5.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/initdb",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "bin/pg_ctl",
+          "executable_context": "bin/pg_ctl",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/uuid-ossp.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libz.1.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libz.1.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/pgcrypto.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libcrypto.3.dylib",
+          "executable_context": "bin/postgres",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libssl.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libssl.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libpq.5.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "@loader_path/../lib/libcrypto.3.dylib",
+          "status": "bundled",
+          "resolved": "lib/libcrypto.3.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libssl.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        },
+        {
+          "from": "lib/libcrypto.3.dylib",
+          "executable_context": "bin/initdb",
+          "command": "LC_LOAD_DYLIB",
+          "name": "/usr/lib/libSystem.B.dylib",
+          "status": "system",
+          "resolved": "/usr/lib/libSystem.B.dylib",
+          "rpath_candidates": []
+        }
+      ],
+      "unresolved": [],
+      "non_system_absolute_loads": [],
+      "rpath_loads": [],
+      "homebrew_rpaths": []
+    }
+  ]
+}

@@ -1103,6 +1103,20 @@ fn cases() -> Vec<Case> {
             }
             Ok(())
         }),
+        case!("tax_profile_tools_absent_on_legacy_lane", |fx| {
+            let specs = core_lib::copilot::capabilities::tools_for(
+                &fx.registry,
+                core_lib::copilot::conversations::types::RunMode::Analyze,
+                &fx.ctx(RW),
+            )
+            .await;
+            ensure(
+                !specs
+                    .iter()
+                    .any(|s| core_lib::tax::profile::copilot::is_tool(s.name)),
+                "legacy tenant advertised canonical tax profile tools".to_string(),
+            )
+        }),
     ]
 }
 

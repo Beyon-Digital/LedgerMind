@@ -16,6 +16,7 @@ on:
       - 'apps/core/rust-toolchain.toml'
       - 'apps/core/Dockerfile'
       - '.github/workflows/rust-release.yml'
+      - 'scripts/*suite*counted*'
   pull_request:
     paths:
       - 'apps/core/src/**'
@@ -31,6 +32,7 @@ on:
       - 'apps/core/rust-toolchain.toml'
       - 'apps/core/Dockerfile'
       - '.github/workflows/rust-release.yml'
+      - 'scripts/*suite*counted*'
   workflow_dispatch:
 
 permissions:
@@ -63,6 +65,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Check counted test gate and process cleanup
+        run: python3 -m unittest discover -s scripts -p 'test_run_suite_counted.py' -v
 
       - name: Install native build dependencies
         run: |

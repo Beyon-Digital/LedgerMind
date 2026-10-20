@@ -874,6 +874,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["report:export"], false, &[]),
     ),
     ("simulation.scenario.run", p(&["report:export"], false, &[])),
+    (
+        "tax.profile.save",
+        p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
+    ),
     ("temporal.account_activity", p(&["audit:read"], false, &[])),
     ("temporal.journal_lines", p(&["audit:read"], false, &[])),
     (

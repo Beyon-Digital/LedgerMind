@@ -1,48 +1,70 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 export type ThemeMode = "light" | "dark" | "system";
-
 const STORAGE_KEY = "ledgermind.theme";
+const THEME_EVENT = "ledgermind:theme-changed";
 const media = () => window.matchMedia("(prefers-color-scheme: dark)");
+let fallbackMode: ThemeMode = "system";
 
 export function readThemeMode(): ThemeMode {
-  const stored = localStorage.getItem(STORAGE_KEY);
-  return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    return stored === "light" || stored === "dark" || stored === "system" ? stored : "system";
+  } catch {
+    return fallbackMode;
+  }
 }
 
 export function applyTheme(mode: ThemeMode): void {
-  const dark = mode === "dark" || (mode === "system" && media().matches);
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.dataset.theme =
+    mode === "dark" || (mode === "system" && media().matches) ? "dark" : "light";
 }
 
-/** Applies the stored mode immediately (before first paint code runs in
- * main.tsx) — same localStorage key the pre-refactor toggle used. */
 export function bootstrapTheme(): ThemeMode {
   const mode = readThemeMode();
   applyTheme(mode);
   return mode;
 }
 
-/** Theme state + system-scheme watcher. `setMode` persists and applies;
- * "system" re-resolves live on OS changes. */
+function subscribeTheme(onChange: () => void): () => void {
+  const storage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY || event.key === null) onChange();
+  };
+  window.addEventListener(THEME_EVENT, onChange);
+  window.addEventListener("storage", storage);
+  return () => {
+    window.removeEventListener(THEME_EVENT, onChange);
+    window.removeEventListener("storage", storage);
+  };
+}
+function subscribeSystemTheme(onChange: () => void): () => void {
+  const query = media();
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+/** One theme preference shared by the shell and Settings, with live OS updates. */
 export function useTheme(): {
   mode: ThemeMode;
   resolved: "light" | "dark";
-  setMode: (m: ThemeMode) => void;
+  setMode: (mode: ThemeMode) => void;
 } {
-  const [mode, setModeState] = useState<ThemeMode>(readThemeMode);
-  const [systemDark, setSystemDark] = useState(() => media().matches);
-  useEffect(() => {
-    const listener = (event: MediaQueryListEvent) => setSystemDark(event.matches);
-    const query = media();
-    query.addEventListener("change", listener);
-    return () => query.removeEventListener("change", listener);
-  }, []);
-  const setMode = (next: ThemeMode) => {
-    localStorage.setItem(STORAGE_KEY, next);
-    setModeState(next);
+  const mode = useSyncExternalStore<ThemeMode>(subscribeTheme, readThemeMode, () => "system");
+  const systemDark = useSyncExternalStore(
+    subscribeSystemTheme,
+    () => media().matches,
+    () => false,
+  );
+  const setMode = useCallback((next: ThemeMode) => {
+    fallbackMode = next;
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      /* Browser storage may be unavailable. */
+    }
     applyTheme(next);
-  };
+    window.dispatchEvent(new Event(THEME_EVENT));
+  }, []);
   useEffect(() => {
     applyTheme(mode);
   }, [mode, systemDark]);

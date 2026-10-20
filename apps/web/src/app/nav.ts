@@ -7,14 +7,13 @@ export interface NavEntry {
   icon: IconName;
 }
 
-/** v2.0.1 information architecture — four persistent destinations
- * (Home, Tasks, Money, Ask). Expert surfaces live behind "More tools";
- * they are role-appropriate destinations, not primary nav entries. */
+/** Copilot is the starting point; accounting workspaces stay one click away. */
 export const DESTINATIONS: NavEntry[] = [
-  { id: "home", label: "Home", href: "/app/home", icon: "home" },
+  { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
+  { id: "home", label: "Overview", href: "/app/home", icon: "home" },
   { id: "tasks", label: "Tasks", href: "/app/tasks", icon: "tasks" },
   { id: "money", label: "Money", href: "/app/money", icon: "money" },
-  { id: "ask", label: "Ask", href: "/app/ask", icon: "ask" },
+  { id: "tax", label: "Tax & rules", href: "/app/tools/tax", icon: "document" },
 ];
 
 /** Secondary shell entries — "More tools" hub, workspace switcher,
@@ -265,7 +264,7 @@ export function activeNavEntry(path: string): NavEntry | undefined {
  * surfaces report "tools" so More-tools shows as active. */
 export function activeDestination(path: string): string {
   const entry = activeNavEntry(path);
-  if (!entry) return "home";
+  if (!entry) return "ask";
   if (DESTINATIONS.some((d) => d.id === entry.id)) return entry.id;
   if (entry.href.startsWith("/app/money")) return "money";
   if (entry.href.startsWith("/app/ask")) return "ask";

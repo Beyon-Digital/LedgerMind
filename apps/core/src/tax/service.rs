@@ -532,7 +532,22 @@ pub fn expand_taxed_entry(
                         "base_amount": comp.base_amount,
                         "line_seq": base_line_seq,
                         "jurisdiction": jurisdiction,
+                        "rate": c.rate,
+                        "mode": comp.mode,
+                        "document_date": doc_date,
+                        "calculator_version": crate::tax::profile::types::CALCULATOR_VERSION,
                     });
+                    for (field, value) in [
+                        ("code_id", code.id.as_ref()),
+                        ("pack_id", code.pack_id.as_ref()),
+                        ("pack_version", code.pack_version.as_ref()),
+                        ("effective_from", code.effective_from.as_ref()),
+                        ("effective_to", code.effective_to.as_ref()),
+                    ] {
+                        if let Some(value) = value {
+                            meta[field] = serde_json::Value::String(value.clone());
+                        }
+                    }
                     if let Some(reg) = &registration_id {
                         meta["registration_id"] = serde_json::Value::String(reg.clone());
                     }
@@ -769,5 +784,27 @@ mod tests {
         ));
         code = windowed_code(Some("2026-01-01"), Some("2026-06-01"));
         assert!(validate_tax_code(&code).is_ok());
+    }
+
+    #[test]
+    fn taxed_posting_snapshot_retains_plugin_version_and_rate() {
+        let mut code = windowed_code(Some("2026-01-01"), Some("2026-12-31"));
+        code.pack_id = Some("example-fixture".into());
+        code.pack_version = Some("v1".into());
+        let result =
+            expand_taxed_entry(&spec_with_date(Some("2026-06-01")), &|_| Ok(code.clone())).unwrap();
+        let tax = result
+            .lines
+            .iter()
+            .find_map(|line| line.tax.as_ref())
+            .unwrap();
+        assert_eq!(tax["pack_id"], "example-fixture");
+        assert_eq!(tax["pack_version"], "v1");
+        assert_eq!(tax["rate"], "18");
+        assert_eq!(tax["document_date"], "2026-06-01");
+        assert_eq!(
+            tax["calculator_version"],
+            crate::tax::profile::types::CALCULATOR_VERSION
+        );
     }
 }
