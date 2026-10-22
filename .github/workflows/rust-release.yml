@@ -2,6 +2,8 @@ name: Rust core CI and Linux release
 
 on:
   push:
+    # Pull requests already verify feature branches; only main needs a push run.
+    branches: [main]
     paths:
       - 'apps/core/src/**'
       - 'apps/core/tests/**'
@@ -76,23 +78,19 @@ jobs:
           targets: x86_64-unknown-linux-gnu
           components: rustfmt, clippy
 
-      # Keep the key independent of Rust source files. Cargo will invalidate
-      # stale objects itself, while unchanged dependency/build artifacts remain
-      # reusable after every source-only change. The stable prefix lets PRs
-      # restore main's cache; only trusted main runs save a new cache there.
-      # github.repository namespaces this cache separately from every other
-      # repository, even if another project uses the same Rust toolchain.
-      - name: Restore Rust dependency and target cache
+      # Separate complete caches for normal and container builds. The latter
+      # has its own lockfile/features and must save what it actually compiles.
+      - name: Restore Rust build dependencies
         id: rust-cache
-        uses: actions/cache/restore@v4
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ github.workspace }}/target
-          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml') }}
-          restore-keys: |
-            ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
+          prefix-key: v1-complete-core
+          shared-key: core-build
+          workspaces: apps/core -> ../../target
+          cache-workspace-crates: true
+          cache-on-failure: false
+          # PR writes stay scoped to their merge ref; main cannot restore them.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
 
       - name: Check formatting
         working-directory: apps/core
@@ -132,17 +130,6 @@ jobs:
             file "dist/${bin}"
           done
           sha256sum dist/core dist/core-worker
-
-      - name: Save main Rust dependency and target cache
-        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ github.workspace }}/target
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
@@ -199,16 +186,16 @@ jobs:
           targets: x86_64-unknown-linux-gnu
           components: rustfmt, clippy
 
-      - name: Restore Rust dependency and target cache
-        uses: actions/cache/restore@v4
+      - name: Restore Rust container-suite dependencies
+        id: rust-cache
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ github.workspace }}/target
-          key: ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('apps/core/Cargo.lock', 'apps/core/**/Cargo.toml', 'apps/core/**/Cargo.lock', 'apps/core/.cargo/config.toml', 'apps/core/rust-toolchain.toml') }}
-          restore-keys: |
-            ${{ github.repository }}-rust-core-release-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-
+          prefix-key: v1-complete-core
+          shared-key: core-container
+          workspaces: apps/core/tests-container -> ../../../target
+          cache-workspace-crates: true
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
 
       - name: Assert evidence environment
         shell: bash
