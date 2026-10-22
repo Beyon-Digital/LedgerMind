@@ -2,6 +2,8 @@ name: Rust core CI and Linux release
 
 on:
   push:
+    # Pull requests already verify feature branches; only main needs a push run.
+    branches: [main]
     paths:
       - 'apps/core/src/**'
       - 'apps/core/tests/**'
