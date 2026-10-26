@@ -19,7 +19,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
-  auth.consumeCallback.mockReturnValue({ code: "synthetic-code", state: "synthetic-state", verifier: "synthetic-verifier" });
+  auth.consumeCallback.mockReturnValue({
+    code: "synthetic-code",
+    state: "synthetic-state",
+    verifier: "synthetic-verifier",
+  });
   auth.consumeAuthIntent.mockReturnValue(null);
 });
 afterEach(() => {
@@ -32,7 +36,11 @@ describe("main auth callback presentation", () => {
   it("completes one PKCE exchange across StrictMode remounts and honors the existing return path", async () => {
     window.history.replaceState({}, "", "/auth/callback?code=synthetic-normal");
     sessionStorage.setItem("ledgermind.after_sign_in", "/app/tools/accounting");
-    render(<StrictMode><AuthCallback /></StrictMode>);
+    render(
+      <StrictMode>
+        <AuthCallback />
+      </StrictMode>,
+    );
     await waitFor(() => expect(window.location.pathname).toBe("/app/tools/accounting"));
     expect(auth.exchangeCallback).toHaveBeenCalledTimes(1);
     expect(auth.exchangeCallback).toHaveBeenCalledWith("synthetic-code", "synthetic-verifier");
@@ -43,7 +51,11 @@ describe("main auth callback presentation", () => {
     window.history.replaceState({}, "", "/auth/callback?code=synthetic-cloud");
     localStorage.setItem("ledgermind.access_token", "synthetic-local-bearer");
     auth.consumeAuthIntent.mockReturnValue("cloud");
-    render(<StrictMode><AuthCallback /></StrictMode>);
+    render(
+      <StrictMode>
+        <AuthCallback />
+      </StrictMode>,
+    );
     await waitFor(() => expect(window.location.pathname).toBe("/app/settings"));
     expect(auth.completeCloudConnect).toHaveBeenCalledTimes(1);
     expect(auth.exchangeCallback).not.toHaveBeenCalled();
@@ -53,7 +65,11 @@ describe("main auth callback presentation", () => {
   it("shows an incomplete callback without sending any token exchange", async () => {
     window.history.replaceState({}, "", "/auth/callback?code=synthetic-invalid");
     auth.consumeCallback.mockReturnValue(null);
-    render(<StrictMode><AuthCallback /></StrictMode>);
+    render(
+      <StrictMode>
+        <AuthCallback />
+      </StrictMode>,
+    );
     await screen.findByText("This sign-in link is incomplete or expired.");
     expect(auth.completeCloudConnect).not.toHaveBeenCalled();
     expect(auth.exchangeCallback).not.toHaveBeenCalled();

@@ -77,7 +77,9 @@ function CloudAiCard(): React.JSX.Element | null {
         await disconnectCloud();
         const refreshed = await status.refetch();
         if (refreshed.isError || !refreshed.data || refreshed.data.cloud?.connected)
-          throw new Error("Cloud AI could not be disconnected. Check the connection and try again.");
+          throw new Error(
+            "Cloud AI could not be disconnected. Check the connection and try again.",
+          );
       } else {
         await beginCloudConnect();
       }
