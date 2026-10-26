@@ -7,6 +7,7 @@ started deterministic loopback provider; they do not establish live inference.
 """
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -73,7 +74,7 @@ class Client:
         with response:
             actual = response.status
             content = response.read()
-            response_headers = dict(response.headers)
+            response_headers = {name.lower(): value for name, value in response.headers.items()}
         try:
             parsed = json.loads(content)
         except (ValueError, UnicodeDecodeError):
@@ -173,6 +174,8 @@ class Suite:
         self.client = self.provision("primary")
         self.other = self.provision("isolation")
         self.report["synthetic_tenant_id"] = self.client.tenant
+        print("SYNTHETIC_SCOPE " + json.dumps({"tenant_id": self.client.tenant,
+              "entity_id": self.client.entity}), flush=True)
         return {"tenant_id": self.client.tenant, "other_tenant_id": self.other.tenant}
 
     def auth(self):
@@ -184,8 +187,18 @@ class Suite:
         denied = Client(self.args.base, token=self.token(self.client.tenant, []),
                         tenant=self.client.tenant)
         denied.get("/api/v1/preferences", status=403)
+        readonly = Client(self.args.base, token=self.token(self.client.tenant, ["workspace:read"]),
+                          tenant=self.client.tenant)
+        preferences = readonly.get("/api/v1/preferences")
+        payload = {key: preferences[key] for key in ("base_currency", "country",
+                   "fiscal_year_start_month", "business_type")}
+        payload["expected_version"] = preferences["version"]
+        readonly.request("PUT", "/api/v1/preferences", payload, status=403)
+        require(readonly.get("/api/v1/preferences") == preferences,
+                "denied preferences write changed persisted values")
         return {"anonymous": 401, "invalid_bearer": 401, "unmapped_tenant": 403,
-                "missing_workspace_scope": 403}
+                "missing_workspace_scope": 403, "workspace_read_present": 200,
+                "workspace_write_missing": 403}
 
     def preferences(self):
         before = self.client.get("/api/v1/preferences")
@@ -274,22 +287,115 @@ class Suite:
         data, headers = self.client.get("/api/v1/media/" + self.media_id + "/download", raw=True)
         require(data == content and hashlib.sha256(data).hexdigest() == checksum,
                 "download did not roundtrip exact bytes")
-        require(headers.get("Content-Type", "").startswith("text/plain"), "download MIME differs")
-        self.other.get("/api/v1/media/" + self.media_id + "/download", status=404)
+        require(headers.get("content-type", "").startswith("text/plain"), "download MIME differs")
+        # The media perimeter deliberately maps tenant-scoped registry misses
+        # to403 (Req6.2), indistinguishable from an unknown object ID.
+        self.other.get("/api/v1/media/" + self.media_id + "/download", status=403)
         require(not any(row["id"] == self.media_id for row in self.other.get("/api/v1/media")["objects"]),
                 "other tenant can list uploaded media")
         return {"media_id": self.media_id, "sha256": checksum, "bytes": len(content),
-                "cross_tenant_download": 404}
+                "cross_tenant_download": 403}
 
     def extraction(self):
         require(hasattr(self, "media_id"), "media prerequisite failed")
-        status = 404 if self.args.extraction_route == "absent" else 415
-        if status == 404:
-            self.client.post("/api/v1/media/" + self.media_id + "/extract", status=404, raw=True)
-            return {"status": 404, "scope": "route absent in non-OCR build; extraction journey unavailable"}
+        capabilities = self.client.get("/api/v1/media/extraction-capabilities")
+        require(capabilities["available"] is True and capabilities["pdf_text"] is True,
+                "current runtime must advertise embedded PDF text extraction")
+        self.public.get("/api/v1/media/extraction-capabilities", status=401)
         body = self.client.post("/api/v1/media/" + self.media_id + "/extract", status=415)
         require(body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE", "unsupported extraction code differs")
-        return {"status": 415, "code": "UNSUPPORTED_MEDIA_TYPE"}
+        details = {"status": 415, "code": "UNSUPPORTED_MEDIA_TYPE", "capabilities": capabilities}
+        if not capabilities["image_ocr"]:
+            # A complete synthetic PNG reaches the explicit unavailable-OCR
+            # boundary without borrowing a personal image or document.
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+            image = self.client.post("/api/v1/media", png, headers={
+                "Content-Type": "image/png", "x-filename": self.key + ".png"})["object"]
+            unavailable = self.client.post("/api/v1/media/" + image["id"] + "/extract", status=503)
+            require(unavailable["error"]["code"] == "OCR_MODELS_UNAVAILABLE",
+                    "non-OCR runtime did not return actionable unavailable code")
+            details["unavailable_image_ocr"] = 503
+        else:
+            details["image_ocr"] = "available; image-content accuracy is a separate gate"
+        return details
+
+    def pdf_extraction(self):
+        # Repository-owned, generated test document: Acme Supplies INV-104.
+        # Its expected literals are shared with the canonical API contract test.
+        fixture = pathlib.Path(__file__).resolve().parents[1] / "apps/core/tests/fixtures/documents/invoice.pdf"
+        content = fixture.read_bytes()
+        media = self.client.post("/api/v1/media", content, headers={
+            "Content-Type": "application/pdf", "x-filename": self.key + "-invoice.pdf"})["object"]
+        require(media["checksum_sha256"] == hashlib.sha256(content).hexdigest(),
+                "PDF upload checksum differs")
+        registration = self.client.command("evidence.register", self.key + "-pdf-evidence", {
+            "document_type": "SUPPLIER_BILL", "origin_channel": "WEB", "retention_class": "STANDARD",
+            "book_id": self.client.book, "source_media_object_id": media["id"],
+            "source_bucket": media["bucket"], "source_object_key": media["object_key"],
+            "checksum_sha256": media["checksum_sha256"], "encryption_status": "UNENCRYPTED",
+            "size_bytes": media["size_bytes"], "version_media_object_id": media["id"], "detail": {}})
+        require(registration["receipt"]["state"] == "SUCCEEDED", "PDF evidence registration failed")
+        evidence = registration["receipt"]["result"]["evidence_id"]
+        journals_before = self.client.read("core", "journals", limit=100)["items"]
+        payload = {"evidence_id": evidence, "assist_with_ai": False}
+        started = self.client.command("evidence.extract", self.key + "-extract", payload)
+        job = started["receipt"]["result"]["job_id"]
+        repeat = self.client.command("evidence.extract", self.key + "-extract-reconnect", payload)
+        require(repeat["receipt"]["result"]["job_id"] == job,
+                "reconnect created duplicate extraction work")
+        print("EXTRACTION_WAIT " + json.dumps({"tenant_id": self.client.tenant,
+              "entity_id": self.client.entity, "job_id": job}), flush=True)
+        deadline = time.monotonic() + self.args.worker_timeout
+        while True:
+            status = self.client.read("evidence", "extraction_status", job_id=job)
+            if status["state"] == "SUCCEEDED":
+                break
+            require(status["state"] not in ("DEAD", "CANCELLED"),
+                    "durable extraction failed: " + json.dumps(safe(status)))
+            require(time.monotonic() < deadline,
+                    "document worker did not finish within deadline: " + json.dumps(safe(status)))
+            time.sleep(0.5)
+        require(status["assist_with_ai"] is False and status["evidence_id"] == evidence,
+                "worker changed opt-in or evidence binding")
+        run_id = status["run_id"]
+        original = self.client.read("evidence", "get_extraction_run", run_id=run_id)
+        fields = original["extracted_fields"]
+        require("INV-104" in fields["text"], "real parser did not recover invoice reference")
+        require(fields["suggestions"]["declared_total"] == "1250.5000" and
+                fields["suggestions"]["vendor_name"] == "Acme Supplies",
+                "local extraction suggestions lost literal source facts")
+        require(fields["pages"][0]["page"] == 1 and original["source_refs"][0]["page"] == 1,
+                "worker lost one-based source provenance")
+        require(original["evidence_version_id"] == status["evidence_version_id"],
+                "worker output is not pinned to the job's immutable evidence version")
+        corrections = {"declared_total": "9007199254740.1234", "memo": "Synthetic exact human correction"}
+        review_body = {"run_id": run_id, "decision": "CORRECTED", "corrected_fields": corrections}
+        review = self.client.command("extraction.review", self.key + "-review", review_body)
+        require(review["receipt"]["state"] == "SUCCEEDED", "human extraction review failed")
+        replay = self.client.command("extraction.review", self.key + "-review", review_body)
+        require(replay["replayed"] is True, "review retry did not retain its command")
+        fresh = Client(self.args.base, token=self.token(self.client.tenant), tenant=self.client.tenant,
+                       entity=self.client.entity, book=self.client.book)
+        reviewed = fresh.read("evidence", "get_extraction_run", run_id=run_id)
+        require(reviewed["extracted_fields"] == fields, "review overwrote original parser output")
+        require(reviewed["corrected_fields"] == corrections and reviewed["review_decision"] == "CORRECTED",
+                "exact human corrections did not persist")
+        require(fresh.read("core", "journals", limit=100)["items"] == journals_before,
+                "advisory extraction/review posted accounting without confirmation")
+        self.other.get("/api/v2/finance/reads/evidence/extraction_status?job_id=" + job, status=404)
+        self.other.get("/api/v2/finance/reads/evidence/get_extraction_run?run_id=" + run_id, status=404)
+        self.review_body = review_body
+        return {"media_id": media["id"], "evidence_id": evidence, "job_id": job, "run_id": run_id,
+                "worker_state": status["state"], "source_pages": len(fields["pages"]),
+                "ai_assistance": False, "original_total": "1250.5000", "corrected_total": corrections["declared_total"]}
+
+    def review_conflict(self):
+        require(hasattr(self, "review_body"), "PDF extraction/review prerequisite failed")
+        changed = dict(self.review_body, corrected_fields={"declared_total": "1.0000"})
+        result = self.client.command("extraction.review", self.key + "-review", changed, status=409)
+        require(result["error"]["code"] == "IDEMPOTENCY_CONFLICT",
+                "same-key changed human corrections did not conflict")
+        return {"changed_review_payload": 409}
 
     def settle(self, run_id):
         deadline = time.monotonic() + 30
@@ -304,7 +410,7 @@ class Suite:
         data, head = self.client.get("/api/v1/copilot/runs/" + run_id + "/events?stream=sse",
                                     headers={"Accept": "text/event-stream", "Last-Event-ID": str(after)},
                                     raw=True)
-        require(head.get("Content-Type", "").startswith("text/event-stream"), "events did not use SSE")
+        require(head.get("content-type", "").startswith("text/event-stream"), "events did not use SSE")
         events = []
         for block in data.decode().replace("\r\n", "\n").split("\n\n"):
             fields = {}
@@ -411,6 +517,8 @@ class Suite:
             self.check("accounts, exact journal, idempotency and outcome recovery", self.accounting)
             self.check("media byte/checksum/list/download and tenant isolation", self.media)
             self.check("unsupported extraction boundary", self.extraction)
+            self.check("PDF upload, durable worker extraction and exact immutable review", self.pdf_extraction)
+            self.check("review correction idempotency conflict", self.review_conflict)
             if self.args.model:
                 self.check("durable Copilot tool dispatch, retry, SSE and persisted history", self.copilot)
                 if self.args.provider_controls:
@@ -436,7 +544,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8000")
     parser.add_argument("--output", default="/tmp/ledger-studio-backend-e2e.json")
-    parser.add_argument("--extraction-route", choices=("absent", "ocr"), default="absent")
+    parser.add_argument("--worker-timeout", type=float, default=90,
+                        help="Seconds to wait for the separately managed real extraction worker")
     parser.add_argument("--model", help="Configured synthetic provider model; never a live credential")
     parser.add_argument("--read-message", default="ledger-e2e:tool")
     parser.add_argument("--provider-base", default="http://127.0.0.1:18081")

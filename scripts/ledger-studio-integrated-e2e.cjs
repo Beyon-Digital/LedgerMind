@@ -16,14 +16,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const web = process.argv[2] || "http://127.0.0.1:3000";
 const api = process.argv[3] || "http://127.0.0.1:8000";
 const provider = process.env.LEDGER_E2E_PROVIDER || "http://127.0.0.1:18081";
+const publicOnly = process.env.LEDGER_E2E_PUBLIC_ONLY === "1";
 for (const endpoint of [web, api, provider]) {
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(new URL(endpoint).hostname));
 }
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const out = process.env.LEDGER_E2E_OUT || `/tmp/ledger-studio-browser-${stamp}`;
+const workerReadyFile = path.join(out, "worker-ready");
 fs.mkdirSync(out, { recursive: true });
 const runId = crypto.randomUUID();
 const companyName = `Synthetic browser ${runId.slice(0, 8)}`;
+const journalAmount = process.env.LEDGER_E2E_AMOUNT || "999999999999999.9999";
+assert.match(journalAmount, /^\d{1,24}\.\d{4}$/);
 const report = {
   mode: "Real browser/core/PostgreSQL; synthetic company and simulated loopback inference",
   source_sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
@@ -38,7 +42,7 @@ const report = {
     "Development bearer authentication; no real OTP/PKCE delivery was verified.",
     "Loopback scripted inference is simulated; no live inference or user credential was used.",
     "Linux Chromium does not verify native macOS/Tauri, Windows, Safari or physical devices.",
-    "Main does not include draft PR139 durable PDF extraction; unsupported recovery is tested separately.",
+    "Document extraction is process-driven; successful worker progression is required for PDF acceptance.",
     "Offline upload retry proves failure before transmission, not loss of a committed upload response.",
   ],
 };
@@ -49,6 +53,7 @@ let token;
 let tenantId;
 let bookId;
 let journalDescription;
+let journalPosted = false;
 let conversationId;
 let uploaded;
 let expectedUpload;
@@ -78,7 +83,8 @@ async function request(route, { method = "GET", body, authenticated = true, head
   const response = await fetch(api + route, {
     method,
     headers: {
-      ...(authenticated && token ? { authorization: `Bearer ${token}`, "x-tenant-id": tenantId } : {}),
+      ...(authenticated && token ? { authorization: `Bearer ${token}` } : {}),
+      ...(authenticated && tenantId ? { "x-tenant-id": tenantId } : {}),
       ...(body === undefined || Buffer.isBuffer(body) ? {} : { "content-type": "application/json" }),
       ...headers,
     },
@@ -93,6 +99,35 @@ async function request(route, { method = "GET", body, authenticated = true, head
 }
 function unwrap(body) { return body && Object.hasOwn(body, "data") ? body.data : body; }
 async function read(route) { return unwrap((await request(route)).data); }
+async function command(operation, payload, key = crypto.randomUUID()) {
+  return (await request(`/api/v2/finance/commands/${operation}`, {
+    method: "POST", body: { idempotency_key: key, payload },
+  })).data;
+}
+function textOf(message) { return typeof message.content === "string" ? message.content : message.content?.text; }
+function simplePdf(lines) {
+  const escape = (text) => text.replace(/[\\()]/g, "\\$&");
+  const content = "BT /F1 12 Tf 50 750 Td\n" + lines.map((line, index) =>
+    `${index ? "0 -18 Td " : ""}(${escape(line)}) Tj`).join("\n") + "\nET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
 async function poll(action, predicate, description, timeout = 30_000) {
   const end = Date.now() + timeout;
   do {
@@ -125,6 +160,30 @@ async function configureContext(authenticated = true, viewport = { width: 1440, 
   }, { api, token: authenticated ? token : null, tenantId: authenticated ? tenantId : null });
   return result;
 }
+async function publicMain() {
+  report.mode = "Real frontend-only public/auth visual inspection; backend and inference unverified";
+  browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  context = await configureContext(false);
+  page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+  page.on("pageerror", (error) => report.page_errors.push(error.message));
+  for (const viewport of [{ width: 1440, height: 960 }, { width: 375, height: 812 }]) {
+    await page.setViewportSize(viewport);
+    await check(`public marketing layout ${viewport.width}px`, async () => {
+      await page.goto(web, { waitUntil: "domcontentloaded" });
+      await page.getByRole("heading", { level: 1 }).waitFor();
+      await assertNoPageOverflow();
+      await shot(`marketing-${viewport.width}-light`);
+    });
+    await check(`honest unconfigured sign-in gate ${viewport.width}px`, async () => {
+      await page.goto(web + "/app/ask", { waitUntil: "domcontentloaded" });
+      await page.getByText("Sign-in is unavailable", { exact: true }).waitFor();
+      await assertNoPageOverflow();
+      await shot(`sign-in-${viewport.width}-light`);
+    });
+  }
+  assert.deepEqual(report.page_errors, []);
+}
 async function createAccount(number, name, type) {
   await page.getByRole("button", { name: "New account", exact: true }).first().click();
   const dialog = page.getByRole("dialog", { name: "New account", exact: true });
@@ -153,6 +212,9 @@ async function main() {
   const books = await read("/api/v2/finance/reads/core/books");
   bookId = (books.items || []).find((book) => book.kind === "PRIMARY")?.id;
   report.primary_book_id = bookId || null;
+  const entity = (await request("/api/v2/finance/identity/entity")).data;
+  console.log("SCOPE " + JSON.stringify({ tenant_id: tenantId, entity_id: entity.entity_id || entity.id,
+    book_id: bookId || null, worker_ready_file: workerReadyFile }));
   save();
   browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   context = await configureContext();
@@ -171,7 +233,7 @@ async function main() {
     const target = await signedOut.newPage();
     await target.goto(web + "/app/ask", { waitUntil: "domcontentloaded" });
     assert.equal(await target.getByRole("textbox", { name: "Message Copilot" }).count(), 0);
-    await target.getByRole("button", { name: /sign in|continue/i }).first().waitFor();
+    await target.getByText("Sign-in is unavailable", { exact: true }).waitFor();
     await shot("signed-out-desktop", target);
     await signedOut.close();
   });
@@ -187,7 +249,8 @@ async function main() {
   });
   await check("preferences save persists in PostgreSQL after reload", async () => {
     await go("/app/settings", "Workspace settings");
-    await page.getByText(companyName, { exact: true }).waitFor();
+    await page.getByRole("region", { name: "Workspace profile", exact: true })
+      .getByText(companyName, { exact: true }).waitFor();
     const before = (await request("/api/v1/preferences")).data;
     const month = before.fiscal_year_start_month === 2 ? 3 : 2;
     await page.getByRole("combobox", { name: "Financial year start month" }).selectOption(String(month));
@@ -213,17 +276,17 @@ async function main() {
     await poll(() => page.getByRole("combobox", { name: "Financial year start month" }).inputValue(), (value) => value === String(next), "fresh preferences after conflict");
   });
   await check("theme changes persist and system theme follows browser", async () => {
-    await page.getByRole("button", { name: "Dark", exact: true }).click();
+    await page.getByRole("tab", { name: "Dark", exact: true }).click();
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     await page.reload({ waitUntil: "domcontentloaded" });
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     await shot("settings-desktop-dark");
-    await page.getByRole("button", { name: "System", exact: true }).click();
+    await page.getByRole("tab", { name: "System", exact: true }).click();
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
     await poll(() => page.locator("html").getAttribute("data-theme"), (value) => value === "light", "system light theme");
     await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
     await poll(() => page.locator("html").getAttribute("data-theme"), (value) => value === "dark", "system dark theme");
-    await page.getByRole("button", { name: "Light", exact: true }).click();
+    await page.getByRole("tab", { name: "Light", exact: true }).click();
   });
   await check("account creation uses UI and authoritative book reads", async () => {
     assert.ok(bookId, "Fresh provisioning must create a readable primary book");
@@ -244,29 +307,33 @@ async function main() {
     await dialog.getByLabel("Description", { exact: false }).fill(journalDescription);
     await dialog.getByLabel("Account #1", { exact: true }).fill("1810");
     await dialog.getByLabel("Account #2", { exact: true }).fill("4810");
-    await dialog.getByLabel("Debit", { exact: true }).nth(0).fill("1234.5678");
-    await dialog.getByLabel("Credit", { exact: true }).nth(1).fill("1234.5678");
+    await dialog.getByLabel("Debit", { exact: true }).nth(0).fill(journalAmount);
+    await dialog.getByLabel("Credit", { exact: true }).nth(1).fill(journalAmount);
     await dialog.getByRole("button", { name: "Post entry", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     const accounts = await read(`/api/v2/finance/reads/core/accounts?book_id=${bookId}&limit=200`);
-    assert.equal(accounts.items.find((account) => account.account_number === "1810").balance, "1234.5678");
+    assert.equal(accounts.items.find((account) => account.account_number === "1810").balance, journalAmount);
+    journalPosted = true;
     await go("/app/tools/journal", "Journal");
     await page.getByText(journalDescription, { exact: true }).click();
-    await page.getByText("1234.5678", { exact: true }).first().waitFor();
+    await page.getByText(journalAmount, { exact: true }).first().waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByText(journalDescription, { exact: true }).first().waitFor();
     await shot("journal-detail-desktop");
   });
   await check("document offline failure retains file and real retry records immutable bytes", async () => {
+    if (process.env.LEDGER_E2E_WAIT_FOR_WORKER === "1") {
+      await poll(async () => fs.existsSync(workerReadyFile), Boolean, "registered process worker readiness marker", 120_000);
+    }
     await go("/app/money/documents/new", "Add a document");
     expectedUpload = Buffer.from(`Synthetic browser receipt ${runId}\nAmount: 12.3400 USD\n`);
     await page.locator('input[type="file"]').setInputFiles({ name: `synthetic-${runId.slice(0, 8)}.txt`, mimeType: "text/plain", buffer: expectedUpload });
     await context.setOffline(true);
-    await page.getByRole("button", { name: "Upload and check details", exact: true }).click();
+    await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
     await page.getByRole("alert").first().waitFor();
     assert.equal(await page.locator('input[type="file"]').evaluate((input) => input.files.length), 1);
     await context.setOffline(false);
-    await page.getByRole("button", { name: "Upload and check details", exact: true }).click();
+    await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
     await page.waitForURL(/\/app\/money\/documents\/[a-f0-9-]+$/);
     await page.getByRole("heading", { name: "Check extracted details", exact: true }).waitFor();
     const media = (await request("/api/v1/media")).data;
@@ -281,15 +348,73 @@ async function main() {
   });
   await check("unsupported extraction leaves manual draft and persists reload", async () => {
     assert.ok(uploaded, "Document upload prerequisite failed");
-    await page.getByRole("button", { name: "Extract text on this device", exact: true }).click();
+    const evidenceId = report.upload.evidence_id;
+    const job = await poll(() => read(`/api/v2/finance/reads/evidence/extraction_status?evidence_id=${evidenceId}`),
+      (value) => value?.state === "DEAD", "unsupported extraction reaches durable failure", 60_000);
+    assert.match(job.last_error_code || job.last_error_reason || "", /UNSUPPORTED|unsupported/i);
     await page.getByRole("alert").first().waitFor();
-    await page.getByText(/Extraction isn't available for this file/).waitFor();
+    await page.getByRole("button", { name: "Extract details", exact: true }).waitFor();
     await page.getByLabel("Vendor reference", { exact: false }).fill(`SYN-${runId.slice(0, 8)}`);
     await page.getByLabel("Declared total", { exact: false }).fill("12.3400");
     await page.getByText(/Saved on this device/).waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
     assert.equal(await page.getByLabel("Vendor reference", { exact: false }).inputValue(), `SYN-${runId.slice(0, 8)}`);
     assert.equal(await page.getByLabel("Declared total", { exact: false }).inputValue(), "12.3400");
+  });
+  await check("PDF upload progresses through real worker with immutable source and reviewed draft bill", async () => {
+    const vendorName = `Synthetic PDF supplies ${runId.slice(0, 8)}`;
+    const vendor = await command("commercial.party.create", {
+      display_name: vendorName, party_kind: "ORGANIZATION", notes: "Synthetic browser fixture",
+      roles: ["VENDOR"], addresses: [], channels: [], tax_identities: [],
+    });
+    assert.equal(vendor.receipt.state, "SUCCEEDED");
+    const beforeJournals = await read(`/api/v2/finance/reads/core/journals?book_id=${bookId}&limit=200`);
+    await go("/app/money/documents/new", "Add a document");
+    const reference = `PDF-${runId.slice(0, 8)}`;
+    const invoiceDate = new Date().toISOString().slice(0, 10);
+    const original = simplePdf(["Synthetic PDF supplier bill", vendorName, `Invoice: ${reference}`,
+      `Invoice Date: ${invoiceDate}`, "Currency: USD", "Total: 12.3400"]);
+    const filename = `synthetic-invoice-${runId.slice(0, 8)}.pdf`;
+    await page.locator('input[type="file"]').setInputFiles({ name: filename, mimeType: "application/pdf", buffer: original });
+    assert.equal(await page.getByLabel("Use configured AI for field suggestions").isChecked(), false);
+    await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
+    await page.waitForURL(/\/app\/money\/documents\/[a-f0-9-]+$/);
+    const evidenceId = page.url().split("/").pop();
+    const job = await poll(() => read(`/api/v2/finance/reads/evidence/extraction_status?evidence_id=${evidenceId}`),
+      (value) => value?.state === "SUCCEEDED" || value?.state === "DEAD", "PDF extraction worker terminal", 60_000);
+    assert.equal(job.state, "SUCCEEDED", `${job.last_error_code || ""}: ${job.last_error_reason || ""}`);
+    assert.ok(job.run_id && job.evidence_version_id);
+    const runs = await read(`/api/v2/finance/reads/evidence/list_extraction_runs?evidence_id=${evidenceId}`);
+    const run = runs.runs.find((item) => item.run_id === job.run_id);
+    assert.ok(run);
+    assert.equal(run.evidence_version_id, job.evidence_version_id);
+    assert.ok(JSON.stringify(run.extracted_fields).includes(reference));
+    assert.ok(run.source_refs && JSON.stringify(run.source_refs).includes("page"));
+    const media = (await request("/api/v1/media")).data.objects.find((item) => item.original_filename === filename);
+    assert.ok(media);
+    assert.equal(media.checksum_sha256, crypto.createHash("sha256").update(original).digest("hex"));
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download original", exact: true }).click();
+    const received = await download;
+    const downloaded = fs.readFileSync(await received.path());
+    assert.deepEqual(downloaded, original);
+    await page.getByRole("combobox", { name: "Vendor", exact: true }).selectOption({ label: vendorName });
+    await page.getByLabel("Vendor reference", { exact: true }).fill(reference);
+    await page.getByLabel("Invoice date", { exact: true }).fill(invoiceDate);
+    await page.getByLabel("Declared total", { exact: true }).fill("12.3400");
+    const summary = page.getByRole("button", { name: "Use a single line for the declared total", exact: true });
+    if (await summary.isVisible()) await summary.click();
+    await shot("pdf-review-source-desktop");
+    await page.getByRole("button", { name: "Confirm details", exact: true }).click();
+    await page.waitForURL(/\/app\/money\/bills\/[a-f0-9-]+(?:\/duplicate)?$/);
+    const afterJournals = await read(`/api/v2/finance/reads/core/journals?book_id=${bookId}&limit=200`);
+    assert.equal(afterJournals.items.length, beforeJournals.items.length, "Human confirmation creates a draft, not a ledger posting");
+    const reviewed = await read(`/api/v2/finance/reads/evidence/get_extraction_run?run_id=${run.run_id}`);
+    assert.equal(reviewed.review_decision, "CORRECTED");
+    assert.ok(JSON.stringify(reviewed.corrected_fields).includes("12.3400"));
+    report.pdf = { evidence_id: evidenceId, run_id: run.run_id, evidence_version_id: run.evidence_version_id,
+      source_checksum_sha256: media.checksum_sha256, bill_id: page.url().split("/").pop() };
+    await shot("pdf-reviewed-bill-desktop");
   });
   await check("durable Copilot tool run streams and persists in history", async () => {
     await go("/app/ask", "What can I help with?");
@@ -301,12 +426,14 @@ async function main() {
     conversationId = new URL(page.url()).searchParams.get("conversation");
     assert.ok(conversationId);
     const detail = await poll(() => request(`/api/v1/copilot/conversations/${conversationId}`).then((r) => r.data),
-      (body) => body.messages?.some((message) => message.role === "assistant"), "assistant persisted", 60_000);
-    const userMessage = detail.messages.find((item) => item.role === "user" && item.content === message);
+      (body) => body.messages?.some((item) => item.role === "user" && textOf(item) === message), "user message persisted", 60_000);
+    const userMessage = detail.messages.find((item) => item.role === "user" && textOf(item) === message);
     assert.ok(userMessage?.run_id);
-    const run = (await request(`/api/v1/copilot/runs/${userMessage.run_id}`)).data.run;
+    const run = await poll(() => request(`/api/v1/copilot/runs/${userMessage.run_id}`).then((r) => r.data.run),
+      (value) => ["completed", "failed", "cancelled"].includes(value.status), "run reaches terminal status", 60_000);
     assert.equal(run.status, "completed");
-    assert.ok(detail.messages.some((item) => item.role === "tool"), "Real tool result must persist");
+    const completed = (await request(`/api/v1/copilot/conversations/${conversationId}`)).data;
+    assert.ok(completed.messages.some((item) => item.role === "tool"), "Real tool result must persist");
     await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
     await shot("copilot-tool-result-desktop");
     await go("/app/ask/history", "Chat history");
@@ -317,6 +444,33 @@ async function main() {
     assert.ok(report.browser_requests.some((r) => /\/events$/.test(r.path) && r.status === 200));
     report.conversation_id = conversationId;
   });
+  await check("Copilot offline submission keeps draft and retries without duplicate message", async () => {
+    await go("/app/ask", "What can I help with?");
+    await page.getByRole("combobox", { name: "AI model" }).selectOption("synthetic-e2e");
+    const message = `ledger-e2e:tool Retry browser ${runId.slice(0, 8)}`;
+    await page.getByRole("textbox", { name: "Message Copilot" }).fill(message);
+    try {
+      await context.setOffline(true);
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await page.getByText("Your message and attachments are kept here.", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("textbox", { name: "Message Copilot" }).inputValue(), message);
+    } finally {
+      await context.setOffline(false);
+    }
+    await page.getByRole("button", { name: "Try sending again", exact: true }).click();
+    await page.waitForURL(/conversation=/);
+    const id = new URL(page.url()).searchParams.get("conversation");
+    const detail = await poll(() => request(`/api/v1/copilot/conversations/${id}`).then((r) => r.data),
+      (body) => body.messages?.some((item) => item.role === "user" && textOf(item) === message), "retried user message persisted");
+    const messages = detail.messages.filter((item) => item.role === "user" && textOf(item) === message);
+    assert.equal(messages.length, 1);
+    await poll(() => request(`/api/v1/copilot/runs/${messages[0].run_id}`).then((r) => r.data.run),
+      (run) => run.status === "completed", "retried run completed", 60_000);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText(message, { exact: true }).last().waitFor();
+    assert.equal((await request(`/api/v1/copilot/conversations/${id}`)).data.messages
+      .filter((item) => item.role === "user" && textOf(item) === message).length, 1);
+  });
   await check("Copilot cancellation persists through reload", async () => {
     await go("/app/ask", "What can I help with?");
     const holdId = `browser-${runId}`;
@@ -325,19 +479,22 @@ async function main() {
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     await page.waitForURL(/conversation=/);
     const id = new URL(page.url()).searchParams.get("conversation");
+    await poll(() => fetch(`${provider}/__test__/state`, { signal: AbortSignal.timeout(10_000) }).then((response) => response.json()),
+      (state) => state.seen_hold.includes(holdId), "provider acknowledges held model request");
     await page.getByRole("button", { name: "Stop response", exact: true }).click();
     const detail = await poll(() => request(`/api/v1/copilot/conversations/${id}`).then((r) => r.data),
       (body) => body.messages?.some((item) => item.role === "user" && item.run_id), "cancel run message");
-    const runId = detail.messages.find((item) => item.role === "user").run_id;
-    await poll(() => request(`/api/v1/copilot/runs/${runId}`).then((r) => r.data.run),
+    const cancelledRunId = detail.messages.find((item) => item.role === "user").run_id;
+    await poll(() => request(`/api/v1/copilot/runs/${cancelledRunId}`).then((r) => r.data.run),
       (run) => run.status === "cancelled", "cancelled persisted");
     await fetch(`${provider}/__test__/release/${encodeURIComponent(holdId)}`, { method: "POST", signal: AbortSignal.timeout(10_000) });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
-    assert.equal((await request(`/api/v1/copilot/runs/${runId}`)).data.run.status, "cancelled");
+    assert.equal((await request(`/api/v1/copilot/runs/${cancelledRunId}`)).data.run.status, "cancelled");
   });
-  await check("compact navigation, artwork, focus and page width", async () => {
-    for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 }]) {
+  for (const viewport of [{ width: 375, height: 812 }, { width: 320, height: 812 },
+    { width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+    await check(`compact navigation, artwork and page width ${viewport.width}px`, async () => {
       await page.setViewportSize(viewport);
       await go("/app/ask", "What can I help with?");
       await assertNoPageOverflow();
@@ -354,16 +511,31 @@ async function main() {
         await page.keyboard.press("Escape");
         await accountDialog.waitFor({ state: "hidden" });
       }
-      await go("/app/home", "Your business, at a glance");
+      await go("/app/home", "Your business, in focus.");
       await assertNoPageOverflow();
-      await shot(`overview-${viewport.width}-light`);
+      await shot(`overview-layout-${viewport.width}-light`);
       await go("/app/settings", "Workspace settings");
-      await page.getByRole("button", { name: "Dark", exact: true }).click();
+      await page.getByRole("tab", { name: "Dark", exact: true }).click();
       await assertNoPageOverflow();
       await shot(`settings-${viewport.width}-dark`);
-      await page.getByRole("button", { name: "Light", exact: true }).click();
-    }
-  });
+      await page.getByRole("tab", { name: "Light", exact: true }).click();
+    });
+    await check(`exact posted amount fits and remains selectable ${viewport.width}px`, async () => {
+      assert.ok(journalPosted, "A verified real journal is required before asserting displayed financial amounts");
+      await go("/app/home", "Your business, in focus.");
+      const amount = page.locator(".lm-balance-main .lm-balance-amount");
+      await poll(() => amount.textContent(), (value) => value?.replaceAll(",", "") === journalAmount, "exact total assets renders without rounding");
+      const amountBox = await amount.boundingBox();
+      assert.ok(amountBox.x >= 0 && amountBox.x + amountBox.width <= viewport.width + 1, JSON.stringify(amountBox));
+      const inspector = page.locator(".lm-balance-main .lm-exact-inspector");
+      if (await inspector.count()) {
+        await inspector.locator("summary").click();
+        assert.equal(await inspector.getByLabel("Unformatted exact amount").textContent(), journalAmount);
+      }
+      await shot(`overview-${viewport.width}-light`);
+      await assertNoPageOverflow();
+    });
+  }
   await check("no browser exceptions and real cross-origin API traffic", async () => {
     assert.deepEqual(report.page_errors, []);
     assert.ok(report.browser_requests.some((request) => request.method === "POST" && request.path === "/api/v2/finance/commands/core.accounts.upsert"));
@@ -378,7 +550,7 @@ const watchdog = setTimeout(() => {
   process.exit(2);
 }, 480_000);
 watchdog.unref();
-main().catch((error) => {
+(publicOnly ? publicMain() : main()).catch((error) => {
   report.fatal = error.message;
   console.error(`BLOCKED ${error.message}`);
 }).finally(async () => {

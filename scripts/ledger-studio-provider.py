@@ -77,14 +77,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("fixture request size")
             request = json.loads(self.rfile.read(length))
             messages = request.get("messages", [])
-            prompt = next(
-                (str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"),
-                "",
+            latest_user = next(
+                (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"),
+                -1,
             )
+            prompt = str(messages[latest_user].get("content", "")) if latest_user >= 0 else ""
             advertised = {
                 t.get("function", {}).get("name") for t in request.get("tools", [])
             }
-            tool_messages = [m for m in messages if m.get("role") == "tool"]
+            tool_messages = [m for m in messages[latest_user + 1:] if m.get("role") == "tool"]
             with fixture.lock:
                 fixture.requests += 1
                 call = fixture.requests
