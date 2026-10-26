@@ -22,7 +22,8 @@ case "${1:-core}" in
     export FINANCE_WORKER_PRINCIPAL_ID="${2:?registered synthetic principal UUID required}"
     export FINANCE_WORKER_TENANTS="${3:?synthetic tenant UUID required}"
     export FINANCE_WORKER_ID="studio-e2e-${FINANCE_WORKER_PRINCIPAL_ID}"
-    exec ./target/debug/core-worker
+    shift 3
+    exec ./target/debug/core-worker "$@"
     ;;
   *) echo 'Use core or worker PRINCIPAL_UUID TENANT_UUID' >&2; exit 2 ;;
 esac

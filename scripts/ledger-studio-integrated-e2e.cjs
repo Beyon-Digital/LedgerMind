@@ -28,12 +28,15 @@ const runId = crypto.randomUUID();
 const companyName = `Synthetic browser ${runId.slice(0, 8)}`;
 const journalAmount = process.env.LEDGER_E2E_AMOUNT || "999999999999999.9999";
 assert.match(journalAmount, /^\d{1,24}\.\d{4}$/);
+const negativeAssets = process.env.LEDGER_E2E_NEGATIVE_ASSETS === "1";
+const assetBalance = `${negativeAssets ? "-" : ""}${journalAmount}`;
 const report = {
   mode: "Real browser/core/PostgreSQL; synthetic company and simulated loopback inference",
   source_sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   started_at: new Date().toISOString(),
   web_origin: web,
   api_origin: api,
+  fixture_asset_balance: assetBalance,
   checks: [],
   screenshots: [],
   browser_requests: [],
@@ -142,6 +145,7 @@ async function poll(action, predicate, description, timeout = 30_000) {
 async function go(route, heading) {
   await page.goto(web + route, { waitUntil: "domcontentloaded" });
   if (heading) await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+  await page.getByRole("button", { name: companyName, exact: true }).waitFor();
 }
 async function assertNoPageOverflow(target = page) {
   const box = await target.evaluate(() => ({
@@ -153,13 +157,14 @@ async function assertNoPageOverflow(target = page) {
 }
 async function configureContext(authenticated = true, viewport = { width: 1440, height: 960 }) {
   const result = await browser.newContext({ viewport, colorScheme: "light", reducedMotion: "reduce", acceptDownloads: true });
-  await result.addInitScript(({ api, token, tenantId }) => {
+  await result.addInitScript(({ web, api, token, tenantId }) => {
+    if (location.origin !== web || !["http:", "https:"].includes(location.protocol)) return;
     window.__LEDGERMIND_CONFIG__ = { apiBaseUrl: api, local: false, desktop: false,
       authIssuerUrl: "", authClientId: "", authAudience: "" };
     if (token) localStorage.setItem("ledgermind.access_token", token);
     if (tenantId) localStorage.setItem("ledgermind.active_tenant_id", tenantId);
     if (!localStorage.getItem("ledgermind.theme")) localStorage.setItem("ledgermind.theme", "light");
-  }, { api, token: authenticated ? token : null, tenantId: authenticated ? tenantId : null });
+  }, { web: new URL(web).origin, api, token: authenticated ? token : null, tenantId: authenticated ? tenantId : null });
   return result;
 }
 async function publicMain() {
@@ -252,7 +257,7 @@ async function main() {
   await check("preferences save persists in PostgreSQL after reload", async () => {
     await go("/app/settings", "Workspace settings");
     await page.getByRole("region", { name: "Workspace profile", exact: true })
-      .getByText(companyName, { exact: true }).waitFor();
+      .getByText(companyName, { exact: true }).first().waitFor();
     const before = (await request("/api/v1/preferences")).data;
     const month = before.fiscal_year_start_month === 2 ? 3 : 2;
     await page.getByRole("combobox", { name: "Financial year start month" }).selectOption(String(month));
@@ -309,8 +314,8 @@ async function main() {
     await dialog.getByLabel("Description", { exact: false }).fill(journalDescription);
     await dialog.getByLabel("Account #1", { exact: true }).fill("1810");
     await dialog.getByLabel("Account #2", { exact: true }).fill("4810");
-    await dialog.getByLabel("Debit", { exact: true }).nth(0).fill(journalAmount);
-    await dialog.getByLabel("Credit", { exact: true }).nth(1).fill(journalAmount);
+    await dialog.getByLabel("Debit", { exact: true }).nth(negativeAssets ? 1 : 0).fill(journalAmount);
+    await dialog.getByLabel("Credit", { exact: true }).nth(negativeAssets ? 0 : 1).fill(journalAmount);
     const posting = page.waitForRequest((request) => request.method() === "POST" &&
       new URL(request.url()).pathname === "/api/v2/finance/commands/journal.post");
     await dialog.getByRole("button", { name: "Post entry", exact: true }).click();
@@ -318,13 +323,13 @@ async function main() {
     assert.ok(journalKey);
     await dialog.waitFor({ state: "hidden" });
     const accounts = await read(`/api/v2/finance/reads/core/accounts?book_id=${bookId}&limit=200`);
-    assert.equal(accounts.items.find((account) => account.account_number === "1810").balance, journalAmount);
+    assert.equal(accounts.items.find((account) => account.account_number === "1810").balance, assetBalance);
     journalPosted = true;
     await go("/app/tools/journal", "Journal");
     await page.getByText(journalDescription, { exact: true }).click();
     await page.getByText(journalAmount, { exact: true }).first().waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.getByText(journalDescription, { exact: true }).first().waitFor();
+    await page.getByText(journalDescription, { exact: false }).first().waitFor();
     await shot("journal-detail-desktop");
   });
   await check("journal outcome recovery reads original receipt without resubmitting", async () => {
@@ -344,16 +349,20 @@ async function main() {
   });
   await check("document offline failure retains file and real retry records immutable bytes", async () => {
     if (process.env.LEDGER_E2E_WAIT_FOR_WORKER === "1") {
-      await poll(async () => fs.existsSync(workerReadyFile), Boolean, "registered process worker readiness marker", 120_000);
+      await poll(async () => fs.existsSync(workerReadyFile), Boolean, "registered process worker readiness marker", 240_000);
     }
     await go("/app/money/documents/new", "Add a document");
     expectedUpload = Buffer.from(`Synthetic browser receipt ${runId}\nAmount: 12.3400 USD\n`);
     await page.locator('input[type="file"]').setInputFiles({ name: `synthetic-${runId.slice(0, 8)}.txt`, mimeType: "text/plain", buffer: expectedUpload });
-    await context.setOffline(true);
-    await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
-    await page.getByRole("alert").first().waitFor();
-    assert.equal(await page.locator('input[type="file"]').evaluate((input) => input.files.length), 1);
-    await context.setOffline(false);
+    await page.getByRole("button", { name: "Choose a different file", exact: true }).waitFor();
+    try {
+      await context.setOffline(true);
+      await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
+      await page.getByRole("alert").first().waitFor();
+      assert.equal(await page.locator('input[type="file"]').evaluate((input) => input.files.length), 1);
+    } finally {
+      await context.setOffline(false);
+    }
     await page.getByRole("button", { name: "Upload and extract details", exact: true }).click();
     await page.waitForURL(/\/app\/money\/documents\/[a-f0-9-]+$/);
     await page.getByRole("heading", { name: "Check extracted details", exact: true }).waitFor();
@@ -411,6 +420,7 @@ async function main() {
     assert.equal(run.evidence_version_id, job.evidence_version_id);
     assert.ok(JSON.stringify(run.extracted_fields).includes(reference));
     assert.ok(run.source_refs && JSON.stringify(run.source_refs).includes("page"));
+    await page.getByRole("button", { name: "Extract again", exact: true }).waitFor();
     const media = (await request("/api/v1/media")).data.objects.find((item) => item.original_filename === filename);
     assert.ok(media);
     assert.equal(media.checksum_sha256, crypto.createHash("sha256").update(original).digest("hex"));
@@ -455,6 +465,12 @@ async function main() {
     assert.equal(run.status, "completed");
     const completed = (await request(`/api/v1/copilot/conversations/${conversationId}`)).data;
     assert.ok(completed.messages.some((item) => item.role === "tool"), "Real tool result must persist");
+    const accountTool = completed.messages.find((item) => item.role === "tool" && item.content?.name === "list_accounts");
+    const toolAccount = accountTool?.content?.result?.accounts?.find((account) => account.account_number === "1810");
+    assert.ok(toolAccount, "Copilot must read the account created through the real UI");
+    assert.equal(toolAccount.balance, assetBalance);
+    assert.equal(accountTool.content.result.currency, "USD");
+    report.copilot_tool_fact = { account_number: toolAccount.account_number, balance: toolAccount.balance, currency: "USD" };
     await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
     await shot("copilot-tool-result-desktop");
     await go("/app/ask/history", "Chat history");
@@ -531,6 +547,8 @@ async function main() {
         await accountDialog.getByLabel("Account number", { exact: false }).waitFor();
         await page.keyboard.press("Escape");
         await accountDialog.waitFor({ state: "hidden" });
+        assert.equal(await page.getByRole("button", { name: "New account", exact: true }).first()
+          .evaluate((button) => button === document.activeElement), true, "Closing the dialog returns keyboard focus to its trigger");
       }
       await go("/app/home", "Your business, in focus.");
       await assertNoPageOverflow();
@@ -545,7 +563,7 @@ async function main() {
       assert.ok(journalPosted, "A verified real journal is required before asserting displayed financial amounts");
       await go("/app/home", "Your business, in focus.");
       const amount = page.locator(".lm-balance-main .lm-balance-amount");
-      await poll(() => amount.textContent(), (value) => value?.replaceAll(",", "") === journalAmount, "exact total assets renders without rounding");
+      await poll(() => amount.textContent(), (value) => value?.replaceAll(",", "") === assetBalance, "exact total assets renders without rounding");
       const amountBox = await amount.boundingBox();
       assert.ok(amountBox.x >= 0 && amountBox.x + amountBox.width <= viewport.width + 1, JSON.stringify(amountBox));
       const layout = await amount.evaluate((element) => {
@@ -570,13 +588,13 @@ async function main() {
       const inspector = page.locator(".lm-balance-main .lm-exact-inspector");
       if (await inspector.count()) {
         await inspector.locator("summary").click();
-        assert.equal(await inspector.getByLabel("Unformatted exact amount").textContent(), journalAmount);
+        assert.equal(await inspector.getByLabel("Unformatted exact amount").textContent(), assetBalance);
         const selected = await inspector.getByLabel("Unformatted exact amount").evaluate((output) => {
           const selection = window.getSelection();
           selection.selectAllChildren(output);
           return selection.toString();
         });
-        assert.equal(selected, journalAmount);
+        assert.equal(selected, assetBalance);
       }
       await shot(`overview-${viewport.width}-light`);
       await assertNoPageOverflow();

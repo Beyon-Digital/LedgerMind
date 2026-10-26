@@ -13,9 +13,15 @@ import uuid
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("tenant_id", type=uuid.UUID)
 parser.add_argument("entity_id", type=uuid.UUID)
+parser.add_argument("--bank-import", action="store_true",
+                    help="Grant ledger:write to process synthetic bank imports as well as media")
 args = parser.parse_args()
 principal = uuid.uuid4()
 tenant, entity = str(args.tenant_id), str(args.entity_id)
+scopes = ["ledger:read", "media:read", "media:write"]
+if args.bank_import:
+    scopes.append("ledger:write")
+scope_sql = "ARRAY[" + ",".join("'" + scope + "'" for scope in scopes) + "]"
 # UUID parsing above confines all interpolated identifiers. Never accept SQL.
 sql = f"""
 BEGIN;
@@ -31,14 +37,15 @@ END $guard$;
 INSERT INTO global_catalog.service_principals
   (id, entity_id, tenant_id, display_name, granted_capabilities, credential_ref)
 VALUES ('{principal}', '{entity}', '{tenant}', 'Synthetic studio E2E worker',
-  ARRAY['ledger:read','media:read','media:write'], 'fixture:ledger-studio-worker');
+  {scope_sql}, 'fixture:ledger-studio-worker');
 INSERT INTO global_catalog.entity_memberships
   (entity_id, service_principal_id, role, granted_scopes)
-VALUES ('{entity}', '{principal}', 'DATA_ENTRY', ARRAY['ledger:read','media:read','media:write']);
+VALUES ('{entity}', '{principal}', 'DATA_ENTRY', {scope_sql});
 COMMIT;
 """
 subprocess.run([
     "docker", "exec", "-i", "ledgermind-dev-postgres", "psql", "--no-psqlrc",
     "-U", "postgres", "-d", "ledger_studio_catalog", "-v", "ON_ERROR_STOP=1", "-qAt",
 ], input=sql, text=True, check=True, capture_output=True)
-print(json.dumps({"principal_id": str(principal), "tenant_id": tenant, "entity_id": entity}))
+print(json.dumps({"principal_id": str(principal), "tenant_id": tenant, "entity_id": entity,
+                  "scopes": scopes}))

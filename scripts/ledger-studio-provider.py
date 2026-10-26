@@ -10,6 +10,7 @@ import argparse
 import json
 import re
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -18,6 +19,7 @@ class Fixture:
         self.lock = threading.Lock()
         self.requests = 0
         self.tools_advertised = 0
+        self.mutation_advertised = 0
         self.tool_results = 0
         self.errors = set()
         self.holds = {}
@@ -28,6 +30,7 @@ class Fixture:
                 "simulated_inference": True,
                 "requests": self.requests,
                 "tools_advertised": self.tools_advertised,
+                "mutation_advertised": self.mutation_advertised,
                 "tool_results": self.tool_results,
                 "seen_hold": sorted(self.holds),
                 "failed_once": sorted(self.errors),
@@ -86,10 +89,24 @@ class Handler(BaseHTTPRequestHandler):
                 t.get("function", {}).get("name") for t in request.get("tools", [])
             }
             tool_messages = [m for m in messages[latest_user + 1:] if m.get("role") == "tool"]
+            journal_call_ids = {
+                tool.get("id")
+                for message in messages[latest_user + 1:]
+                if message.get("role") == "assistant"
+                for tool in message.get("tool_calls", [])
+                if tool.get("function", {}).get("name") == "submit_journal_entry"
+                and tool.get("id")
+            }
+            journal_results = [
+                message for message in tool_messages
+                if message.get("name") == "submit_journal_entry"
+                or message.get("tool_call_id") in journal_call_ids
+            ]
             with fixture.lock:
                 fixture.requests += 1
                 call = fixture.requests
                 fixture.tools_advertised += int("list_accounts" in advertised)
+                fixture.mutation_advertised += int("submit_journal_entry" in advertised)
                 fixture.tool_results += len(tool_messages)
             failure = re.search(r"ledger-e2e:fail-once:([A-Za-z0-9_-]+)", prompt)
             if failure:
@@ -108,7 +125,27 @@ class Handler(BaseHTTPRequestHandler):
                 if not event.wait(90):
                     self.send_json(504, {"error": {"message": "Synthetic barrier timed out"}})
                     return
-            if not tool_messages and "list_accounts" in advertised:
+            act = re.search(r"ledger-e2e:act:([A-Za-z0-9_-]+)", prompt)
+            if act and not tool_messages and "submit_journal_entry" in advertised:
+                arguments = {
+                    "description": act.group(0),
+                    "value_date": datetime.now(timezone.utc).date().isoformat(),
+                    "lines": [
+                        {"account_number": "1000", "debit_amount": "10.0000", "credit_amount": "0.0000"},
+                        {"account_number": "4000", "debit_amount": "0.0000", "credit_amount": "10.0000"},
+                    ],
+                }
+                message = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "synthetic-journal-" + str(call),
+                        "type": "function",
+                        "function": {"name": "submit_journal_entry", "arguments": json.dumps(arguments)},
+                    }],
+                }
+                finish = "tool_calls"
+            elif not tool_messages and "list_accounts" in advertised:
                 message = {
                     "role": "assistant",
                     "content": None,
@@ -120,9 +157,27 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 finish = "tool_calls"
             else:
+                content = "Synthetic provider verified the real LedgerMind account tool result. No accounting changes were submitted."
+                if journal_results:
+                    # A tool continuation can report success, rejection or
+                    # uncertainty. Receipt text must not invent an outcome.
+                    content = "Synthetic provider received the real LedgerMind journal tool result after the approval decision. Check the recorded tool receipt for the accounting outcome."
+                    result = journal_results[-1].get("content")
+                    if isinstance(result, str):
+                        try:
+                            result = json.loads(result)
+                        except ValueError:
+                            result = None
+                    if isinstance(result, dict):
+                        status = result.get("status")
+                        success = status.get("success") if isinstance(status, dict) else None
+                        if success is True:
+                            content = "Synthetic provider verified the approved LedgerMind journal tool result. The recorded result reports success."
+                        elif success is False or result.get("error"):
+                            content = "Synthetic provider received a LedgerMind journal tool result reporting a failed, denied or unproven outcome. Check the recorded tool receipt."
                 message = {
                     "role": "assistant",
-                    "content": "Synthetic provider verified the real LedgerMind account tool result. No accounting changes were submitted.",
+                    "content": content,
                 }
                 finish = "stop"
             self.send_json(200, {

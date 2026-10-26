@@ -116,7 +116,9 @@ class Suite:
             "run_key": self.key, "base": args.base, "checks": [],
             "limitations": ["No live AI/provider inference", "No production OAuth/OTP delivery",
                             "No native macOS/Tauri or physical mobile verification",
-                            "No process restart proof; persistence uses independent HTTP clients"],
+                            "No process restart proof; persistence uses independent HTTP clients",
+                            "Money-in lane covers invoice/receipt/allocation/excess and bank matching; correction/reversal and live collection are separate gates",
+                            "Money-out, inventory, procurement, projects and period-close UX are not covered by this harness"],
         }
         self.client = None
         self.other = None
@@ -131,6 +133,8 @@ class Suite:
         item["seconds"] = round(time.monotonic() - started, 3)
         self.report["checks"].append(item)
         print(item["status"] + " " + name, flush=True)
+        if item["status"] == "FAIL":
+            print("FAILURE_DETAIL " + json.dumps({"name": name, "error": item["error"]}), flush=True)
         return item["status"] == "PASS"
 
     def blocked(self, name, reason):
@@ -217,6 +221,183 @@ class Suite:
         return {"version_before": before["version"], "version_after": updated["version"],
                 "stale_write": 409}
 
+    def must(self, operation, suffix, payload):
+        result = self.client.command(operation, self.key + "-" + suffix, payload)
+        require(result["receipt"]["state"] == "SUCCEEDED", operation + " did not succeed")
+        return result
+
+    def tie_out(self):
+        data = self.client.read("reporting", "control_tie_out", spec=json.dumps({
+            "as_of": dt.date.today().isoformat(), "book_id": self.client.book,
+            "currency": "USD", "limit": 100}))
+        require(isinstance(data.get("rows"), list) and data["rows"], "control tie-out returned no evidence rows")
+        require(all(row["difference"] == "0.0000" for row in data["rows"]),
+                "canonical subledger/GL control tie-out has nonzero differences")
+        return len(data["rows"])
+
+    def money_in(self):
+        require(self.client.book is not None, "fresh PRIMARY book prerequisite failed")
+        today = dt.date.today().isoformat()
+        for number, name, kind in (("1000", "Synthetic receipt cash", "ASSET"),
+                                   ("1200", "Synthetic AR control", "ASSET"),
+                                   ("2200", "Synthetic customer advances", "LIABILITY"),
+                                   ("4000", "Synthetic service revenue", "REVENUE")):
+            self.must("core.accounts.upsert", "money-in-account-" + number, {
+                "account_number": number, "account_name": name, "account_type": kind, "is_active": True})
+        chart = {row["account_number"]: row["id"]
+                 for row in self.client.read("core", "accounts", limit=100)["items"]}
+        for role, number in (("AR_CONTROL", "1200"), ("CUSTOMER_ADVANCE", "2200"),
+                             ("REVENUE_DEFAULT", "4000")):
+            self.must("commercial.account_role.map", "role-" + role, {
+                "book_id": self.client.book, "account_role": role, "account_id": chart[number],
+                "currency": "USD", "priority": 0})
+        series = self.must("commercial.document_series.upsert", "invoice-series", {
+            "kind": "INVOICE", "code": "E2E-" + self.key[-8:], "label": "Synthetic HTTP invoice",
+            "prefix": "E2E-", "fiscal_profile": "STRICT", "numbering_scope": "CONTINUOUS",
+            "next_number_start": 1, "requires_approval": False, "is_active": True})["receipt"]["result"]["series_id"]
+        party = self.must("commercial.party.create", "customer", {
+            "display_name": "Synthetic customer " + self.key, "party_kind": "ORGANIZATION",
+            "notes": "Synthetic HTTP money-in journey", "roles": ["CUSTOMER"],
+            "addresses": [], "channels": [], "tax_identities": []})["receipt"]["result"]["party_id"]
+        draft = self.must("commercial.document.draft", "invoice-draft", {
+            "kind": "INVOICE", "party_id": party, "book_id": self.client.book, "series_id": series,
+            "currency": "USD", "memo": "Synthetic HTTP invoice", "source_channel": "API",
+            "lines": [{"description": "Synthetic service", "quantity": "1", "unit_price": "300.0000"}]})
+        header_id = draft["receipt"]["result"]["header_id"]
+        header = self.client.read("commercial", "get_header", header_id=header_id)
+        issue_payload = {"header_id": header_id, "expected_version": header["row_version"],
+                         "book_id": self.client.book, "series_id": series, "accounting_date": today}
+        issued = self.must("commercial.document.issue", "invoice-issue", issue_payload)
+        issue_replay = self.must("commercial.document.issue", "invoice-issue", issue_payload)
+        require(issue_replay["replayed"] and issue_replay["receipt"]["command_id"] == issued["receipt"]["command_id"],
+                "invoice issue retry duplicated command identity")
+        header = self.client.read("commercial", "get_header", header_id=header_id)
+        digest = header["snapshot_digest"]
+        require(isinstance(digest, str) and len(digest) == 64, "issued invoice lacks frozen SHA256 snapshot")
+        evidence = self.client.read("evidence", "get_object", evidence_id=header["evidence_id"])
+        require(evidence["checksum_sha256"] == digest, "invoice evidence checksum differs from frozen snapshot")
+        open_item = self.must("receivables.open_item.materialize", "invoice-open-item", {
+            "header_id": header_id})["receipt"]["result"]["open_item_id"]
+        item = self.client.read("receivables", "get_open_item", open_item_id=open_item)["item"]
+        require(item["open_amount"] == "300.0000" and item["lifecycle"] == "OPEN",
+                "issued invoice did not become the exact AR open item")
+        payments = []
+        settlements = []
+        for suffix, amount, allocation, remaining, total in (
+                ("a", "120.0000", "120.0000", "180.0000", "120.0000"),
+                ("b", "200.0000", "180.0000", "0.0000", "300.0000")):
+            receipt_payload = {"source_ref": self.key + "-receipt-" + suffix,
+                "amount": amount, "currency": "USD", "party_id": party, "book_id": self.client.book,
+                "funding_account_id": chart["1000"], "accounting_date": today,
+                "channel": "MANUAL", "targets": []}
+            receipt = self.must("payments.receipt.record", "receipt-" + suffix, receipt_payload)
+            payment = receipt["receipt"]["result"]["payment_id"]
+            settlement = receipt["receipt"]["result"]["settlement_id"]
+            replay = self.must("payments.receipt.record", "receipt-" + suffix, receipt_payload)
+            require(replay["replayed"] and replay["receipt"]["command_id"] == receipt["receipt"]["command_id"]
+                    and replay["receipt"]["result"]["payment_id"] == payment,
+                    "receipt replay duplicated an economic effect")
+            unallocated = self.client.read("receivables", "get_settlement", settlement_id=settlement)["settlement"]
+            require(unallocated["residual"] == amount, "new manual receipt did not preserve its exact unapplied amount")
+            if suffix == "a":
+                conflict = self.client.command("payments.receipt.record", self.key + "-receipt-a",
+                                               dict(receipt_payload, amount="121.0000"), status=409)
+                require(conflict["error"]["code"] == "IDEMPOTENCY_CONFLICT",
+                        "same-key changed receipt amount did not conflict")
+            allocation_payload = {"payment_id": payment, "book_id": self.client.book,
+                "accounting_date": today, "targets": [{"open_item_id": open_item, "amount": allocation}]}
+            allocated = self.must("payments.unapplied.apply", "allocation-" + suffix, allocation_payload)
+            retry = self.must("payments.unapplied.apply", "allocation-" + suffix, allocation_payload)
+            require(retry["replayed"] and retry["receipt"]["result"] == allocated["receipt"]["result"],
+                    "allocation retry changed its result")
+            item = self.client.read("receivables", "get_open_item", open_item_id=open_item)["item"]
+            require(item["open_amount"] == remaining and item["allocated_total"] == total,
+                    "receipt allocation/readback lost exact AR amounts")
+            payments.append(payment)
+            settlements.append(settlement)
+        require(item["lifecycle"] == "SETTLED", "fully allocated invoice is not SETTLED")
+        excess = self.client.read("receivables", "get_settlement", settlement_id=settlements[1])["settlement"]
+        require(excess["residual"] == "20.0000", "over-receipt did not retain exact unapplied cash")
+        partial = self.client.read("receivables", "get_settlement", settlement_id=settlements[0])["settlement"]
+        require(partial["residual"] == "0.0000", "fully applied partial receipt retained a residual")
+        tie_rows = self.tie_out()
+        self.money_in_result = {"party_id": party, "header_id": header_id, "open_item_id": open_item,
+                                "payments": payments, "funding_account_id": chart["1000"]}
+        return {"header_id": header_id, "snapshot_sha256": digest, "open_item_id": open_item,
+                "invoice_amount": "300.0000", "receipts": ["120.0000", "200.0000"],
+                "open_amount": "0.0000", "unapplied_cash": "20.0000", "tie_out_rows": tie_rows,
+                "payment_execution": "MANUAL records only; no provider transfer"}
+
+    def bank_import_and_match(self):
+        require(hasattr(self, "money_in_result"), "money-in receipt prerequisites failed")
+        facts = self.money_in_result
+        today = dt.date.today()
+        opened = self.must("banking.account.open", "bank-account", {
+            "account_key": self.key, "display_name": "Synthetic receipt bank", "currency": "USD",
+            "external_ref_masked": "****0000", "connector": "CSV", "posting_role": "LEDGER",
+            "ledger_account_id": facts["funding_account_id"]})
+        bank = opened["receipt"]["result"]["bank_account_id"]
+        content = f"d,a\n{today.isoformat()},120\n{today.isoformat()},200\n".encode()
+        payload = {"bank_account_id": bank, "source_kind": "CSV", "source_name": self.key + ".csv",
+            "content": list(content), "parser_name": "csv", "parser_version": 1,
+            "mapping": {"encoding": "utf-8", "delimiter": ",", "has_header": True,
+                "date_format": "%Y-%m-%d", "decimal_separator": ".",
+                "columns": {"booking_date": "d", "amount": "a"}, "amount_mode": "SIGNED",
+                "sign_rule": {"negative_is_debit": True}, "currency_default": "USD", "timezone": "UTC"}}
+        staged = self.must("banking.import.stage", "bank-stage", payload)
+        import_id = staged["receipt"]["result"]["import_id"]
+        replay = self.must("banking.import.stage", "bank-stage", payload)
+        require(replay["replayed"] and replay["receipt"]["result"]["import_id"] == import_id,
+                "statement retry created duplicate import identity")
+        deadline = time.monotonic() + self.args.worker_timeout
+        while True:
+            imported = self.client.read("banking", "get_import", import_id=import_id)
+            if imported["status"] == "COMMITTED":
+                break
+            require(imported["status"] not in ("FAILED", "REJECTED"),
+                    "bank import failed: " + json.dumps(safe(imported)))
+            require(time.monotonic() < deadline,
+                    "real worker did not commit API-staged bank import: " + json.dumps(safe(imported)))
+            time.sleep(0.5)
+        # No parse/drain/commit helper was called by this harness: the
+        # separately supervised worker alone advances the staged import.
+        session = self.must("recon.session.open", "recon-session", {
+            "bank_account_id": bank, "window_start": today.isoformat(),
+            "window_end": (today + dt.timedelta(days=1)).isoformat(),
+            "opening_balance": "0.0000", "closing_balance": "320.0000",
+            "statement_reference": self.key})["receipt"]["result"]["session_id"]
+        self.must("recon.candidates.generate", "recon-candidates", {
+            "session_id": session, "policy": {"policy_id": "bank.recon", "policy_version": "v1",
+                "amount_tolerance": "0.0000", "date_window_days": 30, "window_size": 64,
+                "max_group_size": 8, "max_candidates_per_anchor": 16, "max_subset_evaluations": 10000,
+                "enabled_rules": ["one_to_one", "partial_one_to_one", "one_to_many", "many_to_one"]}})
+        lines = self.client.read("reconciliation", "fetch_session_lines", session_id=session)["items"]
+        require(len(lines) == 2, "committed statement must expose exactly two bank lines")
+        matches = self.client.read("reconciliation", "session_matches", session_id=session, limit=100)["items"]
+        linked = set()
+        for match in matches:
+            allocations = match["allocations"]
+            if isinstance(allocations, dict):
+                allocations = allocations["allocations"]
+            payments = {row["id"] for row in allocations if row["side"] == "right"
+                        and "payment_record" in row["kind"]}
+            if not payments or payments & linked or not payments.issubset(set(facts["payments"])):
+                continue
+            match_id = match["match_id"]
+            self.must("recon.match.confirm", "match-confirm-" + match_id, {"match_id": match_id})
+            self.must("recon.match.commit", "match-commit-" + match_id, {"match_id": match_id})
+            result = self.client.read("reconciliation", "fetch_match", match_id=match_id)
+            require(result["state"] == "COMMITTED", "confirmed bank match did not commit")
+            require(result["linked_payment_id"] in facts["payments"],
+                    "bank match linked another economic event")
+            linked.update(payments)
+        require(linked == set(facts["payments"]), "both manual receipts must match existing bank lines")
+        self.must("recon.session.close", "recon-close", {"session_id": session})
+        tie_rows = self.tie_out()
+        return {"import_id": import_id, "worker_import_state": "COMMITTED", "bank_lines": len(lines),
+                "session_id": session, "matched_existing_payments": len(linked), "tie_out_rows": tie_rows,
+                "worker_proof": "HTTP stage followed by polling; no direct parse/drain/commit invocation"}
+
     def accounting(self):
         books = self.client.read("core", "books")["items"]
         primary = [book for book in books if book.get("kind") == "PRIMARY"]
@@ -269,7 +450,11 @@ class Suite:
         balances = {row["account_number"]: row["balance"] for row in accounts}
         require(balances["9200"] == amount and balances["9100"] == "-" + amount,
                 "account balances do not reflect the exact single posting")
-        self.other.get("/api/v2/finance/outcomes/by-id/" + command, status=404)
+        # Recovery intentionally returns an unknown/ambiguous envelope for
+        # both missing and out-of-scope commands, rather than a receipt.
+        hidden = self.other.get("/api/v2/finance/outcomes/by-id/" + command)
+        require(hidden.get("found") is False and hidden.get("status") == "unknown_or_ambiguous"
+                and "receipt" not in hidden, "another tenant recovered a command receipt")
         return {"book_id": self.client.book, "journal_id": journal_id, "command_id": command,
                 "amount": amount, "lines": len(lines), "idempotency_conflict": 409}
 
@@ -515,10 +700,12 @@ class Suite:
             self.check("auth, tenant selection and scope denials", self.auth)
             self.check("preferences persistence and stale-version conflict", self.preferences)
             self.check("accounts, exact journal, idempotency and outcome recovery", self.accounting)
+            self.check("invoice issue, partial receipts, allocations, excess and GL tie-out", self.money_in)
             self.check("media byte/checksum/list/download and tenant isolation", self.media)
             self.check("unsupported extraction boundary", self.extraction)
             self.check("PDF upload, durable worker extraction and exact immutable review", self.pdf_extraction)
             self.check("review correction idempotency conflict", self.review_conflict)
+            self.check("real-worker bank import and receipt reconciliation", self.bank_import_and_match)
             if self.args.model:
                 self.check("durable Copilot tool dispatch, retry, SSE and persisted history", self.copilot)
                 if self.args.provider_controls:
