@@ -123,10 +123,13 @@ export async function completeCloudConnect(code: string, verifier: string): Prom
  * mint clears any stale token so the retry gate sees the real state instead
  * of a dead bearer that 401s on every request. */
 export async function bootstrapLocalSession(): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch("/api/v1/local/session", {
       method: "POST",
       cache: "no-store",
+      signal: controller.signal,
     });
     if (!response.ok) throw new Error(`Local session failed (${response.status})`);
     const body = (await response.json()) as { token?: string };
@@ -135,6 +138,8 @@ export async function bootstrapLocalSession(): Promise<void> {
   } catch (error) {
     localStorage.removeItem(tokenKey);
     throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 

@@ -279,7 +279,7 @@ export const lmAiuxTheme: AiuxTheme = {
     muted: "var(--lm-text-tertiary)",
     border: "var(--lm-border-default)",
     destructive: "var(--lm-danger-default)",
-    success: "var(--lm-success-default)",
+    success: "var(--lm-positive-default)",
     warning: "var(--lm-warning-default)",
   },
   typography: {

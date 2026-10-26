@@ -14,6 +14,8 @@ export interface CopilotComposerProps {
   busy: boolean;
   running: boolean;
   disabled?: boolean;
+  /** Keep drafting available while a model connection is being repaired. */
+  sendDisabled?: boolean;
   uploading: boolean;
   stopPending: boolean;
   attachments: { id: string; name: string }[];
@@ -42,6 +44,7 @@ export function CopilotComposer({
   busy,
   running,
   disabled = false,
+  sendDisabled = false,
   uploading,
   stopPending,
   attachments,
@@ -58,15 +61,29 @@ export function CopilotComposer({
     input.style.height = `${Math.max(52, Math.min(input.scrollHeight, 200))}px`;
   }, [text, inputRef]);
   const locked = busy || disabled;
+  const canSubmit = !locked && !sendDisabled && !running && !uploading && !!text.trim();
   return (
     <form
       className="lm-composer"
       aria-label="Copilot composer"
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmit();
+        if (canSubmit) onSubmit();
       }}
     >
+      <div className="lm-composer-heading">
+        <span>
+          <Icon name={mode === "act" ? "shield" : mode === "analyze" ? "chart" : "ask"} size={15} />
+          {mode === "act"
+            ? "Prepare for your review"
+            : mode === "analyze"
+              ? "Explore your records"
+              : "Ask your books"}
+        </span>
+        <span className="lm-composer-keys" aria-hidden="true">
+          Enter to send <span>·</span> Shift + Enter for a new line
+        </span>
+      </div>
       {attachments.length > 0 ? (
         <div className="lm-composer-attachments" aria-label="Attached files">
           {attachments.map((file) => (
@@ -92,7 +109,15 @@ export function CopilotComposer({
         id="copilot-message"
         ref={inputRef}
         className="lm-composer-input"
-        placeholder="Ask anything about your money…"
+        placeholder={
+          mode === "act"
+            ? "Describe the change you want to prepare…"
+            : mode === "analyze"
+              ? "What would you like to understand in your records?"
+              : "Ask about your money, or add a document for context…"
+        }
+        aria-describedby="copilot-mode-hint"
+        aria-keyshortcuts="Enter Control+Enter Meta+Enter"
         rows={2}
         value={text}
         disabled={locked}
@@ -105,13 +130,17 @@ export function CopilotComposer({
             event.nativeEvent.keyCode !== 229
           ) {
             event.preventDefault();
-            if (!running && !uploading && !locked) onSubmit();
+            if (canSubmit) onSubmit();
           }
         }}
       />
       <div className="lm-composer-toolbar">
+        <p id="copilot-mode-hint" className="lm-sr-only">
+          {MODE_HINTS[mode]} Enter, Command+Enter or Control+Enter sends. Shift+Enter adds a new
+          line. You can also drop files into the conversation.
+        </p>
         <IconButton
-          icon="plus"
+          icon="upload"
           variant="ghost"
           aria-label="Attach files"
           disabled={locked || uploading}
@@ -153,7 +182,7 @@ export function CopilotComposer({
               disabled={locked || running}
               onChange={(event) => onModelChange(event.target.value)}
             >
-              <option value="">Auto</option>
+              <option value="">Workspace default</option>
               {models.map((model) => (
                 <option key={`${model.provider_id}:${model.model_id}`} value={model.model_id}>
                   {model.model_id}
@@ -163,7 +192,7 @@ export function CopilotComposer({
             <Icon name="down" size={12} />
           </label>
         ) : (
-          <span className="lm-composer-auto">Auto</span>
+          <span className="lm-composer-auto">Workspace default</span>
         )}
         <span className="lm-composer-spacer" />
         {running ? (
@@ -181,7 +210,8 @@ export function CopilotComposer({
             type="submit"
             className="lm-send-button"
             aria-label="Send message"
-            disabled={locked || uploading || !text.trim()}
+            title="Send message (Enter or ⌘/Ctrl+Enter)"
+            disabled={!canSubmit}
           >
             {busy ? (
               <span className="lm-composer-working" />

@@ -9,8 +9,9 @@ import { displayMoney, usePrimaryBook } from "../../lib/finance";
 import { listOpenItems as listPayableOpenItems } from "../payments/paymentsLib";
 import { listOpenItems as listReceivableOpenItems } from "../money-in/api";
 import { Card, ErrorState } from "../common/States";
+import { ExactAmount } from "../common/ExactAmount";
 
-/** Money — separates cash, money customers owe and money owed to
+/** Money — separates recorded assets, money customers owe and money owed to
  * suppliers (handoff §2). Entry actions distinguish "record money
  * already received" from "prepare a payment". Reads the reporting
  * overview aggregate — Monetary_Strings verbatim. */
@@ -53,11 +54,11 @@ export function MoneyPage(): React.JSX.Element {
     <div className="lm-page">
       <div className="lm-grid-3">
         <MoneyCard
-          label="Cash"
+          label="Total assets"
           amount={displayMoney(data?.total_assets)}
-          caption="Balances across accounts"
-          href="/app/money/bank"
-          cta="Bank activity"
+          caption="Assets across the active book"
+          href="/app/tools/accounting"
+          cta="Explore accounts"
         />
         <MoneyCard
           label="Customers owe you"
@@ -134,7 +135,7 @@ export function MoneyPage(): React.JSX.Element {
                   <Text variant="label" color="primary" style={{ flex: 1, minWidth: 0 }} truncate>
                     {a.description}
                   </Text>
-                  <MoneyText amount={displayMoney(a.amount)} variant="label" />
+                  <MoneyText amount={a.amount} variant="label" />
                 </div>
               ))}
             </div>
@@ -163,7 +164,7 @@ function MoneyCard({
       <Text variant="small" color="secondary">
         {label}
       </Text>
-      <MoneyText amount={amount} variant="title" style={{ display: "block", marginTop: 6 }} />
+      <ExactAmount amount={amount} variant="title" style={{ display: "block", marginTop: 6 }} />
       <Text variant="small" color="tertiary" style={{ marginTop: 4 }}>
         {caption}
       </Text>

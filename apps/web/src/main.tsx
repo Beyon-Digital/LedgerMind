@@ -7,6 +7,7 @@ import { bootstrapLocalSession } from "./lib/auth";
 import { bindWorkspaceCache, createAppQueryClient } from "./lib/query";
 import { isLocalRuntime, loadRuntimeConfig } from "./lib/runtime-config";
 import "./styles.css";
+import "./studio.css";
 
 // The Vite data layer: ONE QueryClient for the app. Query keys are
 // tenant-scoped (["lm", tenantId, domain, ...]) so a workspace switch can
