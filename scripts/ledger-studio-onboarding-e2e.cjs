@@ -50,6 +50,7 @@ let operation;
 let tenantId;
 let entityId;
 let bookId;
+let organizationId;
 const save = () => fs.writeFileSync(path.join(out, "report.json"), JSON.stringify(report, null, 2));
 const pathname = (url) => { const parsed = new URL(url); return parsed.origin + parsed.pathname; };
 function safeError(error) {
@@ -109,6 +110,18 @@ async function apiRead(route, selectedTenant = null) {
   assert.equal(result.status, 200, "Authenticated read must succeed: " + route.split("?")[0]);
   return result.body;
 }
+async function apiPost(route, body, selectedTenant = null, selectedBook = null) {
+  const result = await page.evaluate(async ({ api, route, body, selectedTenant, selectedBook }) => {
+    const token = localStorage.getItem("ledgermind.access_token");
+    const response = await fetch(api + route, { method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json",
+        ...(selectedTenant ? { "x-tenant-id": selectedTenant } : {}), ...(selectedBook ? { "x-book-id": selectedBook } : {}) },
+      body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }, { api, route, body, selectedTenant, selectedBook });
+  assert.ok(result.status >= 200 && result.status < 300, "Canonical HTTP write must succeed: " + route);
+  return result.body;
+}
 function unwrap(body) { return body && Object.hasOwn(body, "data") ? body.data : body; }
 async function unchangedBearer() {
   const current = await tokenFingerprint();
@@ -142,7 +155,8 @@ async function main() {
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!["http:", "https:"].includes(url.protocol)) return;
-    report.requests.push({ phase: "request", method: request.method(), origin: url.origin, path: url.pathname });
+    report.requests.push({ phase: "request", method: request.method(), origin: url.origin, path: url.pathname,
+      tenant_id: url.origin === api ? request.headers()["x-tenant-id"] || null : null });
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
@@ -191,6 +205,7 @@ async function main() {
     assert.equal(active.state, "ACTIVE");
     tenantId = active.result_tenant_id;
     entityId = active.result_entity_id;
+    organizationId = active.result_organization_id;
     assert.ok(tenantId && entityId);
     assert.equal(await page.evaluate(() => localStorage.getItem("ledgermind.active_tenant_id")), tenantId);
     await unchangedBearer();
@@ -249,6 +264,70 @@ async function main() {
     report.issuer_counters = state;
     report.development_token_requests = 0;
     await shot("canonical-accounting-after-reload");
+  });
+  await check("workspace menu switches isolated canonical accounting views and returns", async () => {
+    assert.ok(organizationId);
+    const secondName = companyName + " branch";
+    let second = await apiPost("/api/v2/finance/identity/provision-company", {
+      idempotency_key: "canonical-second:" + runId,
+      payload: { organization: { kind: "existing", organization_id: organizationId },
+        entity_display_name: secondName, preferences: { base_currency: "USD", country: "US",
+          fiscal_year_start_month: 1, business_type: "service" }, accounting_timezone: "UTC" },
+    });
+    const deadline = Date.now() + 90_000;
+    while (second.state !== "ACTIVE" && second.state !== "FAILED" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      second = await apiRead("/api/v2/finance/identity/provisioning/" + second.id);
+    }
+    assert.equal(second.state, "ACTIVE");
+    assert.ok(second.result_tenant_id && second.result_tenant_id !== tenantId);
+    const secondBooks = unwrap(await apiRead("/api/v2/finance/reads/core/books", second.result_tenant_id));
+    const secondBook = secondBooks.items.find((book) => book.kind === "PRIMARY" && book.lifecycle === "ACTIVE");
+    assert.ok(secondBook && secondBook.id !== bookId);
+    const firstOnly = "First workspace only " + runId.slice(0, 8);
+    const secondOnly = "Second workspace only " + runId.slice(0, 8);
+    for (const [targetTenant, targetBook, number, name] of [
+      [tenantId, bookId, "1980", firstOnly], [second.result_tenant_id, secondBook.id, "1981", secondOnly],
+    ]) {
+      const result = await apiPost("/api/v2/finance/commands/core.accounts.upsert", {
+        idempotency_key: "canonical-isolation:" + runId + ":" + number,
+        payload: { account_number: number, account_name: name, account_type: "ASSET", is_active: true },
+      }, targetTenant, targetBook);
+      assert.equal(result.receipt.state, "SUCCEEDED");
+    }
+    // The second company was created outside the SPA; refresh its membership
+    // list, then switch twice without another reload so scoped caches are tested.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: companyName, exact: true }).waitFor();
+    await page.getByText(firstOnly, { exact: true }).waitFor();
+    assert.equal(await page.getByText(secondOnly, { exact: true }).count(), 0);
+    for (const [name, targetTenant, targetBook, visible, absent] of [
+      [secondName, second.result_tenant_id, secondBook.id, secondOnly, firstOnly],
+      [companyName, tenantId, bookId, firstOnly, secondOnly],
+    ]) {
+      await page.getByRole("button", { name: "Switch workspace", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Switch workspace", exact: true });
+      await dialog.locator("button.lm-workspace-button").filter({ has: page.getByText(name, { exact: true }) }).click();
+      await page.getByRole("heading", { name: "What can I help with?", exact: true }).waitFor();
+      await page.getByRole("button", { name, exact: true }).waitFor();
+      const accountRead = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v2/finance/reads/core/accounts" &&
+        response.request().headers()["x-tenant-id"] === targetTenant && response.status() === 200);
+      await page.getByRole("navigation", { name: "Workspaces", exact: true }).getByRole("link", { name: "Accounting", exact: true }).click();
+      const response = await accountRead;
+      assert.equal(new URL(response.url()).searchParams.get("book_id"), targetBook);
+      await page.getByText(visible, { exact: true }).waitFor();
+      assert.equal(await page.getByText(absent, { exact: true }).count(), 0);
+      assert.equal((await apiRead("/api/v2/finance/identity/entity", targetTenant)).display_name, name);
+      await unchangedBearer();
+    }
+    assert.deepEqual(report.page_errors, []);
+    assert.ok(!report.requests.some((request) => ["/dev/token", "/__test__/token"].includes(request.path)));
+    const state = await issuerState();
+    assert.equal(state.code_exchanges - initialIssuerState.code_exchanges, 1);
+    assert.equal(state.pkce_validations - initialIssuerState.pkce_validations, 1);
+    report.workspace_switch = { second_tenant_id: second.result_tenant_id, second_book_id: secondBook.id,
+      switched_to_second_and_back: true, distinct_account_rows_isolated: true, original_bearer_unchanged: true };
+    await shot("canonical-workspace-switch-returned");
   });
 }
 const watchdog = setTimeout(() => {
