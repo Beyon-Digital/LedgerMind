@@ -7,7 +7,7 @@
     "dev": "cargo run",
     "build": "cargo build --release",
     "build:dev": "cargo build",
-    "lint": "cargo clippy -- -D warnings",
+    "lint": "cargo clippy --all-targets -- -D warnings",
     "test": "cargo test"
   },
   "license": "Apache-2.0"

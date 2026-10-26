@@ -130,7 +130,13 @@ describe("deployed sign-in methods", () => {
     expect(url.origin).toBe("https://identity.example");
     expect(url.pathname).toBe("/oauth/authorize");
     expect(url.searchParams.get("scope")?.split(" ")).toEqual(
-      expect.arrayContaining(["workspace:read", "workspace:write", "ledger:read", "copilot:write"]),
+      expect.arrayContaining([
+        "workspace:read",
+        "workspace:write",
+        "invoice:approve",
+        "ledger:read",
+        "copilot:write",
+      ]),
     );
     vi.unstubAllGlobals();
   });
