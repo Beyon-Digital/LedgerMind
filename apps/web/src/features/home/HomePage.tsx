@@ -5,6 +5,7 @@ import {
   Button,
   EmptyState,
   Icon,
+  IconButton,
   Illustration,
   MoneyText,
   Notice,
@@ -16,7 +17,7 @@ import { ExactAmount } from "../common/ExactAmount";
 import { getEntityProfile } from "../../lib/preferences";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
-import { navigate } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import { displayMoney } from "../../lib/finance";
 import { shortDate, todayLabel } from "../../lib/ui-hooks";
 
@@ -139,21 +140,19 @@ export function HomePage(): React.JSX.Element {
                 href: "/app/tools/reports",
               },
             ].map((metric) => (
-              <button
-                key={metric.label}
-                type="button"
-                className="lm-balance-metric"
-                onClick={() => navigate(metric.href)}
-              >
+              <div key={metric.label} className="lm-balance-metric">
                 <span className="lm-metric-icon">
                   <Icon name={metric.icon} size={20} />
                 </span>
-                <span>
-                  <span className="lm-metric-label">{metric.label}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Link href={metric.href} className="lm-metric-label">
+                    {metric.label}
+                  </Link>
                   {overview.isLoading ? (
                     <Skeleton width={120} height={24} />
                   ) : (
-                    <MoneyText
+                    <ExactAmount
+                      currencyContext={profile.data?.functional_currency}
                       amount={displayMoney(metric.value)}
                       style={{
                         display: "block",
@@ -166,9 +165,15 @@ export function HomePage(): React.JSX.Element {
                       }}
                     />
                   )}
-                </span>
-                <Icon name="chevron" size={15} />
-              </button>
+                </div>
+                <IconButton
+                  icon="chevron"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`View ${metric.label.toLowerCase()}`}
+                  onClick={() => navigate(metric.href)}
+                />
+              </div>
             ))}
           </div>
         </section>

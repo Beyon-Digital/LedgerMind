@@ -12,7 +12,7 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.clear());
 });
 
-function renderActivity(amount: string): void {
+function renderActivity(amount: string, netIncome = "0.0000"): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
   const overview: Overview = {
@@ -21,7 +21,7 @@ function renderActivity(amount: string): void {
     receivable_count: 0,
     payables: "0.0000",
     payable_count: 0,
-    net_income: "0.0000",
+    net_income: netIncome,
     money_in: "0.0000",
     money_out: "0.0000",
     chart: [],
@@ -64,5 +64,18 @@ describe("exact recent activity rendering", () => {
     for (const invalidWire of ["12,500.0000", "₹12,500.0000", "12.500,0000", "USD 12500.0000"]) {
       expect(displayMoney(invalidWire)).toBe("—");
     }
+  });
+
+  it("keeps a large net income inspectable without nesting disclosure inside navigation", () => {
+    const raw = "999999999999999.9999";
+    renderActivity("0.0000", raw);
+    expect(screen.getByRole("link", { name: "Net income" })).toHaveAttribute(
+      "href",
+      "/app/tools/reports",
+    );
+    const output = screen.getByLabelText("Unformatted exact amount");
+    expect(output).toHaveTextContent(raw);
+    expect(output.closest("button, a")).toBeNull();
+    expect(screen.getByRole("button", { name: "View net income" })).toBeEnabled();
   });
 });

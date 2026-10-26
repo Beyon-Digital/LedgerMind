@@ -4,6 +4,8 @@ import { ExactAmount } from "./ExactAmount";
 
 describe("large exact amount inspection", () => {
   it.each([
+    ["999999999999999.9999", "999,999,999,999,999.9999"],
+    ["-999999999999999.0001", "-999,999,999,999,999.0001"],
     ["999999999999999999999999.9999", "999,999,999,999,999,999,999,999.9999"],
     ["-999999999999999999999999.0001", "-999,999,999,999,999,999,999,999.0001"],
   ])("groups %s without rounding and exposes its full copyable value", (amount, expected) => {
@@ -12,6 +14,9 @@ describe("large exact amount inspection", () => {
     expect(shown).toHaveTextContent(expected);
     expect(shown?.getAttribute("data-exact-amount")).toBe(amount);
     expect(shown?.querySelectorAll("wbr").length).toBeGreaterThan(0);
+    expect(shown?.querySelector(".lm-exact-group:last-of-type")).toHaveTextContent(
+      amount.endsWith(".9999") ? "999.9999" : "999.0001",
+    );
     fireEvent.click(screen.getByText("Exact amount in INR"));
     expect(screen.getByLabelText("Unformatted exact amount")).toHaveTextContent(amount);
   });

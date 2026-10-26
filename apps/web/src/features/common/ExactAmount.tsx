@@ -11,7 +11,7 @@ interface ExactAmountProps extends Omit<MoneyTextProps, "currency"> {
 export function ExactAmount({ currencyContext, ...props }: ExactAmountProps): React.JSX.Element {
   const { amount, variant = "strong", className, style } = props;
   const [whole = "", fraction] = amount.split(".");
-  if (!/^-?\d+(\.\d+)?$/.test(amount) || whole.replace("-", "").length < 16) {
+  if (!/^-?\d+(\.\d+)?$/.test(amount) || whole.replace("-", "").length < 15) {
     return <MoneyText {...props} />;
   }
   const groups = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",").split(",");
@@ -32,16 +32,11 @@ export function ExactAmount({ currencyContext, ...props }: ExactAmountProps): Re
       <span className={className} data-exact-amount={amount} style={numberStyle}>
         {groups.map((group, index) => (
           <Fragment key={index}>
-            {group}
-            {index < groups.length - 1 ? (
-              <>
-                ,<wbr />
-              </>
-            ) : fraction !== undefined ? (
-              `.${fraction}`
-            ) : (
-              ""
-            )}
+            <span className="lm-exact-group">
+              {group}
+              {index < groups.length - 1 ? "," : fraction !== undefined ? `.${fraction}` : ""}
+            </span>
+            {index < groups.length - 1 ? <wbr /> : null}
           </Fragment>
         ))}
       </span>
