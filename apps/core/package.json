@@ -8,6 +8,7 @@
     "build": "cargo build --release",
     "build:dev": "cargo build",
     "lint": "cargo clippy --all-targets -- -D warnings",
+    "lint:integration": "cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings",
     "test": "cargo test"
   },
   "license": "Apache-2.0"

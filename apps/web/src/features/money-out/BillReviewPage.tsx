@@ -55,10 +55,10 @@ function EventRow({ event }: { event: BillEvent }): React.JSX.Element {
       }}
     >
       <div>
-        <Text variant="smallMedium" color="primary">
+        <Text as="div" variant="smallMedium" color="primary">
           {EVENT_LABELS[event.kind] ?? event.kind.replace(/_/g, " ")}
         </Text>
-        <Text variant="caption" color="tertiary">
+        <Text as="div" variant="caption" color="tertiary">
           {event.created_at ? shortDate(event.created_at) : ""} · seq {event.seq}
         </Text>
       </div>

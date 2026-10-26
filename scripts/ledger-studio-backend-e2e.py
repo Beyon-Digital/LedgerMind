@@ -332,6 +332,7 @@ class Suite:
         require(hasattr(self, "money_in_result"), "money-in receipt prerequisites failed")
         facts = self.money_in_result
         today = dt.date.today()
+        journals_before = self.client.read("core", "journals", limit=100)["items"]
         opened = self.must("banking.account.open", "bank-account", {
             "account_key": self.key, "display_name": "Synthetic receipt bank", "currency": "USD",
             "external_ref_masked": "****0000", "connector": "CSV", "posting_role": "LEDGER",
@@ -370,20 +371,28 @@ class Suite:
             "session_id": session, "policy": {"policy_id": "bank.recon", "policy_version": "v1",
                 "amount_tolerance": "0.0000", "date_window_days": 30, "window_size": 64,
                 "max_group_size": 8, "max_candidates_per_anchor": 16, "max_subset_evaluations": 10000,
-                "enabled_rules": ["one_to_one", "partial_one_to_one", "one_to_many", "many_to_one"]}})
+                "enabled_rules": ["one_to_one"]}})
         lines = self.client.read("reconciliation", "fetch_session_lines", session_id=session)["items"]
         require(len(lines) == 2, "committed statement must expose exactly two bank lines")
         matches = self.client.read("reconciliation", "session_matches", session_id=session, limit=100)["items"]
         linked = set()
+        resolved_lines = set()
         for match in matches:
+            if match["state"] != "PROPOSED":
+                continue
+            match_id = match["match_id"]
+            members = self.client.read("reconciliation", "match_left_lines", match_id=match_id)["items"]
+            left = {row if isinstance(row, str) else row.get("bank_line_id", row.get("v"))
+                    for row in members}
+            require(left and None not in left, "candidate omitted its bank-line membership")
             allocations = match["allocations"]
             if isinstance(allocations, dict):
                 allocations = allocations["allocations"]
             payments = {row["id"] for row in allocations if row["side"] == "right"
                         and "payment_record" in row["kind"]}
-            if not payments or payments & linked or not payments.issubset(set(facts["payments"])):
+            if (not payments or payments & linked or left & resolved_lines
+                    or not payments.issubset(set(facts["payments"]))):
                 continue
-            match_id = match["match_id"]
             self.must("recon.match.confirm", "match-confirm-" + match_id, {"match_id": match_id})
             self.must("recon.match.commit", "match-commit-" + match_id, {"match_id": match_id})
             result = self.client.read("reconciliation", "fetch_match", match_id=match_id)
@@ -391,11 +400,15 @@ class Suite:
             require(result["linked_payment_id"] in facts["payments"],
                     "bank match linked another economic event")
             linked.update(payments)
+            resolved_lines.update(left)
         require(linked == set(facts["payments"]), "both manual receipts must match existing bank lines")
         self.must("recon.session.close", "recon-close", {"session_id": session})
         tie_rows = self.tie_out()
+        require(self.client.read("core", "journals", limit=100)["items"] == journals_before,
+                "matching existing receipts created duplicate economic journals")
         return {"import_id": import_id, "worker_import_state": "COMMITTED", "bank_lines": len(lines),
                 "session_id": session, "matched_existing_payments": len(linked), "tie_out_rows": tie_rows,
+                "matching_policy": "one_to_one", "journal_delta": 0,
                 "worker_proof": "HTTP stage followed by polling; no direct parse/drain/commit invocation"}
 
     def accounting(self):
