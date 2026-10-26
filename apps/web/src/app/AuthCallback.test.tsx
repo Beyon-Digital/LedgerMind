@@ -2,76 +2,86 @@ import { StrictMode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({
-  authConfigured: vi.fn(() => true),
-  beginSignIn: vi.fn(async () => undefined),
-  bootstrapLocalSession: vi.fn(async () => undefined),
-  consumeCallback: vi.fn<() => { code: string; state: string; verifier: string } | null>(),
-  consumeAuthIntent: vi.fn<() => string | null>(),
-  completeCloudConnect: vi.fn(async () => undefined),
-  exchangeCallback: vi.fn(async () => undefined),
-}));
-vi.mock("../lib/auth", () => auth);
-
 import { AuthCallback } from "./AuthScreens";
 
 beforeEach(() => {
-  vi.clearAllMocks();
   localStorage.clear();
   sessionStorage.clear();
-  auth.consumeCallback.mockReturnValue({
-    code: "synthetic-code",
-    state: "synthetic-state",
-    verifier: "synthetic-verifier",
-  });
-  auth.consumeAuthIntent.mockReturnValue(null);
+  window.__LEDGERMIND_CONFIG__ = {
+    authIssuerUrl: "https://identity.example",
+    authClientId: "studio-web",
+    authAudience: "studio-api",
+  };
+  sessionStorage.setItem("ledgermind.pkce_verifier", "synthetic-verifier");
+  sessionStorage.setItem("ledgermind.oauth_state", "synthetic-state");
+  sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));
 });
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   localStorage.clear();
   sessionStorage.clear();
+  window.__LEDGERMIND_CONFIG__ = undefined;
   window.history.replaceState({}, "", "/");
 });
 
-describe("main auth callback presentation", () => {
-  it("completes one PKCE exchange across StrictMode remounts and honors the existing return path", async () => {
-    window.history.replaceState({}, "", "/auth/callback?code=synthetic-normal");
+describe("rebased auth callback presentation", () => {
+  it("completes one PKCE exchange across StrictMode remounts and consumes the return path", async () => {
+    window.history.replaceState({}, "", "/auth/callback?code=studio-normal&state=synthetic-state");
     sessionStorage.setItem("ledgermind.after_sign_in", "/app/tools/accounting");
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ access_token: "synthetic-session" }));
+    vi.stubGlobal("fetch", fetcher);
     render(
       <StrictMode>
         <AuthCallback />
       </StrictMode>,
     );
     await waitFor(() => expect(window.location.pathname).toBe("/app/tools/accounting"));
-    expect(auth.exchangeCallback).toHaveBeenCalledTimes(1);
-    expect(auth.exchangeCallback).toHaveBeenCalledWith("synthetic-code", "synthetic-verifier");
-    expect(auth.completeCloudConnect).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://identity.example/oauth/token",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(localStorage.getItem("ledgermind.access_token")).toBe("synthetic-session");
+    expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
   });
 
-  it("routes a cloud intent through main's connect API without exchanging the local bearer", async () => {
-    window.history.replaceState({}, "", "/auth/callback?code=synthetic-cloud");
+  it("connects a cloud intent through main's API while keeping the local bearer", async () => {
+    window.history.replaceState({}, "", "/auth/callback?code=studio-cloud&state=synthetic-state");
     localStorage.setItem("ledgermind.access_token", "synthetic-local-bearer");
-    auth.consumeAuthIntent.mockReturnValue("cloud");
+    sessionStorage.setItem("ledgermind.auth_intent", "cloud");
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ access_token: "synthetic-cloud-token" }))
+      .mockResolvedValueOnce(Response.json({ connected: true }));
+    vi.stubGlobal("fetch", fetcher);
     render(
       <StrictMode>
         <AuthCallback />
       </StrictMode>,
     );
     await waitFor(() => expect(window.location.pathname).toBe("/app/settings"));
-    expect(auth.completeCloudConnect).toHaveBeenCalledTimes(1);
-    expect(auth.exchangeCallback).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/local/cloud/connect",
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: "Bearer synthetic-local-bearer" }),
+      }),
+    );
     expect(localStorage.getItem("ledgermind.access_token")).toBe("synthetic-local-bearer");
   });
 
-  it("shows an incomplete callback without sending any token exchange", async () => {
-    window.history.replaceState({}, "", "/auth/callback?code=synthetic-invalid");
-    auth.consumeCallback.mockReturnValue(null);
+  it("explains an incomplete callback without sending any token exchange", async () => {
+    window.history.replaceState({}, "", "/auth/callback?code=studio-invalid");
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
     render(
       <StrictMode>
         <AuthCallback />
       </StrictMode>,
     );
-    await screen.findByText("This sign-in link is incomplete or expired.");
-    expect(auth.completeCloudConnect).not.toHaveBeenCalled();
-    expect(auth.exchangeCallback).not.toHaveBeenCalled();
+    await screen.findByText(/This sign-in link is incomplete or expired/);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

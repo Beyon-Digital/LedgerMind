@@ -209,19 +209,43 @@ function PreferencesCard(): React.JSX.Element {
     staleTime: stale.tenants,
     queryFn: ({ signal }) => getPreferences({ signal }),
   });
-  const [draft, setDraft] = useState<WorkspacePreferences | null>(null);
+  const [draft, setDraft] = useState<{
+    preferences: WorkspacePreferences;
+    sourceVersion: number;
+  } | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [reloadError, setReloadError] = useState<string | null>(null);
   const save = useMutation({
-    mutationFn: (input: WorkspacePreferences) => putPreferences(input, prefs.data?.version ?? 0),
+    mutationFn: (input: NonNullable<typeof draft>) =>
+      putPreferences(input.preferences, input.sourceVersion),
     onSuccess: (saved) => {
       queryClient.setQueryData(workspaceKeys.preferences(tenant), saved);
       setDraft(null);
     },
   });
 
-  const current = draft ?? prefs.data ?? null;
+  const conflict = save.error instanceof ApiError && save.error.status === 409;
+  const current = draft?.preferences ?? prefs.data ?? null;
   const field = (patch: Partial<WorkspacePreferences>) => {
-    if (!prefs.data) return;
-    setDraft({ ...(draft ?? prefs.data), ...patch });
+    if (!prefs.data || conflict || reloading || save.isPending) return;
+    setDraft((previous) => ({
+      preferences: { ...(previous?.preferences ?? prefs.data), ...patch },
+      sourceVersion: previous?.sourceVersion ?? prefs.data.version,
+    }));
+  };
+  const reloadLatest = async () => {
+    if (reloading) return;
+    setReloading(true);
+    setReloadError(null);
+    try {
+      await prefs.refetch({ throwOnError: true });
+      setDraft(null);
+      save.reset();
+    } catch (cause) {
+      setReloadError(queryError(cause));
+    } finally {
+      setReloading(false);
+    }
   };
 
   return (
@@ -232,7 +256,7 @@ function PreferencesCard(): React.JSX.Element {
     >
       {prefs.isPending ? (
         <Skeleton height={180} radius={12} />
-      ) : prefs.isError ? (
+      ) : prefs.isError && !prefs.data ? (
         <Notice
           tone="warning"
           title="Preferences unavailable"
@@ -249,15 +273,13 @@ function PreferencesCard(): React.JSX.Element {
           className="lm-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (
-              draft &&
-              !save.isPending &&
-              !(save.error instanceof ApiError && save.error.status === 409)
-            )
-              save.mutate(draft);
+            if (draft && !save.isPending && !conflict && !reloading) save.mutate(draft);
           }}
         >
-          <fieldset className="lm-settings-fields" disabled={save.isPending}>
+          <fieldset
+            className="lm-settings-fields"
+            disabled={save.isPending || conflict || reloading}
+          >
             <div className="lm-form-grid">
               <FormField label="Base currency">
                 <Select
@@ -332,18 +354,20 @@ function PreferencesCard(): React.JSX.Element {
                 : queryError(save.error)}
             </Notice>
           ) : null}
-          {save.isError && save.error instanceof ApiError && save.error.status === 409 ? (
+          {conflict ? (
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => {
-                setDraft(null);
-                save.reset();
-                void prefs.refetch();
-              }}
+              loading={reloading}
+              onClick={() => void reloadLatest()}
             >
               Reload latest preferences
             </Button>
+          ) : null}
+          {reloadError ? (
+            <Notice tone="danger" role="alert" title="Couldn't reload preferences">
+              {reloadError}
+            </Notice>
           ) : null}
           {save.isSuccess && !draft ? (
             <p className="lm-settings-saved" role="status">
@@ -358,16 +382,14 @@ function PreferencesCard(): React.JSX.Element {
                 size="sm"
                 loading={save.isPending}
                 type="submit"
-                disabled={
-                  save.isPending || (save.error instanceof ApiError && save.error.status === 409)
-                }
+                disabled={save.isPending || conflict || reloading}
               >
                 Save preferences
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={save.isPending}
+                disabled={save.isPending || conflict || reloading}
                 onClick={() => {
                   setDraft(null);
                   save.reset();
@@ -444,6 +466,7 @@ function AccessCard(): React.JSX.Element {
 }
 
 export function SettingsPage(): React.JSX.Element {
+  const tenant = useActiveTenant();
   const { mode, setMode } = useTheme();
   return (
     <div className="lm-page lm-settings-studio">
@@ -477,7 +500,7 @@ export function SettingsPage(): React.JSX.Element {
             <CompanyProfileCard />
           </section>
           <section id="workspace-preferences" aria-label="Workspace preferences">
-            <PreferencesCard />
+            <PreferencesCard key={tenant} />
           </section>
           <section id="workspace-appearance" aria-label="Appearance">
             <CardShell

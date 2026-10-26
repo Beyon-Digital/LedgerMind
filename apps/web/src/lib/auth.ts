@@ -86,7 +86,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
     client_id: config.authClientId,
     redirect_uri: `${window.location.origin}/auth/callback`,
     scope:
-      "openid profile email ledger:read ledger:write tax:read tax:write media:read media:write copilot:write",
+      "openid profile email ledger:read ledger:write tax:read tax:write media:read media:write workspace:read workspace:write copilot:write",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,

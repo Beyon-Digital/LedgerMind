@@ -113,6 +113,28 @@ describe("secure sign-in completion", () => {
 });
 
 describe("deployed sign-in methods", () => {
+  it("requests the workspace scopes required by preferences in the authorize URL", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("window", {
+      __LEDGERMIND_CONFIG__: window.__LEDGERMIND_CONFIG__,
+      location: { origin: "http://localhost:3000", assign },
+    });
+    vi.stubGlobal("crypto", {
+      getRandomValues: (bytes: Uint8Array) => bytes.fill(1),
+      randomUUID: () => "synthetic-oauth-state",
+      subtle: { digest: async () => new Uint8Array(32).buffer },
+    });
+    const auth = await import("./auth");
+    await auth.beginSignIn();
+    const url = new URL(assign.mock.calls[0]?.[0] as string);
+    expect(url.origin).toBe("https://identity.example");
+    expect(url.pathname).toBe("/oauth/authorize");
+    expect(url.searchParams.get("scope")?.split(" ")).toEqual(
+      expect.arrayContaining(["workspace:read", "workspace:write", "ledger:read", "copilot:write"]),
+    );
+    vi.unstubAllGlobals();
+  });
+
   it("never probes the development token issuer in a production client", async () => {
     vi.stubEnv("DEV", false);
     const fetcher = vi.fn();
