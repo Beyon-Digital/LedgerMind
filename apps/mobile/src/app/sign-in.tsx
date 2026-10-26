@@ -1,6 +1,4 @@
-//! screen.sign-in (UX v2.0.1) — email-first sign-in. The email-code path
-//! runs through the `email-auth` transport seam: real against the dev
-//! issuer, honestly unavailable elsewhere. SSO stays the production path.
+//! Configured single sign-on, with a clearly identified development preview.
 
 import React, {
   useEffect,
@@ -17,7 +15,14 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useAuthRequest } from "expo-auth-session";
-import { Button, Notice, NText, TextField, useTheme } from "@finops/ui-native";
+import {
+  Button,
+  Illustration,
+  Notice,
+  NText,
+  TextField,
+  useTheme,
+} from "@finops/ui-native";
 
 import { authConfigured } from "../lib/config";
 import {
@@ -27,7 +32,7 @@ import {
   readAccessToken,
   signOut,
 } from "../lib/auth";
-import { requestEmailCode } from "../lib/email-auth";
+import { devAuthAvailable, requestEmailCode } from "../lib/email-auth";
 import { clearWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
 
@@ -42,6 +47,17 @@ export default function SignInScreen(): React.JSX.Element {
   );
   const [submitting, setSubmitting] = useState(false);
   const [email, setEmail] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [demoAvailable, setDemoAvailable] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void devAuthAvailable().then((available) => {
+      if (!cancelled) setDemoAvailable(available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // Back-nav can land here with a live session (verify-code only replaces
   // itself) — a valid gate never sits under Home.
   const token = useSyncExternalStore(
@@ -56,28 +72,45 @@ export default function SignInScreen(): React.JSX.Element {
   const [emailError, setEmailError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (response?.type === "success" && request) {
-      const code = response.params.code;
-      void (async () => {
-        try {
-          await exchangeCode(request, code);
-          router.replace("/home");
-        } catch {
-          /* stays on the gate */
+    if (response?.type !== "success" || !request) return;
+    let cancelled = false;
+    void exchangeCode(request, response.params.code)
+      .then(() => {
+        if (!cancelled) router.replace("/home");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthError(
+            "This secure sign-in could not be completed. Start again to get a fresh connection.",
+          );
+          setSubmitting(false);
         }
-      })();
-    }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [response, request, router]);
 
   const startSignIn = async () => {
+    if (submitting) return;
     setSubmitting(true);
+    setAuthError(null);
     try {
-      // A re-sign never rides on a previous workspace's caches.
       await signOut();
       clearWorkspace();
       const result = await promptAsync();
-      if (!result || result.type !== "success") setSubmitting(false);
+      if (result.type !== "success") {
+        setAuthError(
+          result.type === "cancel" || result.type === "dismiss"
+            ? "Sign-in was cancelled. Try again when you’re ready."
+            : "Your identity provider could not complete sign-in. Try again.",
+        );
+        setSubmitting(false);
+      }
     } catch {
+      setAuthError(
+        "The secure sign-in window could not open. Check your connection and try again.",
+      );
       setSubmitting(false);
     }
   };
@@ -123,10 +156,24 @@ export default function SignInScreen(): React.JSX.Element {
           paddingTop: insets.top + 28,
           paddingBottom: insets.bottom + 28,
         }}
+        contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.brand}>
-          <LogoMark size={44} />
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              marginBottom: 20,
+            }}
+          >
+            <LogoMark size={30} />
+            <NText variant="smallMedium" color={colors.textPrimary}>
+              LedgerMind
+            </NText>
+          </View>
+          <Illustration name="security" width={208} />
           <NText
             variant="title"
             color={colors.textPrimary}
@@ -139,61 +186,76 @@ export default function SignInScreen(): React.JSX.Element {
             color={colors.textSecondary}
             style={{ marginTop: 6, textAlign: "center" }}
           >
-            Enter your work email — we&apos;ll send a one-time code.
+            One secure connection to your workspace, documents, and team.
           </NText>
         </View>
         <View style={styles.actions}>
-          <TextField
-            value={email}
-            onChangeText={setEmail}
-            placeholder="you@company.com"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoComplete="email"
-            autoCorrect={false}
-            style={{ marginBottom: 10 }}
-          />
-          {emailError ? (
-            <Notice
-              tone="warning"
-              title="Email sign-in"
-              style={{ marginBottom: 10 }}
-            >
-              {emailError}
-            </Notice>
-          ) : null}
-          <Button
-            variant="primary"
-            size="lg"
-            block
-            loading={sending}
-            disabled={email.trim().length === 0}
-            onPress={() => void sendCode()}
-          >
-            Continue with email
-          </Button>
           {authConfigured() ? (
             <Button
-              variant="secondary"
+              variant="primary"
               size="lg"
               block
-              style={{ marginTop: 10 }}
-              disabled={!request || submitting}
+              disabled={!request || submitting || sending}
               loading={submitting}
               onPress={startSignIn}
             >
-              Single sign-on
+              Continue with single sign-on
             </Button>
-          ) : (
-            <NText
-              variant="small"
-              color={colors.textTertiary}
-              style={{ marginTop: 10, textAlign: "center" }}
+          ) : demoAvailable === false ? (
+            <Notice tone="warning" title="Sign-in is unavailable">
+              Ask your workspace administrator to enable single sign-on for this
+              workspace.
+            </Notice>
+          ) : null}
+          {authError ? (
+            <Notice
+              tone="warning"
+              title="Sign-in didn’t finish"
+              style={{ marginTop: 12 }}
             >
-              Set EXPO_PUBLIC_AUTH_ISSUER_URL and EXPO_PUBLIC_AUTH_CLIENT_ID to
-              enable single sign-on.
-            </NText>
-          )}
+              {authError}
+            </Notice>
+          ) : null}
+          {demoAvailable ? (
+            <View style={{ gap: 12, marginTop: 24 }}>
+              <Notice tone="info" title="Development preview">
+                No email is sent. Use a work email and any six digits to open
+                the development workspace.
+              </Notice>
+              <TextField
+                value={email}
+                onChangeText={setEmail}
+                placeholder="you@company.com"
+                accessibilityLabel="Work email"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+                autoCorrect={false}
+              />
+              {emailError ? (
+                <Notice tone="warning" title="Development sign-in">
+                  {emailError}
+                </Notice>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="lg"
+                block
+                loading={sending}
+                disabled={!email.trim() || sending || submitting}
+                onPress={() => void sendCode()}
+              >
+                Continue to development preview
+              </Button>
+            </View>
+          ) : null}
+          <NText
+            variant="caption"
+            color={colors.textTertiary}
+            style={{ marginTop: 18, textAlign: "center" }}
+          >
+            Your identity provider handles your credentials securely.
+          </NText>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -202,6 +264,6 @@ export default function SignInScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 28 },
-  brand: { alignItems: "center", marginTop: 88, paddingHorizontal: 20 },
-  actions: { marginBottom: 36 },
+  brand: { alignItems: "center", paddingHorizontal: 4, paddingBottom: 32 },
+  actions: { marginBottom: 12 },
 });

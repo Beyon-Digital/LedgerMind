@@ -1,3 +1,5 @@
+import { Illustration } from "./illustration";
+import type { IllustrationName } from "@finops/icons";
 import React from "react";
 import {
   Pressable,
@@ -363,11 +365,13 @@ function TrailingNode({
 
 export function EmptyState({
   icon = "inbox",
+  illustration,
   title,
   body,
   action,
 }: {
   icon?: IconName;
+  illustration?: IllustrationName;
   title: string;
   body?: string;
   action?: React.ReactNode;
@@ -375,11 +379,18 @@ export function EmptyState({
   const { colors } = useTheme();
   return (
     <View style={styles.empty}>
-      <View
-        style={[styles.emptyIcon, { backgroundColor: colors.surfaceSecondary }]}
-      >
-        <NIcon name={icon} size={20} color={colors.textTertiary} />
-      </View>
+      {illustration ? (
+        <Illustration name={illustration} width={160} />
+      ) : (
+        <View
+          style={[
+            styles.emptyIcon,
+            { backgroundColor: colors.surfaceSecondary },
+          ]}
+        >
+          <NIcon name={icon} size={20} color={colors.textTertiary} />
+        </View>
+      )}
       <NText
         variant="heading"
         color={colors.textPrimary}

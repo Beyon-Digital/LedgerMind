@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button, EmptyState, Icon, Spinner } from "@finops/ui";
+import { Button, EmptyState, Icon, Illustration, Spinner } from "@finops/ui";
 import { AIConversation, AIUX_ACTIONS, type AiuxAction, type ContextEntity } from "@finops/ui/aiux";
 import { rawUpload } from "@finops/api-client";
 import {
@@ -307,9 +307,7 @@ function CopilotChat({
   };
   const emptyState = (
     <div className="lm-chat-welcome">
-      <span className="lm-chat-welcome-icon">
-        <Icon name="ask" size={26} />
-      </span>
+      <Illustration name="ask" width={136} className="lm-chat-welcome-icon" />
       <h1>What can I help with?</h1>
       <p>Understand your money. Finish a task. Get your books ready.</p>
       <div className="lm-chat-starters" role="group" aria-label="Suggested prompts">

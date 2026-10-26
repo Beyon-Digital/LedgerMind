@@ -508,8 +508,8 @@ button {
 }
 
 /* ── Copilot workspace · desktop/web ────────────────────────────────
- * Neutral solid surfaces; borders define records, elevation defines actions
- * and overlays. Native consumers keep their own shared token implementation.
+ * Neutral solid surfaces with shared violet action/focus aliases. Borders
+ * define records; elevation defines overlays. Native uses the shared tokens.
  */
 :root {
   color-scheme: light;
@@ -525,12 +525,12 @@ button {
   --lm-text-inverse: #ffffff;
   --lm-border-default: #e4e4e4;
   --lm-border-strong: #929292;
-  --lm-accent-default: #222222;
-  --lm-accent-strong: #171717;
-  --lm-accent-subtle: #eaeaea;
+  --lm-accent-default: #6c63f0;
+  --lm-accent-strong: #5d54db;
+  --lm-accent-subtle: #f4f2ff;
   --lm-accent-contrast: #ffffff;
-  --lm-action-default: #222222;
-  --lm-action-pressed: #424242;
+  --lm-action-default: #5d54db;
+  --lm-action-pressed: #4e47b9;
   --lm-sidebar-w: 264px;
   --lm-chat-column: 800px;
   --lm-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.04);
@@ -553,12 +553,12 @@ button {
   --lm-text-inverse: #212121;
   --lm-border-default: #3c3c3c;
   --lm-border-strong: #777777;
-  --lm-accent-default: #f1f1f1;
-  --lm-accent-strong: #ffffff;
-  --lm-accent-subtle: #303030;
+  --lm-accent-default: #b9b1ff;
+  --lm-accent-strong: #b9b1ff;
+  --lm-accent-subtle: #272e3a;
   --lm-accent-contrast: #212121;
-  --lm-action-default: #f1f1f1;
-  --lm-action-pressed: #d5d5d5;
+  --lm-action-default: #b9b1ff;
+  --lm-action-pressed: #b9b1ff;
   --lm-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.16);
   --lm-shadow-md: 0 3px 14px rgba(0, 0, 0, 0.2);
   --lm-shadow-lg: 0 8px 28px rgba(0, 0, 0, 0.3);

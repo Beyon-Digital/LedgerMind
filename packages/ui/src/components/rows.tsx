@@ -1,4 +1,6 @@
 import * as React from "react";
+import { Illustration } from "./illustration";
+import type { IllustrationName } from "@finops/icons";
 
 import { cn } from "../lib/utils";
 import { Badge, type BadgeTone } from "./badge";
@@ -503,6 +505,7 @@ export function PromptChip({
 
 export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
   icon?: IconName;
+  illustration?: IllustrationName;
   title: string;
   body?: string;
   action?: React.ReactNode;
@@ -511,6 +514,7 @@ export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
 /** EmptyState — centered icon + title + body + optional CTA. */
 export function EmptyState({
   icon = "inbox",
+  illustration,
   title,
   body,
   action,
@@ -533,22 +537,26 @@ export function EmptyState({
       }}
       {...props}
     >
-      <span
-        className="fu-reset"
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 48,
-          height: 48,
-          borderRadius: 14,
-          background: "var(--lm-surface-secondary)",
-          color: "var(--lm-text-tertiary)",
-          marginBottom: 4,
-        }}
-      >
-        <Icon name={icon} size={22} />
-      </span>
+      {illustration ? (
+        <Illustration name={illustration} width={160} />
+      ) : (
+        <span
+          className="fu-reset"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 48,
+            height: 48,
+            borderRadius: 14,
+            background: "var(--lm-surface-secondary)",
+            color: "var(--lm-text-tertiary)",
+            marginBottom: 4,
+          }}
+        >
+          <Icon name={icon} size={22} />
+        </span>
+      )}
       <Text variant="heading" color="primary">
         {title}
       </Text>

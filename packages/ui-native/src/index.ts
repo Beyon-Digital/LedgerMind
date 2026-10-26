@@ -45,7 +45,13 @@ export {
   TaskRow,
   WorkspaceSwitcher,
 } from "./molecules";
-export type { ListRowProps, NavItemLayout, NavItemSpec, NoticeTone, StepState } from "./molecules";
+export type {
+  ListRowProps,
+  NavItemLayout,
+  NavItemSpec,
+  NoticeTone,
+  StepState,
+} from "./molecules";
 export {
   CardShell,
   CashFlowCard,
@@ -58,9 +64,13 @@ export {
   PageHeader,
 } from "./organisms";
 export type { DataCardFilter, ReportRow } from "./organisms";
-export {
-  THEME_STORAGE_KEY,
-  ThemeProvider,
-  useTheme,
+export { THEME_STORAGE_KEY, ThemeProvider, useTheme } from "./theme";
+export type {
+  NativeTheme,
+  ResolvedTheme,
+  ThemeMode,
+  ThemePersister,
 } from "./theme";
-export type { NativeTheme, ResolvedTheme, ThemeMode, ThemePersister } from "./theme";
+
+export { Illustration, type IllustrationProps } from "./illustration";
+export type { IllustrationName } from "@finops/icons";

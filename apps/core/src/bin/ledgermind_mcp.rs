@@ -93,8 +93,15 @@ fn rpc_error(id: &serde_json::Value, message: impl Into<String>) -> serde_json::
     })
 }
 
+fn main() {
+    if let Some(code) = core_lib::document_process::maybe_run_worker() {
+        std::process::exit(code);
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let mut data_dir_arg: Option<std::path::PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

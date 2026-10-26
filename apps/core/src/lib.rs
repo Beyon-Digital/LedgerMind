@@ -9,6 +9,7 @@ pub mod auth;
 pub mod config;
 pub mod copilot;
 pub mod db;
+pub mod document_process;
 pub mod errors;
 pub mod finance;
 pub mod graphql;
@@ -17,7 +18,6 @@ pub mod ledger;
 pub mod local;
 pub mod mcp;
 pub mod media;
-#[cfg(feature = "ocr")]
 pub mod ocr;
 pub mod realtime;
 pub mod render;

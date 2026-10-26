@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 pub mod domains;
 mod errs;
+mod extraction;
 pub mod meta;
 mod ops;
 pub mod readmodels;
@@ -22,5 +23,6 @@ pub fn v2_router() -> Router<AppState> {
         .merge(domains::router())
         .merge(meta::router())
         .merge(readmodels::router())
+        .merge(extraction::router())
         .merge(tax::router())
 }

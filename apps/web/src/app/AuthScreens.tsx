@@ -5,6 +5,7 @@ import {
   Choice,
   FormField,
   LogoMark,
+  Illustration,
   Notice,
   Select,
   Spinner,
@@ -17,13 +18,13 @@ import {
   authConfigured,
   beginSignIn,
   bootstrapLocalSession,
-  completeCloudConnect,
-  consumeAuthIntent,
-  consumeCallback,
-  exchangeCallback,
+  finishAuthCallback,
+  rememberAuthReturnPath,
+  consumeAuthReturnPath,
 } from "../lib/auth";
 import {
   EmailAuthUnavailable,
+  devAuthAvailable,
   acceptToken,
   requestEmailCode,
   verifyEmailCode,
@@ -31,326 +32,379 @@ import {
 import { Link, navigate } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { selectWorkspace } from "../lib/active-workspace";
+import "./AuthScreens.css";
 
-export function SignInGate(): React.JSX.Element {
-  const start = () => {
-    sessionStorage.setItem("ledgermind.after_sign_in", window.location.pathname);
-    void beginSignIn();
-  };
-  if (isLocalRuntime()) {
-    // Local mode: the loopback session token is minted at bootstrap; landing
-    // here means that mint failed. Retry re-asks the embedded runtime.
-    return (
-      <main className="lm-gate">
-        <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
-          <LogoMark />
-          <div>
-            <Text as="h1" variant="title" color="primary">
-              Local session unavailable.
-            </Text>
-            <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-              The embedded runtime did not issue a session. This usually means it is still starting.
-            </Text>
-          </div>
-          <Button
-            onClick={() => {
-              void bootstrapLocalSession()
-                .then(() => window.location.reload())
-                .catch(() => undefined);
-            }}
-          >
-            Retry connection
-          </Button>
-        </Surface>
-      </main>
-    );
-  }
+function AuthFrame({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
   return (
-    <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
-        <LogoMark />
-        <div>
-          <Text as="h1" variant="title" color="primary">
-            Accounting that keeps its calm.
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            Your workspace is ready when you are. Sign in to continue to the books.
+    <main className="lm-gate lm-auth-gate">
+      <Surface
+        tone="primary"
+        radius="3xl"
+        bordered
+        elevation="lg"
+        className="lm-gate-card lm-auth-card"
+      >
+        <div className="lm-auth-brand">
+          <LogoMark size={30} />
+          <Text variant="smallMedium" color="primary">
+            LedgerMind
           </Text>
         </div>
-        {authConfigured() ? (
-          <>
-            <Button onClick={start}>Sign in securely</Button>
-            <Link href="/app/sign-in">
-              <Text variant="small" color="accent">
-                Sign in with an email code
-              </Text>
-            </Link>
-          </>
-        ) : (
-          <Surface tone="secondary" radius="lg" style={{ padding: 12 }}>
-            <Text variant="smallMedium" color="primary">
-              Local auth is not configured.
-            </Text>
-            <Text variant="small" color="secondary" style={{ display: "block", marginTop: 4 }}>
-              Set VITE_AUTH_ISSUER_URL, VITE_AUTH_CLIENT_ID, and VITE_AUTH_AUDIENCE to connect your
-              identity provider.
-            </Text>
-          </Surface>
-        )}
-        <Link href="/">
-          <Text variant="small" color="accent">
-            Back to product overview
+        <div className="lm-auth-art">
+          <Illustration name="security" width={192} />
+        </div>
+        <div className="lm-auth-heading">
+          <Text as="h1" variant="title" color="primary">
+            {title}
           </Text>
-        </Link>
+          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
+            {description}
+          </Text>
+        </div>
+        {children}
       </Surface>
     </main>
   );
 }
 
-// Module-level claim: React StrictMode mounts the callback effect twice, and
-// the second pass must not re-run the exchange — it would consume the
-// (already-removed) cloud intent and store the issuer token as the local
-// bearer. The claim survives effect re-runs for the page's lifetime, which is
-// fine because the callback URL is single-use.
-let authCallbackClaimed = false;
+function OverviewLink(): React.JSX.Element {
+  return (
+    <Link href="/">
+      <Text variant="small" color="accent">
+        Back to product overview
+      </Text>
+    </Link>
+  );
+}
+
+function useSignInAction(): { start: () => void; busy: boolean; error: string | null } {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    void beginSignIn().catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "Sign-in could not start. Try again.");
+      setBusy(false);
+    });
+  };
+  return { start, busy, error };
+}
+
+export function SignInGate(): React.JSX.Element {
+  const signIn = useSignInAction();
+  const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const [connecting, setConnecting] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const start = () => {
+    rememberAuthReturnPath(returnPath);
+    signIn.start();
+  };
+  if (isLocalRuntime()) {
+    return (
+      <AuthFrame
+        title="Let’s reconnect your workspace."
+        description="Your books are stored on this device. The local connection may still be starting."
+      >
+        {connectionError ? (
+          <Notice tone="warning" title="Connection unavailable" role="alert">
+            {connectionError}
+          </Notice>
+        ) : null}
+        <Button
+          loading={connecting}
+          disabled={connecting}
+          onClick={() => {
+            setConnecting(true);
+            setConnectionError(null);
+            void bootstrapLocalSession()
+              .then(() => window.location.reload())
+              .catch(() => {
+                setConnectionError(
+                  "The workspace is still unavailable. Keep LedgerMind open for a moment, then retry. If this continues, reopen the app.",
+                );
+                setConnecting(false);
+              });
+          }}
+        >
+          {connecting ? "Connecting…" : "Retry connection"}
+        </Button>
+      </AuthFrame>
+    );
+  }
+  return (
+    <AuthFrame
+      title="Welcome back to your books."
+      description="Sign in securely to pick up where you left off."
+    >
+      {authConfigured() ? (
+        <Button loading={signIn.busy} disabled={signIn.busy} onClick={start}>
+          Continue with single sign-on
+        </Button>
+      ) : (
+        <Notice tone="warning" title="Sign-in is unavailable">
+          Ask your workspace administrator to enable single sign-on for this workspace.
+        </Notice>
+      )}
+      {signIn.error ? (
+        <Notice tone="danger" title="Sign-in didn’t start" role="alert">
+          {signIn.error}
+        </Notice>
+      ) : null}
+      {import.meta.env.DEV ? (
+        <Link href="/app/sign-in" onClick={() => rememberAuthReturnPath(returnPath)}>
+          <Text variant="small" color="accent">
+            Development sign-in options
+          </Text>
+        </Link>
+      ) : null}
+      <Text variant="caption" color="tertiary">
+        Your identity provider handles your credentials securely.
+      </Text>
+      <OverviewLink />
+    </AuthFrame>
+  );
+}
 
 export function AuthCallback(): React.JSX.Element {
-  const [message, setMessage] = useState("Finishing your secure sign-in…");
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
-    const finish = async () => {
-      if (authCallbackClaimed) return;
-      authCallbackClaimed = true;
-      const callback = consumeCallback();
-      if (!callback) {
-        setMessage("This sign-in link is incomplete or expired.");
-        return;
-      }
-      const intent = consumeAuthIntent();
-      try {
-        if (intent === "cloud") {
-          await completeCloudConnect(callback.code, callback.verifier);
-          if (!cancelled) navigate("/app/settings");
-          return;
-        }
-        await exchangeCallback(callback.code, callback.verifier);
+    void finishAuthCallback()
+      .then((destination) => {
+        if (!cancelled) navigate(destination);
+      })
+      .catch((cause: unknown) => {
         if (!cancelled)
-          navigate(sessionStorage.getItem("ledgermind.after_sign_in") ?? "/app/onboarding");
-      } catch (error) {
-        if (!cancelled)
-          setMessage(error instanceof Error ? error.message : "Sign-in could not be completed.");
-      }
-    };
-    void finish();
+          setError(
+            cause instanceof Error ? cause.message : "Sign-in could not be completed. Start again.",
+          );
+      });
     return () => {
       cancelled = true;
     };
   }, []);
   return (
-    <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
-        <LogoMark />
-        <div>
-          <Text as="h1" variant="title" color="primary">
-            One moment.
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            {message}
+    <AuthFrame
+      title={error ? "Let’s try signing in again." : "Opening your workspace…"}
+      description={error ?? "We’re finishing your secure connection. This usually takes a moment."}
+    >
+      {error ? (
+        <Button onClick={() => navigate(isLocalRuntime() ? "/app/settings" : "/app/sign-in")}>
+          {isLocalRuntime() ? "Back to settings" : "Back to sign-in"}
+        </Button>
+      ) : (
+        <div className="lm-auth-status" role="status">
+          <Spinner size={18} />
+          <Text variant="small" color="secondary">
+            Confirming your session
           </Text>
         </div>
-        {message.includes("could not") || message.includes("incomplete") ? (
-          <Button variant="secondary" onClick={() => navigate("/app/onboarding")}>
-            Try again
-          </Button>
-        ) : null}
-      </Surface>
-    </main>
+      )}
+    </AuthFrame>
   );
 }
-
-// ---------------------------------------------------------------------------
-// screen.sign-in — email-first sign in (UX v2.0.1 lifecycle lane).
-// The email-code path runs through the `email-auth` transport seam: real
-// against the dev issuer, honestly unavailable elsewhere. Single sign-on
-// stays the production path.
-// ---------------------------------------------------------------------------
 
 const PENDING_EMAIL_KEY = "ledgermind.pending_email";
 
 export function SignInPage(): React.JSX.Element {
   const [email, setEmail] = useState("");
-  const [state, setState] = useState<"idle" | "sending">("idle");
+  const [sending, setSending] = useState(false);
+  const [demoAvailable, setDemoAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
-
+  const signIn = useSignInAction();
+  useEffect(() => {
+    let cancelled = false;
+    void devAuthAvailable().then((available) => {
+      if (!cancelled) setDemoAvailable(available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setState("sending");
+    if (sending) return;
+    setSending(true);
     setError(null);
     try {
       const result = await requestEmailCode(email.trim());
       if (!result.delivered) {
-        setError(result.reason ?? "Email sign-in is unavailable.");
+        setError(result.reason ?? "Development sign-in is unavailable.");
         return;
       }
       sessionStorage.setItem(PENDING_EMAIL_KEY, email.trim());
       navigate("/app/verify-code");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not send the code.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Development sign-in could not start.");
     } finally {
-      setState("idle");
+      setSending(false);
     }
   };
-
+  if (isLocalRuntime()) return <SignInGate />;
   return (
-    <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
-        <LogoMark />
-        <div>
-          <Text as="h1" variant="title" color="primary">
-            Sign in to LedgerMind
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            Enter your work email — we&apos;ll send a one-time code.
+    <AuthFrame
+      title="Sign in to LedgerMind"
+      description="One secure connection to your workspace, documents, and team."
+    >
+      {authConfigured() ? (
+        <Button loading={signIn.busy} disabled={signIn.busy || sending} onClick={signIn.start}>
+          Continue with single sign-on
+        </Button>
+      ) : demoAvailable === false ? (
+        <Notice tone="warning" title="Sign-in is unavailable">
+          Ask your workspace administrator to enable single sign-on for this workspace.
+        </Notice>
+      ) : null}
+      {signIn.error ? (
+        <Notice tone="danger" title="Sign-in didn’t start" role="alert">
+          {signIn.error}
+        </Notice>
+      ) : null}
+      {demoAvailable === null ? (
+        <div className="lm-auth-status" role="status">
+          <Spinner size={16} />
+          <Text variant="small" color="secondary">
+            Checking sign-in options
           </Text>
         </div>
-        <form className="lm-form" onSubmit={submit}>
-          <TextField
-            required
-            type="email"
-            inputMode="email"
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.currentTarget.value)}
-            placeholder="you@company.com"
-            aria-label="Email"
-            autoFocus
-          />
+      ) : null}
+      {demoAvailable ? (
+        <form className="lm-form lm-auth-demo" onSubmit={submit}>
+          <Notice tone="info" title="Development preview">
+            No email is sent. Use a work email and any six digits to open the development workspace.
+          </Notice>
+          <FormField label="Work email">
+            <TextField
+              required
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.currentTarget.value)}
+              placeholder="you@company.com"
+              aria-label="Work email"
+            />
+          </FormField>
           {error ? (
-            <Notice tone="warning" title="Email sign-in">
+            <Notice tone="danger" title="Development sign-in" role="alert">
               {error}
             </Notice>
           ) : null}
-          <Button type="submit" loading={state === "sending"}>
-            {state === "sending" ? "Sending code…" : "Continue with email"}
+          <Button
+            type="submit"
+            variant="secondary"
+            loading={sending}
+            disabled={sending || signIn.busy}
+          >
+            {sending ? "Opening preview…" : "Continue to development preview"}
           </Button>
         </form>
-        {authConfigured() ? (
-          <Button variant="secondary" onClick={() => void beginSignIn()}>
-            Continue with single sign-on
-          </Button>
-        ) : null}
-        <Link href="/">
-          <Text variant="small" color="accent">
-            Back to product overview
-          </Text>
-        </Link>
-      </Surface>
-    </main>
+      ) : null}
+      <Text variant="caption" color="tertiary">
+        Your identity provider handles your credentials securely.
+      </Text>
+      <OverviewLink />
+    </AuthFrame>
   );
 }
-
-// ---------------------------------------------------------------------------
-// screen.verify-code — the one-time code entry.
-// ---------------------------------------------------------------------------
 
 export function VerifyCodePage(): React.JSX.Element {
   const [email] = useState(() => sessionStorage.getItem(PENDING_EMAIL_KEY) ?? "");
   const [code, setCode] = useState("");
-  const [state, setState] = useState<"idle" | "verifying" | "resending">("idle");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resent, setResent] = useState(false);
-
+  const [demoAvailable, setDemoAvailable] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!email) navigate("/app/sign-in");
+    if (!email) {
+      navigate("/app/sign-in");
+      return;
+    }
+    let cancelled = false;
+    void devAuthAvailable().then((available) => {
+      if (!cancelled) setDemoAvailable(available);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [email]);
-
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setState("verifying");
+    if (busy) return;
+    setBusy(true);
     setError(null);
     try {
       const { token } = await verifyEmailCode(email, code.trim());
       acceptToken(token);
       sessionStorage.removeItem(PENDING_EMAIL_KEY);
-      navigate("/app/ask");
-    } catch (e) {
+      navigate(consumeAuthReturnPath("/app/ask"));
+    } catch (cause) {
       setError(
-        e instanceof EmailAuthUnavailable
-          ? e.reason
-          : e instanceof Error
-            ? e.message
-            : "The code could not be verified.",
+        cause instanceof EmailAuthUnavailable
+          ? cause.reason
+          : cause instanceof Error
+            ? cause.message
+            : "Development sign-in failed.",
       );
-      setState("idle");
+      setBusy(false);
     }
   };
-
   return (
-    <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
-        <LogoMark />
-        <div>
-          <Text as="h1" variant="title" color="primary">
-            Check your email
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            We sent a 6-digit code to {email || "your email"} — enter it below to sign in.
-          </Text>
-        </div>
+    <AuthFrame
+      title="Open the development workspace"
+      description={`This preview uses ${email || "your email"}. No verification email is sent.`}
+    >
+      {demoAvailable ? (
         <form className="lm-form" onSubmit={submit}>
-          <TextField
-            required
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="\d{6}"
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.currentTarget.value.replaceAll(/\D/g, "").slice(0, 6))}
-            placeholder="000000"
-            aria-label="One-time code"
-            autoFocus
-            style={{ letterSpacing: "0.4em", textAlign: "center" }}
-          />
+          <FormField
+            label="Development code"
+            hint="Enter any six digits. This option is only available in development."
+          >
+            <TextField
+              required
+              inputMode="numeric"
+              autoComplete="off"
+              pattern="\d{6}"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.currentTarget.value.replaceAll(/\D/g, "").slice(0, 6))}
+              placeholder="000000"
+              aria-label="Development code"
+              autoFocus
+              style={{ letterSpacing: "0.4em", textAlign: "center" }}
+            />
+          </FormField>
           {error ? (
-            <Notice tone="danger" title="Verification failed">
+            <Notice tone="danger" title="Sign-in failed" role="alert">
               {error}
             </Notice>
           ) : null}
-          {resent ? (
-            <Notice tone="positive" title="Code resent">
-              A fresh code is on its way to {email}.
-            </Notice>
-          ) : null}
-          <Button type="submit" loading={state === "verifying"}>
-            {state === "verifying" ? "Verifying…" : "Verify and sign in"}
+          <Button type="submit" loading={busy} disabled={busy || code.length !== 6}>
+            {busy ? "Opening workspace…" : "Open development workspace"}
           </Button>
         </form>
-        <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
-          <Button
-            variant="ghost"
-            size="sm"
-            loading={state === "resending"}
-            onClick={() => {
-              setState("resending");
-              setResent(false);
-              void requestEmailCode(email)
-                .then((r) => {
-                  setResent(r.delivered);
-                  if (!r.delivered) setError(r.reason ?? "Could not resend the code.");
-                })
-                .finally(() => setState("idle"));
-            }}
-          >
-            Resend code
-          </Button>
-          <Link href="/app/sign-in">
-            <Text variant="small" color="accent">
-              Use a different email
-            </Text>
-          </Link>
-        </div>
-      </Surface>
-    </main>
+      ) : demoAvailable === false ? (
+        <Notice tone="warning" title="Preview sign-in is unavailable">
+          Use single sign-on to connect to this workspace.
+        </Notice>
+      ) : (
+        <Spinner size={18} />
+      )}
+      <Link href="/app/sign-in">
+        <Text variant="small" color="accent">
+          Back to sign-in options
+        </Text>
+      </Link>
+    </AuthFrame>
   );
 }
 
@@ -375,7 +429,7 @@ const MONTHS = [
   "December",
 ] as const;
 
-type ProvisionPhase = "idle" | "submitting" | "provisioning" | "done" | "failed";
+type ProvisionPhase = "idle" | "submitting" | "provisioning" | "offline" | "done" | "failed";
 
 export function Onboarding(): React.JSX.Element {
   const [name, setName] = useState("");
@@ -392,6 +446,7 @@ export function Onboarding(): React.JSX.Element {
   useEffect(() => {
     if (!operationId || phase !== "provisioning") return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
         const op = await financeV2Api.provisioningOperation(operationId);
@@ -412,10 +467,10 @@ export function Onboarding(): React.JSX.Element {
           );
           return;
         }
-        setTimeout(() => void poll(), 1200);
+        timer = setTimeout(() => void poll(), 1200);
       } catch (e) {
         if (!cancelled) {
-          setPhase("failed");
+          setPhase("offline");
           setError(e instanceof Error ? e.message : "Provisioning failed.");
         }
       }
@@ -423,6 +478,7 @@ export function Onboarding(): React.JSX.Element {
     void poll();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [operationId, phase]);
 
@@ -431,22 +487,28 @@ export function Onboarding(): React.JSX.Element {
     setPhase("submitting");
     setError(null);
     try {
-      const op = await financeV2Api.provisionCompany(
-        {
-          organization: { kind: "new", name },
-          entity_display_name: name,
-          preferences: {
-            base_currency: currency,
-            country,
-            fiscal_year_start_month: fiscalMonth,
-            business_type: businessType,
-          },
-          accounting_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      const payload = {
+        organization: { kind: "new" as const, name: name.trim() },
+        entity_display_name: name.trim(),
+        preferences: {
+          base_currency: currency,
+          country,
+          fiscal_year_start_month: fiscalMonth,
+          business_type: businessType,
         },
-        commandIdempotencyKey("meta.provision_company", { name, currency, country }),
+        accounting_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      };
+      const op = await financeV2Api.provisionCompany(
+        payload,
+        commandIdempotencyKey("meta.provision_company", payload),
       );
       setOperationId(op.id);
-      setPhase(op.state === "ACTIVE" ? "done" : "provisioning");
+      setPhase(op.state === "ACTIVE" ? "done" : op.state === "FAILED" ? "failed" : "provisioning");
+      if (op.state === "FAILED")
+        setError(
+          [op.failure_code, op.failure_detail].filter(Boolean).join(" — ") ||
+            "Provisioning failed.",
+        );
       if (op.state === "ACTIVE") {
         if (op.result_tenant_id) selectWorkspace(op.result_tenant_id);
         navigate("/app/welcome");
@@ -461,7 +523,7 @@ export function Onboarding(): React.JSX.Element {
 
   const busy = phase === "submitting" || phase === "provisioning";
   return (
-    <main className="lm-gate">
+    <main className="lm-gate lm-auth-gate">
       <Surface
         tone="primary"
         radius="3xl"
@@ -472,9 +534,12 @@ export function Onboarding(): React.JSX.Element {
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <LogoMark size={28} />
-          <Text variant="caption" color="tertiary" style={{ textTransform: "uppercase" }}>
+          <Text variant="smallMedium" color="secondary">
             Set up your business
           </Text>
+        </div>
+        <div className="lm-auth-art">
+          <Illustration name="welcome" width={160} />
         </div>
         <div>
           <Text as="h1" variant="title" color="primary">
@@ -484,12 +549,31 @@ export function Onboarding(): React.JSX.Element {
             We&apos;ll create a clean chart of accounts and keep these choices editable as you grow.
           </Text>
         </div>
-        {phase === "provisioning" ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <Spinner size={18} />
-            <Text variant="body" color="secondary">
-              Provisioning your workspace — books, taxes, and the chart are being prepared.
-            </Text>
+        {phase === "provisioning" || phase === "offline" ? (
+          <div className="lm-form">
+            {phase === "offline" ? (
+              <>
+                <Notice tone="warning" title="We lost the connection" role="alert">
+                  Your setup request is saved. Reconnect to check its progress without creating
+                  another workspace.
+                </Notice>
+                <Button
+                  onClick={() => {
+                    setError(null);
+                    setPhase("provisioning");
+                  }}
+                >
+                  Check setup progress
+                </Button>
+              </>
+            ) : (
+              <div className="lm-auth-status" role="status">
+                <Spinner size={18} />
+                <Text variant="body" color="secondary">
+                  Preparing your workspace, books, and chart of accounts.
+                </Text>
+              </div>
+            )}
           </div>
         ) : (
           <form className="lm-form" onSubmit={submit}>
@@ -546,7 +630,7 @@ export function Onboarding(): React.JSX.Element {
                 ))}
               </Select>
             </FormField>
-            <div role="radiogroup" aria-label="What does the business sell?">
+            <div role="group" aria-label="What does the business sell?">
               <Text
                 variant="smallMedium"
                 color="secondary"
@@ -554,20 +638,21 @@ export function Onboarding(): React.JSX.Element {
               >
                 What does the business sell?
               </Text>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div
+                className="lm-onboarding-choices"
+                style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}
+              >
                 <Choice
                   title="Services"
                   subtitle="Projects, retainers, consulting"
                   selected={businessType === "service"}
                   onClick={() => setBusinessType("service")}
-                  aria-checked={businessType === "service"}
                 />
                 <Choice
                   title="Products"
                   subtitle="Stock, sales, and inventory"
                   selected={businessType === "retail"}
                   onClick={() => setBusinessType("retail")}
-                  aria-checked={businessType === "retail"}
                 />
               </div>
             </div>
@@ -611,6 +696,9 @@ export function WelcomePage(): React.JSX.Element {
     <main className="lm-gate">
       <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
         <LogoMark />
+        <div className="lm-auth-art">
+          <Illustration name="success" width={176} />
+        </div>
         <div>
           <Text as="h1" variant="title" color="primary">
             Your workspace is ready.

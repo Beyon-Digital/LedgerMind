@@ -6127,5 +6127,44 @@
     "desktop": "https://www.figma.com/proto/ow2pqKhjHANUgc2VLe4C7g?node-id=8-2&starting-point-node-id=8%3A2&scaling=scale-down",
     "mobile": "https://www.figma.com/proto/ow2pqKhjHANUgc2VLe4C7g?node-id=16-2&starting-point-node-id=16%3A2&scaling=scale-down",
     "cover": "https://www.figma.com/proto/ow2pqKhjHANUgc2VLe4C7g?node-id=26-2&starting-point-node-id=26%3A2&scaling=scale-down"
-  }
+  },
+  "implementation_extensions": [
+    {
+      "date": "2026-10-20",
+      "name": "Paper studio, recovery, and authentication",
+      "authority": "Source-authored implementation extension; historical Figma node IDs and design_version remain unchanged.",
+      "shared_artwork": {
+        "source": "packages/icons/src/illustrations.ts",
+        "web": "@finops/ui Illustration",
+        "native": "@finops/ui-native Illustration",
+        "names": [
+          "documents",
+          "banking",
+          "welcome",
+          "tasks",
+          "ask",
+          "success",
+          "security"
+        ],
+        "view_box": "0 0 240 180",
+        "default_width": 160,
+        "meaning": "Decorative by default; optional accessible label only for information not repeated in adjacent text.",
+        "figma_node_id": null
+      },
+      "icons": {
+        "source": "packages/icons/src/studio-glyphs.ts",
+        "view_box": "0 0 24 24",
+        "contract": "Existing icon names and aliases retained; stroke clearance and connected geometry corrected."
+      },
+      "surface_coverage": {
+        "Home": "Task empty state, real retry, action icon labels.",
+        "Tasks": "Illustrated clear queue, initial loading, partial failure retry.",
+        "Money": "Activity empty state, initial loading, action and metric iconography.",
+        "Ask": "Illustrated start state explaining sources and approval.",
+        "Auth": "Shared security/welcome/success art, configured SSO, truthful development email seam, callback and setup recovery."
+      },
+      "motion": "Static artwork; existing short control feedback; shared skeleton, spinner and overlay animations disabled with reduced motion.",
+      "verification": "Requires targeted package checks and rendered browser review; native device and production release are separate evidence."
+    }
+  ]
 }

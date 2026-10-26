@@ -28,7 +28,14 @@ interface ErrorDetail {
 async function readErrorDetail(response: Response): Promise<ErrorDetail> {
   try {
     const body = (await response.json()) as {
-      error?: { message?: unknown; code?: unknown; reason?: unknown; next_action?: unknown } | string;
+      error?:
+        | {
+            message?: unknown;
+            code?: unknown;
+            reason?: unknown;
+            next_action?: unknown;
+          }
+        | string;
     };
     if (typeof body?.error === "string") return { detail: body.error };
     if (body?.error && typeof body.error === "object") {
@@ -40,7 +47,12 @@ async function readErrorDetail(response: Response): Promise<ErrorDetail> {
           nextAction: typeof nextAction === "string" ? nextAction : undefined,
         };
       }
-      if (typeof message === "string") return { detail: message };
+      if (typeof message === "string")
+        return {
+          detail: message,
+          code: typeof code === "string" ? code : undefined,
+          nextAction: typeof nextAction === "string" ? nextAction : undefined,
+        };
     }
   } catch {
     // non-JSON error body — fall through to the status-only message
@@ -54,7 +66,11 @@ async function readErrorDetail(response: Response): Promise<ErrorDetail> {
 function networkOrRethrow(e: unknown): never {
   if (e instanceof DOMException && e.name === "AbortError") throw e;
   if (e instanceof ApiError) throw e;
-  throw new ApiError(0, "network", e instanceof Error ? e.message : "Network request failed");
+  throw new ApiError(
+    0,
+    "network",
+    e instanceof Error ? e.message : "Network request failed",
+  );
 }
 
 async function throwApiError(response: Response): Promise<never> {
@@ -62,7 +78,9 @@ async function throwApiError(response: Response): Promise<never> {
   throw new ApiError(
     response.status,
     errorKind(response.status),
-    detail ? `${detail} (${response.status})` : `Could not load live data (${response.status}).`,
+    detail
+      ? `${detail} (${response.status})`
+      : `Could not load live data (${response.status}).`,
     code,
     nextAction,
   );
@@ -81,7 +99,8 @@ async function wireRequest(
   const token = await env.getAccessToken();
   const headers = new Headers(init.headers);
   for (const [k, v] of Object.entries(options.headers ?? {})) headers.set(k, v);
-  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("content-type"))
+    headers.set("content-type", "application/json");
   if (token) headers.set("authorization", `Bearer ${token}`);
   // Every tenant-scoped call carries the EXPLICITLY active workspace id —
   // never a first-membership accident. Headers are set at send time, so a
@@ -95,12 +114,17 @@ async function wireRequest(
   if (options.signal) {
     if (options.signal.aborted) controller.abort(options.signal.reason);
     else
-      options.signal.addEventListener("abort", () => controller.abort(options.signal?.reason), {
-        once: true,
-      });
+      options.signal.addEventListener(
+        "abort",
+        () => controller.abort(options.signal?.reason),
+        {
+          once: true,
+        },
+      );
   }
   env.registerAbortController?.(controller);
-  const baseUrl = typeof env.apiBaseUrl === "function" ? env.apiBaseUrl() : env.apiBaseUrl;
+  const baseUrl =
+    typeof env.apiBaseUrl === "function" ? env.apiBaseUrl() : env.apiBaseUrl;
   return {
     init: { ...init, headers, signal: controller.signal },
     url: `${baseUrl}${path}`,
@@ -151,7 +175,10 @@ export async function apiFetch(
   const wired = await wireRequest(path, init, options);
   try {
     const response = await doFetch(wired).catch(networkOrRethrow);
-    if (!response.ok && !(options.allowStatuses ?? []).includes(response.status)) {
+    if (
+      !response.ok &&
+      !(options.allowStatuses ?? []).includes(response.status)
+    ) {
       await throwApiError(response);
     }
     return { response, release: wired.release };

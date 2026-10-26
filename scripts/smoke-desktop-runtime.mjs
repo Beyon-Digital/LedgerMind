@@ -10,9 +10,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { resolveTarget, verifyInputs } from './desktop-build.mjs';
 import { checkTaxRuntime } from './smoke-desktop-tax.mjs';
+import { checkDocumentRuntime } from './smoke-desktop-documents.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 let taxRuntimeReopened = false;
+let documentRuntime;
 const target = resolveTarget(['--target', process.argv[2]], undefined, undefined);
 const { sidecar, webDir } = verifyInputs(join(root, 'apps', 'desktop', 'src-tauri'), target);
 // Include spaces as in macOS Application Support and Windows user profiles.
@@ -121,7 +123,8 @@ async function checkRuntime(runtime) {
   await json(origin, '/api/v2/finance/capabilities', { headers });
   const tax = await checkTaxRuntime(origin, headers, taxRuntimeReopened);
   taxRuntimeReopened = true;
-  return { tenant: session.tenant_id, user: session.user_id, tax };
+  documentRuntime = await checkDocumentRuntime(origin, headers, documentRuntime);
+  return { tenant: session.tenant_id, user: session.user_id, tax, document: documentRuntime };
 }
 
 let runtime;
@@ -133,7 +136,7 @@ try {
   const reopened = await checkRuntime(runtime);
   assert.deepEqual(reopened, first, 'Relaunch must preserve the same local tenant and user');
   await stopRuntime(runtime, true);
-  console.log('Desktop and tax API runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
+  console.log('Desktop runtime smoke passed: bundled PostgreSQL/OCR, SPA, local auth/finance API, PDF/image/scan extraction, durable extraction worker, graceful close, same-database relaunch, exact tax draft revisions, replay and historical previews.');
 } finally {
   if (runtime && !runtime.exited) await stopRuntime(runtime);
   await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
