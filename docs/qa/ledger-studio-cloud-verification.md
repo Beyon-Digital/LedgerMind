@@ -4,6 +4,8 @@ Status: cloud functional verification passes, including the final counted
 PostgreSQL gate: **676 passed, zero failed or ignored**, in 2690 seconds.
 Merge/release acceptance remains pending separately approved live-AI verification
 and the explicitly unrun platform/vendor checks below.
+The later web-session and actual Py-mono verification is recorded separately in
+[the authentication handoff](ledger-studio-pymono-auth.md).
 
 ## Source and provenance
 
@@ -14,12 +16,14 @@ At the user's request, the task was rebased onto freshly fetched main
 PR #139, so durable PDF extraction and auth recovery are upstream dependencies.
 No unrelated feature branch was merged by this continuation.
 
-The final code and browser harness checkpoint is
+The finance/redesign code and browser harness checkpoint is
 `6c935fadc217acde730b3cd299af66c8856c4e5b`. The final full PostgreSQL gate ran
 at `7643396046189da05769cb1240dbe0d7e9855757`, after three test-only migration
 fixtures were corrected to declare explicit perimeter scopes. Executable source
-and browser harnesses are unchanged between those checkpoints; subsequent QA
-commits change documentation only. All 58 original task
+and browser harnesses are unchanged between those checkpoints. The subsequent
+authentication follow-up adds browser session handling at `b9ca62a` and callback
+claim checks at `308cb69`; it does not change the core/worker executable source.
+All 58 original task
 paths were retained: four support files are already byte-identical in main
 (icons index, shared illustration, rows and UI index), and the other 54 remain
 in the task diff. The exact source was fetched from GitHub; no Library archive
@@ -36,7 +40,7 @@ durable Copilot APIs. The loopback model and identity issuer are fixtures.
 | --- | --- | --- |
 | Coherent product theme, icons and illustrations | 34 bespoke glyph masters, seven themed vector plates, shared ledger mark; real Chromium review of studio shell, overview, auth, Copilot, accounting, documents and settings | Browser visual review is not exhaustive accessibility or native acceptance |
 | Responsive exact money | Posted 15-digit and maximum positive/negative balances; exact raw selection and 320/375/390/768px bounds checked. Final production run verifies actual journal and receipt readback | Earlier maximum-value reports supplement the final 15-digit production run; not a physical keyboard/device test |
-| First company and authorization | Real RS256/JWKS/PKCE browser flow from zero assignments, wizard provisioning, welcome and accounting, unchanged bearer after reload; PostgreSQL regression rejects invalid/expired/wrong-issuer/wrong-audience tokens and foreign tenant/book access | Issuer is synthetic; real IdP/OTP delivery is unrun. Provisioning rejects existing profiles bound to a different issuer; no silent rebinding or grant backfill |
+| First company and authorization | Real RS256/JWKS/PKCE browser flow from zero assignments, wizard provisioning, welcome and accounting; later actual Py-mono email/phone OTP, stable pairwise identity, refresh, recovery and scoped logout pass 8/8 with its non-delivering sink. PostgreSQL rejects invalid/expired/wrong-issuer/wrong-audience tokens and foreign tenant/book access | External email/SMS delivery and deployed registration remain unverified. Provisioning rejects profiles bound to a different issuer; no silent rebinding or grant backfill |
 | Workspace isolation and navigation | Real menu switches between two HTTP-created companies with distinct account rows, correct tenant/book reads and no cross-workspace rows; original bearer remains unchanged | Same authorized user owns both companies; separate-user denials are covered by the HTTP/PostgreSQL regressions |
 | Accounting and recovery | UI account creation, exact balanced journal, reload/drilldown and original receipt recovery without resubmission; HTTP idempotency, changed-payload conflicts, receipt/claim and GL assertions | Broad finance regression gate passes; individual flows do not certify every financial operation |
 | Incoming money and banking | Invoice issue, partial receipts, exact allocation, excess unapplied cash and subledger/GL tie-out; actual worker imports statement bytes and matches existing receipts through canonical commands | Live collections/provider behavior and full browser invoice/reconciliation journeys are not established by this harness |
@@ -73,7 +77,7 @@ SQL or advanced by direct drain/commit helpers.
 No tenant reset, production data migration, silent issuer rebinding or broad
 permission backfill was used.
 
-## Executed gates
+## Executed finance/redesign gates before the session follow-up
 
 | Gate | Result | Evidence in cloud workspace |
 | --- | --- | --- |
@@ -149,11 +153,10 @@ Nyay/OpenRouter key was acquired or transferred; no live inference, paid call,
 public deployment or new hosted Actions run is claimed. Skipped CI is unrun,
 not passing, and required protections must not be bypassed.
 
-The existing PR #141 branch remains an unchanged, reviewable handoff. The
-publication path is a separate `codex/ledger-studio-cloud` branch/PR linked to
-#141, preserving its published history. Fresh remote main was confirmed at
-`553b44c95dc20979defc60c77010af32091aed4b` after the final gate; the original
-branch remained at `dc5d302a8ecfb972a41290329a5dbf82770456d0` and the cloud
-branch did not yet exist. Verify the final remote head after pushing and record
-an exact merge SHA only after an actual protection-compliant merge. No merge
-has happened.
+The existing PR #141 branch remains an unchanged, reviewable handoff at
+`dc5d302a8ecfb972a41290329a5dbf82770456d0`. The continuation is published as
+draft [PR #142](https://github.com/Beyon-Digital/LedgerMind/pull/142), branch
+`codex/ledger-studio-cloud`, preserving its published history. Fresh remote main
+remained `553b44c95dc20979defc60c77010af32091aed4b` during the authentication
+follow-up. Publication uses ordinary fast-forward pushes; no force push or
+protection bypass occurred. No merge has happened.

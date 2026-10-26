@@ -29,9 +29,6 @@ export * from "./finance-v2.generated";
 export interface ProvisioningOperation {
   id: UuidString;
   operation: string;
-  requester_identity: UuidString;
-  idempotency_key: string;
-  request_digest: string;
   state: string;
   completed_steps: string[];
   result_organization_id: UuidString | null;
