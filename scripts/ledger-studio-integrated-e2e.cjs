@@ -3,6 +3,8 @@
  * Inference, when configured, is a scripted loopback provider, never live AI.
  * Run after the core, data services, Vite and loopback provider are ready:
  *   node scripts/ledger-studio-integrated-e2e.cjs [web-origin] [api-origin]
+ * LEDGER_E2E_USE_RUNTIME_CONFIG=1 consumes the production server's real
+ * runtime-config.json; it never injects replacement configuration.
  * Optional: LEDGER_E2E_OUT, LEDGER_E2E_PROVIDER, PLAYWRIGHT_MODULE.
  * Development tokens stay in memory and the isolated browser context.
  */
@@ -17,6 +19,7 @@ const web = process.argv[2] || "http://127.0.0.1:3000";
 const api = process.argv[3] || "http://127.0.0.1:8000";
 const provider = process.env.LEDGER_E2E_PROVIDER || "http://127.0.0.1:18081";
 const publicOnly = process.env.LEDGER_E2E_PUBLIC_ONLY === "1";
+const useServerRuntimeConfig = process.env.LEDGER_E2E_USE_RUNTIME_CONFIG === "1";
 for (const endpoint of [web, api, provider]) {
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(new URL(endpoint).hostname));
 }
@@ -33,6 +36,7 @@ const assetBalance = `${negativeAssets ? "-" : ""}${journalAmount}`;
 const report = {
   mode: "Real browser/core/PostgreSQL; synthetic company and simulated loopback inference",
   source_sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  harness_sha256: crypto.createHash("sha256").update(fs.readFileSync(__filename)).digest("hex"),
   started_at: new Date().toISOString(),
   web_origin: web,
   api_origin: api,
@@ -40,6 +44,7 @@ const report = {
   checks: [],
   screenshots: [],
   browser_requests: [],
+  runtime_config_requests: [],
   amount_layouts: [],
   page_errors: [],
   limitations: [
@@ -104,6 +109,27 @@ async function request(route, { method = "GET", body, authenticated = true, head
 }
 function unwrap(body) { return body && Object.hasOwn(body, "data") ? body.data : body; }
 async function read(route) { return unwrap((await request(route)).data); }
+async function verifyServerRuntimeConfig() {
+  const response = await fetch(web + "/runtime-config.json", { signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") || "", /application\/json/);
+  const config = await response.json();
+  assert.equal(config.apiBaseUrl, api);
+  assert.equal(config.local, false);
+  assert.equal(config.desktop, false);
+  for (const field of ["authIssuerUrl", "authClientId", "authAudience"]) assert.equal(config[field], "");
+  report.runtime_config = { source: "real production endpoint", ...config };
+  const html = await fetch(web, { signal: AbortSignal.timeout(10_000) }).then((result) => result.text());
+  assert.ok(!html.includes("/@vite/client") && !html.includes("/src/main.tsx"), "Production HTML must reference built assets");
+  const asset = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)]
+    .map((match) => new URL(match[1], web)).find((url) => url.origin === web && /^\/assets\/.*\.js$/.test(url.pathname));
+  assert.ok(asset, "Production HTML must expose a built JavaScript asset");
+  const assetResponse = await fetch(asset, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(assetResponse.status, 200);
+  report.production_bundle = { path: asset.pathname, sha256: crypto.createHash("sha256")
+    .update(Buffer.from(await assetResponse.arrayBuffer())).digest("hex") };
+  save();
+}
 async function command(operation, payload, key = crypto.randomUUID()) {
   return (await request(`/api/v2/finance/commands/${operation}`, {
     method: "POST", body: { idempotency_key: key, payload },
@@ -157,17 +183,21 @@ async function assertNoPageOverflow(target = page) {
 }
 async function configureContext(authenticated = true, viewport = { width: 1440, height: 960 }) {
   const result = await browser.newContext({ viewport, colorScheme: "light", reducedMotion: "reduce", acceptDownloads: true });
-  await result.addInitScript(({ web, api, token, tenantId }) => {
+  await result.addInitScript(({ web, api, token, tenantId, useServerRuntimeConfig }) => {
     if (location.origin !== web || !["http:", "https:"].includes(location.protocol)) return;
-    window.__LEDGERMIND_CONFIG__ = { apiBaseUrl: api, local: false, desktop: false,
-      authIssuerUrl: "", authClientId: "", authAudience: "" };
+    if (!useServerRuntimeConfig) {
+      window.__LEDGERMIND_CONFIG__ = { apiBaseUrl: api, local: false, desktop: false,
+        authIssuerUrl: "", authClientId: "", authAudience: "" };
+    }
     if (token) localStorage.setItem("ledgermind.access_token", token);
     if (tenantId) localStorage.setItem("ledgermind.active_tenant_id", tenantId);
     if (!localStorage.getItem("ledgermind.theme")) localStorage.setItem("ledgermind.theme", "light");
-  }, { web: new URL(web).origin, api, token: authenticated ? token : null, tenantId: authenticated ? tenantId : null });
+  }, { web: new URL(web).origin, api, token: authenticated ? token : null,
+    tenantId: authenticated ? tenantId : null, useServerRuntimeConfig });
   return result;
 }
 async function publicMain() {
+  if (useServerRuntimeConfig) await verifyServerRuntimeConfig();
   report.mode = "Real frontend-only public/auth visual inspection; backend and inference unverified";
   browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   context = await configureContext(false);
@@ -202,6 +232,7 @@ async function createAccount(number, name, type) {
   await page.getByText(name, { exact: true }).waitFor();
 }
 async function main() {
+  if (useServerRuntimeConfig) await verifyServerRuntimeConfig();
   assert.deepEqual((await request("/health", { authenticated: false })).data, { status: "ok" });
   token = (await request("/dev/token", { method: "POST", body: {}, authenticated: false })).data.token;
   assert.ok(token);
@@ -230,6 +261,9 @@ async function main() {
   page.on("pageerror", (error) => { report.page_errors.push(error.message); save(); });
   page.on("response", (response) => {
     const url = new URL(response.url());
+    if (url.origin === web && url.pathname === "/runtime-config.json") {
+      report.runtime_config_requests.push({ path: url.pathname, status: response.status(), content_type: response.headers()["content-type"] });
+    }
     if (url.origin === api && report.browser_requests.length < 500) {
       report.browser_requests.push({ method: response.request().method(), path: url.pathname, status: response.status() });
     }
@@ -251,6 +285,13 @@ async function main() {
     await page.getByRole("combobox", { name: "AI model" }).waitFor();
     assert.ok(await page.locator(".lm-chat-intro-art svg").count());
     assert.ok(report.browser_requests.some((r) => r.path === "/api/v1/copilot/models"));
+    if (useServerRuntimeConfig) {
+      assert.ok(report.runtime_config_requests.some((request) => request.status === 200));
+      const loaded = await page.evaluate(() => window.__LEDGERMIND_CONFIG__);
+      for (const key of ["apiBaseUrl", "local", "desktop", "authIssuerUrl", "authClientId", "authAudience"]) {
+        assert.equal(loaded[key], report.runtime_config[key]);
+      }
+    }
     await assertNoPageOverflow();
     await shot("copilot-desktop-light");
   });
@@ -330,6 +371,20 @@ async function main() {
     await page.getByText(journalAmount, { exact: true }).first().waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByText(journalDescription, { exact: false }).first().waitFor();
+    const journalId = new URL(page.url()).pathname.split("/").pop();
+    const journal = await read(`/api/v2/finance/reads/posting/get_journal?id=${journalId}`);
+    assert.ok(journal.command_id);
+    const postingReceipt = await read(`/api/v2/finance/reads/commands/get_receipt?command_id=${journal.command_id}`);
+    assert.equal(postingReceipt.state, "SUCCEEDED");
+    assert.ok(postingReceipt.completed_at && Number.isFinite(Date.parse(postingReceipt.completed_at)));
+    await page.getByText("Recorded", { exact: true }).waitFor();
+    await page.getByText("Posting command completed", { exact: true }).waitFor();
+    const recordedTime = page.locator("time[datetime]");
+    await recordedTime.waitFor();
+    assert.equal(await recordedTime.getAttribute("datetime"), postingReceipt.completed_at);
+    assert.ok((await recordedTime.innerText()).trim());
+    report.journal_recorded = { journal_id: journalId, command_id: journal.command_id,
+      completed_at: postingReceipt.completed_at, rendered_datetime: await recordedTime.getAttribute("datetime") };
     await shot("journal-detail-desktop");
   });
   await check("journal outcome recovery reads original receipt without resubmitting", async () => {
@@ -443,6 +498,15 @@ async function main() {
     const reviewed = await read(`/api/v2/finance/reads/evidence/get_extraction_run?run_id=${run.run_id}`);
     assert.equal(reviewed.review_decision, "CORRECTED");
     assert.ok(JSON.stringify(reviewed.corrected_fields).includes("12.3400"));
+    const registeredTitle = page.getByText("Registered", { exact: true });
+    await registeredTitle.waitFor();
+    const historyLayout = await registeredTitle.evaluate((title) => {
+      const caption = title.nextElementSibling;
+      return { title_bottom: title.getBoundingClientRect().bottom,
+        caption_top: caption?.getBoundingClientRect().top, caption: caption?.textContent };
+    });
+    assert.ok(historyLayout.caption && historyLayout.caption_top >= historyLayout.title_bottom - 1,
+      `Bill history title and timestamp must occupy separate lines: ${JSON.stringify(historyLayout)}`);
     report.pdf = { evidence_id: evidenceId, run_id: run.run_id, evidence_version_id: run.evidence_version_id,
       source_checksum_sha256: media.checksum_sha256, bill_id: page.url().split("/").pop() };
     await shot("pdf-reviewed-bill-desktop");
@@ -602,6 +666,8 @@ async function main() {
   }
   await check("no browser exceptions and real cross-origin API traffic", async () => {
     assert.deepEqual(report.page_errors, []);
+    if (useServerRuntimeConfig) assert.ok(report.runtime_config_requests.length > 0 &&
+      report.runtime_config_requests.every((request) => request.status === 200));
     assert.ok(report.browser_requests.some((request) => request.method === "POST" && request.path === "/api/v2/finance/commands/core.accounts.upsert"));
     assert.ok(report.browser_requests.some((request) => request.method === "PUT" && request.path === "/api/v1/preferences" && request.status === 200));
     assert.ok(report.browser_requests.some((request) => request.method === "POST" && request.path === "/api/v1/media" && request.status < 300));
