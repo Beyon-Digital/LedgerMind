@@ -4,6 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthCallback } from "./AuthScreens";
 
+function syntheticAccessToken(): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  // Parsing fixture only; the API verifies actual RS256 signatures.
+  return `${encode({ alg: "RS256", typ: "JWT", kid: "synthetic" })}.${encode({
+    iss: "https://identity.example",
+    aud: "studio-api",
+    type: "access",
+    sub: "10000000-0000-4000-8000-000000000001",
+    exp: Math.floor(Date.now() / 1000) + 900,
+  })}.${btoa("synthetic-signature").replace(/=+$/, "")}`;
+}
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -29,7 +42,12 @@ describe("rebased auth callback presentation", () => {
   it("completes one PKCE exchange across StrictMode remounts and consumes the return path", async () => {
     window.history.replaceState({}, "", "/auth/callback?code=studio-normal&state=synthetic-state");
     sessionStorage.setItem("ledgermind.after_sign_in", "/app/tools/accounting");
-    const fetcher = vi.fn().mockResolvedValue(Response.json({ access_token: "synthetic-session" }));
+    const token = syntheticAccessToken();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ access_token: token, token_type: "Bearer", expires_in: 900 }),
+      );
     vi.stubGlobal("fetch", fetcher);
     render(
       <StrictMode>
@@ -42,7 +60,7 @@ describe("rebased auth callback presentation", () => {
       "https://identity.example/oauth/token",
       expect.objectContaining({ method: "POST" }),
     );
-    expect(localStorage.getItem("ledgermind.access_token")).toBe("synthetic-session");
+    expect(localStorage.getItem("ledgermind.access_token")).toBe(token);
     expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
   });
 

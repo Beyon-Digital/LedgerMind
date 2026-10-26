@@ -11,6 +11,19 @@ vi.mock("../lib/router", async (original) => ({
 
 import { AuthCallback, Onboarding, SignInGate, SignInPage } from "./AuthScreens";
 
+function syntheticAccessToken(): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  // Parsing fixture only; the API verifies actual RS256 signatures.
+  return `${encode({ alg: "RS256", typ: "JWT", kid: "synthetic" })}.${encode({
+    iss: "https://identity.example",
+    aud: "ledger-api",
+    type: "access",
+    sub: "10000000-0000-4000-8000-000000000001",
+    exp: Math.floor(Date.now() / 1000) + 900,
+  })}.${btoa("synthetic-signature").replace(/=+$/, "")}`;
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 beforeEach(() => {
@@ -46,7 +59,13 @@ describe("authentication screens", () => {
       </StrictMode>,
     );
     await act(async () => {
-      finish(Response.json({ access_token: "token" }));
+      finish(
+        Response.json({
+          access_token: syntheticAccessToken(),
+          token_type: "Bearer",
+          expires_in: 900,
+        }),
+      );
     });
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("/app/documents?filter=ready"));
     expect(fetcher).toHaveBeenCalledTimes(1);

@@ -1,5 +1,6 @@
 import { runtimeConfig } from "./runtime-config";
 import { navigate } from "./router";
+import { validateOAuthCallback } from "./oauth-token-contract";
 import {
   acceptWebSession,
   consumeLogoutCallback,
@@ -306,6 +307,7 @@ export async function exchangeCallback(code: string, verifier: string): Promise<
     resource: config.authAudience,
   };
   const tokens = await exchangeToken(code, verifier);
+  validateOAuthCallback(tokens, expectedBinding);
   await acceptWebSession(tokens, expectedEpoch, expectedBinding);
   clearAuthorization();
 }

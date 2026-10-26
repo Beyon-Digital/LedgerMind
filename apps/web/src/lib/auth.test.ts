@@ -19,6 +19,22 @@ function callback(query = "code=one-use-code&state=expected"): void {
   sessionStorage.setItem("ledgermind.oauth_started", String(Date.now()));
 }
 
+function webAccessToken(overrides: Record<string, unknown> = {}): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  const now = Math.floor(Date.now() / 1000);
+  // Contract-shaped parsing fixture; real RS256 verification belongs to the API tests.
+  return `${encode({ alg: "RS256", typ: "JWT", kid: "synthetic" })}.${encode({
+    iss: "https://identity.example",
+    aud: "ledger-api",
+    type: "access",
+    sub: "10000000-0000-4000-8000-000000000001",
+    iat: now,
+    exp: now + 900,
+    ...overrides,
+  })}.${btoa("synthetic-signature").replace(/=+$/, "")}`;
+}
+
 describe("secure sign-in completion", () => {
   it("bounds an incomplete code-exchange body without replaying the one-use code", async () => {
     vi.useFakeTimers();
@@ -49,7 +65,12 @@ describe("secure sign-in completion", () => {
   });
   it("shares a single-use exchange and consumes the validated return location", async () => {
     callback();
-    const fetcher = vi.fn().mockResolvedValue(Response.json({ access_token: "session" }));
+    const token = webAccessToken();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ access_token: token, token_type: "Bearer", expires_in: 900 }),
+      );
     vi.stubGlobal("fetch", fetcher);
     const auth = await import("./auth");
     auth.rememberAuthReturnPath("/app/documents?status=review#latest");
@@ -57,8 +78,26 @@ describe("secure sign-in completion", () => {
     expect(auth.finishAuthCallback()).toBe(first);
     await expect(first).resolves.toBe("/app/documents?status=review#latest");
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(auth.readAccessToken()).toBe("session");
+    expect(auth.readAccessToken()).toBe(token);
     expect(sessionStorage.getItem("ledgermind.after_sign_in")).toBeNull();
+    expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
+  });
+
+  it("rejects a callback token from the wrong issuer before saving a web session", async () => {
+    callback();
+    const token = webAccessToken({ iss: "https://synthetic-other-issuer.example" });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ access_token: token, token_type: "Bearer", expires_in: 900 }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const auth = await import("./auth");
+    await expect(auth.finishAuthCallback()).rejects.toThrow(/does not match/i);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(auth.readAccessToken()).toBeNull();
+    expect(localStorage.getItem("ledgermind.access_token")).toBeNull();
+    expect(localStorage.getItem("ledgermind.oauth_session.v1")).toBeNull();
     expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
   });
 
@@ -126,16 +165,19 @@ describe("secure sign-in completion", () => {
 
   it("clears failed flows and accepts a subsequent fresh callback", async () => {
     callback();
+    const token = webAccessToken();
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }))
-      .mockResolvedValueOnce(Response.json({ access_token: "new-session" }));
+      .mockResolvedValueOnce(
+        Response.json({ access_token: token, token_type: "Bearer", expires_in: 900 }),
+      );
     vi.stubGlobal("fetch", fetcher);
     const auth = await import("./auth");
     await expect(auth.finishAuthCallback()).rejects.toThrow("expired or was already used");
     callback("code=fresh-code&state=expected");
     await expect(auth.finishAuthCallback()).resolves.toBe("/app/onboarding");
-    expect(auth.readAccessToken()).toBe("new-session");
+    expect(auth.readAccessToken()).toBe(token);
   });
 });
 
