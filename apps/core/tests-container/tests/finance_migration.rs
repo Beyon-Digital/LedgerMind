@@ -240,9 +240,13 @@ async fn fixture(label: &str) -> Option<Fx> {
     ht.exec(ddl::TENANT_DDL).await.expect("migration ddl");
     ht.commit().await.expect("fixture ddl commit");
 
+    // Migration authority is an explicit transport grant as well as a
+    // catalog grant; it is deliberately absent from ordinary owner tokens.
+    let mut operator_perimeter = tenant.ctx(&owner.to_string());
+    operator_perimeter.scopes = operator_scope_list.iter().map(|s| s.to_string()).collect();
     let operator_ctx = authorization::resolve_rest(
         &harness.registry,
-        &tenant.ctx(&owner.to_string()),
+        &operator_perimeter,
         &authorization::RequestSelection {
             entity_id: Some(mapped.entity_id),
             book_id: None,
@@ -252,9 +256,11 @@ async fn fixture(label: &str) -> Option<Fx> {
     )
     .await
     .expect("operator ctx");
+    let mut approver_perimeter = tenant.ctx(&approver.to_string());
+    approver_perimeter.scopes = APPROVER_SCOPES.iter().map(|s| s.to_string()).collect();
     let approver_ctx = authorization::resolve_rest(
         &harness.registry,
-        &tenant.ctx(&approver.to_string()),
+        &approver_perimeter,
         &authorization::RequestSelection {
             entity_id: Some(mapped.entity_id),
             book_id: Some(book.id),

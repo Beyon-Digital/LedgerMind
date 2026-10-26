@@ -1,7 +1,8 @@
 # Ledger studio cloud verification — 26 October 2026
 
 Status: all targeted cloud runtime, frontend, SSO and browser gates pass. The
-final broad counted PostgreSQL rerun is still pending. This is not merge or
+final broad counted PostgreSQL rerun stopped on migration-fixture scope failures;
+test-fixture correction and rerun are pending. This is not merge or
 release acceptance. Live AI requires a separately approved credential setup.
 
 ## Source and provenance
@@ -77,7 +78,7 @@ permission backfill was used.
 | Canonical onboarding/isolation regression | 1 passed, 0 failed/ignored; real PostgreSQL and assembled API | `/workspace/.ledgermind-studio/canonical-onboarding-final.log` |
 | Core and integration Clippy | Both pass with `-D warnings` | `/workspace/.ledgermind-studio/core-clippy-auth-final.log`, `core-container-clippy-final.log` |
 | Source core/worker build | Pass | `/workspace/.ledgermind-studio/core-build-auth-final.log` |
-| Broad final PostgreSQL | PENDING; counted minimum 676, maximum ignored 0 | `/workspace/.ledgermind-studio/core-container-auth-final.log` |
+| Broad final PostgreSQL | FAILED attempt: 42 pass/6 fail; fixture correction pending; required minimum 676/0 ignored | `/workspace/.ledgermind-studio/core-container-auth-final.log` |
 | Real HTTP journeys | 13 pass, 0 fail/blocked | `/tmp/ledger-studio-backend-e2e-auth-final.json` |
 | Real Act approval HTTP | 6 pass, 0 fail | `/tmp/ledger-studio-copilot-act-auth-final.json` |
 | Production browser | 23 pass, 0 fail, 0 page exceptions | `/tmp/ledger-studio-browser-production-final-auth/report.json` |
@@ -101,6 +102,12 @@ S256 verification and JWKS read, with zero rejected requests. Bearer values,
 private keys, codes and verifier material are not retained in evidence.
 
 ## Prior failures and historical evidence
+
+The first final-auth broad attempt stopped at 48 tests (42 pass, six fail, zero
+ignored). All six cutover-rehearsal failures rejected migration operations
+because test tokens omitted their explicitly granted migration scopes. The
+production narrowing remains intact; fixtures must express their actual
+operator/approver scopes. No failed gate is labelled passed.
 
 The earlier broad container gate passed 671 tests with zero failed/ignored in
 2732 seconds. It compiled before the final canonical SSO/scope fix, so it is

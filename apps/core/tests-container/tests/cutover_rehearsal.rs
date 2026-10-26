@@ -198,9 +198,13 @@ async fn fixture(label: &str, plane: Plane) -> Option<Fx> {
     }
     ht.commit().await.expect("fixture ddl commit");
 
+    // The verified perimeter must carry the same explicit operator grant
+    // as the catalog; ordinary company-owner scopes never imply migration.
+    let mut operator_perimeter = tenant.ctx(&owner.to_string());
+    operator_perimeter.scopes = OPERATOR_SCOPES.iter().map(|s| s.to_string()).collect();
     let operator_ctx = authorization::resolve_rest(
         &harness.registry,
-        &tenant.ctx(&owner.to_string()),
+        &operator_perimeter,
         &RequestSelection {
             entity_id: Some(entity_id),
             book_id: None,
@@ -210,9 +214,11 @@ async fn fixture(label: &str, plane: Plane) -> Option<Fx> {
     )
     .await
     .expect("operator ctx resolves");
+    let mut approver_perimeter = tenant.ctx(&approver.to_string());
+    approver_perimeter.scopes = APPROVER_SCOPES.iter().map(|s| s.to_string()).collect();
     let approver_ctx = authorization::resolve_rest(
         &harness.registry,
-        &tenant.ctx(&approver.to_string()),
+        &approver_perimeter,
         &RequestSelection {
             entity_id: Some(entity_id),
             book_id: Some(book.id),
