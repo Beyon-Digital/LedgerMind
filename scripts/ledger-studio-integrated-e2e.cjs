@@ -37,6 +37,7 @@ const report = {
   checks: [],
   screenshots: [],
   browser_requests: [],
+  amount_layouts: [],
   page_errors: [],
   limitations: [
     "Development bearer authentication; no real OTP/PKCE delivery was verified.",
@@ -54,6 +55,7 @@ let tenantId;
 let bookId;
 let journalDescription;
 let journalPosted = false;
+let journalKey;
 let conversationId;
 let uploaded;
 let expectedUpload;
@@ -309,7 +311,11 @@ async function main() {
     await dialog.getByLabel("Account #2", { exact: true }).fill("4810");
     await dialog.getByLabel("Debit", { exact: true }).nth(0).fill(journalAmount);
     await dialog.getByLabel("Credit", { exact: true }).nth(1).fill(journalAmount);
+    const posting = page.waitForRequest((request) => request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/v2/finance/commands/journal.post");
     await dialog.getByRole("button", { name: "Post entry", exact: true }).click();
+    journalKey = JSON.parse((await posting).postData()).idempotency_key;
+    assert.ok(journalKey);
     await dialog.waitFor({ state: "hidden" });
     const accounts = await read(`/api/v2/finance/reads/core/accounts?book_id=${bookId}&limit=200`);
     assert.equal(accounts.items.find((account) => account.account_number === "1810").balance, journalAmount);
@@ -320,6 +326,21 @@ async function main() {
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByText(journalDescription, { exact: true }).first().waitFor();
     await shot("journal-detail-desktop");
+  });
+  await check("journal outcome recovery reads original receipt without resubmitting", async () => {
+    assert.ok(journalPosted && journalKey, "A verified committed journal is required for receipt recovery");
+    const posts = () => report.browser_requests.filter((request) => request.method === "POST" &&
+      request.path === "/api/v2/finance/commands/journal.post").length;
+    const beforePosts = posts();
+    const before = await read(`/api/v2/finance/reads/core/journals?book_id=${bookId}&limit=200`);
+    await go(`/app/recovery/unknown?op=journal.post&key=${encodeURIComponent(journalKey)}`, "Checking the outcome");
+    await page.getByText("The action is recorded", { exact: true }).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("The action is recorded", { exact: true }).waitFor();
+    const after = await read(`/api/v2/finance/reads/core/journals?book_id=${bookId}&limit=200`);
+    assert.equal(after.items.length, before.items.length);
+    assert.equal(posts(), beforePosts);
+    await shot("journal-receipt-recovery-desktop");
   });
   await check("document offline failure retains file and real retry records immutable bytes", async () => {
     if (process.env.LEDGER_E2E_WAIT_FOR_WORKER === "1") {
@@ -527,10 +548,35 @@ async function main() {
       await poll(() => amount.textContent(), (value) => value?.replaceAll(",", "") === journalAmount, "exact total assets renders without rounding");
       const amountBox = await amount.boundingBox();
       assert.ok(amountBox.x >= 0 && amountBox.x + amountBox.width <= viewport.width + 1, JSON.stringify(amountBox));
+      const layout = await amount.evaluate((element) => {
+        const parent = element.closest(".lm-balance-main");
+        const bounds = parent.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const fragments = [];
+        while (walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          for (const rect of range.getClientRects()) if (rect.width) fragments.push({ left: rect.left, right: rect.right, width: rect.width });
+        }
+        return { value: element.textContent, viewport: innerWidth,
+          parent: { left: bounds.left, right: bounds.right, width: bounds.width, client_width: parent.clientWidth, scroll_width: parent.scrollWidth },
+          font_size: style.fontSize, white_space: style.whiteSpace, overflow_wrap: style.overflowWrap, fragments };
+      });
+      report.amount_layouts.push(layout);
+      save();
+      assert.ok(layout.fragments.every((fragment) => fragment.left >= layout.parent.left - 1 && fragment.right <= layout.parent.right + 1),
+        `Exact amount glyphs must fit their card: ${JSON.stringify(layout)}`);
       const inspector = page.locator(".lm-balance-main .lm-exact-inspector");
       if (await inspector.count()) {
         await inspector.locator("summary").click();
         assert.equal(await inspector.getByLabel("Unformatted exact amount").textContent(), journalAmount);
+        const selected = await inspector.getByLabel("Unformatted exact amount").evaluate((output) => {
+          const selection = window.getSelection();
+          selection.selectAllChildren(output);
+          return selection.toString();
+        });
+        assert.equal(selected, journalAmount);
       }
       await shot(`overview-${viewport.width}-light`);
       await assertNoPageOverflow();

@@ -1,5 +1,14 @@
 # UI-only main port · 26 October 2026
 
+Cloud update: the user subsequently requested rebasing this port onto current
+main `553b44c95dc20979defc60c77010af32091aed4b`, the PR #139 merge. That rebase
+is complete. The original port description below records its earlier scope;
+upstream durable extraction, auth completion and offline onboarding are retained
+in the rebased tree. Real HTTP/browser verification additionally identified
+fresh-company accounting bootstrap and extraction-review idempotency defects
+that require scoped backend fixes. No unrelated backend branch was merged by
+this task and no published branch history was rewritten.
+
 This checkout starts at `bd5981d3b5fc39526674c0b093bd59829c25602e` on
 `Beyon-Digital/LedgerMind` main. The redesign was originally implemented against
 `6fbf3b1`, which contains the still-unmerged document-extraction PR #139.

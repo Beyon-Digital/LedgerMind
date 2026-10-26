@@ -1,5 +1,26 @@
 # Ledger studio cloud continuation · 26 October 2026
 
+## Cloud continuation after the GitHub handoff
+
+The original handoff below is historical. The exact 58-file checkpoint was
+received through draft PR #141 at `dc5d302a8ecfb972a41290329a5dbf82770456d0`.
+At the user's request, cloud work was rebased onto freshly fetched main
+`553b44c95dc20979defc60c77010af32091aed4b`, which already includes the PR #139
+merge. Its PDF extraction and auth recovery are now upstream dependencies,
+not unrelated changes imported by this task. The original PR #141 branch has
+not been force-pushed. A local pre-rebase ref preserves the handoff and edits.
+
+The current cloud tests use source-built core/worker executables, fresh
+`ledger_studio_catalog` / `ledger_studio_tenants` PostgreSQL databases, local
+synthetic media, and a scripted loopback OpenAI-compatible provider. This tests
+actual HTTP, tools, durable runs, SSE, and Chromium; inference remains simulated.
+No Library archive was applied, no user key transferred, and no Mac operated.
+
+Real tests found two backend defects missed by the earlier isolated proofs:
+ACTIVE fresh companies lacked a primary book/calendar, and review receipts
+ignored changed human corrections under the same key. Cloud fixes and their
+regressions are being verified. Historical counts below do not accept this tree.
+
 ## Checkpoint and authority
 
 Repository: `Beyon-Digital/LedgerMind`; remote
