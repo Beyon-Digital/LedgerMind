@@ -353,9 +353,18 @@ pub(crate) fn parse_claim_row(row: &sea_orm::QueryResult) -> Result<Authorizatio
 
 #[cfg(test)]
 mod scope_tests {
+    use super::super::roles::{self, capability};
     use super::{Principal, RequestChannel, ResolvedExecutionContext, ResolvedRoute};
-    use crate::finance::authorization::roles::{self, capability};
     use uuid::Uuid;
+
+    const MEMBERSHIP_SCOPES: &[&str] = &[
+        "ledger:read",
+        "ledger:write",
+        "workspace:read",
+        "workspace:write",
+        "media:write",
+        "invoice:approve",
+    ];
 
     fn context(scopes: &[&str]) -> ResolvedExecutionContext {
         let scopes: Vec<String> = scopes.iter().map(|scope| scope.to_string()).collect();
@@ -380,7 +389,7 @@ mod scope_tests {
 
     #[test]
     fn workspace_read_token_cannot_recover_owner_financial_authority() {
-        let original = context(crate::workspaces::OWNER_SCOPES);
+        let original = context(MEMBERSHIP_SCOPES);
         assert!(original.has_capability(capability::JOURNAL_POST));
         let narrowed = original
             .clone()
@@ -406,8 +415,7 @@ mod scope_tests {
 
     #[test]
     fn ledger_read_retains_reads_without_write_or_media_capabilities() {
-        let narrowed = context(crate::workspaces::OWNER_SCOPES)
-            .restrict_to_scopes(&["ledger:read".to_string()]);
+        let narrowed = context(MEMBERSHIP_SCOPES).restrict_to_scopes(&["ledger:read".to_string()]);
         assert!(narrowed.has_capability(capability::PARTY_READ));
         assert!(narrowed.has_capability(capability::REPORT_EXPORT));
         assert!(!narrowed.has_capability(capability::JOURNAL_POST));
@@ -418,7 +426,7 @@ mod scope_tests {
     #[test]
     fn broader_perimeter_cannot_add_membership_scopes_or_capabilities() {
         let original = context(&["ledger:read"]);
-        let allowed = crate::workspaces::OWNER_SCOPES
+        let allowed = MEMBERSHIP_SCOPES
             .iter()
             .map(|scope| scope.to_string())
             .collect::<Vec<_>>();
@@ -430,7 +438,7 @@ mod scope_tests {
 
     #[test]
     fn empty_perimeter_grants_no_authority() {
-        let narrowed = context(crate::workspaces::OWNER_SCOPES).restrict_to_scopes(&[]);
+        let narrowed = context(MEMBERSHIP_SCOPES).restrict_to_scopes(&[]);
         assert!(narrowed.scopes().is_empty());
         assert!(narrowed.capabilities().is_empty());
     }
