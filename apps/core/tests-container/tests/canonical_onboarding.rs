@@ -286,7 +286,7 @@ async fn assert_issuer_binding(registry: &DbRegistry, user: Uuid, issuer: &str) 
 async fn primary_book(router: &axum::Router, token: &str, scope: Scope) -> Uuid {
     let (status, books) = request(router, "GET", BOOKS, Some(token), Some(scope), None).await;
     assert_eq!(status, StatusCode::OK, "books: {books}");
-    let items = books["items"].as_array().expect("books list");
+    let items = books["data"]["items"].as_array().expect("books list");
     assert_eq!(
         items.len(),
         1,
@@ -309,7 +309,9 @@ async fn primary_book(router: &axum::Router, token: &str, scope: Scope) -> Uuid 
     )
     .await;
     assert_eq!(status, StatusCode::OK, "calendar: {calendar}");
-    let periods = calendar["items"].as_array().expect("fiscal periods list");
+    let periods = calendar["data"]["items"]
+        .as_array()
+        .expect("fiscal periods list");
     assert_eq!(periods.len(), 12);
     assert!(periods.iter().all(|period| period["state"] == "OPEN"));
     book
