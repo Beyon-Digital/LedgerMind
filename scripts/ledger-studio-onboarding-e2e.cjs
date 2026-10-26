@@ -138,7 +138,7 @@ async function main() {
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
   page = await context.newPage();
   page.setDefaultTimeout(25_000);
-  page.on("pageerror", (error) => report.page_errors.push(error.message));
+  page.on("pageerror", (error) => report.page_errors.push(safeError(error)));
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!["http:", "https:"].includes(url.protocol)) return;
