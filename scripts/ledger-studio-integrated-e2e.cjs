@@ -377,7 +377,7 @@ async function main() {
     const postingReceipt = await read(`/api/v2/finance/reads/commands/get_receipt?command_id=${journal.command_id}`);
     assert.equal(postingReceipt.state, "SUCCEEDED");
     assert.ok(postingReceipt.completed_at && Number.isFinite(Date.parse(postingReceipt.completed_at)));
-    await page.getByText("Recorded", { exact: true }).waitFor();
+    await page.getByText("Recorded", { exact: true }).first().waitFor();
     await page.getByText("Posting command completed", { exact: true }).waitFor();
     const recordedTime = page.locator("time[datetime]");
     await recordedTime.waitFor();
