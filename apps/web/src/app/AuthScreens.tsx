@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
   Button,
@@ -22,7 +22,9 @@ import {
   finishAuthCallback,
   rememberAuthReturnPath,
   consumeAuthReturnPath,
+  retrySignOut,
 } from "../lib/auth";
+import { pendingRevocations, sessionNotice, subscribeSession } from "../lib/auth-session";
 import {
   EmailAuthUnavailable,
   devAuthAvailable,
@@ -119,6 +121,51 @@ function useSignInAction(): { start: () => void; busy: boolean; error: string | 
   return { start, busy, error };
 }
 
+function SessionRecovery(): React.JSX.Element | null {
+  const notice = useSyncExternalStore(subscribeSession, sessionNotice, () => null);
+  const pending = useSyncExternalStore(subscribeSession, pendingRevocations, () => false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!notice && !pending && !error) return null;
+  return (
+    <>
+      {notice || pending ? (
+        <Notice tone="warning" title="Session status">
+          {notice ?? "Secure sign-out still needs to finish with the identity service."}
+        </Notice>
+      ) : null}
+      {pending ? (
+        <Button
+          variant="secondary"
+          loading={busy}
+          disabled={busy}
+          onClick={() => {
+            if (busy) return;
+            setBusy(true);
+            setError(null);
+            void retrySignOut()
+              .catch((cause: unknown) =>
+                setError(
+                  cause instanceof Error
+                    ? cause.message
+                    : "Secure sign-out could not finish. Try again.",
+                ),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          Retry secure sign-out
+        </Button>
+      ) : null}
+      {error ? (
+        <Notice tone="danger" title="Sign-out could not finish" role="alert">
+          {error}
+        </Notice>
+      ) : null}
+    </>
+  );
+}
+
 export function SignInGate(): React.JSX.Element {
   const signIn = useSignInAction();
   const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -134,6 +181,7 @@ export function SignInGate(): React.JSX.Element {
         title="Let’s reconnect your workspace."
         description="Your books are stored on this device. The local connection may still be starting."
       >
+        <SessionRecovery />
         {connectionError ? (
           <Notice tone="warning" title="Connection unavailable" role="alert">
             {connectionError}
@@ -165,6 +213,7 @@ export function SignInGate(): React.JSX.Element {
       title="Welcome back to your books."
       description="Sign in securely to pick up where you left off."
     >
+      <SessionRecovery />
       {authConfigured() ? (
         <Button loading={signIn.busy} disabled={signIn.busy} onClick={start}>
           Continue with single sign-on
@@ -187,7 +236,8 @@ export function SignInGate(): React.JSX.Element {
         </Link>
       ) : null}
       <Text variant="caption" color="tertiary">
-        Your identity provider handles your credentials securely.
+        Single sign-on opens the central identity service to send and verify an email or phone
+        one-time code.
       </Text>
       <OverviewLink />
     </AuthFrame>
@@ -279,6 +329,7 @@ export function SignInPage(): React.JSX.Element {
       title="Sign in to LedgerMind"
       description="One secure connection to your workspace, documents, and team."
     >
+      <SessionRecovery />
       {authConfigured() ? (
         <Button loading={signIn.busy} disabled={signIn.busy || sending} onClick={signIn.start}>
           Continue with single sign-on
@@ -334,7 +385,8 @@ export function SignInPage(): React.JSX.Element {
         </form>
       ) : null}
       <Text variant="caption" color="tertiary">
-        Your identity provider handles your credentials securely.
+        Single sign-on opens the central identity service to send and verify an email or phone
+        one-time code.
       </Text>
       <OverviewLink />
     </AuthFrame>

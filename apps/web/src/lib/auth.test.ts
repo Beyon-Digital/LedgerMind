@@ -20,6 +20,33 @@ function callback(query = "code=one-use-code&state=expected"): void {
 }
 
 describe("secure sign-in completion", () => {
+  it("bounds an incomplete code-exchange body without replaying the one-use code", async () => {
+    vi.useFakeTimers();
+    try {
+      callback();
+      const fetcher = vi.fn(async (_url: string, init: RequestInit) => ({
+        ok: true,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init.signal!.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          }),
+      }));
+      vi.stubGlobal("fetch", fetcher);
+      const auth = await import("./auth");
+      const exchange = auth.finishAuthCallback();
+      const outcome = expect(exchange).rejects.toThrow("did not respond in time");
+      await vi.advanceTimersByTimeAsync(10_001);
+      await outcome;
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem("ledgermind.pkce_verifier")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("shares a single-use exchange and consumes the validated return location", async () => {
     callback();
     const fetcher = vi.fn().mockResolvedValue(Response.json({ access_token: "session" }));

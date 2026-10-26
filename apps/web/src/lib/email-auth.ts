@@ -4,6 +4,7 @@
  * seam stays unavailable in deployed builds and packaged local runtimes. */
 
 import { readAccessToken } from "./auth";
+import { acceptLegacyAccessToken } from "./auth-session";
 import { isLocalRuntime, runtimeConfig } from "./runtime-config";
 
 export interface EmailCodeResult {
@@ -89,7 +90,7 @@ export async function verifyEmailCode(email: string, code: string): Promise<Emai
 
 /** Persist a minted token — same slot the OIDC callback writes. */
 export function acceptToken(token: string): void {
-  localStorage.setItem("ledgermind.access_token", token);
+  acceptLegacyAccessToken(token);
 }
 
 export { readAccessToken };

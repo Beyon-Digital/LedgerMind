@@ -26,7 +26,6 @@ import { accountingApi } from "../lib/accounting-api";
 import {
   activeTenantId,
   activeWorkspace,
-  clearWorkspace,
   onWorkspaceChange,
   selectWorkspace,
 } from "../lib/active-workspace";
@@ -516,9 +515,9 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               icon="back"
               onClick={() => {
                 setAccountOpen(false);
-                signOut();
-                clearWorkspace();
-                navigate("/");
+                // The session lifecycle clears local state and owns provider
+                // navigation; its signed-out notice exposes revocation errors.
+                void signOut().catch(() => undefined);
               }}
             />
           ) : null}

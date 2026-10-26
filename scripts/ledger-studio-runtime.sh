@@ -15,10 +15,21 @@ unset AUTH_SERVICE_ISSUER_URL AUTH_SERVICE_AUDIENCE AUTH_SERVICE_JWKS_URL LEDGER
 case "${1:-core}" in
   core|core-canonical)
     if [ "${1:-core}" = core-canonical ]; then
-      # Local synthetic issuer/JWKS; never a real provider or user credential.
-      export AUTH_SERVICE_ISSUER_URL=http://127.0.0.1:18082
-      export AUTH_SERVICE_AUDIENCE=ledger-studio-test
-      export AUTH_SERVICE_JWKS_URL=http://127.0.0.1:18082/.well-known/jwks.json
+      # Both the scripted fixture and actual isolated Py-mono use loopback.
+      studio_test_issuer="${2:-http://127.0.0.1:18082}"
+      studio_test_resource="${3:-ledger-studio-test}"
+      python3 - "$studio_test_issuer" <<'PY'
+import sys
+from urllib.parse import urlsplit
+origin = urlsplit(sys.argv[1])
+if (origin.scheme != 'http' or origin.hostname not in ('127.0.0.1', 'localhost')
+        or origin.username or origin.password or origin.query or origin.fragment
+        or origin.path not in ('', '/')):
+    raise SystemExit('Only a bare loopback test issuer is allowed')
+PY
+      export AUTH_SERVICE_ISSUER_URL="${studio_test_issuer%/}"
+      export AUTH_SERVICE_AUDIENCE="$studio_test_resource"
+      export AUTH_SERVICE_JWKS_URL="${studio_test_issuer%/}/.well-known/jwks.json"
     fi
     # Ephemeral signing material stays in process memory; never print it.
     export JWT_SIGNING_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"

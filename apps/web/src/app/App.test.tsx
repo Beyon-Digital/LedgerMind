@@ -1,0 +1,71 @@
+import type { ReactNode } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const session = vi.hoisted(() => ({
+  token: "synthetic-session" as string | null,
+  listeners: new Set<() => void>(),
+}));
+vi.mock("../lib/auth", () => ({ readAccessToken: () => session.token }));
+vi.mock("../lib/auth-session", () => ({
+  subscribeSession: (listener: () => void) => {
+    session.listeners.add(listener);
+    return () => session.listeners.delete(listener);
+  },
+}));
+vi.mock("./AppShell", () => ({
+  AppShell: ({ children }: { children: ReactNode }) => (
+    <main data-testid="private-shell">{children}</main>
+  ),
+}));
+vi.mock("./routes", () => ({ RoutePage: () => <p>Synthetic accounting record</p> }));
+vi.mock("./AuthScreens", () => ({
+  AuthCallback: () => <p>Callback</p>,
+  Marketing: () => <p>Public site</p>,
+  Onboarding: () => <p>Setup</p>,
+  SignInGate: () => <p>Session sign-in gate</p>,
+  SignInPage: () => <p>Sign in</p>,
+  VerifyCodePage: () => <p>Verify</p>,
+  WelcomePage: () => <p>Welcome</p>,
+}));
+import { App } from "./App";
+
+beforeEach(() => {
+  session.token = "synthetic-session";
+  window.history.replaceState({}, "", "/app/tools/accounting");
+});
+afterEach(() => {
+  cleanup();
+  session.listeners.clear();
+});
+
+describe("reactive session boundary", () => {
+  it("unmounts authenticated records as soon as the session ends without a route change", () => {
+    render(<App />);
+    expect(screen.getByText("Synthetic accounting record")).toBeVisible();
+    act(() => {
+      session.token = null;
+      session.listeners.forEach((listener) => listener());
+    });
+    expect(screen.getByText("Session sign-in gate")).toBeVisible();
+    expect(screen.queryByTestId("private-shell")).not.toBeInTheDocument();
+    expect(screen.queryByText("Synthetic accounting record")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/app/tools/accounting");
+  });
+
+  it("reacts to a new valid session and a subsequent invalidation", () => {
+    session.token = null;
+    render(<App />);
+    expect(screen.getByText("Session sign-in gate")).toBeVisible();
+    act(() => {
+      session.token = "new-synthetic-session";
+      session.listeners.forEach((listener) => listener());
+    });
+    expect(screen.getByTestId("private-shell")).toBeVisible();
+    act(() => {
+      session.token = null;
+      session.listeners.forEach((listener) => listener());
+    });
+    expect(screen.getByText("Session sign-in gate")).toBeVisible();
+  });
+});
