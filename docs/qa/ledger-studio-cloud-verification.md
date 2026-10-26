@@ -1,9 +1,9 @@
 # Ledger studio cloud verification — 26 October 2026
 
-Status: all targeted cloud runtime, frontend, SSO and browser gates pass. The
-final broad counted PostgreSQL rerun stopped on migration-fixture scope failures;
-test-fixture correction and rerun are pending. This is not merge or
-release acceptance. Live AI requires a separately approved credential setup.
+Status: cloud functional verification passes, including the final counted
+PostgreSQL gate: **676 passed, zero failed or ignored**, in 2690 seconds.
+Merge/release acceptance remains pending separately approved live-AI verification
+and the explicitly unrun platform/vendor checks below.
 
 ## Source and provenance
 
@@ -15,8 +15,11 @@ PR #139, so durable PDF extraction and auth recovery are upstream dependencies.
 No unrelated feature branch was merged by this continuation.
 
 The final code and browser harness checkpoint is
-`6c935fadc217acde730b3cd299af66c8856c4e5b`. Later documentation-only commits
-must not be mistaken for untested executable changes. All 58 original task
+`6c935fadc217acde730b3cd299af66c8856c4e5b`. The final full PostgreSQL gate ran
+at `7643396046189da05769cb1240dbe0d7e9855757`, after three test-only migration
+fixtures were corrected to declare explicit perimeter scopes. Executable source
+and browser harnesses are unchanged between those checkpoints; subsequent QA
+commits change documentation only. All 58 original task
 paths were retained: four support files are already byte-identical in main
 (icons index, shared illustration, rows and UI index), and the other 54 remain
 in the task diff. The exact source was fetched from GitHub; no Library archive
@@ -35,7 +38,7 @@ durable Copilot APIs. The loopback model and identity issuer are fixtures.
 | Responsive exact money | Posted 15-digit and maximum positive/negative balances; exact raw selection and 320/375/390/768px bounds checked. Final production run verifies actual journal and receipt readback | Earlier maximum-value reports supplement the final 15-digit production run; not a physical keyboard/device test |
 | First company and authorization | Real RS256/JWKS/PKCE browser flow from zero assignments, wizard provisioning, welcome and accounting, unchanged bearer after reload; PostgreSQL regression rejects invalid/expired/wrong-issuer/wrong-audience tokens and foreign tenant/book access | Issuer is synthetic; real IdP/OTP delivery is unrun. Provisioning rejects existing profiles bound to a different issuer; no silent rebinding or grant backfill |
 | Workspace isolation and navigation | Real menu switches between two HTTP-created companies with distinct account rows, correct tenant/book reads and no cross-workspace rows; original bearer remains unchanged | Same authorized user owns both companies; separate-user denials are covered by the HTTP/PostgreSQL regressions |
-| Accounting and recovery | UI account creation, exact balanced journal, reload/drilldown and original receipt recovery without resubmission; HTTP idempotency, changed-payload conflicts, receipt/claim and GL assertions | Final broad finance rerun pending; individual flows do not certify every financial operation |
+| Accounting and recovery | UI account creation, exact balanced journal, reload/drilldown and original receipt recovery without resubmission; HTTP idempotency, changed-payload conflicts, receipt/claim and GL assertions | Broad finance regression gate passes; individual flows do not certify every financial operation |
 | Incoming money and banking | Invoice issue, partial receipts, exact allocation, excess unapplied cash and subledger/GL tie-out; actual worker imports statement bytes and matches existing receipts through canonical commands | Live collections/provider behavior and full browser invoice/reconciliation journeys are not established by this harness |
 | Settings and accessible forms | Real persistence, stale-version rejection, theme/system-theme checks; unit regressions pin draft versions and label/control/error associations | No exhaustive screen-reader or physical-device audit |
 | Documents and PDF review | Real upload/list/download/checksum, offline file retention/retry, unsupported manual-draft recovery; PDF bytes → evidence → registered process worker → durable extraction → human correction → draft bill. Original media/version and review conflict verified | Native-text PDF, not OCR-model packaging/scanned-document accuracy or native file picker acceptance. Review creates a draft, not a posted bill/payment |
@@ -58,8 +61,11 @@ SQL or advanced by direct drain/commit helpers.
   exists and records the configured verifier's issuer. Financial routes still
   require actual tenant/entity membership.
 - REST/GraphQL/MCP financial contexts intersect catalog grants with verified
-  token scopes. Membership cannot restore authority omitted from a token.
-  Direct local, worker and claim-recovery entrypoints preserve their guards.
+  token scopes. Effective command capabilities cannot restore scopes omitted
+  from a token. Direct local, worker and claim-recovery entrypoints preserve
+  their guards. Existing raw v2 reads use active membership and authorized
+  entity/book selection; individual domains retain their additional read checks
+  (the documented HC10-G contract, not a universal ledger-read scope gate).
 - UI fixes cover stale preferences, associated form labels/errors, complete
   exact amounts, readable document history and authoritative journal recording
   time from the original command receipt rather than an absent journal field.
@@ -76,9 +82,9 @@ permission backfill was used.
 | API-client unit | 22/22, 4 files | `/workspace/.ledgermind-studio/api-tests-auth-final.log` |
 | Default core | 244 passed, 0 failed/ignored | `/workspace/.ledgermind-studio/core-default-auth-final.log` |
 | Canonical onboarding/isolation regression | 1 passed, 0 failed/ignored; real PostgreSQL and assembled API | `/workspace/.ledgermind-studio/canonical-onboarding-final.log` |
-| Core and integration Clippy | Both pass with `-D warnings` | `/workspace/.ledgermind-studio/core-clippy-auth-final.log`, `core-container-clippy-final.log` |
+| Core and integration Clippy | Both pass with `-D warnings` | `/workspace/.ledgermind-studio/core-clippy-auth-final.log`, `core-container-clippy-fixtures-final.log` |
 | Source core/worker build | Pass | `/workspace/.ledgermind-studio/core-build-auth-final.log` |
-| Broad final PostgreSQL | FAILED attempt: 42 pass/6 fail; fixture correction pending; required minimum 676/0 ignored | `/workspace/.ledgermind-studio/core-container-auth-final.log` |
+| Broad final PostgreSQL | 676 passed, 0 failed/ignored; 74 summaries; 2690 seconds; FINANCE-GATE-PASS | `/workspace/.ledgermind-studio/core-container-fixtures-final.log` |
 | Real HTTP journeys | 13 pass, 0 fail/blocked | `/tmp/ledger-studio-backend-e2e-auth-final.json` |
 | Real Act approval HTTP | 6 pass, 0 fail | `/tmp/ledger-studio-copilot-act-auth-final.json` |
 | Production browser | 23 pass, 0 fail, 0 page exceptions | `/tmp/ledger-studio-browser-production-final-auth/report.json` |
@@ -89,6 +95,15 @@ production build pass on the final frontend source. Nine unchanged shared-UI
 files have baseline formatting failures; they were preserved outside the task.
 The dependency `dsir` emits Cargo's existing future-compatibility notice; current
 strict Clippy checks pass.
+
+The final broad command (Docker and Node available, no opt-out or credentials):
+
+```sh
+CARGO_INCREMENTAL=0 python3 scripts/run-suite-counted.py \
+  --min-executed 676 --max-ignored 0 --timeout-seconds 3600 -- \
+  npm run test -w @finops/core -- --locked \
+  --manifest-path tests-container/Cargo.toml --no-fail-fast -- --test-threads=2
+```
 
 The source-built core SHA256 is
 `654c3de66983fdae915d65730405cc0fe9908263d9265f8f133ee76c79ac6ab2`;
@@ -107,7 +122,8 @@ The first final-auth broad attempt stopped at 48 tests (42 pass, six fail, zero
 ignored). All six cutover-rehearsal failures rejected migration operations
 because test tokens omitted their explicitly granted migration scopes. The
 production narrowing remains intact; fixtures must express their actual
-operator/approver scopes. No failed gate is labelled passed.
+operator/approver scopes. Those three affected fixture suites now pass 26/26
+with zero ignored tests. No failed gate is labelled passed.
 
 The earlier broad container gate passed 671 tests with zero failed/ignored in
 2732 seconds. It compiled before the final canonical SSO/scope fix, so it is
@@ -126,15 +142,18 @@ are repeated scenarios with distinct amounts, not 46 additional unique cases.
 
 ## Publication and acceptance boundary
 
-No merge or release is established by this record. The final broad gate must
-finish before publication readiness is decided. Keep the continuation draft
+No merge or release is established by this record. All local cloud functional
+gates pass, including the complete final PostgreSQL rerun. Keep the continuation draft
 while the separately approved live-AI setup/acceptance is unresolved. No
 Nyay/OpenRouter key was acquired or transferred; no live inference, paid call,
 public deployment or new hosted Actions run is claimed. Skipped CI is unrun,
 not passing, and required protections must not be bypassed.
 
-The existing PR #141 branch remains an unchanged, reviewable handoff. Publishing
-the rebased continuation requires a separate branch/PR linked to #141 so its
-published history is not force-rewritten. Verify fresh remote state and the
-exact final head before any authorized push; verify exact merge SHA only after
-an actual, protection-compliant merge. No such merge has happened.
+The existing PR #141 branch remains an unchanged, reviewable handoff. The
+publication path is a separate `codex/ledger-studio-cloud` branch/PR linked to
+#141, preserving its published history. Fresh remote main was confirmed at
+`553b44c95dc20979defc60c77010af32091aed4b` after the final gate; the original
+branch remained at `dc5d302a8ecfb972a41290329a5dbf82770456d0` and the cloud
+branch did not yet exist. Verify the final remote head after pushing and record
+an exact merge SHA only after an actual protection-compliant merge. No merge
+has happened.
