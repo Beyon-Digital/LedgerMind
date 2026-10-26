@@ -5,7 +5,12 @@
     "paths": {
       "@/*": ["./src/*"],
       "react": ["./node_modules/@types/react", "../../node_modules/@types/react"],
-      "react/*": ["./node_modules/@types/react/*", "../../node_modules/@types/react/*"]
+      "react/*": ["./node_modules/@types/react/*", "../../node_modules/@types/react/*"],
+      "@finops/ui": ["../../packages/ui/src/index.ts"],
+      "@finops/ui/aiux": ["../../packages/ui/src/aiux/index.ts"],
+      "@finops/icons": ["../../packages/icons/src/index.ts"],
+      "@finops/design-tokens": ["../../packages/design-tokens/src/index.ts"],
+      "@finops/api-client": ["../../packages/api-client/src/index.ts"]
     },
     "plugins": [],
     "allowJs": true

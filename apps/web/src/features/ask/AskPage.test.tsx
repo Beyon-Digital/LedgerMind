@@ -142,10 +142,12 @@ describe("Copilot journeys", () => {
     mount();
     const input = screen.getByRole("textbox", { name: "Message Copilot" });
     fireEvent.change(input, { target: { value: "Explain the overdue invoice" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await screen.findByText("Connection interrupted");
     expect(input).toHaveValue("Explain the overdue invoice");
     const firstBody = vi.mocked(copilotApi.startRun).mock.calls[0]?.[1];
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledTimes(2));
     expect(copilotApi.createConversation).toHaveBeenCalledOnce();
@@ -167,6 +169,7 @@ describe("Copilot journeys", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
       target: { value: "Private draft for Alpha" },
     });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(copilotApi.createConversation).toHaveBeenCalledOnce());
     act(() => selectWorkspace("tenant-b"));

@@ -22,7 +22,7 @@ export function PageHeader({
 }: PageHeaderProps) {
   return (
     <div
-      className={cn("fu-reset", className)}
+      className={cn("fu-reset fu-pageheader", className)}
       style={{
         display: "flex",
         alignItems: "center",
@@ -34,7 +34,7 @@ export function PageHeader({
       }}
       {...props}
     >
-      <div className="fu-reset" style={{ minWidth: 0 }}>
+      <div className="fu-reset fu-pageheader-copy" style={{ minWidth: 0 }}>
         <Text as="h1" variant="title" color="primary" truncate>
           {title}
         </Text>
@@ -46,7 +46,7 @@ export function PageHeader({
       </div>
       {actions ? (
         <div
-          className="fu-reset"
+          className="fu-reset fu-pageheader-actions"
           style={{ display: "flex", alignItems: "center", gap: 10, flex: "none" }}
         >
           {actions}

@@ -62,12 +62,12 @@ const COPY: Record<RecoveryKind, { title: string; body: string }> = {
     body: "Your account doesn't have permission for this action. Ask a workspace admin if that looks wrong.",
   },
   unavailable: {
-    title: "Not enabled yet",
-    body: "This capability isn't available for your workspace right now. What you already did is still safe.",
+    title: "Connection unavailable",
+    body: "LedgerMind couldn't reach this part of your workspace. Try again in a moment.",
   },
   offline: {
     title: "You're offline",
-    body: "We'll keep your work on this device. Reconnect to send it.",
+    body: "Check your connection, then try again.",
   },
   validation: {
     title: "Something needs fixing",

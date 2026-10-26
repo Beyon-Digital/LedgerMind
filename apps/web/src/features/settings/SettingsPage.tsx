@@ -12,6 +12,7 @@ import {
   Button,
   CardShell,
   FormField,
+  Icon,
   Kv,
   Notice,
   PageHeader,
@@ -33,6 +34,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
+import "./settings-studio.css";
 
 const MONTHS = [
   "January",
@@ -50,40 +52,100 @@ const MONTHS = [
 ] as const;
 
 function CloudAiCard(): React.JSX.Element | null {
+  const local = isLocalRuntime();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const status = useQuery({
     queryKey: ["session", "local-status"],
     staleTime: stale.feed,
-    queryFn: localStatus,
+    queryFn: async () => {
+      const result = await localStatus();
+      if (!result) throw new Error("The device’s cloud connection could not be confirmed.");
+      return result;
+    },
+    enabled: local,
   });
-  if (!isLocalRuntime() || !authConfigured()) return null;
+  if (!local) return null;
   const connected = !!status.data?.cloud?.connected;
+  const configured = authConfigured();
+  const changeConnection = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (connected) {
+        await disconnectCloud();
+        const refreshed = await status.refetch();
+        if (refreshed.isError || !refreshed.data || refreshed.data.cloud?.connected)
+          throw new Error("Cloud AI could not be disconnected. Check the connection and try again.");
+      } else {
+        await beginCloudConnect();
+      }
+    } catch (cause) {
+      setError(queryError(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <CardShell
+      className="lm-settings-card"
       title="Cloud AI"
-      subtitle={
-        connected
-          ? `Connected${status.data?.cloud?.model ? ` — ${status.data.cloud.model}` : ""}`
-          : "Disconnected — Copilot uses the local provider."
-      }
-      aside={
-        <Button
-          variant={connected ? "ghost" : "secondary"}
-          size="sm"
-          onClick={() => {
-            if (connected) {
-              void disconnectCloud().then(() => status.refetch());
-            } else {
-              void beginCloudConnect();
-            }
-          }}
-        >
-          {connected ? "Disconnect" : "Connect"}
-        </Button>
-      }
+      subtitle="Choose when this device connects to cloud assistance."
     >
-      <Text variant="small" color="tertiary">
-        OCR and ledger assistance stay under your tenant isolation either way.
-      </Text>
+      {status.isPending ? (
+        <Skeleton height={64} />
+      ) : status.isError ? (
+        <Notice
+          tone="warning"
+          title="Connection status unavailable"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => void status.refetch()}>
+              Retry connection status
+            </Button>
+          }
+        >
+          {queryError(status.error)}
+        </Notice>
+      ) : (
+        <>
+          <div className="lm-settings-connection">
+            <span className="lm-settings-connection-icon">
+              <Icon name="ask" size={22} />
+            </span>
+            <div>
+              <strong>{connected ? "Cloud connection active" : "No cloud connection"}</strong>
+              <p>
+                {connected
+                  ? status.data?.cloud?.model || "Connected provider"
+                  : "Your books remain available on this device."}
+              </p>
+            </div>
+            <Badge tone={connected ? "success" : "neutral"}>
+              {connected ? "Connected" : "Disconnected"}
+            </Badge>
+          </div>
+          {!connected && !configured ? (
+            <Text variant="small" color="secondary">
+              Cloud sign-in hasn’t been configured for this installation.
+            </Text>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={busy}
+            disabled={busy || (!connected && !configured)}
+            onClick={() => void changeConnection()}
+          >
+            {connected ? "Disconnect cloud AI" : "Connect cloud AI"}
+          </Button>
+        </>
+      )}
+      {error ? (
+        <Notice tone="danger" title="Connection could not change" role="alert">
+          {error}
+        </Notice>
+      ) : null}
     </CardShell>
   );
 }
@@ -97,11 +159,23 @@ function CompanyProfileCard(): React.JSX.Element {
     queryFn: ({ signal }) => getEntityProfile({ signal }),
   });
   return (
-    <CardShell title="Company profile" subtitle="The legal entity and book behind this workspace.">
+    <CardShell
+      className="lm-settings-card"
+      title="Company profile"
+      subtitle="The legal entity and book behind this workspace."
+    >
       {profile.isPending ? (
         <Skeleton height={120} radius={12} />
       ) : profile.isError ? (
-        <Notice tone="warning" title="Profile unavailable">
+        <Notice
+          tone="warning"
+          title="Profile unavailable"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => void profile.refetch()}>
+              Retry profile
+            </Button>
+          }
+        >
           {queryError(profile.error)}
         </Notice>
       ) : profile.data ? (
@@ -136,9 +210,9 @@ function PreferencesCard(): React.JSX.Element {
   const [draft, setDraft] = useState<WorkspacePreferences | null>(null);
   const save = useMutation({
     mutationFn: (input: WorkspacePreferences) => putPreferences(input, prefs.data?.version ?? 0),
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      queryClient.setQueryData(workspaceKeys.preferences(tenant), saved);
       setDraft(null);
-      void queryClient.invalidateQueries({ queryKey: workspaceKeys.preferences(tenant) });
     },
   });
 
@@ -150,72 +224,96 @@ function PreferencesCard(): React.JSX.Element {
 
   return (
     <CardShell
+      className="lm-settings-card"
       title="Preferences"
       subtitle="Currency, country, and how the financial year starts — used by defaults and reports."
     >
       {prefs.isPending ? (
         <Skeleton height={180} radius={12} />
       ) : prefs.isError ? (
-        <Notice tone="warning" title="Preferences unavailable">
+        <Notice
+          tone="warning"
+          title="Preferences unavailable"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => void prefs.refetch()}>
+              Retry preferences
+            </Button>
+          }
+        >
           {queryError(prefs.error)}
         </Notice>
       ) : current ? (
-        <div className="lm-form">
-          <div className="lm-form-grid">
-            <FormField label="Base currency">
-              <Select
-                value={current.base_currency}
-                onChange={(e) => field({ base_currency: e.currentTarget.value })}
-                aria-label="Base currency"
-              >
-                <option value="INR">INR · Indian rupee</option>
-                <option value="USD">USD · US dollar</option>
-                <option value="EUR">EUR · Euro</option>
-                <option value="GBP">GBP · Pound sterling</option>
-                <option value="AED">AED · UAE dirham</option>
-                <option value="SGD">SGD · Singapore dollar</option>
-              </Select>
-            </FormField>
-            <FormField label="Country">
-              <Select
-                value={current.country}
-                onChange={(e) => field({ country: e.currentTarget.value })}
-                aria-label="Country"
-              >
-                <option value="IN">India</option>
-                <option value="US">United States</option>
-                <option value="GB">United Kingdom</option>
-                <option value="AU">Australia</option>
-                <option value="AE">United Arab Emirates</option>
-                <option value="SG">Singapore</option>
-              </Select>
-            </FormField>
-          </div>
-          <div className="lm-form-grid">
-            <FormField label="Financial year starts">
-              <Select
-                value={String(current.fiscal_year_start_month)}
-                onChange={(e) => field({ fiscal_year_start_month: Number(e.currentTarget.value) })}
-                aria-label="Financial year start month"
-              >
-                {MONTHS.map((label, index) => (
-                  <option key={label} value={index + 1}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </FormField>
-            <FormField label="Business type">
-              <Segmented
-                value={current.business_type}
-                onChange={(v) => field({ business_type: v })}
-                options={[
-                  { value: "service", label: "Services" },
-                  { value: "retail", label: "Products" },
-                ]}
-              />
-            </FormField>
-          </div>
+        <form
+          className="lm-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (
+              draft &&
+              !save.isPending &&
+              !(save.error instanceof ApiError && save.error.status === 409)
+            )
+              save.mutate(draft);
+          }}
+        >
+          <fieldset className="lm-settings-fields" disabled={save.isPending}>
+            <div className="lm-form-grid">
+              <FormField label="Base currency">
+                <Select
+                  value={current.base_currency}
+                  onChange={(e) => field({ base_currency: e.currentTarget.value })}
+                  aria-label="Base currency"
+                >
+                  <option value="INR">INR · Indian rupee</option>
+                  <option value="USD">USD · US dollar</option>
+                  <option value="EUR">EUR · Euro</option>
+                  <option value="GBP">GBP · Pound sterling</option>
+                  <option value="AED">AED · UAE dirham</option>
+                  <option value="SGD">SGD · Singapore dollar</option>
+                </Select>
+              </FormField>
+              <FormField label="Country">
+                <Select
+                  value={current.country}
+                  onChange={(e) => field({ country: e.currentTarget.value })}
+                  aria-label="Country"
+                >
+                  <option value="IN">India</option>
+                  <option value="US">United States</option>
+                  <option value="GB">United Kingdom</option>
+                  <option value="AU">Australia</option>
+                  <option value="AE">United Arab Emirates</option>
+                  <option value="SG">Singapore</option>
+                </Select>
+              </FormField>
+            </div>
+            <div className="lm-form-grid">
+              <FormField label="Financial year starts">
+                <Select
+                  value={String(current.fiscal_year_start_month)}
+                  onChange={(e) =>
+                    field({ fiscal_year_start_month: Number(e.currentTarget.value) })
+                  }
+                  aria-label="Financial year start month"
+                >
+                  {MONTHS.map((label, index) => (
+                    <option key={label} value={index + 1}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+              <FormField label="Business type">
+                <Segmented
+                  value={current.business_type}
+                  onChange={(v) => field({ business_type: v })}
+                  options={[
+                    { value: "service", label: "Services" },
+                    { value: "retail", label: "Products" },
+                  ]}
+                />
+              </FormField>
+            </div>
+          </fieldset>
           {save.isError ? (
             <Notice
               tone={
@@ -232,19 +330,42 @@ function PreferencesCard(): React.JSX.Element {
                 : queryError(save.error)}
             </Notice>
           ) : null}
+          {save.isError && save.error instanceof ApiError && save.error.status === 409 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setDraft(null);
+                save.reset();
+                void prefs.refetch();
+              }}
+            >
+              Reload latest preferences
+            </Button>
+          ) : null}
+          {save.isSuccess && !draft ? (
+            <p className="lm-settings-saved" role="status">
+              <Icon name="check" size={16} /> Preferences saved
+            </p>
+          ) : null}
           {draft ? (
-            <div style={{ display: "flex", gap: 10 }}>
+            <div className="lm-settings-savebar">
+              <span>Unsaved changes</span>
               <Button
                 variant="primary"
                 size="sm"
                 loading={save.isPending}
-                onClick={() => save.mutate(draft)}
+                type="submit"
+                disabled={
+                  save.isPending || (save.error instanceof ApiError && save.error.status === 409)
+                }
               >
                 Save preferences
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={save.isPending}
                 onClick={() => {
                   setDraft(null);
                   save.reset();
@@ -254,7 +375,7 @@ function PreferencesCard(): React.JSX.Element {
               </Button>
             </div>
           ) : null}
-        </div>
+        </form>
       ) : null}
     </CardShell>
   );
@@ -271,11 +392,23 @@ function AccessCard(): React.JSX.Element {
     queryFn: ({ signal }) => getCapabilityScope({ signal }),
   });
   return (
-    <CardShell title="Access" subtitle="Your membership and what this workspace lets you do.">
+    <CardShell
+      className="lm-settings-card"
+      title="Access"
+      subtitle="Your membership and what this workspace lets you do."
+    >
       {scope.isPending ? (
         <Skeleton height={100} radius={12} />
       ) : scope.isError ? (
-        <Notice tone="warning" title="Access summary unavailable">
+        <Notice
+          tone="warning"
+          title="Access summary unavailable"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => void scope.refetch()}>
+              Retry access summary
+            </Button>
+          }
+        >
           {queryError(scope.error)}
         </Notice>
       ) : scope.data ? (
@@ -311,32 +444,80 @@ function AccessCard(): React.JSX.Element {
 export function SettingsPage(): React.JSX.Element {
   const { mode, setMode } = useTheme();
   return (
-    <div className="lm-page">
+    <div className="lm-page lm-settings-studio">
       <PageHeader
-        title="Settings"
-        subtitle="Settings and access — company profile, preferences, and your role."
+        title="Workspace settings"
+        subtitle="Your workspace, your preferences, and the people who can access it."
       />
-      <div className="lm-grid-2">
-        <CompanyProfileCard />
-        <AccessCard />
-      </div>
-      <PreferencesCard />
-      <div className="lm-grid-2">
-        <CardShell title="Appearance" subtitle="Light, dark, or match the system.">
-          <Segmented<ThemeMode>
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "light", label: "Light" },
-              { value: "dark", label: "Dark" },
-              { value: "system", label: "System" },
-            ]}
-          />
-          <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 10 }}>
-            Stored per device in this browser.
-          </Text>
-        </CardShell>
-        <CloudAiCard />
+      <div className="lm-settings-layout">
+        <nav aria-label="Settings sections" className="lm-settings-nav">
+          <a href="#workspace-profile">
+            <Icon name="book" size={18} /> Workspace
+          </a>
+          <a href="#workspace-preferences">
+            <Icon name="settings" size={18} /> Preferences
+          </a>
+          <a href="#workspace-appearance">
+            <Icon name="home" size={18} /> Appearance
+          </a>
+          <a href="#workspace-access">
+            <Icon name="shield" size={18} /> Access
+          </a>
+          {isLocalRuntime() ? (
+            <a href="#workspace-connections">
+              <Icon name="link" size={18} /> Connections
+            </a>
+          ) : null}
+          <p>Changes apply to the active workspace. Appearance stays on this device.</p>
+        </nav>
+        <div className="lm-settings-sections">
+          <section id="workspace-profile" aria-label="Workspace profile">
+            <CompanyProfileCard />
+          </section>
+          <section id="workspace-preferences" aria-label="Workspace preferences">
+            <PreferencesCard />
+          </section>
+          <section id="workspace-appearance" aria-label="Appearance">
+            <CardShell
+              className="lm-settings-card"
+              title="Appearance"
+              subtitle="Choose a comfortable view for the way you work."
+            >
+              <div className="lm-theme-preview" aria-hidden="true">
+                <div className="lm-theme-preview-light">
+                  <i />
+                  <span />
+                  <span />
+                </div>
+                <div className="lm-theme-preview-dark">
+                  <i />
+                  <span />
+                  <span />
+                </div>
+              </div>
+              <Segmented<ThemeMode>
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: "light", label: "Light" },
+                  { value: "dark", label: "Dark" },
+                  { value: "system", label: "System" },
+                ]}
+              />
+              <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 12 }}>
+                Saved in this browser. System follows your device’s appearance.
+              </Text>
+            </CardShell>
+          </section>
+          <section id="workspace-access" aria-label="Workspace access">
+            <AccessCard />
+          </section>
+          {isLocalRuntime() ? (
+            <section id="workspace-connections" aria-label="Cloud connections">
+              <CloudAiCard />
+            </section>
+          ) : null}
+        </div>
       </div>
     </div>
   );

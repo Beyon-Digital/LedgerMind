@@ -4,6 +4,7 @@ import {
   Button,
   Choice,
   FormField,
+  Icon,
   LogoMark,
   Illustration,
   Notice,
@@ -45,32 +46,50 @@ function AuthFrame({
 }): React.JSX.Element {
   return (
     <main className="lm-gate lm-auth-gate">
-      <Surface
-        tone="primary"
-        radius="3xl"
-        bordered
-        elevation="lg"
-        className="lm-gate-card lm-auth-card"
-      >
-        <div className="lm-auth-brand">
-          <LogoMark size={30} />
-          <Text variant="smallMedium" color="primary">
-            LedgerMind
-          </Text>
-        </div>
-        <div className="lm-auth-art">
-          <Illustration name="security" width={192} />
-        </div>
-        <div className="lm-auth-heading">
-          <Text as="h1" variant="title" color="primary">
-            {title}
-          </Text>
-          <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
-            {description}
-          </Text>
-        </div>
-        {children}
-      </Surface>
+      <div className="lm-auth-layout">
+        <aside className="lm-auth-story" aria-label="About LedgerMind">
+          <Link href="/" className="lm-auth-story-brand">
+            <LogoMark size={34} />
+            <strong>LedgerMind</strong>
+          </Link>
+          <div className="lm-auth-story-body">
+            <Illustration name="welcome" width={260} />
+            <h2>
+              A clear place
+              <br />
+              for your books.
+            </h2>
+            <p>Bring the paperwork, the numbers, and your next decision into one workspace.</p>
+          </div>
+          <div className="lm-auth-principle">
+            <Icon name="shield" size={18} />
+            <span>You review. You decide. LedgerMind keeps the trail.</span>
+          </div>
+        </aside>
+        <Surface
+          tone="primary"
+          radius="3xl"
+          bordered
+          elevation="none"
+          className="lm-gate-card lm-auth-card"
+        >
+          <div className="lm-auth-brand">
+            <LogoMark size={30} />
+            <Text variant="smallMedium" color="primary">
+              LedgerMind
+            </Text>
+          </div>
+          <div className="lm-auth-heading">
+            <Text as="h1" variant="title" color="primary">
+              {title}
+            </Text>
+            <Text variant="body" color="secondary" style={{ display: "block", marginTop: 8 }}>
+              {description}
+            </Text>
+          </div>
+          {children}
+        </Surface>
+      </div>
     </main>
   );
 }
@@ -224,6 +243,10 @@ export function SignInPage(): React.JSX.Element {
   const signIn = useSignInAction();
   useEffect(() => {
     let cancelled = false;
+    if (!import.meta.env.DEV || isLocalRuntime()) {
+      setDemoAvailable(false);
+      return;
+    }
     void devAuthAvailable().then((available) => {
       if (!cancelled) setDemoAvailable(available);
     });
@@ -330,6 +353,10 @@ export function VerifyCodePage(): React.JSX.Element {
       return;
     }
     let cancelled = false;
+    if (!import.meta.env.DEV || isLocalRuntime()) {
+      setDemoAvailable(false);
+      return;
+    }
     void devAuthAvailable().then((available) => {
       if (!cancelled) setDemoAvailable(available);
     });
@@ -529,8 +556,8 @@ export function Onboarding(): React.JSX.Element {
         radius="3xl"
         bordered
         elevation="lg"
-        className="lm-gate-card"
-        style={{ maxWidth: 560 }}
+        className="lm-gate-card lm-onboarding-card"
+        style={{ maxWidth: 620 }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <LogoMark size={28} />
@@ -661,7 +688,7 @@ export function Onboarding(): React.JSX.Element {
                 {error}
               </Notice>
             ) : null}
-            <Button type="submit" loading={busy} disabled={name.trim().length === 0}>
+            <Button type="submit" loading={busy} disabled={busy || name.trim().length === 0}>
               {busy ? "Creating workspace…" : "Create workspace"}
             </Button>
             <Text variant="caption" color="tertiary">
@@ -693,8 +720,14 @@ export function WelcomePage(): React.JSX.Element {
     };
   }, []);
   return (
-    <main className="lm-gate">
-      <Surface tone="primary" radius="3xl" bordered elevation="lg" className="lm-gate-card">
+    <main className="lm-gate lm-auth-gate">
+      <Surface
+        tone="primary"
+        radius="3xl"
+        bordered
+        elevation="lg"
+        className="lm-gate-card lm-welcome-card"
+      >
         <LogoMark />
         <div className="lm-auth-art">
           <Illustration name="success" width={176} />
@@ -716,136 +749,163 @@ export function WelcomePage(): React.JSX.Element {
 }
 
 export function Marketing(): React.JSX.Element {
+  const openWorkspace = () => navigate(isLocalRuntime() ? "/app/home" : "/app/onboarding");
   return (
-    <main className="lm-marketing">
+    <main className="lm-marketing lm-studio-marketing">
       <header className="lm-marketing-nav">
-        <Link href="/">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-            <LogoMark size={28} />
-            <Text variant="headingSm" color="primary">
-              LedgerMind
-            </Text>
-          </span>
+        <Link href="/" className="lm-marketing-brand">
+          <LogoMark size={32} />
+          <strong>LedgerMind</strong>
         </Link>
-        <nav>
-          <Link href="/features">
-            <Text variant="small" color="secondary">
-              Product
-            </Text>
-          </Link>
-          <Link href="/security">
-            <Text variant="small" color="secondary">
-              Security
-            </Text>
-          </Link>
-          <Link href="/app/sign-in">
-            <Text variant="small" color="secondary">
-              Sign in
-            </Text>
-          </Link>
-          <Button size="sm" onClick={() => navigate("/app/onboarding")}>
+        <nav aria-label="Product navigation">
+          <a href="#product">Product</a>
+          <a href="#control">Your control</a>
+          <Link href="/app/sign-in">Sign in</Link>
+          <Button size="sm" onClick={openWorkspace}>
             {isLocalRuntime() ? "Open your books" : "Create workspace"}
           </Button>
         </nav>
       </header>
-      <section className="lm-hero">
-        <div>
-          <Text variant="caption" color="tertiary" style={{ textTransform: "uppercase" }}>
-            The calm side of finance
-          </Text>
-          <Text
-            as="h1"
-            variant="display"
-            color="primary"
-            style={{ display: "block", marginTop: 10, fontSize: 44, lineHeight: "52px" }}
-          >
-            Run the business.
+      <section className="lm-studio-hero">
+        <div className="lm-studio-hero-copy">
+          <span className="lm-product-caption">
+            <span aria-hidden="true" /> Accounting, with a clearer view
+          </span>
+          <h1>
+            Good decisions
             <br />
-            Know the numbers.
-          </Text>
+            start with
+            <br />
+            clear books.
+          </h1>
           <p>
-            LedgerMind brings invoices, bills, bank activity, inventory, and the answers behind them
-            into one clear workspace.
+            From the first receipt to the month-end review. A considered workspace for your money,
+            your records, and the questions in between.
           </p>
           <div className="lm-hero-actions">
-            <Button size="lg" onClick={() => navigate("/app/onboarding")}>
+            <Button size="lg" onClick={openWorkspace}>
               {isLocalRuntime() ? "Open your books" : "Create your workspace"}
             </Button>
-            <Link href="/features" className="fu-link">
-              See how it works
-            </Link>
+            <a href="#product" className="lm-studio-text-link">
+              Explore the workspace <Icon name="down" size={16} />
+            </a>
           </div>
+          <span className="lm-studio-hero-note">
+            <Icon name="check" size={16} /> Exact records. Human-approved actions.
+          </span>
         </div>
-        <div className="lm-product-window" aria-hidden="true">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "12px 16px",
-              borderBottom: "1px solid var(--lm-border-default)",
-            }}
-          >
-            <LogoMark size={20} />
-            <Text variant="smallMedium" color="primary">
-              Overview
-            </Text>
+        <div
+          className="lm-ledger-composition"
+          aria-label="Documents connect to accounting records and Copilot review"
+        >
+          <div className="lm-composition-tab">
+            <Icon name="book" size={18} />
+            <span>Your financial workspace</span>
           </div>
-          <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
-            <Text variant="caption" color="tertiary">
-              Today
-            </Text>
-            <Text variant="heading" color="primary">
-              Welcome back
-            </Text>
-            <div style={{ display: "flex", gap: 6, alignItems: "flex-end", height: 64 }}>
-              {[40, 62, 30, 78, 52, 64, 88].map((h, i) => (
-                <span
-                  key={i}
-                  className="fu-bar"
-                  style={{
-                    flex: 1,
-                    height: h,
-                    borderRadius: 5,
-                    background: i % 2 ? "var(--lm-border-strong)" : "var(--lm-accent-default)",
-                  }}
-                />
-              ))}
+          <div className="lm-composition-paper">
+            <div className="lm-paper-heading">
+              <span>Everything in its place</span>
+              <LogoMark size={25} />
             </div>
-            <Surface
-              tone="secondary"
-              radius="lg"
-              style={{ padding: 12, display: "flex", gap: 10, alignItems: "center" }}
-            >
-              <LogoMark size={20} />
-              <div>
-                <Text variant="caption" color="tertiary">
-                  Copilot
-                </Text>
-                <Text variant="smallMedium" color="primary">
-                  Ask anything about the books
-                </Text>
-              </div>
-            </Surface>
+            <Illustration name="documents" width={280} />
+            <div className="lm-composition-record">
+              <Icon name="document" size={20} />
+              <span>
+                <strong>Source documents</strong>
+                <small>Every number has a beginning</small>
+              </span>
+              <Icon name="check" size={16} />
+            </div>
+            <div className="lm-composition-record">
+              <Icon name="book" size={20} />
+              <span>
+                <strong>Connected books</strong>
+                <small>One place to follow the detail</small>
+              </span>
+              <Icon name="check" size={16} />
+            </div>
+          </div>
+          <div className="lm-composition-review">
+            <span className="lm-composition-ai">
+              <Icon name="ask" size={23} />
+            </span>
+            <div>
+              <strong>A second pair of eyes.</strong>
+              <p>
+                Ask a question. Review the sources.
+                <br />
+                Approve the next step.
+              </p>
+            </div>
           </div>
         </div>
       </section>
-      <section className="lm-marketing-proof">
-        <Text variant="small" color="secondary">
-          Built for the moments between the spreadsheet and the decision.
-        </Text>
-        <div>
-          <Text variant="smallMedium" color="primary">
-            Exact money
-          </Text>
-          <Text variant="smallMedium" color="primary">
-            One source of truth
-          </Text>
-          <Text variant="smallMedium" color="primary">
-            Human-approved AI
-          </Text>
+      <section id="product" className="lm-product-principles" aria-labelledby="product-heading">
+        <div className="lm-product-intro">
+          <h2 id="product-heading">
+            The whole picture.
+            <br />
+            Room for the detail.
+          </h2>
+          <p>A workspace that follows the way your business works.</p>
         </div>
+        {[
+          {
+            icon: "money" as const,
+            title: "Know where money stands",
+            copy: "Follow what customers owe, what you owe, and the activity behind each balance.",
+          },
+          {
+            icon: "document" as const,
+            title: "Keep the evidence close",
+            copy: "Upload a document, review its details, and follow it through to the books.",
+          },
+          {
+            icon: "ask" as const,
+            title: "Ask better questions",
+            copy: "Work with Copilot to understand records and prepare actions for your review.",
+          },
+        ].map((item) => (
+          <article key={item.title}>
+            <span className="lm-principle-icon">
+              <Icon name={item.icon} size={26} />
+            </span>
+            <h3>{item.title}</h3>
+            <p>{item.copy}</p>
+          </article>
+        ))}
       </section>
+      <section id="control" className="lm-control-note">
+        <Icon name="shield" size={27} />
+        <div>
+          <h2>Your books. Your approval.</h2>
+          <p>
+            Copilot can help prepare the work. You review proposed changes before they reach the
+            ledger, with source records and an audit trail to follow.
+          </p>
+        </div>
+        <Button variant="secondary" onClick={openWorkspace}>
+          Open the workspace
+        </Button>
+      </section>
+      <footer className="lm-marketing-footer">
+        <span>LedgerMind</span>
+        <p>Clarity for the business you’re building.</p>
+        <a
+          href="#top"
+          onClick={(event) => {
+            event.preventDefault();
+            window.scrollTo({
+              top: 0,
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+                ? "auto"
+                : "smooth",
+            });
+          }}
+        >
+          Back to top
+        </a>
+      </footer>
     </main>
   );
 }

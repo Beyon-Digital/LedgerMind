@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -36,10 +36,12 @@ function NewAccountModal({
   open,
   onClose,
   onSaved,
+  returnFocusRef,
 }: {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 }): React.JSX.Element {
   const [number, setNumber] = useState("");
   const [name, setName] = useState("");
@@ -74,6 +76,7 @@ function NewAccountModal({
       title="New account"
       description="Adds a live account to the chart of accounts."
       onClose={onClose}
+      returnFocusRef={returnFocusRef}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -137,11 +140,13 @@ export function JournalEntryModal({
   bookId,
   onClose,
   onSaved,
+  returnFocusRef,
 }: {
   open: boolean;
   bookId: string;
   onClose: () => void;
   onSaved: () => void;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 }): React.JSX.Element {
   const [description, setDescription] = useState("");
   const [valueDate, setValueDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -207,6 +212,7 @@ export function JournalEntryModal({
       title="Journal entry"
       description="Posts to the ledger immediately once debits equal credits."
       onClose={onClose}
+      returnFocusRef={returnFocusRef}
       width={560}
       footer={
         <>
@@ -318,9 +324,19 @@ export function AccountsPage(): React.JSX.Element {
     enabled: bookId != null,
     queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
   });
+  const newAccountTrigger = useRef<HTMLElement | null>(null);
+  const entryTrigger = useRef<HTMLElement | null>(null);
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const openNewAccount = (event: React.MouseEvent<HTMLButtonElement>) => {
+    newAccountTrigger.current = event.currentTarget;
+    setNewAccountOpen(true);
+  };
+  const openEntry = (event: React.MouseEvent<HTMLButtonElement>) => {
+    entryTrigger.current = event.currentTarget;
+    setEntryOpen(true);
+  };
   const accounts = (accountsQuery.data ?? []).filter(
     (account) =>
       !search.trim() ||
@@ -337,14 +353,10 @@ export function AccountsPage(): React.JSX.Element {
           <Button variant="ghost" onClick={() => navigate("/app/tools/journal")}>
             Journal
           </Button>
-          <Button variant="secondary" icon="plus" onClick={() => setNewAccountOpen(true)}>
+          <Button variant="secondary" icon="plus" onClick={openNewAccount}>
             New account
           </Button>
-          <Button
-            icon="plus"
-            disabled={scope.loading || bookId == null}
-            onClick={() => setEntryOpen(true)}
-          >
+          <Button icon="plus" disabled={scope.loading || bookId == null} onClick={openEntry}>
             Journal entry
           </Button>
         </>
@@ -394,12 +406,13 @@ export function AccountsPage(): React.JSX.Element {
         emptyTitle="Your chart is empty"
         emptyBody="Create an account or post your first journal entry to begin."
         emptyAction={
-          <Button variant="secondary" onClick={() => setNewAccountOpen(true)}>
+          <Button variant="secondary" onClick={openNewAccount}>
             New account
           </Button>
         }
       />
       <NewAccountModal
+        returnFocusRef={newAccountTrigger}
         open={newAccountOpen}
         onClose={() => setNewAccountOpen(false)}
         onSaved={() =>
@@ -407,6 +420,7 @@ export function AccountsPage(): React.JSX.Element {
         }
       />
       <JournalEntryModal
+        returnFocusRef={entryTrigger}
         open={entryOpen && bookId != null}
         bookId={bookId ?? ""}
         onClose={() => setEntryOpen(false)}

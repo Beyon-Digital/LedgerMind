@@ -15,6 +15,7 @@ import {
   Icon,
   IconButton,
   Modal,
+  LogoMark,
   SearchField,
   Select,
   Spinner,
@@ -215,6 +216,26 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           <span>More tools</span>
         </Link>
       </nav>
+      <nav className="lm-work-nav" aria-label="Workspaces">
+        <h2>Workspaces</h2>
+        {[
+          { label: "Accounting", href: "/app/tools/accounting", icon: "book" as const },
+          { label: "Documents", href: "/app/money/evidence", icon: "document" as const },
+          { label: "Bank activity", href: "/app/money/bank", icon: "bank" as const },
+          { label: "Reports", href: "/app/tools/reports", icon: "chart" as const },
+        ].map((entry) => (
+          <Link
+            key={entry.href}
+            href={entry.href}
+            onClick={closeNavigation}
+            className={`lm-navlink${path === entry.href ? " lm-navlink--active" : ""}`}
+            aria-current={path === entry.href ? "page" : undefined}
+          >
+            <Icon name={entry.icon} size={18} />
+            <span>{entry.label}</span>
+          </Link>
+        ))}
+      </nav>
       <section className="lm-chat-history" aria-labelledby="sidebar-chats-title">
         <div className="lm-sidebar-section-head">
           <h2 id="sidebar-chats-title">Your chats</h2>
@@ -315,9 +336,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
         <aside className="lm-sidebar" aria-label="Workspace sidebar">
           <div className="lm-sidebar-brand">
             <Link href="/app/ask" className="lm-brand">
-              <span className="lm-wordmark">
-                lm<span>•</span>
-              </span>
+              <LogoMark size={32} />
               <strong>LedgerMind</strong>
             </Link>
             <IconButton
@@ -355,6 +374,17 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
             <Icon name="down" size={12} />
           </button>
           <div className="lm-context-actions">
+            {!isChat ? (
+              <Button
+                className="lm-global-create"
+                variant="primary"
+                size="sm"
+                icon="plus"
+                onClick={() => navigate("/app/money/documents/new")}
+              >
+                Add document
+              </Button>
+            ) : null}
             {isChat ? (
               <Link href="/app/ask/settings" className="lm-header-link">
                 AI settings
@@ -378,6 +408,20 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           </div>
         </main>
       </div>
+      {compact ? (
+        <nav className="lm-mobile-nav" aria-label="Primary mobile">
+          {DESTINATIONS.slice(0, 4).map((entry) => (
+            <Link
+              key={entry.id}
+              href={entry.href}
+              aria-current={active === entry.id ? "page" : undefined}
+            >
+              <Icon name={entry.icon} size={21} />
+              <span>{entry.label}</span>
+            </Link>
+          ))}
+        </nav>
+      ) : null}
       <div className="lm-navigation-dialog" onKeyDown={containDialogFocus}>
         <Modal
           open={compact && navigationOpen}

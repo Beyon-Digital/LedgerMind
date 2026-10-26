@@ -42,14 +42,21 @@ export function isLocalRuntime(): boolean {
 
 export async function loadRuntimeConfig(): Promise<RuntimeConfig> {
   if (typeof window !== "undefined") {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 10_000);
     try {
-      const response = await fetch("/runtime-config.json", { cache: "no-store" });
+      const response = await fetch("/runtime-config.json", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (response.ok) {
         const loaded = (await response.json()) as Partial<RuntimeConfig>;
         window.__LEDGERMIND_CONFIG__ = loaded;
       }
     } catch {
       // Build-time Vite defaults remain valid for local development.
+    } finally {
+      window.clearTimeout(timeout);
     }
   }
   return runtimeConfig();

@@ -9,8 +9,8 @@ export interface NavEntry {
 
 /** Copilot is the starting point; accounting workspaces stay one click away. */
 export const DESTINATIONS: NavEntry[] = [
-  { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
   { id: "home", label: "Overview", href: "/app/home", icon: "home" },
+  { id: "ask", label: "Copilot", href: "/app/ask", icon: "ask" },
   { id: "tasks", label: "Tasks", href: "/app/tasks", icon: "tasks" },
   { id: "money", label: "Money", href: "/app/money", icon: "money" },
   { id: "tax", label: "Tax & rules", href: "/app/tools/tax", icon: "document" },
@@ -193,7 +193,7 @@ export const TOOL_ENTRIES: ToolEntry[] = [
   {
     id: "documents",
     label: "Documents",
-    href: "/app/tools/documents",
+    href: "/app/money/evidence",
     icon: "document",
     blurb: "Source vault and extraction review",
     roles: ["owner", "accountant"],

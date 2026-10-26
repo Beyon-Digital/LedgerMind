@@ -1,4 +1,5 @@
 import * as React from "react";
+import { cn } from "../lib/utils";
 
 import { Select } from "../components/input";
 import { ActivityItem } from "../components/rows";
@@ -31,12 +32,12 @@ export function CardShell({
       radius="xl"
       bordered
       elevation="md"
-      className={className}
+      className={cn("fu-card-shell", className)}
       style={{ padding: "8px 16px 12px", ...style }}
       {...props}
     >
       <div
-        className="fu-reset"
+        className="fu-reset fu-card-header"
         style={{
           display: "flex",
           alignItems: "flex-start",
@@ -45,7 +46,7 @@ export function CardShell({
           padding: "10px 12px 8px",
         }}
       >
-        <div style={{ minWidth: 0 }}>
+        <div className="fu-card-heading" style={{ minWidth: 0 }}>
           <Text as="h2" variant="headingSm" color="primary">
             {title}
           </Text>
@@ -55,7 +56,11 @@ export function CardShell({
             </Text>
           ) : null}
         </div>
-        {aside ? <div style={{ flex: "none" }}>{aside}</div> : null}
+        {aside ? (
+          <div className="fu-card-aside" style={{ flex: "none" }}>
+            {aside}
+          </div>
+        ) : null}
       </div>
       {children}
     </Surface>
@@ -121,55 +126,55 @@ export function CashFlowCard({
       }
     >
       {empty ?? (
-      <div
-        className="fu-reset"
-        role="img"
-        aria-label="Cash flow bar chart"
-        style={{
-          display: "flex",
-          alignItems: "flex-end",
-          gap: 10,
-          height,
-          padding: "8px 14px 4px",
-        }}
-      >
-        {series.map(([inn, out], i) => {
-          const hIn = Math.max(6, Number((scaled4(inn) * BigInt(height - 40)) / maxScaled));
-          const hOut = Math.max(6, Number((scaled4(out) * BigInt(height - 40)) / maxScaled));
-          return (
-            <div
-              key={i}
-              style={{
-                display: "flex",
-                alignItems: "flex-end",
-                gap: 4,
-                flex: 1,
-                minWidth: 0,
-                height: "100%",
-              }}
-            >
+        <div
+          className="fu-reset"
+          role="img"
+          aria-label="Cash flow bar chart"
+          style={{
+            display: "flex",
+            alignItems: "flex-end",
+            gap: 10,
+            height,
+            padding: "8px 14px 4px",
+          }}
+        >
+          {series.map(([inn, out], i) => {
+            const hIn = Math.max(6, Number((scaled4(inn) * BigInt(height - 40)) / maxScaled));
+            const hOut = Math.max(6, Number((scaled4(out) * BigInt(height - 40)) / maxScaled));
+            return (
               <div
-                className="fu-bar"
+                key={i}
                 style={{
+                  display: "flex",
+                  alignItems: "flex-end",
+                  gap: 4,
                   flex: 1,
-                  height: hIn,
-                  borderRadius: 5,
-                  background: "var(--lm-accent-default)",
+                  minWidth: 0,
+                  height: "100%",
                 }}
-              />
-              <div
-                className="fu-bar"
-                style={{
-                  flex: 1,
-                  height: hOut,
-                  borderRadius: 5,
-                  background: "var(--lm-border-strong)",
-                }}
-              />
-            </div>
-          );
-        })}
-      </div>
+              >
+                <div
+                  className="fu-bar"
+                  style={{
+                    flex: 1,
+                    height: hIn,
+                    borderRadius: 5,
+                    background: "var(--lm-accent-default)",
+                  }}
+                />
+                <div
+                  className="fu-bar"
+                  style={{
+                    flex: 1,
+                    height: hOut,
+                    borderRadius: 5,
+                    background: "var(--lm-border-strong)",
+                  }}
+                />
+              </div>
+            );
+          })}
+        </div>
       )}
     </CardShell>
   );

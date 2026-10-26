@@ -5,6 +5,17 @@ web app is a Vite React SPA backed by the Rust core. The interface hides ledger
 complexity behind task language: money in, money out, banking, stock, reports,
 documents, and a human-approved Copilot.
 
+## Current web design · Ledger studio (25 October 2026)
+
+The web product revision is documented in
+[`ui-redesign/ledger-studio.md`](ui-redesign/ledger-studio.md). It supersedes the
+older web palette and shell descriptions below: cool pearl backgrounds, iris
+primary actions, Avenir Next/Inter/system typography, a persistent financial
+sidebar at tablet/desktop widths, and a compact four-item bottom bar. Native
+platform token contracts remain compatible. Exact money, canonical finance
+routes, tenant isolation, human approval and accessible recovery states remain
+requirements for every visual revision.
+
 ## Visual language
 
 - Typography is Inter for interface copy and financial figures, with tabular
