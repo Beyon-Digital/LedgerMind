@@ -13,7 +13,13 @@ export COPILOT_LM_PROVIDER=hosted LEDGERMIND_CLOUD_LM_BASE_URL=http://127.0.0.1:
 export LEDGERMIND_CLOUD_MODEL=synthetic-e2e LEDGERMIND_CLOUD_TOKEN=synthetic-unused
 unset AUTH_SERVICE_ISSUER_URL AUTH_SERVICE_AUDIENCE AUTH_SERVICE_JWKS_URL LEDGERMIND_CLOUD_TOKEN_FILE
 case "${1:-core}" in
-  core)
+  core|core-canonical)
+    if [ "${1:-core}" = core-canonical ]; then
+      # Local synthetic issuer/JWKS; never a real provider or user credential.
+      export AUTH_SERVICE_ISSUER_URL=http://127.0.0.1:18082
+      export AUTH_SERVICE_AUDIENCE=ledger-studio-test
+      export AUTH_SERVICE_JWKS_URL=http://127.0.0.1:18082/.well-known/jwks.json
+    fi
     # Ephemeral signing material stays in process memory; never print it.
     export JWT_SIGNING_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     exec ./target/debug/core
@@ -25,5 +31,5 @@ case "${1:-core}" in
     shift 3
     exec ./target/debug/core-worker "$@"
     ;;
-  *) echo 'Use core or worker PRINCIPAL_UUID TENANT_UUID' >&2; exit 2 ;;
+  *) echo 'Use core, core-canonical, or worker PRINCIPAL_UUID TENANT_UUID' >&2; exit 2 ;;
 esac

@@ -3,8 +3,8 @@
 //! One resolve path — every adapter translates its entrypoint's
 //! *already-authenticated* identity into `(Principal, tenant_id, channel)`
 //! and calls `resolve::resolve_context`. Adapters add nothing to the trust
-//! surface: they cannot widen scope, mint roles, or shape routing — the
-//! catalog decides all of that inside `resolve_context`.
+//! surface: they cannot widen scope, mint roles, or shape routing. The
+//! catalog establishes authority; verified perimeter scopes may narrow it.
 //!
 //! | adapter          | channel | principal source                        |
 //! |------------------|---------|-----------------------------------------|
@@ -158,14 +158,15 @@ async fn resolve_context_tenant(
 ) -> Result<ResolvedExecutionContext, AuthorizationError> {
     let user_id = parse_uuid(&ctx.user_id, "principal_not_catalog_uuid")?;
     let tenant_id = parse_uuid(&ctx.tenant_id, "tenant_not_catalog_uuid")?;
-    resolve::resolve_context(
+    let resolved = resolve::resolve_context(
         registry,
         channel,
         Principal::User(user_id),
         tenant_id,
         &Selection::from(selection),
     )
-    .await
+    .await?;
+    Ok(resolved.restrict_to_scopes(&ctx.scopes))
 }
 
 fn parse_uuid(raw: &str, reason: &'static str) -> Result<Uuid, AuthorizationError> {

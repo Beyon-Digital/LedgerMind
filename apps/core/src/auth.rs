@@ -173,6 +173,11 @@ impl ExternalVerifier {
         self
     }
 
+    /// The immutable issuer against which this verifier validates tokens.
+    pub(crate) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
     fn jwks_uri(&self) -> String {
         self.jwks_uri
             .clone()

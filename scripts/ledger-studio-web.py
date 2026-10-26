@@ -15,18 +15,29 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--directory", type=Path, default=Path("apps/web/dist"))
 parser.add_argument("--port", type=int, default=3000)
 parser.add_argument("--api-url", default="http://127.0.0.1:8000")
+parser.add_argument("--auth-issuer-url", default="")
+parser.add_argument("--auth-client-id", default="synthetic-ledger-web")
+parser.add_argument("--auth-audience", default="ledger-studio-test")
 args = parser.parse_args()
 origin = urlsplit(args.api_url)
 if origin.scheme != "http" or origin.hostname not in ("127.0.0.1", "localhost", "::1"):
     parser.error("the synthetic core must use an HTTP loopback origin")
 if origin.username or origin.password or origin.query or origin.fragment or origin.path not in ("", "/"):
     parser.error("supply a bare loopback API origin")
+if args.auth_issuer_url:
+    issuer = urlsplit(args.auth_issuer_url)
+    if (issuer.scheme != "http" or issuer.hostname not in ("127.0.0.1", "localhost", "::1")
+            or issuer.username or issuer.password or issuer.query or issuer.fragment
+            or issuer.path not in ("", "/")):
+        parser.error("the synthetic issuer must use a bare HTTP loopback origin")
 directory = args.directory.resolve()
 if not (directory / "index.html").is_file():
     parser.error("build the SPA before starting this server")
 runtime = json.dumps({
     "apiBaseUrl": args.api_url.rstrip("/"), "local": False, "desktop": False,
-    "authIssuerUrl": "", "authClientId": "", "authAudience": "",
+    "authIssuerUrl": args.auth_issuer_url.rstrip("/"),
+    "authClientId": args.auth_client_id if args.auth_issuer_url else "",
+    "authAudience": args.auth_audience if args.auth_issuer_url else "",
 }).encode()
 
 
