@@ -443,8 +443,11 @@ async function main() {
     await page.getByLabel("Declared total", { exact: false }).fill("12.3400");
     await page.getByText(/Saved on this device/).waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
-    assert.equal(await page.getByLabel("Vendor reference", { exact: false }).inputValue(), `SYN-${runId.slice(0, 8)}`);
-    assert.equal(await page.getByLabel("Declared total", { exact: false }).inputValue(), "12.3400");
+    await page.getByRole("button", { name: companyName, exact: true }).waitFor();
+    await poll(() => page.getByLabel("Vendor reference", { exact: false }).inputValue(),
+      (value) => value === `SYN-${runId.slice(0, 8)}`, "tenant-bound vendor reference restored after reload");
+    await poll(() => page.getByLabel("Declared total", { exact: false }).inputValue(),
+      (value) => value === "12.3400", "tenant-bound exact amount restored after reload");
   });
   await check("PDF upload progresses through real worker with immutable source and reviewed draft bill", async () => {
     const vendorName = `Synthetic PDF supplies ${runId.slice(0, 8)}`;
