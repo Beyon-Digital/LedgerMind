@@ -521,7 +521,7 @@ pub async fn review_extraction(
                     || receipt.principal_id != owned.principal().id()
                     || receipt.entity_id != owned.entity_id()
                     || receipt.book_id != owned.book_id()
-                    || !receipt.state.is_terminal()
+                    || receipt.state != crate::finance::commands::ReceiptState::Succeeded
                 {
                     return Ok(false);
                 }
