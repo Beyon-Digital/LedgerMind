@@ -255,7 +255,7 @@ export function ProcurementScreen(): React.JSX.Element {
         {(requisitions.data?.items ?? []).map((r) => (
           <ListRow
             key={r.requisition_id}
-            icon="package"
+            icon="procurement"
             title={`Requisition ${shortId(r.requisition_id)}`}
             subtitle={`${r.currency} ${money(r.estimated_total)} · needed ${fmtDate(r.needed_by)}`}
             status={{
@@ -301,7 +301,7 @@ export function ProcurementScreen(): React.JSX.Element {
             {d.lines.map((l) => (
               <ListRow
                 key={l.requisition_line_id}
-                icon="package"
+                icon="procurement"
                 title={l.description || titleCase(l.line_kind)}
                 subtitle={`${l.quantity} × ${pick(l.estimated_unit_price)} · ${pick(l.uom_code)}`}
               />

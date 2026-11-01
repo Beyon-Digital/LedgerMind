@@ -437,7 +437,7 @@ fn error_response(error: OcrError) -> WorkerResponse {
         OcrError::Timeout(message) if message.len() <= 2048 => {
             return WorkerResponse::Error { kind: ErrorKind::Timeout, message };
         }
-        OcrError::Unsupported(_) => (ErrorKind::Unsupported, "Upload a PDF or supported image."),
+        OcrError::Unsupported(_) => (ErrorKind::Unsupported, "Upload a PDF, supported image, UTF-8 text, DOCX or XLSX (Office files need an OCR-enabled runtime)."),
         OcrError::Invalid(_) => (ErrorKind::Invalid, "The document is damaged or unreadable."),
         OcrError::Limit(_) => (ErrorKind::Limit, "The document exceeded a processing limit; split it into smaller files."),
         OcrError::Encrypted => (ErrorKind::Encrypted, "This PDF is password protected; upload an unlocked copy."),
@@ -520,6 +520,37 @@ mod tests {
             Err(OcrError::Invalid(_))
         ));
         assert!(!String::from_utf8_lossy(&output).contains("sensitive-document-value"));
+    }
+
+    #[test]
+    fn worker_protocol_round_trips_exact_utf8_source_and_rejects_oversized_text() {
+        let source = "Invoice INV-1\nTaxable 9007199254740993.1250\n";
+        let mut request = encode_header(&RequestHeader {
+            parser_version: ocr::PARSER_VERSION.into(),
+            content_type: "text/plain; charset=utf-8".into(),
+            data_dir: None,
+            byte_len: source.len(),
+        })
+        .unwrap();
+        request.extend_from_slice(source.as_bytes());
+        let mut output = Vec::new();
+        worker_io(request.as_slice(), &mut output).unwrap();
+        let document = decode_response(&output).unwrap();
+        assert_eq!(document.text, source);
+        assert_eq!(document.pages[0].text, source);
+        assert_eq!(document.engine, "utf8-v1");
+        let oversized = vec![b'a'; ocr::MAX_TEXT_BYTES + 1];
+        let mut request = encode_header(&RequestHeader {
+            parser_version: ocr::PARSER_VERSION.into(),
+            content_type: "text/csv".into(),
+            data_dir: None,
+            byte_len: oversized.len(),
+        })
+        .unwrap();
+        request.extend_from_slice(&oversized);
+        output.clear();
+        worker_io(request.as_slice(), &mut output).unwrap();
+        assert!(matches!(decode_response(&output), Err(OcrError::Limit(_))));
     }
 
     #[test]

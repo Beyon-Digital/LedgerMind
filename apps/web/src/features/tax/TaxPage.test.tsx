@@ -43,11 +43,13 @@ const clients: QueryClient[] = [];
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <TaxPage />
     </QueryClientProvider>,
   );
+  fireEvent.click(screen.getByRole("tab", { name: "Your tax setup" }));
+  return view;
 }
 beforeEach(() => {
   localStorage.clear();

@@ -96,40 +96,49 @@ async function wireRequest(
   options: CallOptions,
 ): Promise<WiredRequest & { release: () => void }> {
   const env = clientEnvironment();
-  const token = await env.getAccessToken();
-  const headers = new Headers(init.headers);
-  for (const [k, v] of Object.entries(options.headers ?? {})) headers.set(k, v);
-  if (init.body && !headers.has("content-type"))
-    headers.set("content-type", "application/json");
-  if (token) headers.set("authorization", `Bearer ${token}`);
-  // Every tenant-scoped call carries the EXPLICITLY active workspace id —
-  // never a first-membership accident. Headers are set at send time, so a
-  // request fired before workspace resolution omits it (the server then
-  // applies its canonical default) — it is never sent to the WRONG tenant.
-  const tenantId = await env.getTenantId();
-  if (tenantId) headers.set("x-tenant-id", tenantId);
   const controller = new AbortController();
   // Two abort sources funnel into one controller: the workspace-switch
   // registry (below) AND the caller's signal (TanStack Query cancellation).
-  if (options.signal) {
-    if (options.signal.aborted) controller.abort(options.signal.reason);
-    else
-      options.signal.addEventListener(
-        "abort",
-        () => controller.abort(options.signal?.reason),
-        {
-          once: true,
-        },
-      );
-  }
+  const abort = () => controller.abort(options.signal?.reason);
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener("abort", abort, { once: true });
   env.registerAbortController?.(controller);
-  const baseUrl =
-    typeof env.apiBaseUrl === "function" ? env.apiBaseUrl() : env.apiBaseUrl;
-  return {
-    init: { ...init, headers, signal: controller.signal },
-    url: `${baseUrl}${path}`,
-    release: () => env.releaseAbortController?.(controller),
+  const release = () => {
+    env.releaseAbortController?.(controller);
   };
+  const ensureActive = () => {
+    if (controller.signal.aborted)
+      throw new DOMException("The request was cancelled", "AbortError");
+  };
+  try {
+    ensureActive();
+    const headers = new Headers(init.headers);
+    for (const [k, v] of Object.entries(options.headers ?? {}))
+      headers.set(k, v);
+    if (init.body && !headers.has("content-type"))
+      headers.set("content-type", "application/json");
+    // Capture the workspace before authentication can wait for a refresh.
+    // Its controller is already registered, so a switch/sign-out while
+    // waiting cancels this request instead of sending it under a new tenant.
+    const tenantId = await env.getTenantId();
+    ensureActive();
+    const token = await env.getAccessToken();
+    ensureActive();
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    if (tenantId) headers.set("x-tenant-id", tenantId);
+    const baseUrl =
+      typeof env.apiBaseUrl === "function" ? env.apiBaseUrl() : env.apiBaseUrl;
+    return {
+      init: { ...init, headers, signal: controller.signal },
+      url: `${baseUrl}${path}`,
+      release,
+    };
+  } catch (error) {
+    options.signal?.removeEventListener("abort", abort);
+    release();
+    ensureActive();
+    throw error;
+  }
 }
 
 function doFetch(wired: WiredRequest): Promise<Response> {

@@ -7,8 +7,7 @@ export interface IconProps extends React.SVGAttributes<SVGSVGElement> {
   size?: number;
 }
 
-/** LedgerMind icon — shared, optically inset vector glyphs; `currentColor`
- * keeps controls and navigation aligned with semantic text tokens. */
+/** LedgerMind icon artwork, themed by the surrounding text color. */
 export function Icon({ name, size = 18, ...props }: IconProps): React.JSX.Element {
   const glyph = glyphFor(name);
   return (

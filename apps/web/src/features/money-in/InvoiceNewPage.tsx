@@ -301,7 +301,7 @@ export function InvoiceNewPage({
         />
       ) : customers.length === 0 ? (
         <EmptyState
-          icon="users"
+          icon="customers"
           title="No customers yet"
           body="An invoice needs a customer — create the first one."
           action={

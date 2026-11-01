@@ -26,27 +26,26 @@ export default function TabsLayout(): React.JSX.Element {
     >
       <NativeTabs.Trigger name="home">
         <NativeTabs.Trigger.Icon
-          sf={{ default: "house", selected: "house.fill" }}
-          md="home"
+          src={require("../../../../assets/tab-icons/home.png")}
         />
         <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="tasks">
         <NativeTabs.Trigger.Icon
-          sf={{ default: "checklist.unchecked", selected: "checklist" }}
-          md="checklist"
+          src={require("../../../../assets/tab-icons/tasks.png")}
         />
         <NativeTabs.Trigger.Label>Tasks</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="money">
         <NativeTabs.Trigger.Icon
-          sf={{ default: "banknote", selected: "banknote.fill" }}
-          md="payments"
+          src={require("../../../../assets/tab-icons/money.png")}
         />
         <NativeTabs.Trigger.Label>Money</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="ask">
-        <NativeTabs.Trigger.Icon sf="sparkles" md="auto_awesome" />
+        <NativeTabs.Trigger.Icon
+          src={require("../../../../assets/tab-icons/ask.png")}
+        />
         <NativeTabs.Trigger.Label>Ask</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
     </NativeTabs>

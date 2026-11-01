@@ -1,7 +1,6 @@
 const mockExchange = jest.fn();
 const mockPersist = jest.fn().mockResolvedValue(undefined);
 
-jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn().mockResolvedValue(null),
   setItemAsync: (...args: unknown[]) => mockPersist(...args),

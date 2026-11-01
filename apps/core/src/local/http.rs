@@ -40,6 +40,7 @@ use super::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(super::gmail::router())
         .route("/api/v1/local/session", post(local_session))
         .route("/api/v1/local/status", get(local_status))
         .route("/api/v1/local/cloud/connect", post(cloud_connect))
@@ -221,7 +222,7 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 
 /// Loopback routes that mutate local state still require the session bearer —
 /// any local process can hit 127.0.0.1, so the token is the only gate.
-fn require_local_auth(_local: &LocalContext, headers: &HeaderMap) -> Option<Response> {
+pub(super) fn require_local_auth(_local: &LocalContext, headers: &HeaderMap) -> Option<Response> {
     let Some(token) = bearer(headers) else {
         return Some(err(StatusCode::UNAUTHORIZED, "missing bearer token"));
     };

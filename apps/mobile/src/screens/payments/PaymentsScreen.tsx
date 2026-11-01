@@ -49,7 +49,7 @@ export function PaymentsScreen(): React.JSX.Element {
             queue.map((a) => (
               <ListRow
                 key={a.approval_id}
-                icon="money"
+                icon="payments"
                 title={
                   a.beneficiary_id
                     ? `Pay ${a.beneficiary_id.slice(0, 8)}…`

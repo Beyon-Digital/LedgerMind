@@ -29,9 +29,6 @@ export * from "./finance-v2.generated";
 export interface ProvisioningOperation {
   id: UuidString;
   operation: string;
-  requester_identity: UuidString;
-  idempotency_key: string;
-  request_digest: string;
   state: string;
   completed_steps: string[];
   result_organization_id: UuidString | null;
@@ -44,7 +41,9 @@ export interface ProvisioningOperation {
 }
 
 export interface ProvisionCompanyInput {
-  organization: { kind: "new"; name: string } | { kind: "existing"; organization_id: UuidString };
+  organization:
+    | { kind: "new"; name: string }
+    | { kind: "existing"; organization_id: UuidString };
   entity_display_name: string;
   preferences: {
     base_currency: string;
@@ -147,7 +146,11 @@ function q(params: Record<string, string | number | undefined>): string {
  * tolerant of bare payloads so a future unwrapped read cannot break the
  * client. */
 export function unwrapV2Read<T>(v: unknown): T {
-  if (v !== null && typeof v === "object" && (v as { ok?: unknown }).ok === true) {
+  if (
+    v !== null &&
+    typeof v === "object" &&
+    (v as { ok?: unknown }).ok === true
+  ) {
     return (v as { data: T }).data;
   }
   return v as T;
@@ -178,11 +181,22 @@ export interface JournalPostInput {
 
 export const financeV2Api = {
   /** POST /commands/journal.post — claim-minted server-side. */
-  journalPost: (input: JournalPostInput, idempotencyKey: string, options: CallOptions = {}) =>
-    requestJson<ExecutionResult>("/api/v2/finance/commands/journal.post", {
-      method: "POST",
-      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }),
-    }, options),
+  journalPost: (
+    input: JournalPostInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/journal.post",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
 
   // ---- meta ----
   capabilities: (options: CallOptions = {}) =>
@@ -191,7 +205,11 @@ export const financeV2Api = {
   /** Command-result recovery for disconnects: resolves the recorded receipt +
    * effects for (operation, idempotency_key). `found:false` means the kernel
    * never recorded a committed outcome for that key. */
-  outcome: (operation: string, idempotencyKey: string, options: CallOptions = {}) =>
+  outcome: (
+    operation: string,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
     requestJson<OutcomeLookup>(
       `/api/v2/finance/outcomes/${encodeURIComponent(operation)}/${encodeURIComponent(idempotencyKey)}`,
       {},
@@ -205,20 +223,38 @@ export const financeV2Api = {
     ),
 
   // ---- identity / provisioning (catalog-level) ----
-  createOrganization: (name: string, idempotencyKey: string, options: CallOptions = {}) =>
-    requestJson<ProvisioningOperation>("/api/v2/finance/identity/organizations", {
-      method: "POST",
-      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: { name } }),
-    }, options),
+  createOrganization: (
+    name: string,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ProvisioningOperation>(
+      "/api/v2/finance/identity/organizations",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: { name },
+        }),
+      },
+      options,
+    ),
   provisionCompany: (
     input: ProvisionCompanyInput,
     idempotencyKey: string,
     options: CallOptions = {},
   ) =>
-    requestJson<ProvisioningOperation>("/api/v2/finance/identity/provision-company", {
-      method: "POST",
-      body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }),
-    }, options),
+    requestJson<ProvisioningOperation>(
+      "/api/v2/finance/identity/provision-company",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
   provisioningOperation: (operationId: string, options: CallOptions = {}) =>
     requestJson<ProvisioningOperation>(
       `/api/v2/finance/identity/provisioning/${encodeURIComponent(operationId)}`,
@@ -232,7 +268,11 @@ export const financeV2Api = {
       options,
     ),
   entities: (options: CallOptions = {}) =>
-    requestJson<{ items: IdentityEntity[] }>("/api/v2/finance/identity/entities", {}, options),
+    requestJson<{ items: IdentityEntity[] }>(
+      "/api/v2/finance/identity/entities",
+      {},
+      options,
+    ),
   entity: (options: CallOptions = {}) =>
     requestJson<IdentityEntity>("/api/v2/finance/identity/entity", {}, options),
 
@@ -241,7 +281,11 @@ export const financeV2Api = {
   reads: {
     books: async (options: CallOptions = {}) =>
       unwrapV2Read<{ items: BookRead[] }>(
-        await requestJson<JsonValue>("/api/v2/finance/reads/core/books", {}, options),
+        await requestJson<JsonValue>(
+          "/api/v2/finance/reads/core/books",
+          {},
+          options,
+        ),
       ),
     book: async (bookId: string, options: CallOptions = {}) =>
       unwrapV2Read<BookRead>(
@@ -251,7 +295,10 @@ export const financeV2Api = {
           options,
         ),
       ),
-    fiscalYears: async (bookId: string | undefined, options: CallOptions = {}) =>
+    fiscalYears: async (
+      bookId: string | undefined,
+      options: CallOptions = {},
+    ) =>
       unwrapV2Read<{ items: FiscalYearRead[] }>(
         await requestJson<JsonValue>(
           `/api/v2/finance/reads/core/fiscal_years${q({ book_id: bookId })}`,
@@ -259,7 +306,10 @@ export const financeV2Api = {
           options,
         ),
       ),
-    fiscalPeriods: async (bookId: string | undefined, options: CallOptions = {}) =>
+    fiscalPeriods: async (
+      bookId: string | undefined,
+      options: CallOptions = {},
+    ) =>
       unwrapV2Read<{ items: FiscalPeriodRead[] }>(
         await requestJson<JsonValue>(
           `/api/v2/finance/reads/core/fiscal_periods${q({ book_id: bookId })}`,
@@ -366,10 +416,14 @@ export const financeV2Api = {
     idempotencyKey: string,
     options: CallOptions = {},
   ) =>
-    requestJson<ExecutionResult>(`/api/v2/finance/commands/${operation}`, {
-      method: "POST",
-      body: JSON.stringify({ idempotency_key: idempotencyKey, payload }),
-    }, options),
+    requestJson<ExecutionResult>(
+      `/api/v2/finance/commands/${operation}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ idempotency_key: idempotencyKey, payload }),
+      },
+      options,
+    ),
 
   /** Disconnect-safe command execution. On a transport failure it re-posts
    * with the SAME key once (the kernel replays the committed receipt on
@@ -382,18 +436,37 @@ export const financeV2Api = {
     options: CallOptions = {},
   ): Promise<ExecutionResult & { recovered?: boolean }> => {
     try {
-      return await financeV2Api.command(operation, payload, idempotencyKey, options);
+      return await financeV2Api.command(
+        operation,
+        payload,
+        idempotencyKey,
+        options,
+      );
     } catch (e) {
-      const retryable = e instanceof ApiError && (e.status === 0 || e.status >= 500);
+      const retryable =
+        e instanceof ApiError && (e.status === 0 || e.status >= 500);
       if (!retryable) throw e;
       // Same-key retry: a committed command replays its receipt, an
       // uncommitted one executes — either way the economic effect happens once.
       try {
-        return await financeV2Api.command(operation, payload, idempotencyKey, options);
+        return await financeV2Api.command(
+          operation,
+          payload,
+          idempotencyKey,
+          options,
+        );
       } catch {
-        const outcome = await financeV2Api.outcome(operation, idempotencyKey, options);
+        const outcome = await financeV2Api.outcome(
+          operation,
+          idempotencyKey,
+          options,
+        );
         if (outcome.found && outcome.receipt && outcome.effects) {
-          return { receipt: outcome.receipt, effects: outcome.effects, recovered: true };
+          return {
+            receipt: outcome.receipt,
+            effects: outcome.effects,
+            recovered: true,
+          };
         }
         throw e;
       }

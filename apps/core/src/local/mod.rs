@@ -20,6 +20,7 @@
 //! (`postgresql_embedded`); the context and HTTP surface compile everywhere
 //! so `AppState` can carry the context unconditionally.
 
+pub mod gmail;
 pub mod http;
 
 #[cfg(feature = "local")]
@@ -203,6 +204,7 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
         for rel in [
             "local-signing-secret",
             "cloud-session.json",
+            "gmail-session.json",
             "pg-credentials.json",
             "pg/.pgpass",
         ] {

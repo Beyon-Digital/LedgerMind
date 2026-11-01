@@ -69,7 +69,7 @@ export function JournalScreen(): React.JSX.Element {
         {rows.map((j) => (
           <ListRow
             key={j.id}
-            icon="book"
+            icon="accounting"
             title={j.description || `Journal ${j.head_seq}`}
             subtitle={`${fmtDate(j.accounting_date)} · seq ${j.head_seq} · ${shortId(j.command_id)}`}
             trailingBottom={

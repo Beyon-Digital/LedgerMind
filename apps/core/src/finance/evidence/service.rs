@@ -478,7 +478,7 @@ pub async fn review_extraction(
         "run_id": input.run_id.to_string(),
         "decision": input.decision.as_str(),
     });
-    let env = envelope(
+    let legacy = envelope(
         ctx,
         OP_EXTRACTION_REVIEW,
         idempotency_key,
@@ -489,6 +489,54 @@ pub async fn review_extraction(
             expected_version: None,
         }),
     );
+    let mut env = legacy.clone();
+    env.payload["corrected_fields"] = input
+        .corrected_fields
+        .clone()
+        .unwrap_or(serde_json::Value::Null);
+    // Old review receipts omitted corrections from their digest. Preserve a
+    // lawful retry of that exact committed review, but never let the old
+    // digest acknowledge changed corrections. The reviewed fields are
+    // immutable, so this comparison remains valid before the UoW rechecks
+    // receipt ownership/authority and performs its normal replay.
+    if input.corrected_fields.is_some() {
+        let owned = ctx.clone();
+        let key = idempotency_key.to_string();
+        let legacy_digest = legacy.payload_digest();
+        let review = input.clone();
+        let legacy_replay = with_tenant_tx(registry, ctx, move |tx| {
+            Box::pin(async move {
+                let receipt = crate::finance::commands::receipts::read_receipt(
+                    tx,
+                    OP_EXTRACTION_REVIEW,
+                    &key,
+                )
+                .await
+                .map_err(|_| EvidenceError::retryable("review_receipt_unavailable"))?;
+                let Some(receipt) = receipt else {
+                    return Ok(false);
+                };
+                if receipt.payload_digest != legacy_digest
+                    || receipt.principal_kind != owned.principal().kind_str()
+                    || receipt.principal_id != owned.principal().id()
+                    || receipt.entity_id != owned.entity_id()
+                    || receipt.book_id != owned.book_id()
+                    || receipt.state != crate::finance::commands::ReceiptState::Succeeded
+                {
+                    return Ok(false);
+                }
+                let run = extraction::fetch_in_scope(tx, &owned, review.run_id).await?;
+                Ok(run.reviewed_at.is_some()
+                    && run.review_decision == Some(review.decision)
+                    && run.corrected_fields == review.corrected_fields)
+            })
+        })
+        .await
+        .map_err(CommandError::from)?;
+        if legacy_replay {
+            env = legacy;
+        }
+    }
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             let run = extraction::review(tx, &inv.context, &input)

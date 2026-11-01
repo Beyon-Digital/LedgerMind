@@ -4,7 +4,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, Button, CardShell, MoneyText } from "@finops/ui";
+import { Badge, Button, CardShell, MoneyText, Text } from "@finops/ui";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -21,6 +21,7 @@ import {
 } from "../workbench/Workbench";
 import {
   getJournal,
+  getCommandReceipt,
   listCommandAudit,
   listCommandEffects,
   listJournalLines,
@@ -40,6 +41,12 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
     queryFn: ({ signal }) => listJournalLines(id, { signal }),
   });
   const commandId = journal.data?.command_id ?? null;
+  const receipt = useQuery({
+    queryKey: [...workspaceKeys.ledger(tenant), "journal-receipt", commandId],
+    staleTime: stale.accounts,
+    enabled: commandId != null,
+    queryFn: ({ signal }) => getCommandReceipt(commandId as string, { signal }),
+  });
   const audit = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "journal-audit", commandId],
     staleTime: stale.accounts,
@@ -53,6 +60,42 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
     queryFn: ({ signal }) => listCommandEffects(commandId as string, { signal }),
   });
   const j = journal.data;
+  const recorded = !commandId ? (
+    <Text variant="small" color="secondary">
+      Unavailable — no posting command receipt.
+    </Text>
+  ) : receipt.isPending ? (
+    <Text variant="small" color="secondary" role="status">
+      Loading posting receipt…
+    </Text>
+  ) : receipt.isError ? (
+    <div>
+      <Text as="div" variant="small" color="secondary">
+        {queryError(receipt.error)}
+      </Text>
+      <Button variant="ghost" size="sm" onClick={() => void receipt.refetch()}>
+        Retry posting receipt
+      </Button>
+    </div>
+  ) : receipt.data?.completed_at ? (
+    <div>
+      <Text as="div" variant="smallMedium">
+        <time dateTime={receipt.data.completed_at}>{fmtDateTime(receipt.data.completed_at)}</time>
+      </Text>
+      <Text as="div" variant="caption" color="tertiary">
+        Posting command completed
+      </Text>
+    </div>
+  ) : (
+    <div>
+      <Text as="div" variant="small" color="secondary">
+        Completion time unavailable in the posting receipt.
+      </Text>
+      <Button variant="ghost" size="sm" onClick={() => void receipt.refetch()}>
+        Refresh posting receipt
+      </Button>
+    </div>
+  );
   return (
     <Workbench
       title={j ? `Journal #${j.head_seq}` : "Journal"}
@@ -77,7 +120,7 @@ export function JournalDetailPage({ id }: { id: string }): React.JSX.Element {
               { label: "Journal ID", value: j.id },
               { label: "Head seq", value: `#${j.head_seq}` },
               { label: "Accounting date", value: fmtDate(j.accounting_date) },
-              { label: "Posted", value: fmtDateTime(j.created_at) },
+              { label: "Recorded", value: recorded },
               { label: "Book", value: shortId(j.book_id) },
               { label: "Period", value: shortId(j.fiscal_period_id) },
               { label: "Command", value: j.command_id ?? "—" },

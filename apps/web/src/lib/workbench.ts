@@ -44,6 +44,9 @@ export interface JournalEntryRow {
   source_event_id?: string | null;
 }
 
+/** The posting detail read omits the list projection's recording timestamp. */
+export type JournalDetailRow = Omit<JournalEntryRow, "created_at">;
+
 export interface JournalLineRow {
   id: string;
   journal_id: string;
@@ -820,7 +823,7 @@ export async function listJournals(
 
 /** `posting/get_journal` — one committed journal row. */
 export async function getJournal(id: string, options: CallOptions = {}) {
-  return unwrapV2Read<JournalEntryRow>(
+  return unwrapV2Read<JournalDetailRow | null>(
     await financeV2.reads.readPostingGetJournal({ id }, options),
   );
 }

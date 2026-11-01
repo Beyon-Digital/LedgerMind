@@ -13,8 +13,9 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
 use crate::AppState;
 
-pub static OPS: &[&str] = &[service::SAVE_OPERATION];
+pub static OPS: &[&str] = &[service::SAVE_OPERATION, crate::tax::gst::SAVE_OPERATION];
 pub static READS: &[(&str, &str, &str)] = &[
+    ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
     ("tax", "catalog", "/api/v2/finance/reads/tax/catalog"),
     ("tax", "profile", "/api/v2/finance/reads/tax/profile"),
     ("tax", "preview", "/api/v2/finance/reads/tax/preview"),
@@ -112,8 +113,36 @@ async fn save_profile(State(state): State<AppState>, headers: HeaderMap, body: B
     .await
 }
 
+async fn gst_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state,headers,query,|r,tx|Box::pin(async move {
+        Ok(json!({"draft": crate::tax::gst::get(tx,r.ctx,&r.q_string_req("period")?,version(r,"version")?).await?}))
+    })).await
+}
+async fn save_gst_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, crate::tax::gst::SAVE_OPERATION, |c| {
+        Box::pin(async move {
+            let input = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid GST draft: {e}")))?;
+            Ok(crate::tax::gst::save(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v2/finance/reads/tax/gst-draft", get(gst_draft))
+        .route(
+            "/api/v2/finance/commands/tax.gst.draft.save",
+            post(save_gst_draft),
+        )
         .route("/api/v2/finance/reads/tax/catalog", get(catalog))
         .route("/api/v2/finance/reads/tax/profile", get(get_profile))
         .route("/api/v2/finance/reads/tax/preview", get(preview))

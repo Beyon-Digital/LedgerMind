@@ -174,19 +174,30 @@ export function DenseTable<T>({
   onRowClick,
 }: DenseTableProps<T>): React.JSX.Element {
   const template = columns.map((c) => c.width ?? "1fr").join(" ");
-  const renderCell = (c: DenseColumn<T>, children: React.ReactNode, header = false) => (
-    <Text
-      variant={header ? "small" : "smallMedium"}
-      color={header ? "tertiary" : "primary"}
-      truncate
-      tabular={c.align === "right"}
-      style={{ textAlign: c.align ?? "left", minWidth: 0 }}
-    >
-      {children}
-    </Text>
-  );
+  const renderCell = (c: DenseColumn<T>, children: React.ReactNode, header = false) => {
+    const value = (
+      <Text
+        className={header ? undefined : "lm-wb-cell-value"}
+        variant={header ? "small" : "smallMedium"}
+        color={header ? "tertiary" : "primary"}
+        truncate={header || c.align !== "right"}
+        tabular={c.align === "right"}
+        style={{ textAlign: c.align ?? "left", minWidth: 0 }}
+      >
+        {children}
+      </Text>
+    );
+    return header ? (
+      value
+    ) : (
+      <div className={`lm-wb-cell${c.align === "right" ? " lm-wb-cell--numeric" : ""}`}>
+        <span className="lm-wb-cell-label">{c.label}</span>
+        {value}
+      </div>
+    );
+  };
   return (
-    <div style={{ overflowX: "auto" }}>
+    <div className="lm-wb-table" style={{ overflowX: "auto" }}>
       <div
         className="lm-wb-tr lm-wb-tr-head"
         style={{ gridTemplateColumns: template, minWidth: columns.length > 3 ? 560 : undefined }}

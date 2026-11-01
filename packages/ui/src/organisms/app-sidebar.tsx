@@ -20,28 +20,37 @@ export interface NavGroupSpec {
   }>;
 }
 
-/** "LM" wordmark — Figma sidebar logo: 34px rounded square, inverse text. */
+/** Folded-ledger mark, shared by public, authentication and workspace chrome. */
 export function LogoMark({ size = 34 }: { size?: number }) {
   return (
-    <span
-      className="fu-reset"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: size,
-        height: size,
-        borderRadius: Math.round(size * 0.3),
-        background: "var(--lm-text-primary)",
-        color: "var(--lm-text-inverse)",
-        fontSize: size * 0.32,
-        fontWeight: 700,
-        letterSpacing: "0.5px",
-        flex: "none",
-      }}
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      style={{ flex: "none" }}
     >
-      LM
-    </span>
+      <rect x="3" y="3" width="58" height="58" rx="17" fill="var(--lm-accent-default)" />
+      <path d="M19 17H36L45 26V47H19V17Z" fill="var(--lm-surface-primary)" />
+      <path d="M36 17V26H45" fill="var(--lm-accent-subtle)" />
+      <path
+        d="M24 28V41H38M29 28V35H38"
+        stroke="var(--lm-accent-default)"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15 20V46"
+        stroke="var(--lm-surface-primary)"
+        strokeWidth="2"
+        strokeLinecap="round"
+        opacity=".7"
+      />
+      <path d="M24 20H28V24H24Z" fill="var(--lm-accent-default)" />
+    </svg>
   );
 }
 

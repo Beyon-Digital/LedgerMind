@@ -9,6 +9,7 @@
 
 mod common;
 
+use chrono::{Datelike, Months, NaiveDate};
 use common::{create_database, settings_for, start_postgres};
 use sea_orm::ConnectionTrait;
 use std::sync::Arc;
@@ -86,6 +87,101 @@ async fn tenant_status(registry: &DbRegistry, tenant: Uuid) -> String {
         .unwrap()
 }
 
+/// Capture canonical identities and versions without timestamps that a guard
+/// lock may legitimately refresh. No book/calendar fixture writes: these rows
+/// must all have come from the actual provisioning protocol.
+async fn canonical_seed_snapshot(registry: &DbRegistry, tenant_id: Uuid) -> serde_json::Value {
+    let pool = registry.dedicated_tenant_pool_connection().await.unwrap();
+    let schema = workspaces::schema_name(tenant_id);
+    pool.query_one(sea_orm::Statement::from_string(
+        sea_orm::DatabaseBackend::Postgres,
+        format!(
+            "SELECT jsonb_build_object(\
+              'profile', (SELECT to_jsonb(p) - 'created_at' - 'updated_at' \
+                          FROM {schema}.legal_entity_profile p LIMIT 1),\
+              'books', (SELECT COALESCE(jsonb_agg(to_jsonb(b) - 'created_at' - 'updated_at' ORDER BY b.code,b.id),'[]'::jsonb) \
+                        FROM {schema}.books b),\
+              'years', (SELECT COALESCE(jsonb_agg(to_jsonb(y) - 'created_at' - 'updated_at' ORDER BY y.start_date,y.id),'[]'::jsonb) \
+                        FROM {schema}.fiscal_years y),\
+              'periods', (SELECT COALESCE(jsonb_agg(to_jsonb(p) - 'created_at' - 'updated_at' ORDER BY p.start_date,p.id),'[]'::jsonb) \
+                          FROM {schema}.fiscal_periods p)\
+             ) AS seed"
+        ),
+    ))
+    .await
+    .unwrap()
+    .expect("canonical seed snapshot")
+    .try_get("", "seed")
+    .unwrap()
+}
+
+fn assert_canonical_seed(
+    snapshot: &serde_json::Value,
+    op: &identity::ProvisioningOperation,
+    fiscal_start_month: u32,
+) {
+    let profile = &snapshot["profile"];
+    assert_eq!(
+        profile["entity_id"],
+        op.result_entity_id.unwrap().to_string()
+    );
+    assert_eq!(profile["migration_state"], "SEEDED");
+    assert!(profile["first_posted_at"].is_null());
+    let books = snapshot["books"].as_array().expect("books");
+    assert_eq!(books.len(), 1, "one canonical primary book");
+    let book = &books[0];
+    assert_eq!(book["entity_id"], profile["entity_id"]);
+    assert_eq!(book["code"], "GL");
+    assert_eq!(book["kind"], "PRIMARY");
+    assert_eq!(book["lifecycle"], "ACTIVE");
+    assert_eq!(profile["primary_book_id"], book["id"]);
+
+    // These provisioning requests use UTC. Derive the expected interval from
+    // the persisted operation date, never the test machine's current date.
+    let anchor = op.created_at.date_naive();
+    let start_year = anchor.year() - i32::from(anchor.month() < fiscal_start_month);
+    let start = NaiveDate::from_ymd_opt(start_year, fiscal_start_month, 1).unwrap();
+    let end = start.checked_add_months(Months::new(12)).unwrap();
+    let years = snapshot["years"].as_array().expect("years");
+    assert_eq!(years.len(), 1, "one initial fiscal year");
+    let year = &years[0];
+    assert_eq!(year["book_id"], book["id"]);
+    assert_eq!(year["start_date"], start.to_string());
+    assert_eq!(year["end_date"], end.to_string());
+    assert!(start <= anchor && anchor < end);
+
+    let periods = snapshot["periods"].as_array().expect("periods");
+    assert_eq!(
+        periods.len(),
+        12,
+        "the full fiscal year has monthly coverage"
+    );
+    for (offset, period) in periods.iter().enumerate() {
+        let expected_start = start
+            .checked_add_months(Months::new(offset as u32))
+            .unwrap();
+        let expected_end = start
+            .checked_add_months(Months::new(offset as u32 + 1))
+            .unwrap();
+        assert_eq!(period["book_id"], book["id"]);
+        assert_eq!(period["fiscal_year_id"], year["id"]);
+        assert_eq!(period["state"], "OPEN");
+        assert_eq!(period["start_date"], expected_start.to_string());
+        assert_eq!(period["end_date"], expected_end.to_string());
+        assert_eq!(
+            period["seq"].as_i64().unwrap(),
+            i64::from(expected_start.year()) * 12 + i64::from(expected_start.month()),
+        );
+        if offset > 0 {
+            assert_eq!(
+                periods[offset - 1]["end_date"],
+                period["start_date"],
+                "no gap or overlap"
+            );
+        }
+    }
+}
+
 /// End-to-end: every recorded step lands, catalog + tenant state agree, and
 /// the requester holds entity membership + compat assignment.
 #[tokio::test]
@@ -97,10 +193,11 @@ async fn provision_company_reaches_active() {
     let fixture = fixture("happy").await;
     let owner = Uuid::new_v4();
 
-    let op =
-        identity::provision_company(&fixture.registry, owner, ISSUER, "op-1", &request("Acme"))
-            .await
-            .expect("provision");
+    let mut req = request("Acme");
+    req.preferences.fiscal_year_start_month = 4;
+    let op = identity::provision_company(&fixture.registry, owner, ISSUER, "op-1", &req)
+        .await
+        .expect("provision");
     assert_eq!(op.state, identity::ProvisioningState::Active);
     for s in step::ALL {
         assert!(op.step_completed(s), "missing step {s}");
@@ -213,6 +310,8 @@ async fn provision_company_reaches_active() {
         prefs.try_get::<String>("", "business_type").unwrap(),
         "service"
     );
+    let seed = canonical_seed_snapshot(&fixture.registry, tenant_id).await;
+    assert_canonical_seed(&seed, &op, 4);
 }
 
 /// Same key + same payload replays onto identical IDs; same key + different
@@ -231,6 +330,9 @@ async fn replay_stable_ids_and_multi_company() {
         identity::provision_company(&fixture.registry, owner, ISSUER, "k-a", &request("One"))
             .await
             .unwrap();
+    let first_seed =
+        canonical_seed_snapshot(&fixture.registry, first.result_tenant_id.unwrap()).await;
+    assert_canonical_seed(&first_seed, &first, 1);
     let replay =
         identity::provision_company(&fixture.registry, owner, ISSUER, "k-a", &request("One"))
             .await
@@ -238,6 +340,12 @@ async fn replay_stable_ids_and_multi_company() {
     assert_eq!(first.id, replay.id);
     assert_eq!(first.result_tenant_id, replay.result_tenant_id);
     assert_eq!(first.result_entity_id, replay.result_entity_id);
+    let replay_seed =
+        canonical_seed_snapshot(&fixture.registry, replay.result_tenant_id.unwrap()).await;
+    assert_eq!(
+        first_seed, replay_seed,
+        "replay preserves all seed identities and versions"
+    );
 
     let mut altered = request("One");
     altered.accounting_timezone = "Asia/Kolkata".to_string();
@@ -337,6 +445,96 @@ async fn concurrent_same_key_converges() {
         .map(|row| row.try_get::<i64>("", "n").unwrap())
         .unwrap();
     assert_eq!(ops, 1);
+    let seed = canonical_seed_snapshot(&fixture.registry, tenant.unwrap()).await;
+    assert_canonical_seed(&seed, &results[0], 1);
+    let replay = identity::provision_company(
+        &fixture.registry,
+        owner,
+        ISSUER,
+        "race-key",
+        &request("Raced Co"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result_tenant_id, tenant);
+    assert_eq!(
+        seed,
+        canonical_seed_snapshot(&fixture.registry, tenant.unwrap()).await,
+        "concurrent drivers and replay must not duplicate or rewrite the seed",
+    );
+}
+
+/// The tenant transaction commits before its catalog step marker. Losing
+/// that marker must replay the seed with identical book/calendar identities.
+#[tokio::test]
+async fn committed_context_without_catalog_marker_replays_unchanged() {
+    if common::docker_tests_disabled() {
+        eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
+        return;
+    }
+    let fixture = fixture("lost_marker").await;
+    let owner = Uuid::new_v4();
+    let op_id = identity::operation_id(owner, identity::OP_PROVISION_COMPANY, "lost-marker");
+    let tenant_id = identity::provisioned_tenant_id(op_id);
+    fixture.registry.catalog.execute_unprepared(&format!(
+        "CREATE FUNCTION global_catalog.reject_context_marker() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+         BEGIN \
+           IF NEW.id='{op_id}'::uuid \
+              AND NEW.completed_steps @> ARRAY['CONTEXT_SEEDED']::text[] \
+              AND NOT (OLD.completed_steps @> ARRAY['CONTEXT_SEEDED']::text[]) THEN \
+             RAISE EXCEPTION 'synthetic lost context marker'; \
+           END IF; \
+           RETURN NEW; \
+         END; $body$; \
+         CREATE TRIGGER reject_context_marker BEFORE UPDATE ON global_catalog.provisioning_operations \
+         FOR EACH ROW EXECUTE FUNCTION global_catalog.reject_context_marker()"
+    ))
+    .await
+    .unwrap();
+    let mut req = request("Replay Context");
+    req.preferences.fiscal_year_start_month = 4;
+    assert!(
+        identity::provision_company(&fixture.registry, owner, ISSUER, "lost-marker", &req,)
+            .await
+            .is_err()
+    );
+
+    let pending = identity::operation(&fixture.registry, owner, op_id)
+        .await
+        .unwrap();
+    assert_ne!(pending.state, identity::ProvisioningState::Active);
+    assert!(!pending.step_completed(step::CONTEXT_SEEDED));
+    assert_eq!(
+        tenant_status(&fixture.registry, tenant_id).await,
+        "PROVISIONING"
+    );
+    assert!(
+        identity::require_writable_entity(&fixture.registry, tenant_id)
+            .await
+            .is_err()
+    );
+    let committed_seed = canonical_seed_snapshot(&fixture.registry, tenant_id).await;
+    assert_canonical_seed(&committed_seed, &pending, 4);
+
+    fixture
+        .registry
+        .catalog
+        .execute_unprepared(
+            "DROP TRIGGER reject_context_marker ON global_catalog.provisioning_operations; \
+         DROP FUNCTION global_catalog.reject_context_marker()",
+        )
+        .await
+        .unwrap();
+    let resumed = identity::resume_operation(&fixture.registry, owner, op_id)
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, identity::ProvisioningState::Active);
+    assert_eq!(resumed.result_tenant_id, Some(tenant_id));
+    assert_eq!(
+        committed_seed,
+        canonical_seed_snapshot(&fixture.registry, tenant_id).await,
+        "a committed seed is reused after the catalog marker is lost",
+    );
 }
 
 /// A mid-protocol failure leaves catalog+tenant inactive but recorded and

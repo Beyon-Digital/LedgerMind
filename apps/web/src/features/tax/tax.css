@@ -9,6 +9,9 @@
   margin-bottom: 24px;
 }
 .lm-tax-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   border: 0;
   border-bottom: 2px solid transparent;
   padding: 12px 2px;
@@ -372,5 +375,153 @@
 @media (max-width: 380px) {
   .lm-tax-result .lm-tax-facts {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.lm-gst-workspace {
+  display: grid;
+  gap: 20px;
+}
+.lm-gst-intro {
+  border-top: 3px solid var(--lm-accent-default);
+}
+.lm-gst-label {
+  color: var(--lm-text-secondary);
+  font-size: 13px;
+}
+.lm-gst-steps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.lm-gst-steps button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--lm-border-default);
+  background: var(--lm-surface-primary);
+  color: var(--lm-text-secondary);
+  border-radius: 10px;
+  font: inherit;
+  cursor: pointer;
+}
+.lm-gst-steps button[aria-current] {
+  border-color: var(--lm-accent-default);
+  color: var(--lm-text-primary);
+  font-weight: 600;
+}
+.lm-gst-steps button span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--lm-border-default);
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.lm-gst-body {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.lm-gst-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.lm-gst-fields label,
+.lm-gst-file,
+.lm-tax-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.lm-gst-fields input,
+.lm-gst-fields textarea,
+.lm-gst-fields select,
+.lm-tax-field input {
+  border: 1px solid var(--lm-border-default);
+  padding: 10px;
+  border-radius: 7px;
+  font: inherit;
+  background: var(--lm-surface-primary);
+  color: var(--lm-text-primary);
+  min-width: 0;
+}
+.lm-gst-imports,
+.lm-gst-footer {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.lm-gst-footer {
+  padding: 16px 0;
+}
+.lm-gst-footer span {
+  margin-right: auto;
+  font-size: 13px;
+}
+.lm-gst-check {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 14px 0;
+}
+.lm-gst-record {
+  border: 1px solid var(--lm-border-default);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 16px 0;
+}
+.lm-gst-fields dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0;
+}
+.lm-gst-fields dd {
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .lm-gst-steps {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .lm-gst-fields {
+    grid-template-columns: 1fr;
+  }
+}
+.lm-gst-source-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--lm-border-default);
+  font-size: 12px;
+}
+
+.lm-gst-review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+.lm-gst-review-layout > section {
+  position: sticky;
+  top: 16px;
+  align-self: start;
+  min-width: 0;
+}
+@media (max-width: 800px) {
+  .lm-gst-review-layout {
+    grid-template-columns: 1fr;
+  }
+  .lm-gst-review-layout > section {
+    position: static;
   }
 }

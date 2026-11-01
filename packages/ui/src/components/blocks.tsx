@@ -54,11 +54,11 @@ export function Notice({
       <Icon name={icon ?? v.icon} size={16} style={{ color: v.fg, marginTop: 2, flex: "none" }} />
       <div className="fu-reset" style={{ flex: 1, minWidth: 0 }}>
         {title ? (
-          <Text variant="label" style={{ color: v.fg }}>
+          <Text as="div" variant="label" style={{ color: v.fg, marginBottom: 2 }}>
             {title}
           </Text>
         ) : null}
-        <Text variant="small" style={{ color: v.fg }}>
+        <Text as="div" variant="small" style={{ color: v.fg }}>
           {children}
         </Text>
       </div>
@@ -166,7 +166,8 @@ export function Step({ index, title, meta, state, className, style, ...props }: 
   );
 }
 
-export interface ChoiceProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
+export interface ChoiceProps
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
   icon?: IconName;
   title: string;
   /** Secondary line. */
@@ -177,7 +178,10 @@ export interface ChoiceProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonE
 /** Choice — Figma `molecule.choice` v2.0.1: selectable option card
  * (pickers, onboarding decisions). Selected = accent border + accent-subtle. */
 export const Choice = React.forwardRef<HTMLButtonElement, ChoiceProps>(
-  ({ icon, title, subtitle, selected = false, className, style, type = "button", ...props }, ref) => {
+  (
+    { icon, title, subtitle, selected = false, className, style, type = "button", ...props },
+    ref,
+  ) => {
     return (
       <button
         ref={ref}

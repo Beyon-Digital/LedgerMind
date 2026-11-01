@@ -80,7 +80,7 @@ export function InventoryItemScreen(): React.JSX.Element {
         {(balances.data?.items ?? []).map((b) => (
           <ListRow
             key={`${b.warehouse_id}-${b.location_id ?? ""}`}
-            icon="package"
+            icon="inventory"
             title={shortId(b.warehouse_id)}
             subtitle={`reserved ${money(b.qty_reserved)} · ${pick(b.location_id)}`}
             amount={b.qty_physical}
@@ -103,7 +103,7 @@ export function InventoryItemScreen(): React.JSX.Element {
         {(movements.data?.items ?? []).map((m) => (
           <ListRow
             key={m.movement_id}
-            icon="package"
+            icon="inventory"
             title={titleCase(m.kind)}
             subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
             amount={m.qty_delta}

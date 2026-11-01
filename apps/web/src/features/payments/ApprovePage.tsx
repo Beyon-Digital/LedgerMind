@@ -82,7 +82,7 @@ function QueueRow({ approval }: { approval: ApprovalRow }): React.JSX.Element {
   return (
     <div style={{ marginBottom: 8 }}>
       <TaskRow
-        icon="money"
+        icon="payments"
         title="Payment approval"
         subtitle={`Intent ${intentId.slice(0, 8)}…`}
         status={{ label: "Requested", tone: "accent" }}

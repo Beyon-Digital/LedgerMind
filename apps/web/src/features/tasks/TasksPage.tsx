@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Button, Notice, TaskRow } from "@finops/ui";
+import type { IconName } from "@finops/icons";
 import { accountingApi } from "../../lib/accounting-api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -8,13 +9,10 @@ import { EmptyState, ErrorState } from "../common/States";
 import { listApprovals, type ApprovalRow } from "../payments/paymentsLib";
 import type { Suggestion } from "@finops/api-client";
 
-const TYPE_META: Record<
-  string,
-  { title: string; icon: "check" | "bank" | "receipt" | "document" | "automation"; href: string }
-> = {
+const TYPE_META: Record<string, { title: string; icon: IconName; href: string }> = {
   journal_draft: {
     title: "Review a draft journal",
-    icon: "document",
+    icon: "accounting",
     href: "/app/tools/accounting",
   },
   reconciliation: { title: "Match a bank transaction", icon: "bank", href: "/app/money/bank" },
@@ -24,8 +22,8 @@ const TYPE_META: Record<
     href: "/app/tools/automations",
   },
   document: { title: "Check an extracted document", icon: "document", href: "/app/money/evidence" },
-  invoice: { title: "Review an invoice", icon: "receipt", href: "/app/money/incoming" },
-  bill: { title: "Approve a bill", icon: "receipt", href: "/app/money/outgoing" },
+  invoice: { title: "Review an invoice", icon: "money-in", href: "/app/money/incoming" },
+  bill: { title: "Approve a bill", icon: "money-out", href: "/app/money/outgoing" },
 };
 
 const CURRENCY_SYMBOL: Record<string, string> = {
@@ -45,16 +43,16 @@ function currencySymbol(code: string | null): string | undefined {
  * to the payments queue (the only approval list the perimeter serves). */
 function approvalMeta(a: ApprovalRow): {
   title: string;
-  icon: "check" | "receipt" | "money";
+  icon: IconName;
   href: string;
 } {
   if (a.operation.startsWith("payments.") || a.source_kind === "payment_intents") {
-    return { title: "Approve a payment", icon: "money", href: "/app/money/payments/queue" };
+    return { title: "Approve a payment", icon: "payments", href: "/app/money/payments/queue" };
   }
   if (a.operation.startsWith("payables.bill.") || a.source_kind === "ap_bills") {
     return {
       title: "Approve a bill",
-      icon: "receipt",
+      icon: "money-out",
       href: a.source_id ? `/app/money/bills/${a.source_id}` : "/app/money/bills",
     };
   }

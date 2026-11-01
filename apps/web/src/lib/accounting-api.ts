@@ -11,18 +11,20 @@ import {
   releaseRequestController,
   resolveActiveWorkspace,
 } from "./active-workspace";
-import { readAccessToken } from "./auth";
+import { getValidAccessToken } from "./auth-session";
 import { runtimeConfig } from "./runtime-config";
+import { sessionFetch } from "./session-fetch";
 
 // Wire the shared REST client to the web environment: lazy runtime-config
-// base URL, localStorage access token, explicit active-tenant header, and
+// base URL, session-aware access token, explicit active-tenant header, and
 // the workspace-switch abort registry (a switch aborts every in-flight read).
 configureClientEnvironment({
   apiBaseUrl: () => runtimeConfig().apiBaseUrl,
-  getAccessToken: () => readAccessToken(),
+  getAccessToken: getValidAccessToken,
   getTenantId: () => activeTenantId(),
   registerAbortController: registerRequestController,
   releaseAbortController: releaseRequestController,
+  fetchImpl: sessionFetch,
 });
 
 export {

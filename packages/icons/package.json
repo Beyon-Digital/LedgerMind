@@ -2,7 +2,7 @@
   "name": "@finops/icons",
   "version": "0.1.0",
   "private": true,
-  "description": "LedgerMind icon contract \u2014 glyph data extracted from Figma Icon/* components shared by web (@finops/ui) and native (@finops/ui-native) icon atoms.",
+  "description": "LedgerMind icon contract — glyph data extracted from Figma Icon/* components shared by web (@finops/ui) and native (@finops/ui-native) icon atoms.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./src/index.ts",

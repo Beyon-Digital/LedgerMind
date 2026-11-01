@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { IconButton } from "../components/button";
 import { Text } from "../components/surface";
@@ -9,6 +9,8 @@ export interface ModalProps {
   title: string;
   description?: string;
   onClose: () => void;
+  /** Explicit opener for pointer-only controls that macOS leaves unfocused. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
   children: React.ReactNode;
   footer?: React.ReactNode;
   /** Max width of the dialog card (default 460). */
@@ -23,24 +25,55 @@ export function Modal({
   title,
   description,
   onClose,
+  returnFocusRef,
   children,
   footer,
   width = 460,
 }: ModalProps): React.JSX.Element | null {
+  const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const previous = document.activeElement as HTMLElement | null;
+    const previous = returnFocusRef?.current ?? (document.activeElement as HTMLElement | null);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      const dialogs = document.querySelectorAll(".fu-modal-panel");
+      // A nested picker owns the keyboard until it closes.
+      if (dialogs[dialogs.length - 1] !== panelRef.current || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = Array.from(
+        panelRef.current?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ) ?? [],
+      ).filter((control) => control.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (!first || !last) return;
+      if (!panelRef.current?.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     closeRef.current?.focus();
     return () => {
       document.removeEventListener("keydown", onKey);
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
     };
-  }, [onClose, open]);
+  }, [open, returnFocusRef]);
   if (!open) return null;
   return (
     <div
@@ -51,10 +84,11 @@ export function Modal({
       }}
     >
       <section
+        ref={panelRef}
         className="fu-modal-panel"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="fu-modal-title"
+        aria-labelledby={titleId}
         style={{ maxWidth: width }}
       >
         <header
@@ -68,7 +102,7 @@ export function Modal({
           }}
         >
           <div>
-            <Text as="h2" variant="heading" color="primary" id="fu-modal-title">
+            <Text as="h2" variant="heading" color="primary" id={titleId}>
               {title}
             </Text>
             {description ? (
@@ -77,7 +111,13 @@ export function Modal({
               </Text>
             ) : null}
           </div>
-          <IconButton ref={closeRef} icon="close" aria-label="Close" variant="ghost" onClick={onClose} />
+          <IconButton
+            ref={closeRef}
+            icon="close"
+            aria-label="Close"
+            variant="ghost"
+            onClick={onClose}
+          />
         </header>
         <div className="fu-reset" style={{ padding: "16px 18px" }}>
           {children}

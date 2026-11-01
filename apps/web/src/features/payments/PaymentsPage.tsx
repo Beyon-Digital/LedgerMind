@@ -102,7 +102,7 @@ export function PaymentsPage(): React.JSX.Element {
         ) : null}
         {approved.data?.length === 0 ? (
           <EmptyState
-            icon="money"
+            icon="payments"
             title="Nothing past approval yet"
             body="Approved payments land here — releasers pick them up to send."
           />
@@ -113,7 +113,7 @@ export function PaymentsPage(): React.JSX.Element {
           return (
             <div key={approval.approval_id} style={{ marginBottom: 8 }}>
               <TaskRow
-                icon="money"
+                icon="payments"
                 title={
                   intent
                     ? `Pay ${intent.beneficiary_id.slice(0, 8)}…`

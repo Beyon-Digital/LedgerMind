@@ -24,6 +24,17 @@ export default defineConfig({
     // packages must resolve this app's React 18 instance after npm hoisting.
     dedupe: ["react", "react-dom"],
     alias: {
+      "@finops/ui/aiux": fileURLToPath(
+        new URL("../../packages/ui/src/aiux/index.ts", import.meta.url),
+      ),
+      "@finops/ui": fileURLToPath(new URL("../../packages/ui/src/index.ts", import.meta.url)),
+      "@finops/icons": fileURLToPath(new URL("../../packages/icons/src/index.ts", import.meta.url)),
+      "@finops/api-client": fileURLToPath(
+        new URL("../../packages/api-client/src/index.ts", import.meta.url),
+      ),
+      "@finops/design-tokens": fileURLToPath(
+        new URL("../../packages/design-tokens/src/index.ts", import.meta.url),
+      ),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
       react: dirname(packageRequire.resolve("react/package.json")),
       "react-dom": dirname(packageRequire.resolve("react-dom/package.json")),

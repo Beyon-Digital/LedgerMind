@@ -1,4 +1,17 @@
 import { runtimeConfig } from "./runtime-config";
+import { navigate } from "./router";
+import { validateOAuthCallback } from "./oauth-token-contract";
+import {
+  acceptWebSession,
+  consumeLogoutCallback,
+  endWebSession,
+  pendingRevocations,
+  readSessionAccessToken,
+  revokePending,
+  sessionEpoch,
+  type OAuthTokenResponse,
+  type SignOutResult,
+} from "./auth-session";
 
 const tokenKey = "ledgermind.access_token";
 const verifierKey = "ledgermind.pkce_verifier";
@@ -6,6 +19,7 @@ const stateKey = "ledgermind.oauth_state";
 const intentKey = "ledgermind.auth_intent";
 const startedKey = "ledgermind.oauth_started";
 const returnKey = "ledgermind.after_sign_in";
+const epochKey = "ledgermind.oauth_started_epoch";
 const callbackLifetimeMs = 10 * 60 * 1000;
 
 function hasUnsafePathCharacter(value: string): boolean {
@@ -46,11 +60,7 @@ export function consumeAuthReturnPath(fallback = "/app/onboarding"): string {
 }
 
 export function readAccessToken(): string | null {
-  try {
-    return localStorage.getItem(tokenKey);
-  } catch {
-    return null;
-  }
+  return readSessionAccessToken();
 }
 
 export function authConfigured(): boolean {
@@ -71,6 +81,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
     throw new Error(
       "Single sign-on is unavailable. Ask your workspace administrator to enable it.",
     );
+  if (intent === "sign-in" && pendingRevocations()) await revokePending();
   const verifier = encode(crypto.getRandomValues(new Uint8Array(32)).buffer);
   const challenge = encode(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
@@ -79,6 +90,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
   sessionStorage.setItem(verifierKey, verifier);
   sessionStorage.setItem(stateKey, state);
   sessionStorage.setItem(startedKey, String(Date.now()));
+  sessionStorage.setItem(epochKey, sessionEpoch());
   if (intent === "cloud") sessionStorage.setItem(intentKey, intent);
   else sessionStorage.removeItem(intentKey);
   const params = new URLSearchParams({
@@ -86,7 +98,7 @@ async function startAuthorization(intent: "sign-in" | "cloud"): Promise<void> {
     client_id: config.authClientId,
     redirect_uri: `${window.location.origin}/auth/callback`,
     scope:
-      "openid profile email ledger:read ledger:write tax:read tax:write media:read media:write copilot:write",
+      "openid profile email ledger:read ledger:write tax:read tax:write media:read media:write workspace:read workspace:write invoice:approve copilot:write",
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,
@@ -104,12 +116,23 @@ function clearAuthorization(): void {
   sessionStorage.removeItem(stateKey);
   sessionStorage.removeItem(startedKey);
   sessionStorage.removeItem(intentKey);
+  sessionStorage.removeItem(epochKey);
 }
 
-export function signOut(): void {
-  localStorage.removeItem(tokenKey);
+function finishSignOut(result: SignOutResult): void {
+  if (sessionEpoch() !== result.epoch || readAccessToken()) return;
+  if (result.endSessionUrl) window.location.assign(result.endSessionUrl);
+  else navigate("/app/sign-in");
+}
+
+export async function signOut(): Promise<void> {
   clearAuthorization();
   sessionStorage.removeItem(returnKey);
+  finishSignOut(await endWebSession());
+}
+
+export async function retrySignOut(): Promise<void> {
+  finishSignOut(await revokePending());
 }
 
 export function consumeCallback(): { code: string; state: string; verifier: string } | null {
@@ -156,7 +179,7 @@ export function consumeAuthIntent(): string | null {
   return intent;
 }
 
-async function exchangeToken(code: string, verifier: string): Promise<string> {
+async function exchangeToken(code: string, verifier: string): Promise<OAuthTokenResponse> {
   const config = runtimeConfig();
   const body = new URLSearchParams({
     grant_type: "authorization_code",
@@ -166,28 +189,44 @@ async function exchangeToken(code: string, verifier: string): Promise<string> {
     redirect_uri: `${window.location.origin}/auth/callback`,
     resource: config.authAudience,
   });
-  const response = await fetch(`${config.authIssuerUrl.replace(/\/$/, "")}/oauth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  });
-  if (!response.ok)
-    throw new Error(
-      response.status === 400 || response.status === 401
-        ? "This sign-in has expired or was already used. Start again."
-        : "Your identity provider is unavailable. Try signing in again shortly.",
-    );
-  const result = (await response.json()) as { access_token?: string };
-  if (typeof result.access_token !== "string" || !result.access_token)
-    throw new Error("The identity provider returned no access token. Start sign-in again.");
-  return result.access_token;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(`${config.authIssuerUrl.replace(/\/$/, "")}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: controller.signal,
+      body,
+    });
+    if (!response.ok)
+      throw new Error(
+        response.status === 400 || response.status === 401
+          ? "This sign-in has expired or was already used. Start again."
+          : "Your identity provider is unavailable. Try signing in again shortly.",
+      );
+    const result = (await response.json()) as OAuthTokenResponse;
+    if (!result || typeof result.access_token !== "string" || !result.access_token)
+      throw new Error("The identity provider returned no access token. Start sign-in again.");
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted)
+      throw new Error("The sign-in service did not respond in time. Start sign-in again.");
+    if (error instanceof TypeError || error instanceof SyntaxError)
+      throw new Error("Your identity provider is unavailable. Start sign-in again.");
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /** Exchange the callback code and register the token with the local core
  * (`POST /api/v1/local/cloud/connect`). The API bearer token is untouched —
  * it stays the local session token. */
 export async function completeCloudConnect(code: string, verifier: string): Promise<void> {
-  const token = await exchangeToken(code, verifier);
+  const { access_token: token } = await exchangeToken(code, verifier);
   clearAuthorization();
   const response = await fetch("/api/v1/local/cloud/connect", {
     method: "POST",
@@ -207,10 +246,13 @@ export async function completeCloudConnect(code: string, verifier: string): Prom
  * mint clears any stale token so the retry gate sees the real state instead
  * of a dead bearer that 401s on every request. */
 export async function bootstrapLocalSession(): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10_000);
   try {
     const response = await fetch("/api/v1/local/session", {
       method: "POST",
       cache: "no-store",
+      signal: controller.signal,
     });
     if (!response.ok) throw new Error(`Local session failed (${response.status})`);
     const body = (await response.json()) as { token?: string };
@@ -219,6 +261,8 @@ export async function bootstrapLocalSession(): Promise<void> {
   } catch (error) {
     localStorage.removeItem(tokenKey);
     throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -255,8 +299,16 @@ export async function disconnectCloud(): Promise<void> {
 }
 
 export async function exchangeCallback(code: string, verifier: string): Promise<void> {
-  const token = await exchangeToken(code, verifier);
-  localStorage.setItem(tokenKey, token);
+  const expectedEpoch = sessionStorage.getItem(epochKey) ?? sessionEpoch();
+  const config = runtimeConfig();
+  const expectedBinding = {
+    issuer: config.authIssuerUrl.replace(/\/$/, ""),
+    client: config.authClientId,
+    resource: config.authAudience,
+  };
+  const tokens = await exchangeToken(code, verifier);
+  validateOAuthCallback(tokens, expectedBinding);
+  await acceptWebSession(tokens, expectedEpoch, expectedBinding);
   clearAuthorization();
 }
 
@@ -269,6 +321,8 @@ export function finishAuthCallback(): Promise<string> {
   if (callbackCompletion?.url === url) return callbackCompletion.promise;
   const promise = (async () => {
     try {
+      const logoutReturn = consumeLogoutCallback();
+      if (logoutReturn) return logoutReturn;
       const callback = consumeCallback();
       if (!callback) throw new Error("This sign-in link is incomplete or expired. Start again.");
       const intent = consumeAuthIntent();

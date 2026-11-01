@@ -136,6 +136,7 @@ pub const OWNER_SCOPES: &[&str] = &[
     "media:read",
     "media:write",
     "copilot:write",
+    "invoice:approve",
     "workspace:read",
     "workspace:write",
 ];
@@ -389,4 +390,28 @@ pub async fn accept_invitation(
     tx.execute(sql("UPDATE global_catalog.workspace_invitations SET accepted_identity=$1,accepted_at=NOW() WHERE id=$2", vec![identity.into(), row.try_get::<Uuid>("", "id")?.into()])).await?;
     tx.commit().await?;
     member_status(registry, identity, tenant_id).await
+}
+
+#[cfg(test)]
+mod owner_scope_tests {
+    #[test]
+    fn provisioned_owner_can_approve_supported_financial_work() {
+        let scopes = super::OWNER_SCOPES
+            .iter()
+            .map(|scope| scope.to_string())
+            .collect::<Vec<_>>();
+        let capabilities =
+            crate::finance::authorization::roles::capabilities_for("COMPANY_OWNER", &scopes);
+        for required in [
+            "invoice:issue",
+            "invoice:correct",
+            "bill:approve",
+            "payment:approve",
+        ] {
+            assert!(
+                capabilities.iter().any(|capability| capability == required),
+                "a freshly provisioned owner is missing {required}"
+            );
+        }
+    }
 }

@@ -377,7 +377,9 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "extract_document_text",
-            description: "Extract source text and page references from a PDF or image media object. Embedded PDF text is supported in every build; image recognition requires the bundled OCR models. Results are cached per content checksum.",
+            description: "Extract local source text from images, text or scanned PDFs, XLSX, DOCX and UTF-8 text/CSV/JSON media. \
+                          Returns text, source provenance and the media object; results are cached per content checksum. \
+                          Formula caches and OCR text require review. This does not verify invoice fields, establish tax eligibility, or post financial records.",
             required_scope: "media:read",
             effect: crate::copilot::conversations::types::ToolEffect::ReadOnly,
             parameters: params(

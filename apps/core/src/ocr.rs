@@ -1,5 +1,6 @@
 //! Document text extraction. Embedded PDF text works in every build; the
-//! optional `ocr` feature adds image OCR and a bundled pure-Rust PDF renderer.
+//! optional `ocr` feature adds image OCR, a bundled pure-Rust PDF renderer and
+//! lexical DOCX/XLSX source extraction. UTF-8 text works in every build.
 //!
 //! Pure-local OCR powered by `ocrs`/`rten`: downloaded media bytes decode via
 //! the `image` crate, run through the bundled detection+recognition models,
@@ -28,6 +29,11 @@ use serde::Serialize;
 use crate::auth::TenantContext;
 use crate::db::DbRegistry;
 use crate::media::{self, MediaBackend};
+
+#[cfg(feature = "ocr")]
+mod documents;
+#[cfg(feature = "ocr")]
+pub mod suggestions;
 
 /// Operator override for the model directory.
 pub const OCR_MODELS_DIR_ENV: &str = "LEDGERMIND_OCR_MODELS_DIR";
@@ -297,7 +303,8 @@ pub async fn extract_media_text(
     }
 
     let (object, bytes) = media::download(registry, ctx, backend, media_id).await?;
-    let content_type = object.content_type.clone();
+    let content_type =
+        extraction_content_type(&object.content_type, object.original_filename.as_deref());
     let data_dir = data_dir.map(Path::to_path_buf);
     let document = crate::document_process::extract_document(data_dir, content_type, bytes).await?;
     let text = document.text;
@@ -332,7 +339,7 @@ pub fn extract_image_text(_data_dir: Option<&Path>, _bytes: &[u8]) -> Result<Str
     ))
 }
 
-pub const PARSER_VERSION: &str = "document-text-v2";
+pub const PARSER_VERSION: &str = "document-text-v3";
 pub const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_DOCUMENT_PAGES: usize = 100;
 pub const MAX_IMAGE_PIXELS: u64 = 24_000_000;
@@ -355,6 +362,50 @@ pub struct DocumentText {
     pub engine: String,
 }
 
+/// Native pickers and older vault uploads may have a generic MIME type.
+/// A filename can choose a bounded parser, never a file path or executable.
+fn extraction_content_type(content_type: &str, filename: Option<&str>) -> String {
+    let base = content_type.split(';').next().unwrap_or("").trim();
+    if !matches!(
+        base.to_ascii_lowercase().as_str(),
+        "" | "application/octet-stream" | "application/zip"
+    ) {
+        return content_type.to_owned();
+    }
+    let filename = filename.unwrap_or("").to_ascii_lowercase();
+    let inferred = if filename.ends_with(".xlsx") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if filename.ends_with(".docx") {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    } else if filename.ends_with(".pdf") {
+        "application/pdf"
+    } else if filename.ends_with(".csv") || filename.ends_with(".txt") {
+        "text/plain"
+    } else if filename.ends_with(".json") {
+        "application/json"
+    } else {
+        content_type
+    };
+    inferred.to_owned()
+}
+
+fn source_document(text: String, engine: &str, warning: &str) -> Result<DocumentText, OcrError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(OcrError::Limit(
+            "maximum extracted text is 512 KiB; split this document".into(),
+        ));
+    }
+    Ok(finish_document(
+        vec![ExtractedPage {
+            page: 1,
+            text,
+            method: "source_text".into(),
+        }],
+        vec![warning.into()],
+        engine,
+    ))
+}
+
 /// Pure byte-level entrypoint shared by the media delegate and durable
 /// evidence jobs. Financial parsing never runs on the async runtime threads.
 pub fn extract_document_bytes(
@@ -369,10 +420,47 @@ pub fn extract_document_bytes(
     if content_type.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-") {
         return extract_pdf(data_dir, bytes);
     }
+    let content_type = content_type.to_ascii_lowercase();
+    if content_type.starts_with("text/")
+        || matches!(
+            content_type.as_str(),
+            "application/json" | "application/csv"
+        )
+    {
+        if bytes.len() > MAX_TEXT_BYTES {
+            return Err(OcrError::Limit(
+                "maximum extracted text is 512 KiB; split this document".into(),
+            ));
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| OcrError::Invalid("save the document as UTF-8 text and retry".into()))?
+            .to_owned();
+        return source_document(text, "utf8-v1", "Source text requires review; extraction does not verify dates, amounts or eligibility.");
+    }
+    #[cfg(feature = "ocr")]
+    let office_type = if matches!(
+        content_type.as_str(),
+        "application/octet-stream" | "application/zip"
+    ) && bytes.starts_with(b"PK")
+    {
+        documents::office_content_type(bytes)?
+    } else {
+        None
+    };
+    #[cfg(feature = "ocr")]
+    match office_type.unwrap_or(content_type.as_str()) {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => {
+            return source_document(documents::xlsx_text(bytes)?, "xlsx-lexical-v1", "Sheet and cell references identify source values; formula caches are unverified and formulas are never evaluated.");
+        }
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            return source_document(documents::docx_text(bytes)?, "docx-text-v1", "Paragraph and table references identify source locations; the page number is a text part, not the original document pagination.");
+        }
+        _ => (),
+    }
     if !content_type.to_ascii_lowercase().starts_with("image/") && !supported_image_signature(bytes)
     {
         return Err(OcrError::Unsupported(
-            "upload a PDF, PNG, JPEG, WebP, BMP, TIFF or GIF".into(),
+            "upload a PDF, supported image or UTF-8 text; OCR-enabled builds also support DOCX and XLSX".into(),
         ));
     }
     let text = extract_image_text(data_dir, bytes)?;
@@ -660,6 +748,36 @@ mod tests {
         assert_eq!(result.pages.len(), 1);
         assert_eq!(result.pages[0].page, 1);
         assert_eq!(result.pages[0].method, "embedded_text");
+    }
+
+    #[test]
+    fn utf8_source_metadata_limits_and_generic_picker_types_are_preserved() {
+        let source = b"invoice,total\nINV-1,9007199254740993.1250\n";
+        let document = extract_document_bytes(None, "text/csv; charset=utf-8", source).unwrap();
+        assert_eq!(document.text.as_bytes(), source);
+        assert_eq!(document.pages[0].text.as_bytes(), source);
+        assert_eq!(document.pages[0].method, "source_text");
+        assert_eq!(document.engine, "utf8-v1");
+        assert!(matches!(
+            extract_document_bytes(None, "text/plain", &[0xff]),
+            Err(OcrError::Invalid(_))
+        ));
+        assert!(matches!(
+            extract_document_bytes(None, "text/plain", &vec![b'a'; MAX_TEXT_BYTES + 1]),
+            Err(OcrError::Limit(_))
+        ));
+        assert_eq!(
+            extraction_content_type("application/octet-stream", Some("Receipt.XLSX")),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(
+            extraction_content_type("application/zip", Some("Invoice.docx")),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        );
+        assert_eq!(
+            extraction_content_type("application/pdf", Some("wrong.xlsx")),
+            "application/pdf"
+        );
     }
 
     #[test]

@@ -86,7 +86,7 @@ export function ReleasePaymentPage(): React.JSX.Element {
         <PageHeader title="Payment release" />
         <Card>
           <EmptyState
-            icon="money"
+            icon="payments"
             title="No payment selected"
             body="Open a prepared-and-approved payment from the payments list."
             action={

@@ -58,13 +58,17 @@ pub struct TenantFixture {
 }
 
 impl TenantFixture {
-    /// A routing context for this tenant (mirrors how tests build one).
+    /// A fully scoped test perimeter; the catalog membership still narrows
+    /// the actor's capabilities. Tests of narrower tokens override scopes.
     pub fn ctx(&self, user_id: &str) -> TenantContext {
         TenantContext {
             user_id: user_id.to_string(),
             tenant_id: self.tenant_id.to_string(),
             schema_name: self.schema.clone(),
-            scopes: vec!["ledger:read".into(), "ledger:write".into()],
+            scopes: core_lib::workspaces::OWNER_SCOPES
+                .iter()
+                .map(|scope| scope.to_string())
+                .collect(),
         }
     }
 
