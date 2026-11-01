@@ -171,7 +171,8 @@ impl ResolvedExecutionContext {
     pub fn role(&self) -> &str {
         &self.role
     }
-    /// Perimeter scopes granted by the membership (`ledger:write`, …).
+    /// Effective scopes: membership grants, additionally intersected with
+    /// verified token scopes for REST/GraphQL/MCP perimeter contexts.
     pub fn scopes(&self) -> &[String] {
         &self.scopes
     }
@@ -209,6 +210,18 @@ impl ResolvedExecutionContext {
     /// `true` when `scope` is in this context's granted scope set.
     pub fn has_scope(&self, scope: &str) -> bool {
         self.scopes.iter().any(|s| s == scope)
+    }
+
+    /// A verified transport may remove authority from the catalog result,
+    /// never add scopes or restore a capability already absent there. Local,
+    /// worker and claim-recovery entrypoints have no bearer to intersect.
+    pub(super) fn restrict_to_scopes(mut self, allowed: &[String]) -> Self {
+        self.scopes
+            .retain(|scope| allowed.iter().any(|value| value == scope));
+        let permitted = super::roles::capabilities_for(&self.role, &self.scopes);
+        self.capabilities
+            .retain(|capability| permitted.contains(capability));
+        self
     }
 }
 
@@ -336,4 +349,97 @@ pub(crate) fn parse_claim_row(row: &sea_orm::QueryResult) -> Result<Authorizatio
             .map_err(|e| format!("accepted_command_id: {e}"))?,
         version: row.try_get("", "version").map_err(|e| e.to_string())?,
     })
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::super::roles::{self, capability};
+    use super::{Principal, RequestChannel, ResolvedExecutionContext, ResolvedRoute};
+    use uuid::Uuid;
+
+    const MEMBERSHIP_SCOPES: &[&str] = &[
+        "ledger:read",
+        "ledger:write",
+        "workspace:read",
+        "workspace:write",
+        "media:write",
+        "invoice:approve",
+    ];
+
+    fn context(scopes: &[&str]) -> ResolvedExecutionContext {
+        let scopes: Vec<String> = scopes.iter().map(|scope| scope.to_string()).collect();
+        let capabilities = roles::capabilities_for("COMPANY_OWNER", &scopes);
+        ResolvedExecutionContext::new(
+            Principal::User(Uuid::from_u128(1)),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+            Uuid::from_u128(5),
+            "COMPANY_OWNER".to_string(),
+            scopes,
+            capabilities,
+            Some(Uuid::from_u128(6)),
+            ResolvedRoute::PoolSchema("tenant_scope_test".to_string()),
+            Some("scope-correlation".to_string()),
+            Some("scope-causation".to_string()),
+            7,
+            RequestChannel::Rest,
+        )
+    }
+
+    #[test]
+    fn workspace_read_token_cannot_recover_owner_financial_authority() {
+        let original = context(MEMBERSHIP_SCOPES);
+        assert!(original.has_capability(capability::JOURNAL_POST));
+        let narrowed = original
+            .clone()
+            .restrict_to_scopes(&["workspace:read".to_string()]);
+        assert_eq!(narrowed.scopes(), &["workspace:read".to_string()]);
+        assert!(narrowed.capabilities().is_empty());
+        assert!(!narrowed.has_scope("ledger:write"));
+        assert_eq!(narrowed.principal(), original.principal());
+        assert_eq!(narrowed.tenant_id(), original.tenant_id());
+        assert_eq!(narrowed.entity_id(), original.entity_id());
+        assert_eq!(narrowed.organization_id(), original.organization_id());
+        assert_eq!(narrowed.membership_id(), original.membership_id());
+        assert_eq!(narrowed.book_id(), original.book_id());
+        assert_eq!(narrowed.route(), original.route());
+        assert_eq!(
+            narrowed.authorization_version(),
+            original.authorization_version()
+        );
+        assert_eq!(narrowed.channel(), original.channel());
+        assert_eq!(narrowed.correlation_id(), original.correlation_id());
+        assert_eq!(narrowed.causation_id(), original.causation_id());
+    }
+
+    #[test]
+    fn ledger_read_retains_reads_without_write_or_media_capabilities() {
+        let narrowed = context(MEMBERSHIP_SCOPES).restrict_to_scopes(&["ledger:read".to_string()]);
+        assert!(narrowed.has_capability(capability::PARTY_READ));
+        assert!(narrowed.has_capability(capability::REPORT_EXPORT));
+        assert!(!narrowed.has_capability(capability::JOURNAL_POST));
+        assert!(!narrowed.has_capability(capability::EVIDENCE_MANAGE));
+        assert!(!narrowed.has_capability(capability::POLICY_MANAGE));
+    }
+
+    #[test]
+    fn broader_perimeter_cannot_add_membership_scopes_or_capabilities() {
+        let original = context(&["ledger:read"]);
+        let allowed = MEMBERSHIP_SCOPES
+            .iter()
+            .map(|scope| scope.to_string())
+            .collect::<Vec<_>>();
+        let narrowed = original.clone().restrict_to_scopes(&allowed);
+        assert_eq!(narrowed.scopes(), original.scopes());
+        assert_eq!(narrowed.capabilities(), original.capabilities());
+        assert!(!narrowed.has_capability(capability::JOURNAL_POST));
+    }
+
+    #[test]
+    fn empty_perimeter_grants_no_authority() {
+        let narrowed = context(MEMBERSHIP_SCOPES).restrict_to_scopes(&[]);
+        assert!(narrowed.scopes().is_empty());
+        assert!(narrowed.capabilities().is_empty());
+    }
 }

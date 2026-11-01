@@ -90,6 +90,7 @@ pub static OPS: &[&str] = &[
     "document_delivery.dispatch",
     "document_delivery.requeue",
     "evidence.append_version",
+    "evidence.extract",
     "evidence.link",
     "evidence.redact",
     "evidence.register",
@@ -340,6 +341,13 @@ pub static INTERNAL: &[&str] = &[
 
 /// Accepted-inventory coverage for /capabilities: (op, domain, state, route, unavailable_reason).
 pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "evidence.extract",
+        "evidence",
+        "mounted_command",
+        "/api/v2/finance/commands/evidence.extract",
+        "",
+    ),
     (
         "core.accounts.upsert",
         "accounts",
@@ -2661,6 +2669,11 @@ pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Mounted read routes: (domain, fn, route).
 pub static READS: &[(&str, &str, &str)] = &[
+    (
+        "evidence",
+        "extraction_status",
+        "/api/v2/finance/reads/evidence/extraction_status",
+    ),
     (
         "assets",
         "current_version",

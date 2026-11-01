@@ -198,10 +198,19 @@ function AIConversationLive({
   /* Scroll pin: follow new content unless the user scrolled up. */
   const feedRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const hadContent = useRef(false);
   useEffect(() => {
     const feed = feedRef.current;
-    if (feed && stickToBottom.current) feed.scrollTop = feed.scrollHeight;
-  }, [snapshot]);
+    if (!feed) return;
+    const hasContent = (snapshot.messages ?? []).length > 0 || hasActivity;
+    if (!hasContent) {
+      if (hadContent.current) feed.scrollTop = 0;
+      hadContent.current = false;
+      return;
+    }
+    if (!hadContent.current || stickToBottom.current) feed.scrollTop = feed.scrollHeight;
+    hadContent.current = true;
+  }, [snapshot, hasActivity]);
 
   const onFeedScroll = useCallback(() => {
     const feed = feedRef.current;

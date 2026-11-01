@@ -1018,24 +1018,13 @@ async fn dispatch(
             let backend = media_backend
                 .ok_or_else(|| ToolError::Service("media backend not configured".into()))?;
             let id = arg_str(args, "id")?;
-            #[cfg(feature = "ocr")]
-            {
-                let data_dir = std::env::var(crate::local::DATA_DIR_ENV)
-                    .ok()
-                    .map(std::path::PathBuf::from);
-                crate::ocr::extract_media_text(registry, ctx, backend, id, data_dir.as_deref())
-                    .await
-                    .map_err(|e| ToolError::Service(e.to_string()))
-                    .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
-            }
-            #[cfg(not(feature = "ocr"))]
-            {
-                let _ = backend;
-                let _ = id;
-                Err(ToolError::Service(
-                    "ocr support is not compiled into this build".into(),
-                ))
-            }
+            let data_dir = std::env::var(crate::local::DATA_DIR_ENV)
+                .ok()
+                .map(std::path::PathBuf::from);
+            crate::ocr::extract_media_text(registry, ctx, backend, id, data_dir.as_deref())
+                .await
+                .map_err(|error| ToolError::Service(error.to_string()))
+                .map(|extraction| serde_json::to_value(extraction).unwrap_or(Value::Null))
         }
 
         other if crate::tax::profile::copilot::is_tool(other) => {

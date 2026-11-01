@@ -4,8 +4,15 @@ use std::sync::Arc;
 
 use core_lib::{app_router_with, config::Settings, db::DbRegistry};
 
+fn main() {
+    if let Some(code) = core_lib::document_process::maybe_run_worker() {
+        std::process::exit(code);
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     // `core --local` runs the loopback local runtime — same code path as
     // `ledgermind-local`; gated on the `local` feature so a non-local build
     // fails fast with a clear message rather than silently serving.

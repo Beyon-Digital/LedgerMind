@@ -294,6 +294,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["evidence:manage"], false, &["EVIDENCE_VERSION"]),
     ),
     (
+        "evidence.extract",
+        p(&["evidence:manage"], false, &["EXTRACTION_JOB"]),
+    ),
+    (
         "evidence.link",
         p(&["evidence:manage"], false, &["EVIDENCE_LINK"]),
     ),

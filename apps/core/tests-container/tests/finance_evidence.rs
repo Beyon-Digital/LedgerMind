@@ -27,7 +27,16 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod ocr {
+    pub use core_lib::ocr::*;
+}
+mod document {
+    pub use core_lib::finance::evidence::document::*;
+}
 mod finance {
+    pub mod jobs {
+        pub use core_lib::finance::jobs::*;
+    }
     pub mod context {
         pub use core_lib::finance::context::*;
     }
@@ -90,7 +99,7 @@ use types::{
 use uuid::Uuid;
 
 use core_lib::finance::commands::error::CommandError;
-use core_lib::finance::commands::types::HandlerOutcome;
+use core_lib::finance::commands::types::{BusinessId, HandlerOutcome, NewEffect, OutcomeKind};
 use core_lib::finance::commands::uow::{self, Execution, Invocation};
 use core_lib::finance::{authorization, context, identity};
 use core_lib::workspaces::OWNER_SCOPES;
@@ -1298,6 +1307,328 @@ async fn extraction_preserves_original_and_reviews_once() {
     .await
     .expect_err("second review rejected");
     assert_forbidden(&e);
+}
+
+async fn review_receipt_run(fx: &Fx, seed: u64) -> Uuid {
+    let obj = record(fx, &fx.owner_ctx, record_input(seed)).await;
+    let ctx = fx.owner_ctx.clone();
+    let input = RecordExtractionInput {
+        evidence_version_id: obj.version.version_id,
+        parser_name: "receipt-regression".into(),
+        parser_version: "1".into(),
+        model_name: None,
+        model_version: None,
+        status: ExtractionStatus::Completed,
+        extracted_fields: serde_json::json!({"total": "100.0000", "vendor": "Original vendor"}),
+        field_confidences: serde_json::json!({"total": 0.6}),
+        source_refs: serde_json::json!([{"page": 1, "quote": "Original vendor 100.0000"}]),
+        warnings: serde_json::json!([]),
+    };
+    in_tx(fx, move |tx| {
+        Box::pin(async move { extraction::record(tx, &ctx, &input).await })
+    })
+    .await
+    .expect("review fixture extraction")
+    .run
+    .run_id
+}
+
+/// The actual pre-fix envelope omitted corrected_fields. Commit it through
+/// the canonical UoW rather than inserting or rewriting a receipt row.
+fn legacy_review_envelope(
+    fx: &Fx,
+    key: &str,
+    input: &ReviewExtractionInput,
+) -> core_lib::finance::commands::CommandEnvelope {
+    core_lib::finance::commands::CommandEnvelope {
+        command_type: service::OP_EXTRACTION_REVIEW.into(),
+        contract_version: 1,
+        idempotency_key: key.into(),
+        entity_id: fx.entity_id,
+        book_id: fx.owner_ctx.book_id(),
+        target: Some(core_lib::finance::commands::CommandTarget {
+            resource_kind: "extraction_run".into(),
+            resource_id: input.run_id.to_string(),
+            expected_version: None,
+        }),
+        payload: serde_json::json!({
+            "run_id": input.run_id.to_string(), "decision": input.decision.as_str(),
+        }),
+        source_refs: vec![],
+        correlation_id: fx.owner_ctx.correlation_id().map(str::to_string),
+        causation_id: fx.owner_ctx.causation_id().map(str::to_string),
+        approval_id: None,
+        policy_revision: None,
+        claim_id: None,
+        posting: None,
+    }
+}
+
+#[tokio::test]
+async fn review_receipt_binds_corrected_fields_and_preserves_original() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("ev-review-digest").await.expect("docker");
+    let run_id = review_receipt_run(&fx, 220).await;
+    let review = ReviewExtractionInput {
+        run_id,
+        decision: ReviewDecision::Corrected,
+        corrected_fields: Some(serde_json::json!({"total": "101.0000", "vendor": ""})),
+    };
+    let first = service::review_extraction(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "corrected-fields",
+        review.clone(),
+    )
+    .await
+    .expect("first corrected review");
+    let Execution::Committed { receipt, effects } = first else {
+        panic!("first review must commit")
+    };
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED");
+    assert_eq!(effects.len(), 1);
+    let replay = service::review_extraction(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "corrected-fields",
+        review.clone(),
+    )
+    .await
+    .expect("identical corrected review replays");
+    let Execution::Replay {
+        receipt: replay,
+        effects: replay_effects,
+    } = replay
+    else {
+        panic!("identical review must replay")
+    };
+    assert_eq!(replay.command_id, receipt.command_id);
+    assert_eq!(replay.payload_digest, receipt.payload_digest);
+    assert_eq!(replay.result, receipt.result);
+    assert_eq!(replay_effects.len(), effects.len());
+    for fields in [
+        serde_json::json!({"total": "102.0000", "vendor": ""}),
+        serde_json::json!({"total": "101.0000", "vendor": "Changed vendor"}),
+    ] {
+        let mut changed = review.clone();
+        changed.corrected_fields = Some(fields);
+        let error = service::review_extraction(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            "corrected-fields",
+            changed,
+        )
+        .await
+        .expect_err("changed correction cannot replay the prior review");
+        assert_eq!(error.code(), "IDEMPOTENCY_CONFLICT");
+    }
+    let stored = service::get_extraction_run(&fx.harness.registry, &fx.owner_ctx, run_id)
+        .await
+        .expect("stored extraction");
+    assert_eq!(
+        stored.extracted_fields,
+        serde_json::json!({"total": "100.0000", "vendor": "Original vendor"})
+    );
+    assert_eq!(stored.corrected_fields, review.corrected_fields);
+    assert_eq!(
+        stored.source_refs,
+        serde_json::json!([{"page": 1, "quote": "Original vendor 100.0000"}])
+    );
+}
+
+#[tokio::test]
+async fn legacy_review_receipts_replay_only_the_original_review_and_scope() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("ev-review-legacy").await.expect("docker");
+    let other = Uuid::new_v4();
+    identity::grant_entity_membership(
+        &fx.harness.registry,
+        fx.owner,
+        fx.entity_id,
+        other,
+        "COMPANY_OWNER",
+        &OWNER_SCOPES
+            .iter()
+            .map(|scope| scope.to_string())
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("second authorized reviewer");
+    let other_ctx = authorization::resolve_rest(
+        &fx.harness.registry,
+        &fx.tenant.ctx(&other.to_string()),
+        &authorization::RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("second reviewer context");
+    let other_run_id = review_receipt_run(&fx, 239).await;
+    for (index, decision, corrected_fields) in [
+        (
+            0,
+            ReviewDecision::Corrected,
+            Some(serde_json::json!({"total": "101.0000"})),
+        ),
+        (1, ReviewDecision::Confirmed, None),
+        (2, ReviewDecision::Rejected, None),
+    ] {
+        let run_id = review_receipt_run(&fx, 230 + index).await;
+        let key = format!("legacy-review-{index}");
+        let review = ReviewExtractionInput {
+            run_id,
+            decision,
+            corrected_fields,
+        };
+        let env = legacy_review_envelope(&fx, &key, &review);
+        let original_digest = env.payload_digest();
+        let input = review.clone();
+        let committed = uow::execute(&fx.harness.registry, &fx.owner_ctx, env, move |tx, inv| {
+            Box::pin(async move {
+                let run = extraction::review(tx, &inv.context, &input).await.map_err(CommandError::from)?;
+                Ok(uow::succeeded(
+                    serde_json::json!({"run_id": run.run_id.to_string(), "review_decision": run.review_decision.map(|d| d.as_str())}),
+                    vec![BusinessId { kind: "extraction_run".into(), id: run.run_id.to_string() }],
+                    vec![NewEffect {
+                        effect_kind: service::EFFECT_EXTRACTION_RUN.into(),
+                        effect_key: format!("extraction_run:{}:review", run.run_id),
+                        target_book_id: None,
+                        target: Some(run.run_id.to_string()),
+                        request_digest: None,
+                        outcome: OutcomeKind::Succeeded,
+                        result_ref: Some(run.run_id.to_string()),
+                    }],
+                ))
+            })
+        }).await.expect("old-format review commits through UoW");
+        let Execution::Committed {
+            receipt: original,
+            effects: original_effects,
+        } = committed
+        else {
+            panic!("old review must commit")
+        };
+        let replay =
+            service::review_extraction(&fx.harness.registry, &fx.owner_ctx, &key, review.clone())
+                .await
+                .expect("lawful legacy review retry");
+        let Execution::Replay {
+            receipt: replay,
+            effects: replay_effects,
+        } = replay
+        else {
+            panic!("legacy review retry must preserve its receipt")
+        };
+        assert_eq!(replay.command_id, original.command_id);
+        assert_eq!(replay.payload_digest, original_digest);
+        assert_eq!(replay.result, original.result);
+        assert_eq!(replay.business_ids, original.business_ids);
+        assert_eq!(original_effects.len(), 1);
+        assert_eq!(replay_effects.len(), original_effects.len());
+
+        let changed = ReviewExtractionInput {
+            run_id,
+            decision: ReviewDecision::Corrected,
+            corrected_fields: Some(serde_json::json!({"total": "999.0000"})),
+        };
+        let error = service::review_extraction(&fx.harness.registry, &fx.owner_ctx, &key, changed)
+            .await
+            .expect_err("different human values do not inherit a legacy receipt");
+        assert_eq!(error.code(), "IDEMPOTENCY_CONFLICT");
+        let mut other_run = review.clone();
+        other_run.run_id = other_run_id;
+        let error =
+            service::review_extraction(&fx.harness.registry, &fx.owner_ctx, &key, other_run)
+                .await
+                .expect_err("a different source run cannot match the legacy digest");
+        assert_eq!(error.code(), "IDEMPOTENCY_CONFLICT");
+        let error =
+            service::review_extraction(&fx.harness.registry, &other_ctx, &key, review.clone())
+                .await
+                .expect_err("another principal cannot inherit the receipt");
+        // Corrected requests retain the new digest when legacy ownership
+        // fails. Null corrections keep the old digest; the UoW then rejects
+        // the actor directly. Both paths must withhold the recorded result.
+        assert_eq!(
+            error.code(),
+            if review.corrected_fields.is_some() {
+                "IDEMPOTENCY_CONFLICT"
+            } else {
+                "FORBIDDEN"
+            }
+        );
+        let error =
+            service::review_extraction(&fx.harness.registry, &fx.entity_ctx, &key, review.clone())
+                .await
+                .expect_err("a different book binding cannot inherit the receipt");
+        assert_eq!(error.code(), "IDEMPOTENCY_CONFLICT");
+        let stored = service::get_extraction_run(&fx.harness.registry, &fx.owner_ctx, run_id)
+            .await
+            .expect("original extraction remains readable");
+        assert_eq!(
+            stored.extracted_fields,
+            serde_json::json!({"total": "100.0000", "vendor": "Original vendor"})
+        );
+        assert_eq!(stored.corrected_fields, review.corrected_fields);
+        assert_eq!(stored.review_decision, Some(decision));
+    }
+}
+
+#[tokio::test]
+async fn legacy_unsuccessful_review_receipt_cannot_acknowledge_another_review() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("ev-review-failed").await.expect("docker");
+    for (index, outcome) in [
+        (0, OutcomeKind::Failed),
+        (1, OutcomeKind::Denied),
+        (2, OutcomeKind::Ambiguous),
+    ] {
+        let run_id = review_receipt_run(&fx, 240 + index).await;
+        let review = ReviewExtractionInput {
+            run_id,
+            decision: ReviewDecision::Corrected,
+            corrected_fields: Some(serde_json::json!({"total": "101.0000"})),
+        };
+        let key = format!("legacy-unsuccessful-{index}");
+        let env = legacy_review_envelope(&fx, &key, &review);
+        uow::execute(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            env,
+            move |_tx, _inv| {
+                Box::pin(async move {
+                    Ok(uow::recorded(
+                        outcome,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "synthetic_review_failure",
+                        serde_json::json!({}),
+                    ))
+                })
+            },
+        )
+        .await
+        .expect("terminal old-format receipt");
+        service::review_extraction(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            &format!("actual-review-{index}"),
+            review.clone(),
+        )
+        .await
+        .expect("review completed under a different command");
+        let error = service::review_extraction(&fx.harness.registry, &fx.owner_ctx, &key, review)
+            .await.expect_err("a failed/denied/ambiguous receipt never acknowledges another command's corrections");
+        assert_eq!(error.code(), "IDEMPOTENCY_CONFLICT");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -13,10 +13,7 @@ const controlHeights: Record<ControlSize, number> = {
   lg: sizing.input,
 };
 
-export interface TextFieldProps extends Omit<
-  React.InputHTMLAttributes<HTMLInputElement>,
-  "size"
-> {
+export interface TextFieldProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "size"> {
   size?: ControlSize;
   /** Render the danger border + hint treatment. */
   error?: boolean;
@@ -76,7 +73,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
     return (
       <span
         className="fu-reset"
-        style={{ position: "relative", display: "inline-flex", alignItems: "center" }}
+        style={{ position: "relative", display: "inline-flex", alignItems: "center", minWidth: 0 }}
       >
         <select
           ref={ref}

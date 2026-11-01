@@ -3,13 +3,33 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as client from "@finops/api-client";
 import { SourceReview } from "./SourceReview";
 afterEach(() => vi.restoreAllMocks());
-it("reads the live extraction envelope and displays source text", async () => {
-  vi.spyOn(client, "requestJson").mockResolvedValue({
-    extraction: { text: "Invoice INV1: IGST 18.0225" },
+it("reads the metadata-bearing extraction envelope and preserves exact suggested amounts", async () => {
+  const source = "media:11111111-1111-1111-1111-111111111111";
+  const text = "Invoice number: INV1\nIGST 18.0225";
+  const request = vi.spyOn(client, "requestJson").mockResolvedValue({
+    extraction: {
+      object: { id: source.slice(6) },
+      text,
+      cached: false,
+      engine: "pdf-text-v1",
+      pages: [{ page: 1, text, method: "embedded" }],
+      warnings: [],
+    },
   });
-  render(<SourceReview source="media:11111111-1111-1111-1111-111111111111" />);
+  const onFields = vi.fn();
+  render(<SourceReview source={source} onFields={onFields} />);
   fireEvent.click(screen.getByRole("button", { name: "Read document text" }));
-  await screen.findByText("Invoice INV1: IGST 18.0225");
+  await screen.findByText(/Invoice number: INV1/);
+  expect(request).toHaveBeenCalledWith(`/api/v1/media/${source.slice(6)}/extract`, {
+    method: "POST",
+  });
+  expect(onFields).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Use these fields for review" }));
+  expect(onFields).toHaveBeenCalledWith({
+    reviewed: false,
+    invoice_number: "INV1",
+    igst: "18.0225",
+  });
 });
 it("does not fetch arbitrary source URLs or treat them as media IDs", () => {
   const request = vi.spyOn(client, "requestJson");

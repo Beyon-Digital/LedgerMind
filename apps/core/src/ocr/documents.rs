@@ -1,165 +1,19 @@
-//! Bounded, local document text extraction. Values remain source text: no
-//! formula evaluation, currency conversion, accounting interpretation or writes.
+//! Bounded lexical Office source extraction, called only inside the isolated
+//! document process. Formulas, relationships and embedded objects never execute.
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::io::{Cursor, Read};
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
-use super::{extract_image_text, OcrError};
+use super::OcrError;
 
-const MAX_TEXT: usize = 1024 * 1024;
+const MAX_TEXT: usize = super::MAX_TEXT_BYTES;
 const MAX_XML_PART: u64 = 8 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 32 * 1024 * 1024;
-const MAX_OCR_PAGES: usize = 20;
 
 fn unsupported(message: &str) -> OcrError {
     OcrError::Unsupported(message.into())
-}
-
-/// Text pages retain page boundaries. Empty pages are rendered only when the
-/// whole PDF has no usable text; mixed PDFs carry an explicit review notice.
-pub(super) fn pdf_text(data_dir: Option<&Path>, bytes: &[u8]) -> Result<String, OcrError> {
-    let pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
-        .map_err(|_| unsupported("This PDF could not be read. Try an unlocked copy."))?
-        .map_err(|_| unsupported("This PDF could not be read. Try an unlocked copy."))?;
-    if pages.len() > 200 {
-        return Err(unsupported(
-            "PDF extraction supports up to 200 text pages. Split this document.",
-        ));
-    }
-    if pages.iter().any(|page| !page.trim().is_empty()) {
-        let mut text = String::new();
-        for (index, page) in pages.iter().enumerate() {
-            text.push_str(&format!("\n[Page {}]\n", index + 1));
-            if page.trim().is_empty() {
-                text.push_str("[No text layer on this page; review the original page image.]\n");
-            } else {
-                text.push_str(page);
-            }
-            if text.len() > MAX_TEXT {
-                return Err(unsupported(
-                    "Extracted text is too large. Split this document.",
-                ));
-            }
-        }
-        return Ok(text);
-    }
-    if pages.is_empty() || pages.len() > MAX_OCR_PAGES {
-        return Err(unsupported(
-            "Scanned PDF extraction supports 1–20 pages. Split this document.",
-        ));
-    }
-    // Fail before rendering when OCR is not configured. This does not send
-    // document data to an external provider.
-    let _ = super::engine(data_dir)?;
-    let temp = tempfile::Builder::new()
-        .prefix("ledgermind-pdf-")
-        .tempdir()
-        .map_err(|_| OcrError::Storage("Could not create private PDF workspace".into()))?;
-    let input = temp.path().join("input.pdf");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&input)
-        .map_err(|_| OcrError::Storage("Could not prepare PDF workspace".into()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| OcrError::Storage("Could not secure PDF workspace".into()))?;
-    }
-    file.write_all(bytes)
-        .map_err(|_| OcrError::Storage("Could not write PDF workspace".into()))?;
-    drop(file);
-    let prefix = temp.path().join("page");
-    let executable = std::env::var_os("LEDGERMIND_PDFTOPPM").unwrap_or_else(|| "pdftoppm".into());
-    let mut child = Command::new(executable)
-        .args(["-png", "-scale-to", "2400", "-f", "1", "-l", "21", "-q"])
-        .arg(&input).arg(&prefix).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().map_err(|_| OcrError::ModelsUnavailable("Scanned PDFs need Poppler's pdftoppm renderer. Install Poppler or set LEDGERMIND_PDFTOPPM, then retry.".into()))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => {
-                return Err(unsupported(
-                    "This PDF could not be rendered. Try an unlocked copy.",
-                ))
-            }
-            Ok(None) if started.elapsed() < Duration::from_secs(45) => {
-                let size = std::fs::read_dir(temp.path())
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Result::ok)
-                    .filter_map(|entry| entry.metadata().ok())
-                    .map(|metadata| metadata.len())
-                    .sum::<u64>();
-                if size > 64 * 1024 * 1024 {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(unsupported(
-                        "Rendered PDF is too large. Split the document.",
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(unsupported(
-                    "PDF rendering timed out. Split the document and retry.",
-                ));
-            }
-        }
-    }
-    let mut images = std::fs::read_dir(temp.path())
-        .map_err(|_| OcrError::Storage("Could not read rendered pages".into()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
-        .collect::<Vec<_>>();
-    images.sort_by_key(|path| {
-        path.file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.rsplit('-').next())
-            .and_then(|page| page.parse::<usize>().ok())
-            .unwrap_or(usize::MAX)
-    });
-    if images.len() != pages.len() || images.len() > MAX_OCR_PAGES {
-        return Err(unsupported(
-            "Rendered page count does not match the PDF. Split or review the original.",
-        ));
-    }
-    let mut text = String::from(
-        "[Local OCR: verify all recognized dates and amounts against the original.]\n",
-    );
-    let mut total_bytes = 0;
-    for (index, image) in images.iter().enumerate() {
-        let size = std::fs::metadata(image)
-            .map_err(|_| OcrError::Storage("Could not read rendered page".into()))?
-            .len();
-        total_bytes += size;
-        if size > 16 * 1024 * 1024 || total_bytes > 64 * 1024 * 1024 {
-            return Err(unsupported(
-                "Rendered PDF is too large. Split the document.",
-            ));
-        }
-        let bytes = std::fs::read(image)
-            .map_err(|_| OcrError::Storage("Could not read rendered page".into()))?;
-        text.push_str(&format!("\n[Page {} — OCR]\n", index + 1));
-        text.push_str(&extract_image_text(data_dir, &bytes)?);
-        if text.len() > MAX_TEXT {
-            return Err(unsupported(
-                "Extracted text is too large. Split the document.",
-            ));
-        }
-    }
-    Ok(text)
 }
 
 fn xml_error() -> OcrError {
@@ -286,6 +140,27 @@ fn office_archive(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, OcrErr
         }
     }
     Ok(archive)
+}
+
+/// Durable evidence jobs have no filename, and stored uploads can have a
+/// generic ZIP MIME type. Inspect only bounded internal names, never extract
+/// archive paths onto the filesystem or trust the filename extension.
+pub(super) fn office_content_type(bytes: &[u8]) -> Result<Option<&'static str>, OcrError> {
+    let archive = office_archive(bytes)?;
+    let workbook = archive.file_names().any(|name| name == "xl/workbook.xml");
+    let document = archive.file_names().any(|name| name == "word/document.xml");
+    match (workbook, document) {
+        (true, false) => Ok(Some(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )),
+        (false, true) => Ok(Some(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )),
+        (true, true) => Err(unsupported(
+            "This Office archive has ambiguous document types. Save a fresh copy.",
+        )),
+        (false, false) => Ok(None),
+    }
 }
 
 pub(super) fn xlsx_text(bytes: &[u8]) -> Result<String, OcrError> {
@@ -585,6 +460,7 @@ fn sheet_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     fn workbook(sheet: &str, shared: &str, target: &str) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, value) in [
@@ -624,6 +500,19 @@ mod tests {
         let text = docx_text(&bytes).unwrap();
         assert!(text.contains("[Paragraph 1]\nInvoice & source"));
         assert!(text.contains("[Table 1, row 1, cell 1, paragraph 2]\n9007199254740993.1250"));
+        let document = super::super::extract_document_bytes(
+            None,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(document.text, text);
+        assert_eq!(document.engine, "docx-text-v1");
+        assert_eq!(document.pages[0].method, "source_text");
+        let generic =
+            super::super::extract_document_bytes(None, "application/octet-stream", &bytes).unwrap();
+        assert_eq!(generic.text, document.text);
+        assert_eq!(generic.engine, document.engine);
     }
     #[test]
     fn word_rejects_malformed_xml_entities_and_macros() {
@@ -642,6 +531,22 @@ mod tests {
         assert!(text.contains("A1\tACME & Co"));
         assert!(text.contains("B1\t9007199254740993.1250"));
         assert!(text.contains("unverified cached value]\t1621295865853378.7625"));
+        let document = super::super::extract_document_bytes(
+            None,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(document.text, text);
+        assert_eq!(document.engine, "xlsx-lexical-v1");
+        assert!(document
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("formula caches")));
+        let generic =
+            super::super::extract_document_bytes(None, "application/zip", &bytes).unwrap();
+        assert_eq!(generic.text, document.text);
+        assert_eq!(generic.engine, document.engine);
     }
     #[test]
     fn workbook_rejects_traversal_entities_and_bad_shared_indices() {

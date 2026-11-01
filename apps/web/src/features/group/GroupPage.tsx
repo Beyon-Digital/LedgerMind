@@ -289,8 +289,8 @@ export function GroupPage(): React.JSX.Element {
         <CardShell title="About group reporting">
           <div style={{ padding: "4px 16px 14px" }}>
             <Text variant="body" color="secondary">
-              Consolidation groups are created by admins in the group admin flow. Pick a group
-              above — approvals and intercompany surfaces link here.
+              Consolidation groups are created by admins in the group admin flow. Pick a group above
+              — approvals and intercompany surfaces link here.
             </Text>
           </div>
         </CardShell>

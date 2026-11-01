@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { readAccessToken } from "../lib/auth";
+import { subscribeSession } from "../lib/auth-session";
 import { navigate, usePathname } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
 import { AppShell } from "./AppShell";
@@ -24,7 +25,7 @@ function Redirect({ to }: { to: string }): null {
 
 export function App(): React.JSX.Element {
   const path = usePathname();
-  const token = readAccessToken();
+  const token = useSyncExternalStore(subscribeSession, readAccessToken, () => null);
   const appRoute = path.startsWith("/app");
   if (path === "/auth/callback") return <AuthCallback />;
   if (!appRoute) return <Marketing />;

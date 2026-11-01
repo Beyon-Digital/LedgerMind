@@ -161,3 +161,6 @@ export {
 // retained for the legacy app/ fixtures (contract tests)
 export { DataTable, type DataTableProps } from "./components/data-table";
 export { cn } from "./lib/utils";
+
+export { Illustration, type IllustrationProps } from "./components/illustration";
+export type { IllustrationName } from "@finops/icons";

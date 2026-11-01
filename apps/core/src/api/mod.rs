@@ -1041,11 +1041,10 @@ async fn delete_media(
     }
 }
 
-/// `POST /api/v1/media/{id}/extract` — on-device OCR over the stored bytes.
+/// `POST /api/v1/media/{id}/extract` — text extraction over stored PDF/image bytes.
 /// Served from the content-checksum-keyed sidecar cache when present; the
-/// `ocr` feature gates this route entirely (503 `OCR_MODELS_UNAVAILABLE`
+/// `ocr` feature enables image recognition (503 `OCR_MODELS_UNAVAILABLE`
 /// with a remediation hint when the models aren't on disk).
-#[cfg(feature = "ocr")]
 async fn extract_media_text(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1078,6 +1077,36 @@ async fn extract_media_text(
         Err(crate::ocr::OcrError::Unsupported(m)) => error_with_field(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "UNSUPPORTED_MEDIA_TYPE",
+            m,
+            None,
+        ),
+        Err(crate::ocr::OcrError::Invalid(m)) => error_with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DOCUMENT_INVALID",
+            m,
+            None,
+        ),
+        Err(crate::ocr::OcrError::Encrypted) => error_with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DOCUMENT_ENCRYPTED",
+            "Upload an unlocked PDF copy",
+            None,
+        ),
+        Err(crate::ocr::OcrError::Limit(m)) => error_with_field(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "DOCUMENT_LIMIT_EXCEEDED",
+            m,
+            None,
+        ),
+        Err(crate::ocr::OcrError::Timeout(m)) => error_with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DOCUMENT_TIMEOUT",
+            m,
+            None,
+        ),
+        Err(crate::ocr::OcrError::Busy(m)) => error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DOCUMENT_PROCESSOR_BUSY",
             m,
             None,
         ),
@@ -1200,7 +1229,7 @@ async fn suggest_document_fields(
 /// startup — it bounds the raw-upload body limit so the router and the media
 /// service enforce the same configured value.
 pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
-    let router = Router::new()
+    Router::new()
         .route("/api/v1/copilot/chat", post(copilot_chat))
         .route("/api/v1/copilot/sessions/{id}", get(copilot_session))
         .route("/api/v1/copilot/suggest", post(copilot_suggest))
@@ -1265,23 +1294,45 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
         .route("/api/v1/media/stats", get(media_stats))
         .route("/api/v1/media/upload-url", post(media_upload_url))
         .route("/api/v1/media/{id}", get(get_media).delete(delete_media))
-        .route("/api/v1/media/{id}/download", get(download_media));
-    #[cfg(feature = "ocr")]
-    let router = router.merge(ocr_routes());
-    router
+        .route("/api/v1/media/{id}/download", get(download_media))
+        .route("/api/v1/media/{id}/extract", post(extract_media_text))
+        .merge(document_suggestion_routes())
+        .route(
+            "/api/v1/media/extraction-capabilities",
+            get(extraction_capabilities),
+        )
 }
 
-/// Extension point for the `ocr` feature — the extract route exists only in
-/// builds compiled with `--features ocr`; other builds keep the surface
-/// byte-identical to the pre-feature contract.
 #[cfg(feature = "ocr")]
-fn ocr_routes() -> Router<AppState> {
+fn document_suggestion_routes() -> Router<AppState> {
+    Router::new().route(
+        "/api/v1/media/{id}/suggest-fields",
+        post(suggest_document_fields),
+    )
+}
+
+#[cfg(not(feature = "ocr"))]
+fn document_suggestion_routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/media/{id}/extract", post(extract_media_text))
-        .route(
-            "/api/v1/media/{id}/suggest-fields",
-            post(suggest_document_fields),
-        )
+}
+
+/// Authenticated discovery works in every build, including runtimes without OCR.
+async fn extraction_capabilities(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_scope(&ctx, "media:read") {
+        return response;
+    }
+    Json(serde_json::json!({
+        "available": true,
+        "pdf_text": true,
+        "image_ocr": crate::ocr::available(),
+        "pdf_ocr": crate::ocr::available(),
+        "ai_suggestions": crate::copilot::lm::lm_bound(),
+        "limits": { "max_bytes": crate::ocr::MAX_DOCUMENT_BYTES, "max_pages": crate::ocr::MAX_DOCUMENT_PAGES, "max_image_pixels": crate::ocr::MAX_IMAGE_PIXELS },
+    })).into_response()
 }
 
 // ---------------------------------------------------------------------------

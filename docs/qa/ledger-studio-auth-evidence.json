@@ -1,0 +1,163 @@
+{
+  "recorded_at": "2026-10-26T17:23:51.014998+00:00",
+  "scope": "LedgerMind web public-PKCE integration; actual Py-mono service with DevNoop delivery sink",
+  "implementation_source_sha": "308cb693e955e349e4c4b1d0739131be39b82d1c",
+  "pymono_source_sha": "dbd721b194152ff74b6e68ab081e6d575d7c8794",
+  "production_bundle": {
+    "path": "/assets/index-Doyd0upF.js",
+    "sha256": "ea0ccf0f4b941cdcc9af7067b38c52659ca0fbc675abd73344b9c34b9ef0cfdb"
+  },
+  "harness_sha256": "2b9b4e3b098df994b36b573eac921e939e1c656e56e492e9afd0d6e718dd2afa",
+  "source_file_sha256": {
+    "apps/web/src/lib/auth-session.ts": "86044d34422d1f7ceeee86357f65c2aed2260b6dda2f67e7912f1b51b4d74a16",
+    "apps/web/src/lib/auth.ts": "8272a15488d3cb118408cf469560e8321c83137ffcd2202dbdc7e6b98a80e5aa",
+    "apps/web/src/lib/session-fetch.ts": "53ccba4d2d91a10cd95c6e7c85a6357b5bd1906a649fab1b84604569e657ca45",
+    "apps/web/src/lib/accounting-api.ts": "6cc5baef8277b6d48ed7736ea2a2f691114159195b3ec9ee5950f4dbbb5f1979",
+    "apps/web/src/app/App.tsx": "026e2ccb87ed6f1585a722d828b699091fc143c3a3b8ec1e7422e34f281847ab",
+    "apps/web/src/app/AppShell.tsx": "7d045eec48a45dcd2e836a0adab971948034a844d7888829f3495f547eb5828a",
+    "apps/web/src/app/AuthScreens.tsx": "a5abcb534838b74660d122ba6249f295183897c1bab19abed6e378f8ff7def94",
+    "scripts/ledger-studio-pymono-e2e.cjs": "2b9b4e3b098df994b36b573eac921e939e1c656e56e492e9afd0d6e718dd2afa"
+  },
+  "pymono_binaries": {
+    "auth_service": "2eeeeabc8862aad9b93e767fa4750618388ceb2f4d8f20acc3a67f33fd6caa0a",
+    "migrate": "22ad324a9464dc7827b79bfb5e881a7eb290c163406a65c3c51297e866376f57"
+  },
+  "results": {
+    "actual_pymono_browser": {
+      "passed": 8,
+      "failed": 0
+    },
+    "web_unit": 311,
+    "api_client_unit": 28,
+    "controlled_issuer_browser": 8,
+    "browser_errors": 0,
+    "development_token_browser_requests": 0,
+    "web_types_lint_format_build": "PASS",
+    "api_types_lint": "PASS",
+    "format_limit": "7 existing API-client files retain baseline Prettier failures; public provisioning DTO changed by only 3 type-field removals"
+  },
+  "actual_pymono_checks": [
+    {
+      "name": "built runtime targets the exact independently built Py-mono issuer and resource",
+      "status": "PASS",
+      "elapsed_ms": 268
+    },
+    {
+      "name": "actual hosted OTP rejects one incorrect code then verifies the authorized PKCE grant",
+      "status": "PASS",
+      "elapsed_ms": 2123
+    },
+    {
+      "name": "pairwise canonical identity creates its first company and reaches real accounting",
+      "status": "PASS",
+      "elapsed_ms": 2488
+    },
+    {
+      "name": "two real tabs share one automatic minute-TTL refresh with stable identity and retained ID token",
+      "status": "PASS",
+      "elapsed_ms": 52029
+    },
+    {
+      "name": "explicit sign-out revokes the current grant, clears hosted cookie and wipes both tabs",
+      "status": "PASS",
+      "elapsed_ms": 567
+    },
+    {
+      "name": "a second real hosted login reuses stable pairwise identity and reused RT forces automatic reauthentication",
+      "status": "PASS",
+      "elapsed_ms": 109078
+    },
+    {
+      "name": "reserved phone hosted OTP creates isolated books and preserves its distinct identity across sign-ins",
+      "status": "PASS",
+      "elapsed_ms": 11366
+    },
+    {
+      "name": "actual identity integration has no browser errors or synthetic-token shortcuts",
+      "status": "PASS",
+      "elapsed_ms": 1
+    }
+  ],
+  "refresh": {
+    "real_ttl_seconds": 60,
+    "tabs": 2,
+    "successful_rotations": 1,
+    "pairwise_subject_stable": true,
+    "protected_operation_owner_access_stable": true,
+    "original_id_token_retained": true,
+    "reload_preserves_rotated_pair": true
+  },
+  "logout": {
+    "current_refresh_revoked": true,
+    "old_refresh_rejected": true,
+    "hosted_top_level_redirect": true,
+    "hosted_http_only_lax_cookie_cleared": true,
+    "cross_tab_private_state_wiped": true
+  },
+  "reuse": {
+    "second_hosted_otp_login": true,
+    "stable_pairwise_subject": true,
+    "consumed_refresh_rejected": true,
+    "successor_family_automatically_rejected": true,
+    "rejected_refresh_response_status": 400,
+    "rejected_response_observer_completed_before_reload": true,
+    "rejected_refresh_requests": 1,
+    "reload_did_not_replay_refresh": true,
+    "automatic_sign_in_required": true
+  },
+  "phone": {
+    "reserved_fictional_identifier": true,
+    "actual_hosted_otp_logins": 2,
+    "incorrect_code_rejected": true,
+    "distinct_from_email_identity": true,
+    "stable_across_sign_ins": true,
+    "initial_assignment_count": 0,
+    "canonical_accounting_verified": true,
+    "email_account_rows_absent": true,
+    "hosted_logout_and_private_wipe": true
+  },
+  "catalog_correlation": {
+    "signed_identity_and_issuer_match": true,
+    "separate_identities_and_tenants": true
+  },
+  "public_asset_exception": {
+    "source": "Pinned Py-mono routes/assets/authorize.css:1 and hosted CSP",
+    "source_sha": "dbd721b194152ff74b6e68ab081e6d575d7c8794",
+    "origin": "https://fonts.googleapis.com",
+    "path": "/css2",
+    "method": "GET",
+    "resource_type": "stylesheet",
+    "exact_source_query_only": true,
+    "credentials_permitted": false,
+    "observed_requests": 12
+  },
+  "protocol_counts": {
+    "authorization_code_exchanges": 4,
+    "successful_refreshes": 2,
+    "rejected_refreshes": 1,
+    "browser_revocations": 3
+  },
+  "fixture_guard": {
+    "exact_migration_baseline_accepted": true,
+    "populated_fixture_rejected_without_writes": true
+  },
+  "limitations": [
+    "No real email/SMS delivery or deployed client registration/configuration verified.",
+    "No live AI, native macOS/Tauri or physical-device acceptance.",
+    "Offline core access JWTs remain valid until expiry after issuer revocation.",
+    "Hosted CI is unrun; no merge or deployment."
+  ],
+  "evidence_directory": "/workspace/.ledgermind-studio/pymono-auth-acceptance",
+  "earlier_failures_preserved": [
+    "pymono-auth-browser-final: profile to profile:read canonical expansion missing from harness expectation",
+    "pymono-auth-browser-verified: harness incorrectly expected a private provisioning DTO field",
+    "pymono-email-phone-final: public hosted font requests rejected by overly broad network assertion",
+    "pymono-auth-final: response-recorder race counted HTTP400 before observer completed"
+  ],
+  "cleanup": {
+    "owned_test_services_stopped": true,
+    "scratch_auth_database_removed": true,
+    "wrapping_key_process_stopped": true,
+    "ledger_synthetic_databases_and_media_preserved": true
+  }
+}

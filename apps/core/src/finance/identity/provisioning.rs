@@ -554,7 +554,15 @@ async fn run_step(
     match name {
         step::SCHEMA_EXPANDED => step_schema_expand(registry, tenant_id).await,
         step::CONTEXT_SEEDED => {
-            step_context_seed(registry, request, organization_id, entity_id, tenant_id).await
+            step_context_seed(
+                registry,
+                request,
+                organization_id,
+                entity_id,
+                tenant_id,
+                op.created_at,
+            )
+            .await
         }
         step::MAPPING_VERIFIED => step_mapping_verify(registry, tenant_id, entity_id).await,
         step::MEMBERSHIP_APPLIED => {
@@ -608,6 +616,7 @@ async fn step_context_seed(
     organization_id: Uuid,
     entity_id: Uuid,
     tenant_id: Uuid,
+    provisioned_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), IdentityError> {
     let context = TenantContext {
         user_id: String::new(),
@@ -629,7 +638,7 @@ async fn step_context_seed(
                 accounting_timezone: &timezone,
                 migration_state: "SEEDED",
             };
-            seed::seed_tenant_context(tx, &profile, &preferences, tenant_id).await
+            seed::seed_tenant_context(tx, &profile, &preferences, tenant_id, provisioned_at).await
         })
     })
     .await

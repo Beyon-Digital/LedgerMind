@@ -1,10 +1,6 @@
-//! UX v2.0.1 lifecycle lane — the email-code sign-in transport seam (native).
-//!
-//! Same contract as the web seam: `requestEmailCode`/`verifyEmailCode` go
-//! through a narrow transport so a real code endpoint can drop in later;
-//! in dev (`CORE_DEV_AUTH=1` exposing `POST /dev/token`) the seam is REAL —
-//! any 6-digit code verifies by minting a dev bearer; elsewhere both calls
-//! report `unavailable` and the screens show an honest state, never a fake.
+/** Development-only sign-in seam. No verification email is sent: preview
+ * clients explicitly accept any six digits through the opt-in `/dev/token`
+ * issuer. Release builds use configured OIDC PKCE and never probe this seam. */
 
 import { fetch as expoFetch } from "expo/fetch";
 
@@ -31,6 +27,7 @@ const CODE_PATTERN = /^\d{6}$/;
 let devProbe: Promise<boolean> | null = null;
 
 export function devAuthAvailable(): Promise<boolean> {
+  if (!__DEV__) return Promise.resolve(false);
   devProbe ??= (async () => {
     try {
       const response = await expoFetch(

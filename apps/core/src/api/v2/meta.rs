@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
 use crate::api::v2::{ops, specs, tax, wire};
-use crate::auth::TenantContext;
+use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
 use crate::finance::identity;
@@ -188,27 +188,49 @@ async fn outcome_by_id(
 
 // --- catalog-level provisioning + identity directory -------------------------
 
-/// Principal + tenant from the JWT alone — provisioning endpoints must work
-/// before any entity exists, so they cannot go through `resolve_rest`.
+/// Catalog identity, authenticated before any tenant membership exists.
+/// Canonical tokens are verified against the configured issuer directly;
+/// financial routes still resolve tenant membership through `wire::resolve`.
+/// Dev/local sessions retain their existing claim-mapping guard.
 async fn requester(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(std::sync::Arc<crate::db::DbRegistry>, TenantContext, Uuid), ApiErr> {
+) -> Result<(std::sync::Arc<crate::db::DbRegistry>, Uuid, String), ApiErr> {
     let registry = state
         .registry
         .clone()
         .ok_or_else(|| ApiErr::dependency("registry_not_configured"))?;
-    let tenant = crate::api::tenant_context(state, headers)
-        .await
-        .map_err(ApiErr::from)?;
-    let user_id = Uuid::parse_str(&tenant.user_id).map_err(|_| {
+    let (subject, issuer) =
+        if let (None, Some(verifier)) = (state.local.as_deref(), state.auth_verifier.as_ref()) {
+            let token = crate::api::bearer_token(headers)
+                .ok_or_else(|| ApiErr::from(AuthError::Unauthorized("missing bearer token")))?;
+            let user = verifier
+                .verify(&token)
+                .await
+                .map_err(|_| ApiErr::from(AuthError::Unauthorized("invalid or expired token")))?;
+            (
+                user.central_identity_id().to_string(),
+                verifier.issuer().to_string(),
+            )
+        } else {
+            let tenant = crate::api::tenant_context(state, headers)
+                .await
+                .map_err(ApiErr::from)?;
+            let issuer = state
+                .local
+                .as_deref()
+                .map(|local| local.issuer.clone())
+                .unwrap_or_else(|| "rest".to_string());
+            (tenant.user_id, issuer)
+        };
+    let user_id = Uuid::parse_str(&subject).map_err(|_| {
         ApiErr::new(
             "FORBIDDEN",
             "principal_not_catalog_uuid",
             "sign in with a catalog-bound identity",
         )
     })?;
-    Ok((registry, tenant, user_id))
+    Ok((registry, user_id, issuer))
 }
 
 fn provisioning_op_json(op: &identity::ProvisioningOperation) -> Value {
@@ -234,7 +256,7 @@ async fn create_organization(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let (registry, _tenant, user_id) = match requester(&state, &headers).await {
+    let (registry, user_id, issuer) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -246,7 +268,7 @@ async fn create_organization(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    match identity::create_organization(&registry, user_id, "rest", &key, &name).await {
+    match identity::create_organization(&registry, user_id, &issuer, &key, &name).await {
         Ok(op) => wire::ok_json(provisioning_op_json(&op)),
         Err(e) => ApiErr::from(e).into_response(),
     }
@@ -259,7 +281,7 @@ async fn provision_company(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let (registry, _tenant, user_id) = match requester(&state, &headers).await {
+    let (registry, user_id, issuer) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -288,7 +310,7 @@ async fn provision_company(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    match identity::provision_company(&registry, user_id, "rest", &key, &req).await {
+    match identity::provision_company(&registry, user_id, &issuer, &key, &req).await {
         Ok(op) => wire::ok_json(provisioning_op_json(&op)),
         Err(e) => ApiErr::from(e).into_response(),
     }
@@ -300,7 +322,7 @@ async fn provisioning_status(
     headers: HeaderMap,
     Path(operation_id): Path<Uuid>,
 ) -> Response {
-    let (registry, _tenant, user_id) = match requester(&state, &headers).await {
+    let (registry, user_id, _issuer) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -316,7 +338,7 @@ async fn provisioning_resume(
     headers: HeaderMap,
     Path(operation_id): Path<Uuid>,
 ) -> Response {
-    let (registry, _tenant, user_id) = match requester(&state, &headers).await {
+    let (registry, user_id, _issuer) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
@@ -341,7 +363,7 @@ fn entity_json(e: &identity::LegalEntity) -> Value {
 
 /// GET /api/v2/finance/identity/entities — requester-scoped directory.
 async fn entities(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let (registry, _tenant, user_id) = match requester(&state, &headers).await {
+    let (registry, user_id, _issuer) = match requester(&state, &headers).await {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };

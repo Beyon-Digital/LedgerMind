@@ -585,6 +585,9 @@ pub async fn boot(options: &LocalOptions) -> Result<LocalRuntime, LocalError> {
             .username(&username)
             .password(&password)
             .temporary(false)
+            // Fresh Windows clusters can exceed the crate's five-second
+            // command default while initdb initializes the bundled files.
+            .timeout(Some(std::time::Duration::from_secs(60)))
             .installation_dir(pg_dir.join("install"))
             .data_dir(pg_dir.join("data"))
             .password_file(pg_dir.join(".pgpass"))
@@ -910,7 +913,7 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
     // composition as the hosted `core-worker` fleet; one process means
     // claim-worker identity can equal the host id.
     let worker_id = format!("local-worker-{}", std::process::id());
-    let worker = crate::finance::jobs::standard_host(
+    let worker = crate::finance::jobs::standard_host_with_media(
         Arc::clone(&runtime.registry),
         crate::finance::jobs::host::HostConfig {
             worker_id: worker_id.clone(),
@@ -931,6 +934,10 @@ pub async fn run_server(options: &LocalOptions) -> Result<(), LocalError> {
             schema_epoch: crate::finance::jobs::host::WORKER_SCHEMA_EPOCH,
         },
         &[],
+        Arc::new(crate::media::MediaBackend::Local {
+            root: ctx.media_root.clone(),
+        }),
+        Some(ctx.data_dir.clone()),
     )
     .spawn();
 

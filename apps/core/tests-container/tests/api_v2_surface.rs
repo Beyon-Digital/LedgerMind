@@ -1874,6 +1874,261 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
     assert_eq!(body["data"]["total_debits"], "0.0000", "{body}");
 }
 
+/// Public upload → pinned evidence → durable worker → immutable read-back.
+/// Reconnects converge, and a second scope cannot observe the job or result.
+#[tokio::test]
+async fn uploaded_pdf_extracts_through_the_canonical_durable_worker() {
+    use core_lib::finance::jobs::{self, worker::DispatchScope, ClaimSpec};
+    use std::sync::atomic::AtomicBool;
+    let Some(mut fx) = fixture("v2extract").await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("ledgermind-extraction-test-{}", Uuid::new_v4()));
+    let backend = Arc::new(core_lib::media::MediaBackend::Local { root: root.clone() });
+    fx.router = axum::Router::new()
+        .merge(core_lib::api::api_router(25 * 1024 * 1024))
+        .merge(core_lib::api::v2::v2_router())
+        .with_state(core_lib::AppState {
+            schema: Arc::new(core_lib::graphql::build_schema()),
+            registry: Some(fx.harness.registry.clone()),
+            auth_verifier: None,
+            media_backend: Some(backend.clone()),
+            runner: None,
+            local: None,
+        });
+    // The configured data plane rejects unauthenticated callers before any
+    // document/job lookup. Cold-router unit tests separately prove mounts
+    // without requiring PostgreSQL or silently substituting a fake registry.
+    for (method, path, body) in [
+        ("POST", "/api/v1/media/00000000-0000-0000-0000-000000000001/extract", None),
+        ("GET", "/api/v1/media/extraction-capabilities", None),
+        ("POST", "/api/v2/finance/commands/evidence.extract", Some(json!({"idempotency_key":"extract-no-auth","payload":{"evidence_id":Uuid::nil()}}))),
+        ("GET", "/api/v2/finance/reads/evidence/extraction_status?evidence_id=00000000-0000-0000-0000-000000000001", None),
+    ] {
+        let (status, response) = request(&fx.router, method, path, None, None, None, body).await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{method} {path}: {response}");
+    }
+    let pdf = include_bytes!("../../tests/fixtures/documents/invoice.pdf");
+    let upload = fx
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/media")
+                .header("authorization", format!("Bearer {}", fx.token))
+                .header("content-type", "application/pdf")
+                .header("x-filename", "invoice.pdf")
+                .body(axum::body::Body::from(pdf.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(upload.status().is_success());
+    let upload: Value =
+        serde_json::from_slice(&upload.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let object = &upload["object"];
+    let (status, registered) = cmd(&fx,"evidence.register","extract-evidence",json!({
+        "document_type":"SUPPLIER_BILL","origin_channel":"WEB","retention_class":"STANDARD",
+        "book_id":fx.book_id,"source_media_object_id":object["id"],"source_bucket":object["bucket"],
+        "source_object_key":object["object_key"],"checksum_sha256":object["checksum_sha256"],
+        "encryption_status":"UNENCRYPTED","size_bytes":object["size_bytes"],"version_media_object_id":object["id"],"detail":{}
+    })).await;
+    assert!(status.is_success(), "{registered}");
+    let evidence_id = bid(&registered, "evidence_object").expect("registered evidence id");
+    let payload = json!({"evidence_id":evidence_id,"assist_with_ai":false});
+    let (status, started) = cmd(&fx, "evidence.extract", "extract-start", payload.clone()).await;
+    assert!(status.is_success(), "{started}");
+    let job_id = bid(&started, "extraction_job").expect("job id");
+    let (_, replayed) = cmd(&fx, "evidence.extract", "extract-reconnect", payload).await;
+    assert_eq!(
+        bid(&replayed, "extraction_job").as_deref(),
+        Some(job_id.as_str())
+    );
+    let (_, queued) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/evidence/extraction_status?evidence_id={evidence_id}"),
+    )
+    .await;
+    assert_eq!(queued["data"]["state"], "QUEUED");
+
+    let scopes: Vec<String> = OWNER_PLUS.iter().map(|s| s.to_string()).collect();
+    let principal = identity::register_service_principal(
+        &fx.harness.registry,
+        fx.owner,
+        fx.entity_id,
+        "extract-worker",
+        &scopes,
+        "local://test-worker",
+        None,
+    )
+    .await
+    .unwrap();
+    let worker_ctx = authorization::resolve_worker(
+        &fx.harness.registry,
+        principal.id,
+        fx.tenant.tenant_id,
+        &authorization::RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stop = AtomicBool::new(false);
+    let book = jobs::compose::standard_jobs_with_media_and_host(
+        fx.harness.registry.clone(),
+        Some(backend),
+        None,
+        Some(std::path::PathBuf::from(env!(
+            "CARGO_BIN_EXE_extraction_test_host"
+        ))),
+    );
+    let report = jobs::run_jobs_dispatch_once(
+        &DispatchScope {
+            registry: &fx.harness.registry,
+            tenant_id: fx.tenant.tenant_id,
+            principal: principal.id,
+            stop: &stop,
+        },
+        &worker_ctx,
+        &book,
+        &ClaimSpec {
+            worker: "extract-worker".into(),
+            limit: 1,
+            lease_ms: 30_000,
+            max_inflight: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.completed, 1, "{report:?}");
+    let (_, finished) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/evidence/extraction_status?job_id={job_id}"),
+    )
+    .await;
+    assert_eq!(finished["data"]["state"], "SUCCEEDED", "{finished}");
+    let run_id = finished["data"]["run_id"].as_str().expect("run id");
+    let (_, run) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/evidence/get_extraction_run?run_id={run_id}"),
+    )
+    .await;
+    assert!(
+        run["data"]["extracted_fields"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("INV-104"),
+        "{run}"
+    );
+    assert_eq!(
+        run["data"]["extracted_fields"]["suggestions"]["declared_total"],
+        "1250.5000"
+    );
+    assert_eq!(
+        run["data"]["extracted_fields"]["suggestions"]["vendor_name"],
+        "Acme Supplies"
+    );
+    assert_eq!(run["data"]["extracted_fields"]["pages"][0]["page"], 1);
+    let (_, list) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/evidence/list_extraction_runs?evidence_id={evidence_id}"),
+    )
+    .await;
+    assert_eq!(list["data"]["runs"].as_array().unwrap().len(), 1);
+
+    // A completed partial run must be retryable after provider/model recovery;
+    // each explicit retry gets a new canonical command key and generation.
+    let (_, retry) = cmd(
+        &fx,
+        "evidence.extract",
+        "extract-explicit-retry",
+        json!({"evidence_id": evidence_id, "retry": true}),
+    )
+    .await;
+    let retry_job_id = retry["receipt"]["result"]["job_id"]
+        .as_str()
+        .expect("retry job id");
+    assert_ne!(retry_job_id, job_id, "{retry}");
+    let (_, concurrent_retry) = cmd(
+        &fx,
+        "evidence.extract",
+        "extract-retry-reconnect",
+        json!({"evidence_id": evidence_id, "retry": true}),
+    )
+    .await;
+    assert_eq!(
+        concurrent_retry["receipt"]["result"]["job_id"],
+        retry_job_id
+    );
+
+    let other = fx.harness.pool_tenant("v2extract-other").await;
+    fx.harness.pool_conn().await.execute_unprepared(&format!(
+        "INSERT INTO {} (base_currency,country,fiscal_year_start_month,business_type) VALUES ('USD','US',1,'service')", other.table("workspace_preferences")
+    )).await.unwrap();
+    fx.harness.registry.catalog.execute_unprepared(&format!(
+        "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) VALUES ('{}','{}','COMPANY_OWNER',ARRAY[{}]::text[])",
+        fx.owner,other.tenant_id,OWNER_PLUS.iter().map(|scope|format!("'{scope}'")).collect::<Vec<_>>().join(",")
+    )).await.unwrap();
+    let other_entity = identity::map_existing_tenant(&fx.harness.registry, other.tenant_id)
+        .await
+        .unwrap();
+    let other_tx = fx.harness.begin_tx(&other).await;
+    let other_book =
+        context::provision_primary_book(&other_tx.tx, other_entity.entity_id, "GL", "Other ledger")
+            .await
+            .unwrap();
+    other_tx
+        .exec(core_lib::finance::jobs::ddl::JOBS_TENANT_DDL)
+        .await
+        .unwrap();
+    other_tx
+        .exec(core_lib::finance::evidence::ddl::TENANT_DDL)
+        .await
+        .unwrap();
+    other_tx.commit().await.unwrap();
+    let other_token = mint(fx.owner, &other, OWNER_PLUS);
+    for uri in [
+        format!("/api/v2/finance/reads/evidence/extraction_status?job_id={job_id}"),
+        format!("/api/v2/finance/reads/evidence/get_extraction_run?run_id={run_id}"),
+    ] {
+        let (status, body) = request(
+            &fx.router,
+            "GET",
+            &uri,
+            Some(&other_token),
+            Some(other_entity.entity_id),
+            Some(other_book.id),
+            None,
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::NOT_FOUND, "{body}");
+    }
+    let counts = fx
+        .harness
+        .pool_conn()
+        .await
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT COUNT(*)::bigint AS n FROM {}",
+                fx.tenant.table("book_journal_lines")
+            ),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        counts.try_get::<i64>("", "n").unwrap(),
+        0,
+        "extraction is advisory only"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Real mounted tax journey: exact draft rules, immutable revisions,
 /// optimistic concurrency, replay, explicit scope gates and tenant isolation.
 #[tokio::test]

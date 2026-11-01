@@ -502,9 +502,20 @@ async fn read_op_state(fx: &Fx, operation_id: Uuid) -> OperationState {
 /// (workflow approval request/decision, backfill driver) — same shape
 /// the command handlers get from the router.
 async fn ctx_for(fx: &Fx, user: Uuid) -> authorization::ResolvedExecutionContext {
+    let scopes = if user == fx.operator {
+        operator_scopes()
+    } else {
+        assert_eq!(
+            user, fx.member,
+            "direct context needs an explicit fixture actor"
+        );
+        MEMBER_SCOPES.to_vec()
+    };
+    let mut perimeter = fx.tenant.ctx(&user.to_string());
+    perimeter.scopes = scopes.iter().map(|scope| scope.to_string()).collect();
     authorization::resolve_rest(
         &fx.harness.registry,
-        &fx.tenant.ctx(&user.to_string()),
+        &perimeter,
         &authorization::RequestSelection {
             entity_id: Some(fx.entity_id),
             book_id: None,

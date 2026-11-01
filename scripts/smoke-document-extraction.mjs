@@ -33,8 +33,9 @@ export async function checkDocumentExtraction(origin, headers, fixtures) {
   }
   const scanId = await upload(fixtures.scanPath, "application/pdf");
   const scan = await extract(scanId);
-  assert.equal(scan.engine, "pdf-text-ocr-v2");
-  assert.match(scan.text, /\[Page 1 — OCR\]/);
+  assert.equal(scan.engine, "pdf-extract+ocrs");
+  assert.equal(scan.pages[0].page, 1);
+  assert.equal(scan.pages[0].method, "ocr");
   assert.match(scan.text, /1000\.00/);
   const cached = await extract(scanId);
   assert.equal(cached.cached, true);

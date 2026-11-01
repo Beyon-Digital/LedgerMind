@@ -33,6 +33,7 @@
 
 pub mod ddl;
 pub mod digest;
+pub mod document;
 pub mod error;
 pub mod extraction;
 pub mod lifecycle;

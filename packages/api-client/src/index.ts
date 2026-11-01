@@ -10,7 +10,30 @@ export { requestJson, apiFetch } from "./http";
 export type { CallOptions, StreamedResponse } from "./http";
 export { accountingApi } from "./accounting";
 export type { TenantsPayload } from "./accounting";
-export { rawUpload, downloadRaw } from "./upload";
+export {
+  rawUpload,
+  downloadRaw,
+  documentContentType,
+  documentFileExtension,
+} from "./upload";
+export {
+  documentApi,
+  documentSuggestions,
+  reviewedDocumentFields,
+  extractionError,
+  statementCsv,
+  statementCsvMapping,
+  importReviewedStatement,
+  billLinesMatchTotal,
+} from "./documents";
+export type {
+  ExtractionJob,
+  DocumentLine,
+  DocumentSourceBinding,
+  DocumentSuggestions,
+  StatementTransaction,
+  StatementSource,
+} from "./documents";
 export { copilotApi } from "./copilot";
 export { SseFrameParser, subscribeRunEvents } from "./sse";
 export type { RunEventHandlers } from "./sse";

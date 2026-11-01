@@ -6,13 +6,15 @@
   "scripts": {
     "dev": "cargo run",
     "build": "cargo build --release",
-    "lint": "cargo clippy -- -D warnings",
+    "lint": "cargo clippy --all-targets -- -D warnings",
     "test": "cargo test",
     "build:local": "cargo build --features local,ocr --bin ledgermind-local",
     "test:gst": "cargo test --lib tax::gst",
     "check:local": "cargo check --features local,ocr --bin ledgermind-local",
     "lint:local": "cargo clippy --features local,ocr --all-targets -- -D warnings",
-    "test:gst:db": "cargo test --manifest-path tests-container/Cargo.toml --features core_lib/local,core_lib/ocr --test api_v2_surface v2_gst_drafts_are_versioned_idempotent_and_review_only"
+    "test:gst:db": "cargo test --manifest-path tests-container/Cargo.toml --features core_lib/local,core_lib/ocr --test api_v2_surface v2_gst_drafts_are_versioned_idempotent_and_review_only",
+    "build:dev": "cargo build",
+    "lint:integration": "cargo clippy --manifest-path tests-container/Cargo.toml --all-targets -- -D warnings"
   },
   "license": "Apache-2.0"
 }

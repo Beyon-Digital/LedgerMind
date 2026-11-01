@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button, EmptyState, Icon, Spinner } from "@finops/ui";
+import { Button, EmptyState, Icon, Illustration, Spinner } from "@finops/ui";
 import { AIConversation, AIUX_ACTIONS, type AiuxAction, type ContextEntity } from "@finops/ui/aiux";
 import { rawUpload } from "@finops/api-client";
 import {
@@ -25,30 +25,35 @@ import {
   useCopilotAiuxSession,
 } from "./aiux";
 import { CopilotComposer } from "./CopilotComposer";
+import "./ask-studio.css";
 
 const PROMPTS = [
   {
     icon: "tasks" as const,
     title: "What needs attention?",
-    detail: "Find my next financial task",
+    detail: "Decisions, missing records and the next step",
+    mode: "ask" as const,
     prompt: "What needs my attention today? Show the records and the next step.",
   },
   {
     icon: "money-in" as const,
     title: "Who owes me money?",
-    detail: "Review invoices and receipts",
+    detail: "Trace open invoices to their source",
+    mode: "analyze" as const,
     prompt: "Who owes me money right now? Show overdue invoices and their source records.",
   },
   {
     icon: "money-out" as const,
     title: "Understand my spending",
-    detail: "Make sense of money going out",
+    detail: "Review the bills behind this month’s costs",
+    mode: "analyze" as const,
     prompt: "Help me understand my spending this month, using my bills and expense records.",
   },
   {
     icon: "tax" as const,
     title: "Get ready for tax",
-    detail: "Find the setup and records I need",
+    detail: "Check your tax profile and missing records",
+    mode: "ask" as const,
     prompt:
       "Help me prepare for tax. Check my configured country and tax profile, identify missing information, and show the records I need to review.",
   },
@@ -93,6 +98,7 @@ function CopilotChat({
   const [mode, setMode] = useState<RunMode>("ask");
   const [modelId, setModelId] = useState("");
   const [sendError, setSendError] = useState("");
+  const [canRetryMessage, setCanRetryMessage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
@@ -142,12 +148,15 @@ function CopilotChat({
       uploading ||
       running ||
       conversation.isLoading ||
-      conversation.error
+      conversation.error ||
+      !models.isSuccess ||
+      availableModels.length === 0
     )
       return;
     inFlight.current = true;
     setSubmitting(true);
     setSendError("");
+    setCanRetryMessage(false);
     const attachmentIds = attachments.map((attachment) => attachment.id);
     const signature = JSON.stringify({ message, mode, modelId, attachmentIds });
     if (lastSubmission.current?.signature !== signature)
@@ -225,7 +234,10 @@ function CopilotChat({
       if (!conversationId) navigate(`/app/ask?conversation=${encodeURIComponent(selectedId)}`);
       else inputRef.current?.focus();
     } catch (error) {
-      if (stillCurrent() && !controller.signal.aborted) setSendError(queryError(error));
+      if (stillCurrent() && !controller.signal.aborted) {
+        setSendError(queryError(error));
+        setCanRetryMessage(true);
+      }
     } finally {
       inFlight.current = false;
       if (stillCurrent()) setSubmitting(false);
@@ -237,6 +249,7 @@ function CopilotChat({
     if (!uploadable.length || uploading || inFlight.current) return;
     setUploading(true);
     setSendError("");
+    setCanRetryMessage(false);
     const results = await Promise.allSettled(
       uploadable.map((file) =>
         rawUpload({
@@ -301,27 +314,54 @@ function CopilotChat({
 
   const noModels = models.isSuccess && availableModels.length === 0;
   const noMessages = messages.length === 0 && !running && !submitting;
-  const choosePrompt = (prompt: string) => {
+  const choosePrompt = (prompt: string, selectedMode: RunMode) => {
     setDraft(prompt);
+    setMode(selectedMode);
     inputRef.current?.focus();
   };
   const emptyState = (
     <div className="lm-chat-welcome">
-      <span className="lm-chat-welcome-icon">
-        <Icon name="ask" size={26} />
-      </span>
-      <h1>What can I help with?</h1>
-      <p>Understand your money. Finish a task. Get your books ready.</p>
+      <div className="lm-chat-intro">
+        <div className="lm-chat-intro-copy">
+          <span className="lm-chat-intro-label">
+            <Icon name="ask" size={17} /> Your financial thinking partner
+          </span>
+          <h1>What can I help with?</h1>
+          <p>
+            Turn the details in your books into a clear next step. Ask a question, follow a source,
+            or prepare a decision.
+          </p>
+          <span className="lm-chat-advisory">
+            <Icon name="shield" size={15} /> You approve every change to your books.
+          </span>
+        </div>
+        <div className="lm-chat-intro-art" aria-hidden="true">
+          <Illustration name="ask" width={216} className="lm-chat-welcome-icon" />
+          <span>Clarity, with a paper trail.</span>
+        </div>
+      </div>
+      <div className="lm-chat-starters-heading">
+        <h2>A useful place to start</h2>
+        <span>Choose a question, then make it yours</span>
+      </div>
       <div className="lm-chat-starters" role="group" aria-label="Suggested prompts">
         {PROMPTS.map((prompt) => (
-          <button type="button" key={prompt.title} onClick={() => choosePrompt(prompt.prompt)}>
-            <Icon name={prompt.icon} size={20} />
+          <button
+            type="button"
+            key={prompt.title}
+            onClick={() => choosePrompt(prompt.prompt, prompt.mode)}
+          >
+            <span className="lm-chat-starter-icon">
+              <Icon name={prompt.icon} size={22} />
+            </span>
             <strong>{prompt.title}</strong>
-            <span>{prompt.detail}</span>
+            <span className="lm-chat-starter-detail">{prompt.detail}</span>
+            <Icon name="arrow" size={15} className="lm-chat-starter-arrow" />
           </button>
         ))}
       </div>
       <div className="lm-chat-shortcuts">
+        <span>Working from a document?</span>
         <Link href="/app/money/documents/new">
           <Icon name="upload" size={15} />
           Upload a receipt
@@ -384,12 +424,41 @@ function CopilotChat({
       {sendError || cancelRun.error || proposals.reject.error ? (
         <div className="lm-chat-notice lm-chat-notice--error" role="alert">
           {sendError || queryError(cancelRun.error ?? proposals.reject.error)}
-          {sendError ? <span>Your message is kept here so you can try again.</span> : null}
+          {canRetryMessage ? (
+            <div className="lm-chat-retry">
+              <span>Your message and attachments are kept here.</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={submitting || running || !models.isSuccess || noModels}
+                onClick={() => void sendNow()}
+              >
+                Try sending again
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {models.isPending ? (
+        <div className="lm-chat-notice" role="status">
+          Checking available AI models…
+        </div>
+      ) : null}
+      {models.isError ? (
+        <div className="lm-chat-notice lm-chat-notice--connection" role="alert">
+          <Icon name="link" size={17} />
+          <div>
+            <strong>AI connection unavailable</strong>
+            <span>Check the model connection, then try again. Your draft stays here.</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => void models.refetch()}>
+            Retry connection
+          </Button>
         </div>
       ) : null}
       {noModels ? (
         <div className="lm-chat-notice" role="status">
-          Connect an AI model to start a chat.{" "}
+          No AI model is available for this workspace. Keep drafting while you check AI settings.{" "}
           <Link href="/app/ask/settings">Open AI settings</Link>
         </div>
       ) : null}
@@ -418,7 +487,8 @@ function CopilotChat({
         models={availableModels}
         busy={submitting}
         running={running}
-        disabled={noModels || !!conversation.error || conversation.isLoading}
+        disabled={!!conversation.error || conversation.isLoading}
+        sendDisabled={!models.isSuccess || noModels}
         uploading={uploading}
         stopPending={cancelRun.isPending}
         attachments={attachments}
@@ -432,6 +502,7 @@ function CopilotChat({
         onStop={() => cancelRun.mutate()}
       />
       <p className="lm-composer-note">
+        <Icon name="shield" size={12} />
         {mode === "act"
           ? "Review and approve each proposed change before it runs."
           : "Ask and Analyze read your records. Changes always need your approval."}
@@ -441,12 +512,15 @@ function CopilotChat({
 
   return (
     <section
-      className={`lm-chat-workspace${noMessages ? " lm-chat-workspace--empty" : ""}`}
+      className={`lm-chat-workspace lm-chat-studio${noMessages ? " lm-chat-workspace--empty" : ""}`}
       aria-label="Copilot workspace"
     >
       {conversationId ? (
         <div className="lm-chat-context">
-          <h1>{conversation.data?.conversation.title ?? "Conversation"}</h1>
+          <div className="lm-chat-thread-label">
+            <Icon name="ask" size={17} />
+            <h1>{conversation.data?.conversation.title ?? "Conversation"}</h1>
+          </div>
           <Link href="/app/ask">
             New chat <Icon name="plus" size={15} />
           </Link>

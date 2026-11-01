@@ -1,5 +1,11 @@
 import { ApiError } from "@finops/api-client";
-import { Button, Surface, Text } from "@finops/ui";
+import {
+  Button,
+  EmptyState as SharedEmptyState,
+  Surface,
+  Text,
+  type IllustrationName,
+} from "@finops/ui";
 
 /** Shared padded panel — the surface card used across v2 screens
  * (radius-20, 1px border, 20px padding). */
@@ -56,12 +62,12 @@ const COPY: Record<RecoveryKind, { title: string; body: string }> = {
     body: "Your account doesn't have permission for this action. Ask a workspace admin if that looks wrong.",
   },
   unavailable: {
-    title: "Not enabled yet",
-    body: "This capability isn't available for your workspace right now. What you already did is still safe.",
+    title: "Connection unavailable",
+    body: "LedgerMind couldn't reach this part of your workspace. Try again in a moment.",
   },
   offline: {
     title: "You're offline",
-    body: "We'll keep your work on this device. Reconnect to send it.",
+    body: "Check your connection, then try again.",
   },
   validation: {
     title: "Something needs fixing",
@@ -109,20 +115,16 @@ export function EmptyState({
   title,
   body,
   action,
+  illustration,
 }: {
   title: string;
   body: string;
   action?: React.ReactNode;
+  illustration?: IllustrationName;
 }): React.JSX.Element {
   return (
     <Card>
-      <Text variant="heading" color="primary" as="h2">
-        {title}
-      </Text>
-      <Text variant="body" color="secondary" as="p" style={{ marginTop: 6 }}>
-        {body}
-      </Text>
-      {action ? <div style={{ marginTop: 14 }}>{action}</div> : null}
+      <SharedEmptyState title={title} body={body} action={action} illustration={illustration} />
     </Card>
   );
 }

@@ -93,6 +93,15 @@ fn validate(source: &str, raw: &str) -> Result<Vec<SourceField>, SuggestionError
             }
             let start = matches[0].0 + values[0].0;
             let end = start + span.value.len();
+            // Check the actual source row rather than the model-selected excerpt:
+            // quoting a suffix must not hide its unverified formula-cache marker.
+            let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+            let line_end = source[end..]
+                .find('\n')
+                .map_or(source.len(), |index| end + index);
+            if source[line_start..line_end].contains("[formula:") {
+                return Err(SuggestionError::InvalidOutput);
+            }
             let value = source
                 .get(start..end)
                 .ok_or(SuggestionError::InvalidOutput)?
@@ -160,6 +169,28 @@ mod tests {
         .is_err());
         assert!(validate("C1 [formula: A1*0.18; unverified cached value] 18.00", r#"[{"field":"igst","value":"18.00","source_text":"[formula: A1*0.18; unverified cached value] 18.00"}]"#).is_err());
     }
+    #[test]
+    fn formula_cache_cannot_be_labeled_by_omitting_the_marker_from_the_excerpt() {
+        let source = "[Sheet: Purchases]\nC1\t[formula: B1*0.18; unverified cached value]\t18.00\nD1\tLiteral total 21.00\n";
+        assert!(validate(
+            source,
+            r#"[{"field":"igst","value":"18.00","source_text":"value]\t18.00"}]"#
+        )
+        .is_err());
+        assert!(validate(
+            source,
+            r#"[{"field":"igst","value":"18.00","source_text":"18.00"}]"#
+        )
+        .is_err());
+        let literal = validate(
+            source,
+            r#"[{"field":"total","value":"21.00","source_text":"Literal total 21.00"}]"#,
+        )
+        .unwrap();
+        assert_eq!(literal[0].value, "21.00");
+        assert!(!literal[0].reviewed);
+    }
+
     #[tokio::test]
     async fn configured_model_only_labels_exact_unreviewed_source_values() {
         let model = dsir::TestCompletionModel::new([]);

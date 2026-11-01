@@ -1,6 +1,4 @@
-//! screen.verify-code (UX v2.0.1) — the one-time code entry. Verifies via
-//! the `email-auth` seam (dev issuer or an honest unavailable state) and
-//! lands on the home tab; never a fake token.
+/** Development preview code entry. No verification email is sent. */
 
 import React, { useEffect, useState } from "react";
 import {
@@ -11,12 +9,19 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { Button, Notice, NText, TextField, useTheme } from "@finops/ui-native";
+import {
+  Button,
+  Illustration,
+  Notice,
+  NText,
+  TextField,
+  useTheme,
+} from "@finops/ui-native";
 
 import { acceptToken } from "../lib/auth";
 import {
   EmailAuthUnavailable,
-  requestEmailCode,
+  devAuthAvailable,
   verifyEmailCode,
 } from "../lib/email-auth";
 import { LogoMark } from "../components/shell";
@@ -27,17 +32,26 @@ export default function VerifyCodeScreen(): React.JSX.Element {
   const router = useRouter();
   const { email } = useLocalSearchParams<{ email?: string }>();
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState<"verify" | "resend" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resent, setResent] = useState(false);
+  const [demoAvailable, setDemoAvailable] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void devAuthAvailable().then((available) => {
+      if (!cancelled) setDemoAvailable(available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!email) router.replace("/sign-in");
   }, [email, router]);
 
   const submit = async () => {
-    if (!email) return;
-    setBusy("verify");
+    if (!email || busy) return;
+    setBusy(true);
     setError(null);
     try {
       const { token } = await verifyEmailCode(email, code.trim());
@@ -51,22 +65,7 @@ export default function VerifyCodeScreen(): React.JSX.Element {
             ? e.message
             : "The code could not be verified.",
       );
-      setBusy(null);
-    }
-  };
-
-  const resend = async () => {
-    if (!email) return;
-    setBusy("resend");
-    setResent(false);
-    setError(null);
-    try {
-      const result = await requestEmailCode(email);
-      setResent(result.delivered);
-      if (!result.delivered)
-        setError(result.reason ?? "Could not resend the code.");
-    } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
@@ -77,44 +76,57 @@ export default function VerifyCodeScreen(): React.JSX.Element {
       keyboardVerticalOffset={0}
     >
       <ScrollView
-        style={{
-          paddingTop: insets.top + 28,
-        }}
+        style={{ flex: 1 }}
         contentContainerStyle={{
+          paddingTop: insets.top + 28,
           flexGrow: 1,
           justifyContent: "space-between",
           paddingBottom: insets.bottom + 28,
         }}
+        contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.brand}>
-          <LogoMark size={44} />
+          <LogoMark size={30} />
+          <Illustration name="security" width={176} />
           <NText
             variant="title"
             color={colors.textPrimary}
             style={{ marginTop: 14 }}
           >
-            Check your email
+            Open the development workspace
           </NText>
           <NText
             variant="body"
             color={colors.textSecondary}
             style={{ marginTop: 6, textAlign: "center" }}
           >
-            We sent a 6-digit code to {email ?? "your email"} — enter it below
-            to sign in.
+            This preview uses {email ?? "your email"}. No verification email is
+            sent. Enter any six digits to continue.
           </NText>
         </View>
         <View style={styles.actions}>
-          <TextField
-            value={code}
-            onChangeText={(v) => setCode(v.replaceAll(/\D/g, "").slice(0, 6))}
-            placeholder="000000"
-            keyboardType="number-pad"
-            autoComplete="sms-otp"
-            maxLength={6}
-            style={{ textAlign: "center", letterSpacing: 6, marginBottom: 10 }}
-          />
+          {demoAvailable === false ? (
+            <Notice tone="warning" title="Preview sign-in is unavailable">
+              Use single sign-on to connect to this workspace.
+            </Notice>
+          ) : null}
+          {demoAvailable ? (
+            <TextField
+              value={code}
+              onChangeText={(v) => setCode(v.replaceAll(/\D/g, "").slice(0, 6))}
+              placeholder="000000"
+              keyboardType="number-pad"
+              accessibilityLabel="Development code"
+              autoComplete="off"
+              maxLength={6}
+              style={{
+                textAlign: "center",
+                letterSpacing: 6,
+                marginBottom: 10,
+              }}
+            />
+          ) : null}
           {error ? (
             <Notice
               tone="danger"
@@ -124,25 +136,18 @@ export default function VerifyCodeScreen(): React.JSX.Element {
               {error}
             </Notice>
           ) : null}
-          {resent ? (
-            <Notice
-              tone="positive"
-              title="Code resent"
-              style={{ marginBottom: 10 }}
+          {demoAvailable ? (
+            <Button
+              variant="primary"
+              size="lg"
+              block
+              loading={busy}
+              disabled={code.length !== 6 || busy}
+              onPress={() => void submit()}
             >
-              A fresh code is on its way to {email}.
-            </Notice>
+              Open development workspace
+            </Button>
           ) : null}
-          <Button
-            variant="primary"
-            size="lg"
-            block
-            loading={busy === "verify"}
-            disabled={code.length !== 6}
-            onPress={() => void submit()}
-          >
-            Verify and sign in
-          </Button>
           <View
             style={{
               flexDirection: "row",
@@ -154,13 +159,10 @@ export default function VerifyCodeScreen(): React.JSX.Element {
             <Button
               variant="ghost"
               size="sm"
-              loading={busy === "resend"}
-              onPress={() => void resend()}
+              disabled={busy}
+              onPress={() => router.replace("/sign-in")}
             >
-              Resend code
-            </Button>
-            <Button variant="ghost" size="sm" onPress={() => router.back()}>
-              Different email
+              Back to sign-in options
             </Button>
           </View>
         </View>
@@ -171,6 +173,6 @@ export default function VerifyCodeScreen(): React.JSX.Element {
 
 const styles = StyleSheet.create({
   shell: { flex: 1, paddingHorizontal: 28 },
-  brand: { alignItems: "center", marginTop: 88, paddingHorizontal: 20 },
-  actions: { marginBottom: 36, marginTop: 28 },
+  brand: { alignItems: "center", paddingHorizontal: 4, gap: 12 },
+  actions: { marginBottom: 12, marginTop: 28 },
 });

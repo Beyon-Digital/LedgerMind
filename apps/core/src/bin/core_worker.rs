@@ -152,8 +152,18 @@ async fn check_readiness(registry: &DbRegistry, ws: &WorkerSettings) -> i32 {
     }
 }
 
+fn main() {
+    if let Some(code) = core_lib::document_process::maybe_run_worker() {
+        std::process::exit(code);
+    }
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
+    // Optional AI field suggestions use the same configured dsir provider.
+    let _ = core_lib::copilot::lm::bind_from_env_lenient().await;
+
     let args: Vec<String> = std::env::args().collect();
     let once = args.iter().any(|a| a == "--once");
     let readiness = args.iter().any(|a| a == "--check-readiness");

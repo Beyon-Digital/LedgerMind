@@ -1,21 +1,11 @@
-//! UX v2.0.1 lifecycle lane — the email-code sign-in transport seam.
-//!
-//! LedgerMind's SPA signs in via OIDC PKCE (`beginSignIn`); there is no
-//! production email/OTP endpoint — and the lane is forbidden from inventing
-//! auth APIs in `apps/core`. This module is the mocked seam the sign-in /
-//! verify-code screens bind to:
-//!
-//!   * `requestEmailCode` / `verifyEmailCode` go through a narrow transport
-//!     interface so a real code endpoint can drop in later;
-//!   * in dev (`CORE_DEV_AUTH=1` exposing `POST /dev/token`), the seam is
-//!     REAL: request always "delivers", and any 6-digit code verifies by
-//!     minting a dev bearer — the designed flow demos end-to-end locally;
-//!   * everywhere else both calls report `unavailable` — the screens render
-//!     an honest "email sign-in isn't configured" state instead of a fake
-//!     success or a 404 mystery.
+/** Development-only sign-in seam. Production uses configured OIDC PKCE.
+ * No verification email is sent: development previews explicitly accept any
+ * six digits and mint a token through the opt-in `/dev/token` issuer. This
+ * seam stays unavailable in deployed builds and packaged local runtimes. */
 
 import { readAccessToken } from "./auth";
-import { runtimeConfig } from "./runtime-config";
+import { acceptLegacyAccessToken } from "./auth-session";
+import { isLocalRuntime, runtimeConfig } from "./runtime-config";
 
 export interface EmailCodeResult {
   delivered: boolean;
@@ -42,6 +32,9 @@ let devProbe: Promise<boolean> | null = null;
 /** Whether the dev-auth issuer (`/dev/token`, CORE_DEV_AUTH=1) is mounted.
  * Probed once per load — the route exists only on dev stacks. */
 export function devAuthAvailable(): Promise<boolean> {
+  // Never mint a development bearer just to discover methods in a deployed
+  // client or the packaged local runtime.
+  if (!import.meta.env.DEV || isLocalRuntime()) return Promise.resolve(false);
   devProbe ??= (async () => {
     try {
       const response = await fetch(`${runtimeConfig().apiBaseUrl}/dev/token`, {
@@ -57,9 +50,8 @@ export function devAuthAvailable(): Promise<boolean> {
   return devProbe;
 }
 
-/** Ask for a sign-in code. Real transport does not exist yet — in dev this
- * is a no-op success (the code is whatever the tester types next); anywhere
- * else it reports the gap verbatim. */
+/** Ask for a sign-in code. No email transport is configured; the development
+ * preview accepts a code entered by the tester and labels it accordingly. */
 export async function requestEmailCode(email: string): Promise<EmailCodeResult> {
   void email; // the seam has no transport yet — a real code endpoint will need it
   if (await devAuthAvailable()) return { delivered: true };
@@ -98,7 +90,7 @@ export async function verifyEmailCode(email: string, code: string): Promise<Emai
 
 /** Persist a minted token — same slot the OIDC callback writes. */
 export function acceptToken(token: string): void {
-  localStorage.setItem("ledgermind.access_token", token);
+  acceptLegacyAccessToken(token);
 }
 
 export { readAccessToken };

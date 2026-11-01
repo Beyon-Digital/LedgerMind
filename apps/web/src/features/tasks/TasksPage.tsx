@@ -104,12 +104,29 @@ export function TasksPage(): React.JSX.Element {
   return (
     <div className="lm-page">
       {partialError ? (
-        <Notice tone="warning">{`Some tasks couldn't load — retry from the surface that owns them.`}</Notice>
+        <Notice
+          tone="warning"
+          action={
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void suggestions.refetch();
+                void approvals.refetch();
+              }}
+            >
+              Retry tasks
+            </Button>
+          }
+        >
+          Some tasks couldn’t load. The available tasks are shown below.
+        </Notice>
       ) : null}
-      {empty && !loading ? (
+      {empty && !loading && !partialError ? (
         <EmptyState
-          title="Nothing needs you right now"
-          body="When something needs a decision — a bill to approve, a bank transaction to match — it shows up here."
+          illustration="tasks"
+          title="You’re all caught up"
+          body="Bills to approve, bank transactions to match, and document reviews will appear here when they need your attention."
           action={
             <Button variant="primary" size="md" onClick={() => navigate("/app/money")}>
               Go to Money
