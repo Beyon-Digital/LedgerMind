@@ -10,6 +10,7 @@ import { createLanGateway, isPrivateLanAddress, startLanGateway, validateUpstrea
 const CODE = '12AB34CD56';
 const TOKEN = 'synthetic.jwt.token';
 const SESSION = { token: TOKEN, tenant_id: 'fixture-tenant', user_id: 'fixture-user', expires_in: 43200 };
+const MEMBERSHIPS = '{ "tenants": [{ "id": "fixture-tenant", "name": "Fixture workspace" }] }';
 async function listen(server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -29,9 +30,15 @@ async function fixture(t, options = {}) {
     if (req.url === '/api/v1/local/session') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(SESSION));
+    } else if (req.url === '/auth/tenants' && req.headers.authorization === 'Bearer forbidden') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end('{"error":{"code":"FORBIDDEN","message":"Membership access denied"}}');
     } else if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { code: 'UNAUTHENTICATED' } }));
+    } else if (req.url === '/auth/tenants') {
+      res.writeHead(200, { 'content-type': 'application/json', 'x-canonical-membership': 'present' });
+      res.end(MEMBERSHIPS);
     } else if (req.url === '/api/v2/finance/commands/unknown-outcome') {
       res.destroy();
     } else if (req.url === '/api/v1/copilot/runs/fixture/events') {
@@ -99,6 +106,31 @@ test('pairing is one-time and atomically reserves concurrent redemption', async 
   assert.equal((await pair(origin)).status, 401);
   rotatePairingCode('ABCDEF1234');
   assert.equal((await pair(origin, 'ABCD-EF12-34')).status, 200);
+});
+
+test('only authenticated GET membership discovery crosses the auth boundary unchanged', async (t) => {
+  const events = [];
+  const { origin, received } = await fixture(t, { onEvent: (event) => events.push(event) });
+  const missing = await fetch(origin + '/auth/tenants');
+  assert.equal(missing.status, 401);
+  assert.equal(received.length, 0, 'A bearer is required before contacting the canonical membership handler');
+
+  const memberships = await fetch(origin + '/auth/tenants', { headers: auth });
+  assert.equal(memberships.status, 200);
+  assert.equal(memberships.headers.get('x-canonical-membership'), 'present');
+  assert.equal(await memberships.text(), MEMBERSHIPS, 'Membership response bytes are not reconstructed by the gateway');
+  assert.equal(received[0].method, 'GET');
+  assert.equal(received[0].headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(events.at(-1).family, 'auth');
+
+  const forbidden = await fetch(origin + '/auth/tenants', { headers: { Authorization: 'Bearer forbidden' } });
+  assert.equal(forbidden.status, 403);
+  assert.equal((await forbidden.json()).error.code, 'FORBIDDEN');
+  const calls = received.length;
+  for (const [method, path] of [['POST', '/auth/tenants'], ['GET', '/auth/workspaces'], ['POST', '/auth/workspaces'], ['GET', '/auth/tenants/']]) {
+    assert.equal((await fetch(origin + path, { method, headers: auth })).status, 404, `${method} ${path}`);
+  }
+  assert.equal(received.length, calls, 'Blocked auth management requests must never reach the backend');
 });
 
 test('expired/incorrect codes cannot mint tokens and attempts are rate limited', async (t) => {

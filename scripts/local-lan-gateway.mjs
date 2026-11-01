@@ -65,7 +65,10 @@ function cleanHeaders(headers) {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !HOP_HEADERS.has(name.toLowerCase()) && !connectionTokens.includes(name.toLowerCase())));
 }
 
-function allowedRoute(path) {
+function allowedRoute(path, method) {
+  // Native workspace discovery is an existing canonical read. No other
+  // authentication, workspace-management or device-auth surface is exposed.
+  if (path === '/auth/tenants') return method === 'GET';
   if (path === '/mcp') return true;
   if (path === '/api/v1/preferences') return true;
   if (path === '/api/v1/media' || path.startsWith('/api/v1/media/')) return true;
@@ -173,7 +176,7 @@ export function createLanGateway({ upstream: upstreamValue, pairingCode = newPai
       }
       return;
     }
-    if (!allowedRoute(target.path)) { reply(res, 404, 'GATEWAY_ROUTE_UNAVAILABLE', 'This local route is unavailable over LAN.'); return; }
+    if (!allowedRoute(target.path, req.method)) { reply(res, 404, 'GATEWAY_ROUTE_UNAVAILABLE', 'This local route is unavailable over LAN.'); return; }
     if (!/^Bearer \S{1,16384}$/.test(req.headers.authorization || '')) { reply(res, 401, 'UNAUTHENTICATED', 'Pair this device with the local Mac first.'); return; }
     const length = req.headers['content-length'];
     if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxUploadBytes)) {
@@ -183,7 +186,7 @@ export function createLanGateway({ upstream: upstreamValue, pairingCode = newPai
     const headers = cleanHeaders(req.headers);
     headers.host = upstream.host;
     counters.requests_forwarded += 1;
-    const family = target.path.startsWith('/api/v2/finance/') ? 'finance' : target.path.startsWith('/api/v1/copilot/') ? 'copilot' : target.path.startsWith('/api/v1/media') ? 'media' : target.path === '/mcp' ? 'mcp' : 'preferences';
+    const family = target.path === '/auth/tenants' ? 'auth' : target.path.startsWith('/api/v2/finance/') ? 'finance' : target.path.startsWith('/api/v1/copilot/') ? 'copilot' : target.path.startsWith('/api/v1/media') ? 'media' : target.path === '/mcp' ? 'mcp' : 'preferences';
     const proxy = httpRequest({ hostname: upstream.hostname, port: upstream.port || 80, method: req.method, path: target.target, headers }, (response) => {
       if (res.destroyed || res.writableEnded) { response.destroy(); return; }
       res.writeHead(response.statusCode || 502, cleanHeaders(response.headers));

@@ -11,7 +11,6 @@
 - R7: WHEN an authorized request crosses the gateway, THE gateway SHALL preserve canonical tenant/entity/book headers, exact payload bytes, status codes and idempotency keys without financial replay or authentication retries; streaming responses and bounded uploads SHALL remain usable.
 - R8: WHILE running a release build, THE native app SHALL NOT expose local pairing or restore a development pairing envelope; tokens and pairing codes SHALL NOT be bundled, committed or logged.
 - R9: WHEN native-device acceptance is reported, THE report SHALL distinguish a successful signed build from installation, launch, local-network permission, pairing and observed physical-device API traffic.
-
 - R10: WHEN an iOS development build uses the iOS 27 SDK, THE CNG configuration SHALL enable Expo SDK 57 scene support so the scene owns the window and React Native startup, with development-client URL delivery preserved.
 
 ## Constraints
