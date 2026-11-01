@@ -35,6 +35,7 @@ import {
 import { devAuthAvailable, requestEmailCode } from "../lib/email-auth";
 import { clearWorkspace } from "../lib/workspace";
 import { LogoMark } from "../components/shell";
+import { LocalPairingForm } from "../components/LocalPairingForm";
 
 export default function SignInScreen(): React.JSX.Element {
   const { colors } = useTheme();
@@ -49,6 +50,7 @@ export default function SignInScreen(): React.JSX.Element {
   const [email, setEmail] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [demoAvailable, setDemoAvailable] = useState<boolean | null>(null);
+  const [pairing, setPairing] = useState(false);
   useEffect(() => {
     let cancelled = false;
     void devAuthAvailable().then((available) => {
@@ -195,13 +197,13 @@ export default function SignInScreen(): React.JSX.Element {
               variant="primary"
               size="lg"
               block
-              disabled={!request || submitting || sending}
+              disabled={!request || submitting || sending || pairing}
               loading={submitting}
               onPress={startSignIn}
             >
               Continue with single sign-on
             </Button>
-          ) : demoAvailable === false ? (
+          ) : demoAvailable === false && !__DEV__ ? (
             <Notice tone="warning" title="Sign-in is unavailable">
               Ask your workspace administrator to enable single sign-on for this
               workspace.
@@ -242,12 +244,18 @@ export default function SignInScreen(): React.JSX.Element {
                 size="lg"
                 block
                 loading={sending}
-                disabled={!email.trim() || sending || submitting}
+                disabled={!email.trim() || sending || submitting || pairing}
                 onPress={() => void sendCode()}
               >
                 Continue to development preview
               </Button>
             </View>
+          ) : null}
+          {__DEV__ ? (
+            <LocalPairingForm
+              disabled={submitting || sending}
+              onBusyChange={setPairing}
+            />
           ) : null}
           <NText
             variant="caption"

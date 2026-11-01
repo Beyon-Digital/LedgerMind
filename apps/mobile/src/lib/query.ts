@@ -210,9 +210,11 @@ export function bindWorkspaceCache(client: QueryClient): () => void {
     // cancelling here would kill the tenants fetch that triggered it.
     if (!switched && !sessionEnded) return;
     void client.cancelQueries();
+    if (sessionEnded) {
+      client.clear();
+      return;
+    }
     client.removeQueries({ queryKey: workspaceKeys.all() });
-    if (sessionEnded)
-      client.removeQueries({ queryKey: workspaceKeys.sessionAll() });
   });
 }
 
