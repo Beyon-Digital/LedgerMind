@@ -17,7 +17,7 @@ const TYPE_META: Record<
 > = {
   journal_draft: {
     title: "Review a draft journal",
-    icon: "document",
+    icon: "accounting",
     route: "/accounting/accounts",
   },
   reconciliation: {
@@ -32,7 +32,7 @@ const TYPE_META: Record<
   },
   document: {
     title: "Check an extracted document",
-    icon: "document",
+    icon: "documents",
     route: "/money/evidence",
   },
   invoice: {
@@ -58,7 +58,7 @@ function currencySymbol(code: string | null | undefined): string {
  * detail surface, payments land on the payments queue. */
 function approvalMeta(a: ApprovalRow): { title: string; icon: IconName; route: string } {
   if (a.operation.startsWith("payments.") || a.source_kind === "payment_intents") {
-    return { title: "Approve a payment", icon: "money", route: "/payments" };
+    return { title: "Approve a payment", icon: "payments", route: "/payments" };
   }
   if (a.operation.startsWith("payables.bill.") || a.source_kind === "ap_bills") {
     return {

@@ -66,6 +66,8 @@ pub fn capabilities() -> Vec<Capability> {
                 "enable_tax_pack",
                 "resolve_tax",
                 "post_taxed_entry",
+                "get_gst_draft",
+                "preview_gst_draft",
                 "get_tax_profile",
                 "list_profile_tax_engines",
                 "preview_profile_tax",
@@ -159,6 +161,7 @@ fn visible_for(
     mode: RunMode,
     ctx: &TenantContext,
     fctx: Option<&ResolvedExecutionContext>,
+    tax_read: bool,
 ) -> Vec<ToolSpec> {
     let registered: std::collections::HashSet<&'static str> = capabilities()
         .iter()
@@ -174,10 +177,7 @@ fn visible_for(
             _ => spec.effect == ToolEffect::ReadOnly,
         })
         .filter(|spec| !spec.name.starts_with("sme.") || sme_allowed.contains(spec.name))
-        .filter(|spec| {
-            !crate::tax::profile::copilot::is_tool(spec.name)
-                || fctx.is_some_and(|f| f.has_scope("tax:read"))
-        })
+        .filter(|spec| !crate::tax::profile::copilot::is_tool(spec.name) || tax_read)
         .collect()
 }
 
@@ -185,7 +185,10 @@ fn visible_for(
 /// applies the canonical capability gate to `sme.*` tools.
 pub async fn tools_for(registry: &DbRegistry, mode: RunMode, ctx: &TenantContext) -> Vec<ToolSpec> {
     let fctx = canonical_ctx(registry, ctx).await;
-    visible_for(mode, ctx, fctx.as_ref())
+    let tax_read = crate::tax::profile::copilot::read_context(registry, ctx)
+        .await
+        .is_ok();
+    visible_for(mode, ctx, fctx.as_ref(), tax_read)
 }
 
 /// The full invocable set for this context — the union over every mode,
@@ -195,10 +198,13 @@ pub async fn tools_for(registry: &DbRegistry, mode: RunMode, ctx: &TenantContext
 /// all of them (one registry, five agreeing surfaces).
 pub async fn invocable_for(registry: &DbRegistry, ctx: &TenantContext) -> Vec<ToolSpec> {
     let fctx = canonical_ctx(registry, ctx).await;
+    let tax_read = crate::tax::profile::copilot::read_context(registry, ctx)
+        .await
+        .is_ok();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for mode in [RunMode::Ask, RunMode::Analyze, RunMode::Act] {
-        for spec in visible_for(mode, ctx, fctx.as_ref()) {
+        for spec in visible_for(mode, ctx, fctx.as_ref(), tax_read) {
             if seen.insert(spec.name) {
                 out.push(spec);
             }
@@ -226,10 +232,11 @@ pub struct CapabilityDomain {
 /// calls it without a registry). Canonical (`sme.*`) tools only appear via
 /// `report_scoped` once the endpoint opts in.
 pub fn report(ctx: &TenantContext) -> CapabilityReport {
-    let visible: std::collections::HashSet<&'static str> = visible_for(RunMode::Act, ctx, None)
-        .into_iter()
-        .map(|t| t.name)
-        .collect();
+    let visible: std::collections::HashSet<&'static str> =
+        visible_for(RunMode::Act, ctx, None, false)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
     capability_report(visible)
 }
 
@@ -237,10 +244,13 @@ pub fn report(ctx: &TenantContext) -> CapabilityReport {
 /// `canonical_ctx` gate — what a principal can actually reach.
 pub async fn report_scoped(registry: &DbRegistry, ctx: &TenantContext) -> CapabilityReport {
     let fctx = canonical_ctx(registry, ctx).await;
+    let tax_read = crate::tax::profile::copilot::read_context(registry, ctx)
+        .await
+        .is_ok();
     let mut visible: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
     for mode in [RunMode::Ask, RunMode::Analyze, RunMode::Act] {
         visible.extend(
-            visible_for(mode, ctx, fctx.as_ref())
+            visible_for(mode, ctx, fctx.as_ref(), tax_read)
                 .into_iter()
                 .map(|t| t.name),
         );

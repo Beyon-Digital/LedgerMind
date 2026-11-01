@@ -168,7 +168,7 @@ export function TreasuryScreen(): React.JSX.Element {
             {(runs.data ?? []).map((r) => (
               <ListRow
                 key={r.forecast_run_id}
-                icon="trend"
+                icon="treasury"
                 title={`${titleCase(r.kind)} · ${r.horizon_weeks}w`}
                 subtitle={`as of ${fmtDate(r.as_of)}`}
                 status={
@@ -196,7 +196,7 @@ export function TreasuryScreen(): React.JSX.Element {
               {(forecast.data?.lines ?? []).map((l) => (
                 <ListRow
                   key={`${l.week_index}-${l.measure}`}
-                  icon="trend"
+                  icon="treasury"
                   title={`${fmtDate(l.week_start)} · ${titleCase(l.measure)}`}
                   subtitle={l.currency}
                   amount={l.amount}

@@ -1086,6 +1086,111 @@ async fn extract_media_text(
     }
 }
 
+#[cfg(feature = "ocr")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuggestDocumentFields {
+    allow_cloud: bool,
+}
+
+/// Explicitly requested advisory labeling through the existing LM provider.
+/// No automatic cloud fallback, accounting write, or generated monetary value.
+#[cfg(feature = "ocr")]
+async fn suggest_document_fields(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    ContractJson(request): ContractJson<SuggestDocumentFields>,
+) -> Response {
+    let ctx = match tenant_context(&state, &headers).await.map_err(auth_error) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    for scope in ["media:read", "copilot:write"] {
+        if let Err(r) = require_scope(&ctx, scope) {
+            return r;
+        }
+    }
+    if !request.allow_cloud {
+        return error_with_field(StatusCode::BAD_REQUEST, "CLOUD_EXTRACTION_NOT_REQUESTED", "Choose cloud field suggestions explicitly before sending document text to your configured AI provider.", None);
+    }
+    if !crate::copilot::lm::lm_bound() {
+        return error_with_field(StatusCode::SERVICE_UNAVAILABLE, "CLOUD_EXTRACTION_UNAVAILABLE", "Connect the configured cloud AI provider in Settings to suggest document fields. Local text extraction remains available.", None);
+    }
+    let registry = match registry(&state) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let backend = match media_backend(&state) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let data_dir = state.local.as_ref().map(|local| local.data_dir.clone());
+    let extraction =
+        match crate::ocr::extract_media_text(registry, &ctx, backend, &id, data_dir.as_deref())
+            .await
+        {
+            Ok(extraction) => extraction,
+            Err(crate::ocr::OcrError::Media(e)) => return media_error(e),
+            Err(e) => {
+                return error_with_field(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "DOCUMENT_EXTRACTION_REQUIRED",
+                    e.to_string(),
+                    None,
+                )
+            }
+        };
+    if extraction.text.trim().is_empty() || extraction.text.len() > 100_000 {
+        return error_with_field(StatusCode::UNPROCESSABLE_ENTITY, "DOCUMENT_TEXT_LIMIT", "Field suggestions support documents with 1–100,000 bytes of text. Split this document or review it locally.", None);
+    }
+    let invocation = Uuid::new_v4().simple().to_string();
+    let audit = |kind: &str| crate::copilot::models::AIActionAuditRecord {
+        id: None,
+        tenant_id: None,
+        user_id: None,
+        capability: "DOCUMENT_FIELD_SUGGESTIONS".into(),
+        action_kind: kind.into(),
+        operation_ref: Some(extraction.object.id.clone()),
+        lm_invocation_ref: Some(invocation.clone()),
+        created_at: None,
+    };
+    // Fail closed before any document text is transmitted.
+    if crate::copilot::store::append_audit(registry, &ctx, audit("REQUESTED"))
+        .await
+        .is_err()
+    {
+        return error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AUDIT_UNAVAILABLE",
+            "Could not record the request. No cloud field extraction was started.",
+            None,
+        );
+    }
+    let fields = match crate::ocr::suggestions::suggest(&extraction.text).await {
+        Ok(fields) => fields,
+        Err(crate::ocr::suggestions::SuggestionError::Unavailable) => return error_with_field(StatusCode::SERVICE_UNAVAILABLE, "CLOUD_EXTRACTION_UNAVAILABLE", "The configured AI provider is disconnected. Local text extraction remains available.", None),
+        Err(_) => return error_with_field(StatusCode::BAD_GATEWAY, "UNVERIFIED_FIELD_SUGGESTIONS", "The AI provider did not return verifiable source fields. Review the document locally or retry.", None),
+    };
+    if crate::copilot::store::append_audit(registry, &ctx, audit("PRODUCED"))
+        .await
+        .is_err()
+    {
+        return error_with_field(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AUDIT_UNAVAILABLE",
+            "Could not record the result. No field suggestions were returned.",
+            None,
+        );
+    }
+    Json(serde_json::json!({"suggestions":{
+        "media_id":extraction.object.id,"checksum_sha256":extraction.object.checksum_sha256,
+        "engine":"configured-lm-source-spans-v1","source_engine":extraction.engine,
+        "reviewed":false,"fields":fields,
+    }}))
+    .into_response()
+}
+
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -1171,7 +1276,12 @@ pub fn api_router(media_max_bytes: u64) -> Router<AppState> {
 /// byte-identical to the pre-feature contract.
 #[cfg(feature = "ocr")]
 fn ocr_routes() -> Router<AppState> {
-    Router::new().route("/api/v1/media/{id}/extract", post(extract_media_text))
+    Router::new()
+        .route("/api/v1/media/{id}/extract", post(extract_media_text))
+        .route(
+            "/api/v1/media/{id}/suggest-fields",
+            post(suggest_document_fields),
+        )
 }
 
 // ---------------------------------------------------------------------------

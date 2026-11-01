@@ -359,7 +359,7 @@ export function AccountsScreen(): React.JSX.Element {
         {rows.map((account) => (
           <ListRow
             key={account.id}
-            icon="book"
+            icon="accounting"
             title={account.account_name}
             subtitle={`${account.account_number} · ${account.account_type}`}
             status={{

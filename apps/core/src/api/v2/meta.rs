@@ -35,14 +35,16 @@ fn capability_row(
         .copied()
         .filter(|c| !ctx.has_capability(c))
         .collect();
-    let missing_tax_scope =
-        op == crate::tax::profile::service::SAVE_OPERATION && !ctx.has_scope("tax:write");
+    let missing_tax_scope = matches!(
+        op,
+        crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION
+    ) && !ctx.has_scope("tax:write");
     let available = !internal && missing.is_empty() && !missing_tax_scope;
     json!({
         "operation": op,
         "contract_version": pol.map(|p| p.contract_version).unwrap_or(1),
         "required_capabilities": caps,
-        "required_scopes": if op == crate::tax::profile::service::SAVE_OPERATION {
+        "required_scopes": if matches!(op, crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION) {
             vec!["tax:write"]
         } else {
             vec![]
@@ -114,6 +116,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "route": "/api/v2/finance/commands/tax.profile.save",
         "unavailable_reason": Value::Null,
     }));
+    inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
     wire::ok_json(json!({
         "scope": {
             "tenant_id": wire::uuid_json(&ctx.tenant_id()),

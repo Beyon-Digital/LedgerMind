@@ -77,7 +77,7 @@ export function GroupScreen(): React.JSX.Element {
         {(groups.data?.items ?? []).map((row) => (
           <ListRow
             key={row.cons_group_id}
-            icon="users"
+            icon="group"
             title={`${row.name} (${row.code})`}
             subtitle={`${row.reporting_currency} · ${shortId(row.cons_group_id)}`}
             status={{
@@ -119,7 +119,7 @@ export function GroupScreen(): React.JSX.Element {
             {(g.members ?? []).map((m) => (
               <ListRow
                 key={m.member_id}
-                icon="users"
+                icon="group"
                 title={shortId(m.source_entity_id)}
                 subtitle={`book ${shortId(m.source_book_id)} · ${m.ownership_pct}%`}
                 status={{
@@ -163,7 +163,7 @@ export function GroupScreen(): React.JSX.Element {
             {(runs.data ?? []).map((r) => (
               <ListRow
                 key={r.run_id}
-                icon="trend"
+                icon="reports"
                 title={fmtDate(r.cutoff_date)}
                 subtitle={`${r.journal_count} journals · ${r.elimination_count} elims`}
                 status={{
@@ -190,7 +190,7 @@ export function GroupScreen(): React.JSX.Element {
               {(sources.data ?? []).map((s) => (
                 <ListRow
                   key={s.member_id}
-                  icon="users"
+                  icon="group"
                   title={shortId(s.source_entity_id)}
                   subtitle={`${s.journals_read ?? "—"} journals · ${pick(s.reason)}`}
                   status={{

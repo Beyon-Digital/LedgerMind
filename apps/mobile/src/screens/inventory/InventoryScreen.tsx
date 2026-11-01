@@ -125,7 +125,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(balances.data?.items ?? []).map((b) => (
             <ListRow
               key={`${b.item_id}-${b.warehouse_id}`}
-              icon="package"
+              icon="inventory"
               title={shortId(b.item_id)}
               subtitle={`${shortId(b.warehouse_id)} · reserved ${money(b.qty_reserved)}`}
               amount={b.qty_physical}
@@ -160,7 +160,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(movements.data?.items ?? []).map((m) => (
             <ListRow
               key={m.movement_id}
-              icon="package"
+              icon="inventory"
               title={titleCase(m.kind)}
               subtitle={`${fmtDateTime(m.created_at)} · seq ${m.seq}`}
               amount={m.qty_delta}
@@ -191,7 +191,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(reservations.data?.items ?? []).map((r) => (
             <ListRow
               key={r.reservation_id}
-              icon="package"
+              icon="inventory"
               title={shortId(r.item_id)}
               subtitle={`${shortId(r.reservation_id)} · ${pick(r.source_document_id)}`}
               status={{ label: titleCase(r.state), tone: statusTone(r.state) }}
@@ -221,7 +221,7 @@ export function InventoryScreen(): React.JSX.Element {
           {(transfers.data?.items ?? []).map((t) => (
             <ListRow
               key={t.transfer_id}
-              icon="package"
+              icon="inventory"
               title={`${shortId(t.from_warehouse_id)} → ${shortId(t.to_warehouse_id)}`}
               subtitle={shortId(t.item_id)}
               status={{ label: titleCase(t.state), tone: statusTone(t.state) }}

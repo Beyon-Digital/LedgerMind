@@ -7,6 +7,7 @@
 //! table.
 
 pub use sea_orm_migration::prelude::*;
+mod m20261029_000155_gst_drafts;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -129,6 +130,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261005_000152_create_worker_heartbeats::Migration),
             Box::new(m20261005_000153_posting_line_keyset_indexes::Migration),
             Box::new(m20261018_000154_create_tax_profile_revisions::Migration),
+            Box::new(m20261029_000155_gst_drafts::Migration),
         ]
     }
 }

@@ -15,7 +15,8 @@
 //!    once into `<data>/ocr-models/` (rten loads from files).
 //! 3. Unavailable → [`OcrError::ModelsUnavailable`] → HTTP 503.
 //!
-//! PDFs are out of scope for v1 — they return [`OcrError::Unsupported`].
+//! Text PDFs, DOCX, XLSX and UTF-8 text/CSV/JSON are extracted locally. Scanned
+//! PDFs use a bounded Poppler rendering step and the same local OCR engine.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -25,6 +26,9 @@ use serde::Serialize;
 use crate::auth::TenantContext;
 use crate::db::DbRegistry;
 use crate::media::{self, MediaBackend};
+
+mod documents;
+pub mod suggestions;
 
 /// Operator override for the model directory.
 pub const OCR_MODELS_DIR_ENV: &str = "LEDGERMIND_OCR_MODELS_DIR";
@@ -40,7 +44,7 @@ const EMBEDDED_RECOGNITION: &[u8] = include_bytes!("../models/text-recognition.r
 /// Extraction failures mapped by callers (`api` → envelope, `tools` → Service).
 #[derive(Debug)]
 pub enum OcrError {
-    /// The stored object isn't an image we can decode (PDFs etc.).
+    /// Unsupported, unreadable or scanned document.
     Unsupported(String),
     /// Models are neither bundled nor operator-provided.
     ModelsUnavailable(String),
@@ -127,7 +131,7 @@ fn model_paths(data_dir: Option<&Path>) -> Result<(PathBuf, PathBuf), OcrError> 
                 .and_then(|_| std::fs::write(&rec, EMBEDDED_RECOGNITION))
                 .map_err(|e| OcrError::Storage(format!("materialize {RECOGNITION_MODEL}: {e}")))?;
         }
-        return Ok((det, rec));
+        Ok((det, rec))
     }
     #[cfg(not(ledgermind_ocr_models))]
     {
@@ -175,7 +179,16 @@ fn engine(data_dir: Option<&Path>) -> Result<&'static ocrs::OcrEngine, OcrError>
 /// `image` feature set). Returns `{text, confidence}`-ish payload — ocrs
 /// yields plain text; layout detail is a follow-up.
 pub fn extract_image_text(data_dir: Option<&Path>, bytes: &[u8]) -> Result<String, OcrError> {
-    let image = image::load_from_memory(bytes)
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| OcrError::Unsupported(format!("not a decodable image: {e}")))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(100 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
         .map_err(|e| OcrError::Unsupported(format!("not a decodable image: {e}")))?;
     let rgb = image.into_rgb8();
     let (w, h) = rgb.dimensions();
@@ -212,12 +225,29 @@ pub async fn extract_media_text(
     let cache_key = sidecar_key(&ctx.tenant_id, &object.id);
     if let Ok(Some(cached)) = backend.get(&cache_key, 16 * 1024 * 1024).await {
         if let Ok(sidecar) = serde_json::from_slice::<Sidecar>(&cached) {
-            if sidecar.checksum_sha256 == object.checksum_sha256 {
+            if sidecar.checksum_sha256 == object.checksum_sha256
+                && matches!(
+                    sidecar.engine.as_str(),
+                    "ocrs"
+                        | "pdf-extract-0.12.1"
+                        | "pdf-text-ocr-v2"
+                        | "xlsx-lexical-v1"
+                        | "docx-text-v1"
+                        | "utf8-v1"
+                )
+            {
                 return Ok(Extraction {
                     object,
                     text: sidecar.text,
                     cached: true,
-                    engine: "ocrs",
+                    engine: match sidecar.engine.as_str() {
+                        "pdf-extract-0.12.1" => "pdf-extract-0.12.1",
+                        "pdf-text-ocr-v2" => "pdf-text-ocr-v2",
+                        "xlsx-lexical-v1" => "xlsx-lexical-v1",
+                        "docx-text-v1" => "docx-text-v1",
+                        "utf8-v1" => "utf8-v1",
+                        _ => "ocrs",
+                    },
                 });
             }
         }
@@ -225,22 +255,63 @@ pub async fn extract_media_text(
 
     let (object, bytes) = media::download(registry, ctx, backend, media_id).await?;
     let content_type = object.content_type.to_ascii_lowercase();
-    if !(content_type.starts_with("image/")) {
-        return Err(OcrError::Unsupported(format!(
-            "content_type {content_type:?} is not an image; PDF support is not in this build"
-        )));
+    let filename = object
+        .original_filename
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let engine_name = if content_type == "application/pdf" || filename.ends_with(".pdf") {
+        "pdf-text-ocr-v2"
+    } else if content_type == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        || filename.ends_with(".xlsx")
+    {
+        "xlsx-lexical-v1"
+    } else if content_type
+        == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        || filename.ends_with(".docx")
+    {
+        "docx-text-v1"
+    } else if content_type.starts_with("text/")
+        || matches!(
+            content_type.as_str(),
+            "application/json" | "application/csv"
+        )
+    {
+        "utf8-v1"
+    } else if content_type.starts_with("image/") {
+        "ocrs"
+    } else {
+        return Err(OcrError::Unsupported("Choose a PDF, DOCX, XLSX, JPEG, PNG, CSV, JSON or UTF-8 text document. Keep other formats in the vault for manual review.".into()));
+    };
+    if bytes.len() > 10 * 1024 * 1024 {
+        return Err(OcrError::Unsupported("Automatic extraction supports documents up to 10 MB. Split the document or review it manually.".into()));
     }
-    // OCR is CPU-bound inference — keep it off the async runtime's cores.
     let text = {
         let data_dir = data_dir.map(|d| d.to_path_buf());
         let bytes = bytes.clone();
-        tokio::task::spawn_blocking(move || extract_image_text(data_dir.as_deref(), &bytes))
-            .await
-            .map_err(|e| OcrError::Engine(format!("inference task: {e}")))??
+        tokio::task::spawn_blocking(move || {
+            let result = match engine_name {
+                "pdf-text-ocr-v2" => documents::pdf_text(data_dir.as_deref(), &bytes),
+                "xlsx-lexical-v1" => documents::xlsx_text(&bytes),
+                "docx-text-v1" => documents::docx_text(&bytes),
+                "utf8-v1" => String::from_utf8(bytes).map_err(|_| {
+                    OcrError::Unsupported("Save this document as UTF-8 text and try again.".into())
+                }),
+                _ => extract_image_text(data_dir.as_deref(), &bytes),
+            }?;
+            if result.len() > 1024 * 1024 {
+                return Err(OcrError::Unsupported(
+                    "Extracted text is too large. Split the document and try again.".into(),
+                ));
+            }
+            Ok(result)
+        })
+        .await
+        .map_err(|_| OcrError::Engine("document extraction task failed".into()))??
     };
 
     let sidecar = Sidecar {
-        engine: "ocrs".to_string(),
+        engine: engine_name.to_string(),
         media_id: object.id.clone(),
         checksum_sha256: object.checksum_sha256.clone(),
         text: text.clone(),
@@ -254,6 +325,6 @@ pub async fn extract_media_text(
         object,
         text,
         cached: false,
-        engine: "ocrs",
+        engine: engine_name,
     })
 }

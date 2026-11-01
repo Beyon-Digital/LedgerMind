@@ -28,7 +28,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "incoming",
     label: "Money coming in",
-    icon: "arrow",
+    icon: "money-in",
     route: "/money/incoming",
     blurb: "Invoices and receipts",
     group: "money",
@@ -36,7 +36,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "outgoing",
     label: "Money going out",
-    icon: "money",
+    icon: "money-out",
     route: "/money/bills",
     blurb: "Bills and expenses",
     group: "money",
@@ -44,7 +44,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "expenses",
     label: "Expenses",
-    icon: "money",
+    icon: "expenses",
     route: "/tools/expense",
     blurb: "Submit and track claims",
     group: "money",
@@ -60,7 +60,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "payments",
     label: "Payments",
-    icon: "money",
+    icon: "payments",
     route: "/payments",
     blurb: "Prepare, approve and release transfers",
     group: "money",
@@ -68,7 +68,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "accounting",
     label: "Accounting",
-    icon: "book",
+    icon: "accounting",
     route: "/accounting/accounts",
     blurb: "Chart of accounts and journal",
     group: "records",
@@ -76,7 +76,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "reports",
     label: "Reports",
-    icon: "chart",
+    icon: "reports",
     route: "/reports",
     blurb: "Business reports",
     group: "records",
@@ -84,7 +84,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "procurement",
     label: "Procurement",
-    icon: "package",
+    icon: "procurement",
     route: "/procurement",
     blurb: "Purchase requests and order flow",
     group: "records",
@@ -92,7 +92,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "projects",
     label: "Projects",
-    icon: "trend",
+    icon: "projects",
     route: "/projects",
     blurb: "Project profitability and time",
     group: "records",
@@ -100,7 +100,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "assets",
     label: "Assets",
-    icon: "shield",
+    icon: "assets",
     route: "/assets",
     blurb: "Fixed assets and depreciation schedules",
     group: "records",
@@ -108,7 +108,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "inventory",
     label: "Inventory",
-    icon: "package",
+    icon: "inventory",
     route: "/inventory",
     blurb: "Stock and item costs",
     group: "records",
@@ -116,7 +116,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "documents",
     label: "Documents",
-    icon: "document",
+    icon: "documents",
     route: "/money/evidence",
     blurb: "Source vault and extraction review",
     group: "records",
@@ -124,7 +124,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "close",
     label: "Close the month",
-    icon: "check",
+    icon: "close-period",
     route: "/close",
     blurb: "Period checklist, blockers and close preview",
     group: "records",
@@ -132,7 +132,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "tax",
     label: "Tax",
-    icon: "document",
+    icon: "tax",
     route: "/tax",
     blurb: "Tax readiness and filings",
     group: "control",
@@ -140,7 +140,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "treasury",
     label: "Cash ahead",
-    icon: "trend",
+    icon: "treasury",
     route: "/treasury",
     blurb: "Forecast, runway and treasury positions",
     group: "control",
@@ -148,7 +148,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "group",
     label: "Group reporting",
-    icon: "users",
+    icon: "group",
     route: "/group",
     blurb: "Consolidated view across entities",
     group: "control",
@@ -156,7 +156,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "audit",
     label: "Audit",
-    icon: "shield",
+    icon: "audit",
     route: "/audit",
     blurb: "Auditor workspace — evidence and trail",
     group: "control",
@@ -180,7 +180,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "customers",
     label: "Customers",
-    icon: "users",
+    icon: "customers",
     route: "/sales/customers",
     blurb: "People who pay you",
     group: "people",
@@ -188,7 +188,7 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
   {
     id: "vendors",
     label: "Vendors",
-    icon: "users",
+    icon: "vendors",
     route: "/purchases/vendors",
     blurb: "People you pay",
     group: "people",
@@ -196,11 +196,11 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
 ];
 
 export const SECONDARY_ENTRIES: MobileNavItem[] = [
-  { id: "more", label: "More", icon: "menu", route: "/more" },
+  { id: "more", label: "More", icon: "tools", route: "/more" },
   {
     id: "workspace",
     label: "Switch workspace",
-    icon: "refresh",
+    icon: "workspace",
     route: "/workspace",
   },
   { id: "settings", label: "Settings", icon: "settings", route: "/settings" },

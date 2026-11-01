@@ -207,7 +207,7 @@ export function AuditScreen(): React.JSX.Element {
           {(decisions.data?.items ?? []).map((d) => (
             <ListRow
               key={d.decision_id}
-              icon="shield"
+              icon="audit"
               title={d.command_type}
               subtitle={`${titleCase(d.outcome)} · ${fmtDateTime(d.created_at)}`}
               status={{
@@ -273,7 +273,7 @@ export function AuditScreen(): React.JSX.Element {
           {(findings.data?.items ?? []).map((f) => (
             <ListRow
               key={f.finding_id ?? f.control_key ?? "finding"}
-              icon="shield"
+              icon="audit"
               title={pick(f.control_key)}
               subtitle={`${titleCase(f.severity)} · ${fmtDateTime(f.opened_at)}`}
               status={{ label: titleCase(f.state), tone: statusTone(f.state) }}
@@ -354,7 +354,7 @@ export function AuditScreen(): React.JSX.Element {
                 {(audit.data?.items ?? []).map((a) => (
                   <ListRow
                     key={a.audit_id}
-                    icon="shield"
+                    icon="audit"
                     title={`${titleCase(a.phase)} — ${a.operation}`}
                     subtitle={`${titleCase(a.outcome)} · ${fmtDateTime(a.recorded_at)}`}
                     status={{

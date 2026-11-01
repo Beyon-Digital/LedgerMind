@@ -21,6 +21,7 @@
 //! so `AppState` can carry the context unconditionally.
 
 pub mod http;
+pub mod gmail;
 
 #[cfg(feature = "local")]
 pub mod embedded;
@@ -203,6 +204,7 @@ pub(crate) fn tighten_secret_perms(data_dir: &Path) {
         for rel in [
             "local-signing-secret",
             "cloud-session.json",
+            "gmail-session.json",
             "pg-credentials.json",
             "pg/.pgpass",
         ] {

@@ -85,7 +85,7 @@ export function JournalDetailScreen(): React.JSX.Element {
         {(lines.data?.items ?? []).map((l: JournalLineRow) => (
           <ListRow
             key={l.id}
-            icon="book"
+            icon="accounting"
             title={l.account_number}
             subtitle={`#${l.ordinal} · ${l.currency}`}
             trailingTop={

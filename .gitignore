@@ -63,3 +63,5 @@ apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/web/
 apps/desktop/src-tauri/gen/
 *.tsbuildinfo
+# Private local runtime databases and owner GST review artifacts.
+.local-data/

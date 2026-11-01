@@ -2031,3 +2031,32 @@ async fn v2_tax_profiles_are_exact_versioned_drafts_and_isolated() {
     let (status, _) = get(&fx, preview_uri).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// GST working papers enter the canonical receipt/audit path, not a second ledger.
+#[tokio::test]
+async fn v2_gst_drafts_are_versioned_idempotent_and_review_only() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2-gst-draft").await else {return;};
+    let uri="/api/v2/finance/reads/tax/gst-draft?period=2026-10";
+    let (status,empty)=get(&fx,uri).await;
+    assert_eq!(status,StatusCode::OK,"{empty}");assert!(empty["data"]["draft"].is_null());
+    let input=json!({"period":"2026-10","expected_version":0,"business_name":"Fixture only","records":[{"source_ref":"fixture:one","invoice_number":"INV1","document_date":"2026-10-09","counterparty":"Fixture supplier","kind":"PURCHASE","taxable_amount":"100.1250","cgst":"0.0000","sgst":"0.0000","igst":"18.0225","cess":"0.0000","reviewed":true}]});
+    let (status,saved)=cmd(&fx,"tax.gst.draft.save","gst-r1",input.clone()).await;
+    assert_eq!(status,StatusCode::OK,"{saved}");assert_eq!(saved["receipt"]["result"]["version"],1);
+    let (status,replay)=cmd(&fx,"tax.gst.draft.save","gst-r1",input.clone()).await;
+    assert_eq!(status,StatusCode::OK,"{replay}");assert_eq!(saved["receipt"],replay["receipt"]);assert_eq!(saved["effects"],replay["effects"]);assert_eq!(replay["replayed"],true);
+    let (status,read)=get(&fx,uri).await;assert_eq!(status,StatusCode::OK,"{read}");
+    let draft=&read["data"]["draft"];
+    assert_eq!(draft["summary"]["purchases"]["taxable_amount"],"100.1250");
+    assert_eq!(draft["summary"]["purchases"]["igst"],"18.0225");
+    assert_eq!(draft["summary"]["ready_to_file"],false);assert!(draft["summary"]["credit_eligible"].is_null());
+    let (status,_)=cmd(&fx,"tax.gst.draft.save","gst-stale",input.clone()).await;
+    assert_eq!(status,StatusCode::CONFLICT);
+    let mut next=input;next["expected_version"]=json!(1);next["records"][0]["reviewed"]=json!(false);
+    let (status,body)=cmd(&fx,"tax.gst.draft.save","gst-r2",next).await;assert_eq!(status,StatusCode::OK,"{body}");
+    let (_,history)=get(&fx,&format!("{uri}&version=1")).await;
+    assert_eq!(history["data"]["draft"]["summary"]["purchases"]["igst"],"18.0225");
+    let (_,current)=get(&fx,uri).await;assert_eq!(current["data"]["draft"]["summary"]["purchases"]["igst"],"0.0000");
+    let update=format!("UPDATE {} SET version=3 WHERE entity_id='{}'",fx.tenant.table("gst_draft_revisions"),fx.entity_id);
+    assert!(fx.harness.pool_conn().await.execute_unprepared(&update).await.is_err());
+}

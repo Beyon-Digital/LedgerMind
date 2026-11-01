@@ -10,13 +10,18 @@ use crate::auth::TenantContext;
 use crate::copilot::conversations::types::ToolEffect;
 use crate::copilot::tools::{ToolError, ToolSpec};
 use crate::db::{self, DbRegistry};
-use crate::finance::authorization::{open_routing_target, verify_execution_binding};
+use crate::finance::authorization::{
+    open_routing_target, resolve_mcp, verify_execution_binding, RequestSelection,
+    ResolvedExecutionContext,
+};
 use crate::finance::commands::CommandError;
 
 use super::types::{invalid, EntityKind};
 use super::{catalog, service};
 
 pub const TOOLS: &[&str] = &[
+    "get_gst_draft",
+    "preview_gst_draft",
     "get_tax_profile",
     "list_profile_tax_engines",
     "preview_profile_tax",
@@ -46,6 +51,8 @@ fn spec(
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
+        spec("preview_gst_draft", "Validate and summarize proposed GST working papers without saving, posting or filing. Exact amounts and reviewed evidence are required. Foreign currency requires a confirmed INR valuation; reverse-charge liability and credit are reviewed separately. Return unresolved section and eligibility questions to the user.", json!({"draft":crate::tax::gst::input_schema()}), &["draft"]),
+        spec("get_gst_draft", "Read GST draft working papers and validation issues for a month. Cite the revision and digest. Purchase tax is not eligible credit; this does not prepare portal sections, establish a nil return, or file a return.", json!({"period":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}$"},"version":{"type":"integer","minimum":1}}), &["period"]),
         spec(
             "get_tax_profile",
             "Read this before helping with taxes: the entity's saved country, taxpayer kind, selected period, pinned plugin rules and draft/review state. Access roles are separate. No saved profile means setup is needed; never infer income-tax or filing support.",
@@ -79,6 +86,18 @@ pub fn specs() -> Vec<ToolSpec> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GstArgs {
+    period: String,
+    version: Option<i32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GstPreviewArgs {
+    draft: crate::tax::gst::SaveDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProfileArgs {
     version: Option<i32>,
 }
@@ -105,6 +124,19 @@ fn decode<T: DeserializeOwned>(args: Value) -> Result<T, CommandError> {
     serde_json::from_value(args).map_err(|_| invalid("arguments", "invalid tax profile tool input"))
 }
 
+/// Working papers/configuration use the same catalog-bound context as REST.
+/// A primary ledger book or posting activation is not needed for tax setup reads.
+pub(crate) async fn read_context(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Result<ResolvedExecutionContext, ToolError> {
+    let resolved = resolve_mcp(registry, ctx, &RequestSelection::default())
+        .await
+        .map_err(|e| ToolError::Service(e.to_string()))?;
+    service::require_read(&resolved).map_err(|e| ToolError::Service(e.to_string()))?;
+    Ok(resolved)
+}
+
 pub async fn invoke(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -114,9 +146,7 @@ pub async fn invoke(
     if !is_tool(name) {
         return Err(ToolError::Unknown(name.into()));
     }
-    let fctx = crate::copilot::capabilities::canonical_ctx(registry, ctx)
-        .await
-        .ok_or_else(|| ToolError::Service("canonical tax profile context is unavailable".into()))?;
+    let fctx = read_context(registry, ctx).await?;
     service::require_read(&fctx).map_err(|e| ToolError::Service(e.to_string()))?;
     let target = open_routing_target(registry, fctx.route())
         .await
@@ -128,6 +158,15 @@ pub async fn invoke(
             tx.execute_unprepared("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").await?;
             verify_execution_binding(tx, &fctx).await?;
             match name.as_str() {
+                "preview_gst_draft" => {
+                    let req: GstPreviewArgs=decode(args)?;
+                    Ok(json!({"input":req.draft,"summary":crate::tax::gst::summarize(&req.draft,chrono::Utc::now().date_naive())?,"saved":false}))
+                }
+                "get_gst_draft" => {
+                    let req: GstArgs = decode(args)?;
+                    let draft = crate::tax::gst::get(tx,&fctx,&req.period,req.version).await?;
+                    Ok(json!({"draft":draft,"filing_available":false}))
+                }
                 "get_tax_profile" => {
                     let req: ProfileArgs = decode(args)?;
                     let profile = service::get_profile(tx, &fctx, req.version).await?;

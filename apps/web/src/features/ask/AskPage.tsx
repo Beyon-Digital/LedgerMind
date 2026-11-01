@@ -34,19 +34,19 @@ const PROMPTS = [
     prompt: "What needs my attention today? Show the records and the next step.",
   },
   {
-    icon: "money" as const,
+    icon: "money-in" as const,
     title: "Who owes me money?",
     detail: "Review invoices and receipts",
     prompt: "Who owes me money right now? Show overdue invoices and their source records.",
   },
   {
-    icon: "receipt" as const,
+    icon: "money-out" as const,
     title: "Understand my spending",
     detail: "Make sense of money going out",
     prompt: "Help me understand my spending this month, using my bills and expense records.",
   },
   {
-    icon: "document" as const,
+    icon: "tax" as const,
     title: "Get ready for tax",
     detail: "Find the setup and records I need",
     prompt:
