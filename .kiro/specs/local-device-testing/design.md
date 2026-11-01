@@ -1,6 +1,6 @@
 # Design
 
-The existing `ledgermind-local` process owns the saved data directory, embedded PostgreSQL, canonical API/worker and built web UI on loopback port 8481. macOS launchd holds the current testing process independently of the chat's tool session. This is a one-off registered process for the current login, not an installed login-startup agent.
+The existing `ledgermind-local` process owns the saved data directory, embedded PostgreSQL, canonical API/worker and built web UI on loopback port 8481. macOS launchd holds the current testing process independently of the chat's tool session. Binary, web assets and the active runtime are staged under the user's `Library/Application Support/LedgerMind/local-testing-owner-20261101` directory so background PostgreSQL does not depend on access to Documents. The original repository-local runtime and private backups are retained; new testing writes belong to the staged active runtime. This is a one-off registered process for the current login, not an installed login-startup agent.
 
 Process ownership checks share executable-name parsing. Linux supplies bare `/proc` names, including its truncated local-runtime name; macOS supplies full `ps comm` paths. The parser recognizes the supported PostgreSQL and local/MCP executables and staged sidecar names. Unreadable, malformed or argument-shaped output stays undecidable. A known live owner blocks a second runtime. A verified orphan is fast-stopped before startup; a lock with undecidable identity is retained.
 
@@ -23,3 +23,5 @@ The native development sign-in form accepts the Mac's local origin and pairing c
 | R10 | CNG output and corrected native builds verify Expo's scene delegate, single-scene manifest and one React Native startup owner. The owned iOS 27 simulator renders the actual LedgerMind sign-in screen from Metro. |
 
 Executed backend checks: focused process-identity tests, strict local all-target Clippy and locked local binary build. Executed gateway check: `node --test scripts/local-lan-gateway.test.mjs`. The root controller recorded the isolated recovery result in `/tmp/ledgermind-recovery-result.json`; temporary logs are session evidence, not hosted CI artifacts. No native desktop acceptance or configured cloud/Gmail provider behavior is claimed.
+
+Executed simulator checks: corrected native launch, secure one-time pairing, session restoration after reload and authenticated finance/Copilot requests through the LAN gateway. Simulator evidence does not establish physical-device connectivity or local-network permission handling. The saved GST workspace has no ledger book; no book or financial data was fabricated to satisfy account reads.
