@@ -10,8 +10,8 @@
 //! * `tax_codes` is tenant configuration — the only table the engine writes
 //!   directly.
 
-pub mod gst;
 pub mod compute;
+pub mod gst;
 pub mod pack;
 pub mod profile;
 pub mod provider;

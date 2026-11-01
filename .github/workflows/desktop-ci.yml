@@ -18,6 +18,7 @@ on:
       - 'scripts/*desktop*'
       - 'scripts/fetch-pg-archive.sh'
       - 'scripts/fetch-ocr-models.sh'
+      - 'scripts/test_fetch_ocr_models.py'
       - 'scripts/*suite*counted*'
       - '.github/workflows/desktop-*.yml'
   pull_request:
@@ -34,6 +35,7 @@ on:
       - 'scripts/*desktop*'
       - 'scripts/fetch-pg-archive.sh'
       - 'scripts/fetch-ocr-models.sh'
+      - 'scripts/test_fetch_ocr_models.py'
       - 'scripts/*suite*counted*'
       - '.github/workflows/desktop-*.yml'
   workflow_dispatch:
@@ -108,6 +110,8 @@ jobs:
           for script in scripts/prepare-desktop.sh scripts/fetch-pg-archive.sh scripts/fetch-ocr-models.sh; do
             bash -n "$script"
           done
+      - name: Check OCR model integrity and atomic downloads
+        run: python3 -m unittest discover -s scripts -p 'test_fetch_ocr_models.py' -v
       - name: Install locked frontend dependencies
         run: npm ci
       - name: Check web types
