@@ -12,6 +12,8 @@
 - R8: WHILE running a release build, THE native app SHALL NOT expose local pairing or restore a development pairing envelope; tokens and pairing codes SHALL NOT be bundled, committed or logged.
 - R9: WHEN native-device acceptance is reported, THE report SHALL distinguish a successful signed build from installation, launch, local-network permission, pairing and observed physical-device API traffic.
 
+- R10: WHEN an iOS development build uses the iOS 27 SDK, THE CNG configuration SHALL enable Expo SDK 57 scene support so the scene owns the window and React Native startup, with development-client URL delivery preserved.
+
 ## Constraints
 
 This is development-only connectivity around the existing canonical finance runtime. It introduces no financial routes, writers, identity provider, migration, ledger reset or second query stack. Preserve exact money, immutable financial/audit history, tenancy, authorization, source identity and existing idempotency semantics. No production cutover, public tunnel, permanent login autostart, live cloud inference or Gmail configuration is included. Generated iOS/Android projects remain CNG build outputs and are not committed.
