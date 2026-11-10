@@ -13,6 +13,7 @@ jest.mock("expo-auth-session", () => ({
 jest.mock("expo-web-browser", () => ({ maybeCompleteAuthSession: jest.fn() }));
 jest.mock("../src/lib/config", () => ({
   authConfigured: () => true,
+  setLocalServerUrl: jest.fn(),
   runtimeConfig: () => ({
     authIssuerUrl: "https://identity.example",
     authClientId: "ledger-mobile",

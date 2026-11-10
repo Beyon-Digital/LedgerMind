@@ -201,21 +201,81 @@ fn pid_alive(_pid: u32) -> Option<bool> {
     None
 }
 
+/// `/proc/*/comm` contains a bare executable name, while macOS `ps comm`
+/// returns its path. Never split on whitespace: app/data paths may contain
+/// spaces. Missing, truncated output or command arguments are undecidable.
+#[cfg(unix)]
+fn executable_basename(comm: &str) -> Option<&str> {
+    let comm = comm.trim();
+    if comm.is_empty()
+        || comm.chars().any(char::is_control)
+        || comm.ends_with('/')
+        || comm.ends_with("/.")
+        || comm.ends_with("/..")
+        || comm.contains(" -")
+        || (!Path::new(comm).is_absolute() && comm.contains('/'))
+    {
+        return None;
+    }
+    let name = Path::new(comm).file_name()?.to_str()?;
+    if name.chars().any(char::is_whitespace) || matches!(name, "?" | "-" | "." | "..") {
+        return None;
+    }
+    Some(name)
+}
+
+#[cfg(unix)]
+fn process_comm(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .or_else(|| {
+            std::process::Command::new("ps")
+                .args(["-ww", "-o", "comm=", "-p", &pid.to_string()])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                // Corrupt/unreadable output cannot prove that a live process
+                // is unrelated, so preserve the caller's conservative answer.
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+        })
+}
+
+#[cfg(unix)]
+fn comm_is_postmaster(comm: &str) -> Option<bool> {
+    executable_basename(comm).map(|name| matches!(name, "postgres" | "postmaster"))
+}
+
+#[cfg(unix)]
+fn comm_is_ledgermind(comm: &str) -> Option<bool> {
+    executable_basename(comm).map(|name| {
+        // Linux truncates comm to 15 bytes: `ledgermind-local` becomes
+        // `ledgermind-loca`. Staged sidecars may retain their target suffix.
+        if matches!(
+            name,
+            "ledgermind-local" | "ledgermind-mcp" | "ledgermind-loca"
+        ) {
+            return true;
+        }
+        ["ledgermind-local-", "ledgermind-mcp-"]
+            .iter()
+            .filter_map(|prefix| name.strip_prefix(*prefix))
+            .any(|target| {
+                matches!(
+                    target,
+                    "aarch64-apple-darwin"
+                        | "x86_64-apple-darwin"
+                        | "x86_64-unknown-linux-gnu"
+                        | "x86_64-pc-windows-msvc"
+                )
+            })
+    })
+}
+
 /// Is `pid` a postmaster? `Some(false)` when the pid is alive but plainly
 /// not postgres (stale file + pid reuse); `None` when undecidable.
 #[cfg(unix)]
 fn pid_is_postmaster(pid: u32) -> Option<bool> {
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .or_else(|| {
-            std::process::Command::new("ps")
-                .args(["-o", "comm=", "-p", &pid.to_string()])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        });
-    comm.map(|c| c.trim().starts_with("postgres"))
+    process_comm(pid).as_deref().and_then(comm_is_postmaster)
 }
 
 #[cfg(not(unix))]
@@ -229,17 +289,7 @@ fn pid_is_postmaster(_pid: u32) -> Option<bool> {
 /// `None` when undecidable — callers then keep the conservative answer.
 #[cfg(unix)]
 fn pid_is_ledgermind(pid: u32) -> Option<bool> {
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .or_else(|| {
-            std::process::Command::new("ps")
-                .args(["-o", "comm=", "-p", &pid.to_string()])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        });
-    comm.map(|c| c.trim().starts_with("ledgermind"))
+    process_comm(pid).as_deref().and_then(comm_is_ledgermind)
 }
 
 #[cfg(not(unix))]
@@ -1111,5 +1161,78 @@ mod parent_shutdown_tests {
             .await
             .unwrap()
             .unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod process_identity_tests {
+    use super::{comm_is_ledgermind, comm_is_postmaster};
+
+    #[test]
+    fn postmaster_identity_handles_proc_names_and_macos_paths_with_spaces() {
+        for comm in [
+            "postgres\n",
+            "postmaster",
+            "  /Users/Jai Name/Library/Application Support/LedgerMind/pg/bin/postgres\n",
+            "/Applications/PostgreSQL 18/bin/postmaster",
+        ] {
+            assert_eq!(comm_is_postmaster(comm), Some(true), "{comm:?}");
+        }
+        for comm in [
+            "postgres-backup",
+            "postgresql-client",
+            "/postgres/bin/python3",
+            "/Users/ledgermind/postgres/tools/pg_ctl",
+            "ledgermind-local",
+        ] {
+            assert_eq!(comm_is_postmaster(comm), Some(false), "{comm:?}");
+        }
+    }
+
+    #[test]
+    fn local_owner_identity_handles_paths_truncated_proc_names_and_staged_sidecars() {
+        for comm in [
+            "ledgermind-local\n",
+            "ledgermind-loca",
+            "ledgermind-mcp",
+            "/Users/Jai Name/Library/Application Support/LedgerMind/bin/ledgermind-local",
+            "/Applications/LedgerMind.app/Contents/MacOS/ledgermind-local",
+            "/tmp/build/ledgermind-local-aarch64-apple-darwin",
+            "/tmp/build/ledgermind-mcp-x86_64-unknown-linux-gnu",
+        ] {
+            assert_eq!(comm_is_ledgermind(comm), Some(true), "{comm:?}");
+        }
+        for comm in [
+            "ledgermind-unrelated",
+            "ledgermind-local-backup",
+            "ledgermind-local-aarch64-apple-darwin-helper",
+            "/Users/ledgermind-local/bin/python3",
+            "postgres",
+        ] {
+            assert_eq!(comm_is_ledgermind(comm), Some(false), "{comm:?}");
+        }
+    }
+
+    #[test]
+    fn undecidable_process_output_never_proves_a_live_lock_is_stale() {
+        for comm in [
+            "",
+            " \n",
+            "?",
+            "/",
+            "/usr/bin/",
+            "/usr/bin/.",
+            "/usr/bin/..",
+            "postgres\npython3",
+            "/tmp/postgres\0",
+            "postgres --data-directory=/tmp/data",
+            "/tmp/ledgermind-local --port=8481",
+            "/usr/bin/postgres -D /tmp/data",
+            "/tmp/ledgermind-local --data-dir=/tmp/owner",
+            "target/debug/ledgermind-local",
+        ] {
+            assert_eq!(comm_is_postmaster(comm), None, "{comm:?}");
+            assert_eq!(comm_is_ledgermind(comm), None, "{comm:?}");
+        }
     }
 }

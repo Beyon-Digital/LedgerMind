@@ -9,7 +9,13 @@ import * as SecureStore from "expo-secure-store";
 import * as AuthSession from "expo-auth-session";
 import * as WebBrowser from "expo-web-browser";
 
-import { authConfigured, runtimeConfig } from "./config";
+import { authConfigured, runtimeConfig, setLocalServerUrl } from "./config";
+import {
+  isLocalPairingSession,
+  normalizeLocalServerUrl,
+  type LocalPairingSession,
+} from "./local-server";
+import { clearWorkspace } from "./workspace";
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -43,7 +49,22 @@ const store = {
 const RETURN_URL_SCHEME = "ledgermind";
 
 let cachedToken: string | null = null;
+let sessionVersion = 0;
+let restoreAllowed = true;
+let writes: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
+
+function writeSession(value: string | null): Promise<void> {
+  const write = writes
+    .catch(() => undefined)
+    .then(() => (value === null ? store.remove() : store.set(value)));
+  writes = write;
+  return write;
+}
+
+export function authSessionVersion(): number {
+  return sessionVersion;
+}
 
 export function onAuthChange(listener: () => void): () => void {
   listeners.add(listener);
@@ -56,9 +77,37 @@ function emit(): void {
 
 /** Restore the persisted session token — call once at boot. */
 export async function restoreSession(): Promise<string | null> {
+  if (!restoreAllowed) return cachedToken;
+  const version = sessionVersion;
   try {
-    cachedToken = await store.get();
+    await writes.catch(() => undefined);
+    const stored = await store.get();
+    if (version !== sessionVersion) return cachedToken;
+    let token = stored;
+    let server: string | null = null;
+    if (stored?.startsWith("{")) {
+      const local = JSON.parse(stored) as {
+        kind?: unknown;
+        server?: unknown;
+        session?: unknown;
+      };
+      if (
+        !__DEV__ ||
+        local.kind !== "local-pair-v1" ||
+        typeof local.server !== "string" ||
+        !isLocalPairingSession(local.session)
+      )
+        throw new Error("Invalid local session");
+      server = normalizeLocalServerUrl(local.server);
+      token = local.session.token;
+    }
+    // The secure envelope binds an existing bearer to its original endpoint.
+    // Never obtain this endpoint from the editable AsyncStorage preference.
+    setLocalServerUrl(server);
+    cachedToken = token;
   } catch {
+    if (version !== sessionVersion) return cachedToken;
+    setLocalServerUrl(null);
     cachedToken = null;
   }
   emit();
@@ -72,19 +121,56 @@ export function readAccessToken(): string | null {
 /** Persist a token issued outside the OIDC exchange (the dev-auth
  * `/dev/token` email-code seam) — same slot + notify as `exchangeCode`. */
 export async function acceptToken(token: string): Promise<void> {
-  await store.set(token);
+  const version = ++sessionVersion;
+  await writeSession(token);
+  if (version !== sessionVersion)
+    throw new Error("Sign-in changed. Try again.");
+  clearWorkspace();
+  setLocalServerUrl(null);
+  restoreAllowed = true;
   cachedToken = token;
   emit();
 }
 
+/** Keep endpoint and token together in SecureStore so restart cannot send
+ * the bearer to a different server selected through a non-secret preference. */
+export async function acceptLocalPairingSession(
+  server: string,
+  session: LocalPairingSession,
+  expectedVersion: number,
+): Promise<void> {
+  if (!__DEV__)
+    throw new Error("Local pairing is available in development builds only.");
+  if (expectedVersion !== sessionVersion)
+    throw new Error("Sign-in changed. Generate a new pairing code.");
+  const endpoint = normalizeLocalServerUrl(server);
+  if (!isLocalPairingSession(session))
+    throw new Error("The Mac returned an invalid pairing session.");
+  const version = ++sessionVersion;
+  await writeSession(
+    JSON.stringify({ kind: "local-pair-v1", server: endpoint, session }),
+  );
+  if (version !== sessionVersion)
+    throw new Error("Sign-in changed. Generate a new pairing code.");
+  clearWorkspace();
+  setLocalServerUrl(endpoint);
+  restoreAllowed = true;
+  cachedToken = session.token;
+  emit();
+}
+
 export async function signOut(): Promise<void> {
+  sessionVersion += 1;
+  restoreAllowed = false;
   cachedToken = null;
+  setLocalServerUrl(null);
+  clearWorkspace();
+  emit();
   try {
-    await store.remove();
+    await writeSession(null);
   } catch {
     /* ignore */
   }
-  emit();
 }
 
 const discovery = (): AuthSession.DiscoveryDocument => {

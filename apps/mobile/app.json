@@ -9,7 +9,14 @@
     "newArchEnabled": true,
     "backgroundColor": "#f6f7f9",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "app.ledgermind.mobile",
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Connect to your Mac's LedgerMind workspace on your local network.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
       "edgeToEdgeEnabled": true,
@@ -20,7 +27,15 @@
       "expo-secure-store",
       "expo-document-picker",
       "expo-web-browser",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "enableSceneSupport": true
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

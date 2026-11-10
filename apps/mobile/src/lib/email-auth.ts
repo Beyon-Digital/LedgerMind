@@ -24,26 +24,26 @@ export class EmailAuthUnavailable extends Error {
 
 const CODE_PATTERN = /^\d{6}$/;
 
-let devProbe: Promise<boolean> | null = null;
+let devProbe: { endpoint: string; result: Promise<boolean> } | null = null;
 
 export function devAuthAvailable(): Promise<boolean> {
   if (!__DEV__) return Promise.resolve(false);
-  devProbe ??= (async () => {
+  const endpoint = runtimeConfig().apiBaseUrl;
+  if (devProbe?.endpoint === endpoint) return devProbe.result;
+  const result = (async () => {
     try {
-      const response = await expoFetch(
-        `${runtimeConfig().apiBaseUrl}/dev/token`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        },
-      );
+      const response = await expoFetch(`${endpoint}/dev/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
       return response.ok;
     } catch {
       return false;
     }
   })();
-  return devProbe;
+  devProbe = { endpoint, result };
+  return result;
 }
 
 export async function requestEmailCode(

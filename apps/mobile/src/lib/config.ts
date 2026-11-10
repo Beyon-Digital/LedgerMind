@@ -18,12 +18,17 @@ interface ExtraConfig {
 
 const extra = (Constants.expoConfig?.extra ?? {}) as ExtraConfig;
 
-function fromEnv(name: string): string | null {
-  const value = process.env[`EXPO_PUBLIC_${name}`];
+function nonEmpty(value: string | undefined): string | null {
   return value && value.length > 0 ? value : null;
 }
 
 let cached: MobileRuntimeConfig | null = null;
+let localServerUrl: string | null = null;
+
+/** Called only after a paired session is persisted, or before restoring it. */
+export function setLocalServerUrl(value: string | null): void {
+  localServerUrl = __DEV__ ? value : null;
+}
 
 /** Cleartext localhost is a dev-build convenience only — production builds
  * must name their API host explicitly (EXPO_PUBLIC_API_BASE_URL or
@@ -37,15 +42,25 @@ function defaultApiBaseUrl(): string {
 }
 
 export function runtimeConfig(): MobileRuntimeConfig {
-  if (cached) return cached;
-  cached = {
+  cached ??= {
     apiBaseUrl:
-      fromEnv("API_BASE_URL") ?? extra.apiBaseUrl ?? defaultApiBaseUrl(),
-    authIssuerUrl: fromEnv("AUTH_ISSUER_URL") ?? extra.authIssuerUrl ?? null,
-    authClientId: fromEnv("AUTH_CLIENT_ID") ?? extra.authClientId ?? null,
-    authAudience: fromEnv("AUTH_AUDIENCE") ?? extra.authAudience ?? null,
+      nonEmpty(process.env.EXPO_PUBLIC_API_BASE_URL) ??
+      extra.apiBaseUrl ??
+      defaultApiBaseUrl(),
+    authIssuerUrl:
+      nonEmpty(process.env.EXPO_PUBLIC_AUTH_ISSUER_URL) ??
+      extra.authIssuerUrl ??
+      null,
+    authClientId:
+      nonEmpty(process.env.EXPO_PUBLIC_AUTH_CLIENT_ID) ??
+      extra.authClientId ??
+      null,
+    authAudience:
+      nonEmpty(process.env.EXPO_PUBLIC_AUTH_AUDIENCE) ??
+      extra.authAudience ??
+      null,
   };
-  return cached;
+  return localServerUrl ? { ...cached, apiBaseUrl: localServerUrl } : cached;
 }
 
 export function authConfigured(): boolean {
