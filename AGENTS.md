@@ -97,6 +97,13 @@ toolchain:
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
   `command_gate`, which forwards journal actions to `act_gate::submit_journal`
   (canonical-only since HC11).
+- Tax packs are runtime data (`.kiro/specs/tax-runtime-packs/`): `apps/core/src/tax/store.rs`
+  maps a pack to extension `COUNTRY_PACK` rows (`tax.<family>.<jurisdiction>`) and
+  seeds the six bundled packs per entity through the registry's own gates. Tax
+  reads only `ACTIVATED` packs; registrations are enabled, disabled and upgraded
+  through `tax.registration.*` (`api/v2/tax.rs`). Do not reintroduce a static pack
+  registry.
+
 - Build/test/clippy (ALWAYS with `CARGO_INCREMENTAL=0`):
 
   ```bash

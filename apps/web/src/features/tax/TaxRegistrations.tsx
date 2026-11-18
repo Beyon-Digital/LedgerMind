@@ -186,7 +186,7 @@ export function TaxRegistrations({
         <h2 id="tax-registrations-heading" className="text-xl font-semibold text-text">
           Tax registrations
         </h2>
-        {canConfigure && options.length > 0 ? (
+        {canConfigure && options.length > 0 && list.length > 0 ? (
           <Button variant="secondary" onClick={() => begin({ kind: "enable" })}>
             Enable a registration
           </Button>
