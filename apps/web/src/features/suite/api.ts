@@ -114,6 +114,7 @@ export const suiteKeys = {
   parties: (role?: string, q?: string) =>
     [...suiteKeys.root(), "parties", role ?? "any", q ?? ""] as const,
   party: (id: string) => [...suiteKeys.root(), "party", id] as const,
+  paymentTerms: () => [...suiteKeys.root(), "payment-terms"] as const,
   beneficiaries: (partyId: string) => [...suiteKeys.root(), "beneficiaries", partyId] as const,
   bankAccounts: () => [...suiteKeys.root(), "bank-accounts"] as const,
   headers: (params: Params) => [...suiteKeys.root(), "headers", params] as const,
@@ -179,6 +180,169 @@ export async function listBeneficiaries(
     options,
   );
   return page.items ?? [];
+}
+
+// ---- the full party record (roadmap Phase 4, spec party-item-data) ----------
+
+export type AddressKind = "REGISTERED" | "BILLING" | "SHIPPING" | "REMIT_TO" | "OTHER";
+export type ChannelKind = "EMAIL" | "PHONE" | "OTHER";
+export type PartyRole = "CUSTOMER" | "VENDOR" | "PAYEE";
+
+export interface PartyAddress {
+  address_id: string;
+  address_kind: AddressKind;
+  line1: string;
+  line2: string | null;
+  city: string | null;
+  region: string | null;
+  postal_code: string | null;
+  country_code: string;
+  is_primary: boolean;
+}
+
+export interface PartyChannel {
+  channel_id: string;
+  channel: ChannelKind;
+  channel_value: string;
+  is_primary: boolean;
+  verified: boolean;
+}
+
+export interface PartyTaxIdentity {
+  tax_identity_id: string;
+  jurisdiction: string;
+  identity_type: string;
+  identity_value: string;
+  valid_from: string | null;
+  valid_to: string | null;
+}
+
+export interface PaymentTerms {
+  payment_terms_id: string;
+  code: string;
+  label: string;
+  due_days: number;
+  discount_percent?: string | null;
+  discount_days?: number | null;
+}
+
+export interface PartyRecord {
+  party_id: string;
+  display_name: string;
+  party_kind: "ORGANIZATION" | "PERSON";
+  status: "ACTIVE" | "INACTIVE";
+  external_ref: string | null;
+  notes: string;
+  row_version: number;
+  roles: PartyRole[];
+  default_payment_terms_id: string | null;
+  default_payment_terms: PaymentTerms | null;
+  addresses: PartyAddress[];
+  channels: PartyChannel[];
+  tax_identities: PartyTaxIdentity[];
+}
+
+export function getParty(partyId: string, options: CallOptions = {}): Promise<PartyRecord> {
+  return read<PartyRecord>("commercial", "get_party", { party_id: partyId }, options);
+}
+
+export async function listPaymentTerms(options: CallOptions = {}): Promise<PaymentTerms[]> {
+  const page = await read<{ items: PaymentTerms[] }>(
+    "commercial",
+    "list_payment_terms",
+    {},
+    options,
+  );
+  return page.items ?? [];
+}
+
+/** One address in a party update. Pass `address_id` to change an existing
+ * address in place; leave it out to add a new one. */
+export interface AddressChange {
+  address_id?: string;
+  address_key: string;
+  address_kind: AddressKind;
+  line1: string;
+  line2?: string | null;
+  city?: string | null;
+  region?: string | null;
+  postal_code?: string | null;
+  country_code: string;
+  is_primary: boolean;
+}
+
+export interface ChannelChange {
+  channel_id?: string;
+  channel_key: string;
+  channel: ChannelKind;
+  channel_value: string;
+  is_primary: boolean;
+}
+
+export interface TaxIdentityChange {
+  jurisdiction: string;
+  identity_type: string;
+  identity_value: string;
+  valid_from?: string | null;
+  valid_to?: string | null;
+}
+
+export interface PartyPatch {
+  display_name?: string;
+  notes?: string;
+  status?: "ACTIVE" | "INACTIVE";
+  default_payment_terms_id?: string;
+  open_roles?: PartyRole[];
+  close_roles?: PartyRole[];
+  addresses?: AddressChange[];
+  channels?: ChannelChange[];
+  tax_identities?: TaxIdentityChange[];
+}
+
+/** `commercial.party.update`, gated by the party's `row_version`. `attemptKey`
+ * is one random key per submit: a retry of the same attempt reuses it, so the
+ * server replays the first outcome instead of applying the change twice. */
+export async function updateParty(
+  party: Pick<PartyRecord, "party_id" | "row_version">,
+  patch: PartyPatch,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<ExecutionResult> {
+  const payload: JsonRecord = {
+    party_id: party.party_id,
+    expected_version: party.row_version,
+    open_roles: patch.open_roles ?? [],
+    close_roles: patch.close_roles ?? [],
+    addresses: (patch.addresses ?? []) as unknown as JsonRecord[],
+    channels: (patch.channels ?? []) as unknown as JsonRecord[],
+    tax_identities: (patch.tax_identities ?? []) as unknown as JsonRecord[],
+  };
+  if (patch.display_name !== undefined) payload.display_name = patch.display_name;
+  if (patch.notes !== undefined) payload.notes = patch.notes;
+  if (patch.status !== undefined) payload.status = patch.status;
+  if (patch.default_payment_terms_id !== undefined)
+    payload.default_payment_terms_id = patch.default_payment_terms_id;
+  const result = await command("commercial.party.update", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  return result;
+}
+
+/** `commercial.terms.upsert`: terms are keyed by code. */
+export async function upsertPaymentTerms(
+  input: { code: string; label: string; due_days: number },
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<PaymentTerms> {
+  const payload: JsonRecord = { ...input, discount_percent: null, discount_days: null };
+  const result = await command("commercial.terms.upsert", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    payment_terms_id: String(out.payment_terms_id ?? ""),
+    code: input.code,
+    label: input.label,
+    due_days: input.due_days,
+  };
 }
 
 export interface BankDetailsInput {

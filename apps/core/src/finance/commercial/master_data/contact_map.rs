@@ -267,6 +267,7 @@ pub async fn import_batch(
         let mut channels = Vec::new();
         if let Some(email) = &contact.email {
             channels.push(ChannelInput {
+                channel_id: None,
                 channel_key: "email".to_string(),
                 channel: ChannelKind::Email,
                 channel_value: email.clone(),
@@ -275,6 +276,7 @@ pub async fn import_batch(
         }
         if let Some(phone) = &contact.phone {
             channels.push(ChannelInput {
+                channel_id: None,
                 channel_key: "phone".to_string(),
                 channel: ChannelKind::Phone,
                 channel_value: phone.clone(),
@@ -286,6 +288,7 @@ pub async fn import_batch(
             party_kind: PartyKind::Organization,
             external_ref: Some(format!("legacy-contact:{}", contact.id)),
             notes: contact.notes.clone().unwrap_or_default(),
+            default_payment_terms_id: None,
             roles: vec![role],
             addresses: vec![],
             channels,

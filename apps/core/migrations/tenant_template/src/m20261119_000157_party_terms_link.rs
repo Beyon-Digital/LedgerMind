@@ -6,13 +6,13 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
-            .execute_unprepared(include_str!("m20261118_000157_ai_run_profile.sql"))
+            .execute_unprepared(include_str!("m20261119_000157_party_terms_link.sql"))
             .await?;
         Ok(())
     }
     async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Custom(
-            "dropping the run profile would orphan staged reach writes".into(),
+            "party default payment terms requires a reviewed forward migration".into(),
         ))
     }
 }

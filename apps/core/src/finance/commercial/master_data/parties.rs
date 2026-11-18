@@ -31,6 +31,10 @@ fn party_from_row(row: sea_orm::QueryResult) -> Result<Party, MasterDataError> {
         status: PartyStatus::parse(&rowutil::req_str(&row, "status")?)
             .ok_or_else(|| MasterDataError::dependency("party_status_decode"))?,
         notes: rowutil::req_str(&row, "notes")?,
+        default_payment_terms_id: rowutil::opt_uuid(
+            rowutil::opt_str(&row, "default_payment_terms_id")?,
+            "default_payment_terms_id",
+        )?,
         created_command_id: rowutil::req_uuid(
             rowutil::opt_str(&row, "created_command_id")?,
             "created_command_id",
@@ -50,8 +54,9 @@ fn party_from_row(row: sea_orm::QueryResult) -> Result<Party, MasterDataError> {
 
 const PARTY_SELECT: &str =
     "SELECT party_id::text, entity_id::text, display_name, party_kind, external_ref, \
-     status, notes, created_command_id::text, created_by_kind, created_by_id::text, \
-     created_at, updated_at, row_version::text FROM parties";
+     status, notes, default_payment_terms_id::text, created_command_id::text, \
+     created_by_kind, created_by_id::text, created_at, updated_at, row_version::text \
+     FROM parties";
 
 /// Fetch a party by id.
 pub async fn get(
@@ -222,16 +227,40 @@ fn validate_party_input(
     Ok(())
 }
 
+/// A party's default terms must be a `payment_terms` row of the same entity.
+async fn require_terms(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    terms_id: Option<Uuid>,
+) -> Result<(), MasterDataError> {
+    let Some(terms_id) = terms_id else {
+        return Ok(());
+    };
+    let found = tx
+        .query_one(rowutil::stmt(
+            "SELECT 1 AS ok FROM payment_terms \
+             WHERE payment_terms_id = $1::uuid AND entity_id = $2::uuid",
+            vec![terms_id.to_string().into(), entity_id.to_string().into()],
+        ))
+        .await?;
+    if found.is_none() {
+        return Err(MasterDataError::not_found("payment_terms", terms_id));
+    }
+    Ok(())
+}
+
 async fn insert_party(
     tx: &DatabaseTransaction,
     inv: &Invocation,
     party_id: Uuid,
     spec: &super::types::PartyCreateSpec,
 ) -> Result<(), MasterDataError> {
+    require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
     tx.execute(rowutil::stmt(
         "INSERT INTO parties (party_id, entity_id, display_name, party_kind, external_ref, \
-         status, notes, created_command_id, created_by_kind, created_by_id) \
-         VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'ACTIVE', $6, $7::uuid, $8, $9::uuid)",
+         status, notes, default_payment_terms_id, created_command_id, created_by_kind, \
+         created_by_id) \
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'ACTIVE', $6, $10::uuid, $7::uuid, $8, $9::uuid)",
         vec![
             party_id.to_string().into(),
             inv.context.entity_id().to_string().into(),
@@ -242,6 +271,7 @@ async fn insert_party(
             inv.command_id.to_string().into(),
             inv.context.principal().kind_str().to_string().into(),
             inv.context.principal().id().to_string().into(),
+            spec.default_payment_terms_id.map(|u| u.to_string()).into(),
         ],
     ))
     .await?;
@@ -313,6 +343,49 @@ async fn upsert_address(
     {
         return Err(MasterDataError::forbidden("invalid_address_input"));
     }
+    if input.is_primary {
+        // One primary address per kind: demote the others (kept, not deleted).
+        tx.execute(rowutil::stmt(
+            "UPDATE party_addresses SET is_primary = FALSE, updated_at = NOW(), \
+             row_version = row_version + 1 \
+             WHERE party_id = $1::uuid AND address_kind = $2 AND is_primary \
+               AND ($3::uuid IS NULL OR address_id <> $3::uuid)",
+            vec![
+                party_id.to_string().into(),
+                input.address_kind.as_str().into(),
+                input.address_id.map(|u| u.to_string()).into(),
+            ],
+        ))
+        .await?;
+    }
+    if let Some(address_id) = input.address_id {
+        // Edit in place: the same address keeps its id and gains a version.
+        let res = tx
+            .execute(rowutil::stmt(
+                "UPDATE party_addresses SET address_kind = $4, line1 = $5, line2 = $6, \
+                 city = $7, region = $8, postal_code = $9, country_code = $10, \
+                 is_primary = $11, updated_at = NOW(), row_version = row_version + 1 \
+                 WHERE address_id = $1::uuid AND party_id = $2::uuid AND entity_id = $3::uuid",
+                vec![
+                    address_id.to_string().into(),
+                    party_id.to_string().into(),
+                    inv.context.entity_id().to_string().into(),
+                    input.address_kind.as_str().into(),
+                    input.line1.clone().into(),
+                    input.line2.clone().into(),
+                    input.city.clone().into(),
+                    input.region.clone().into(),
+                    input.postal_code.clone().into(),
+                    input.country_code.clone().into(),
+                    input.is_primary.into(),
+                ],
+            ))
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(MasterDataError::not_found("party_addresses", address_id));
+        }
+        return Ok(());
+    }
     let address_id = digest::address_identity(&party_id, &input.address_key, &inv.command_id);
     // Upsert key = the deterministic identity — a repeated command key
     // names the same row; a different key is a different address.
@@ -355,6 +428,45 @@ async fn upsert_channel(
         || input.channel_value.len() > 255
     {
         return Err(MasterDataError::forbidden("invalid_channel_input"));
+    }
+    if input.is_primary {
+        tx.execute(rowutil::stmt(
+            "UPDATE party_contact_channels SET is_primary = FALSE, updated_at = NOW(), \
+             row_version = row_version + 1 \
+             WHERE party_id = $1::uuid AND channel = $2 AND is_primary \
+               AND ($3::uuid IS NULL OR contact_channel_id <> $3::uuid)",
+            vec![
+                party_id.to_string().into(),
+                input.channel.as_str().into(),
+                input.channel_id.map(|u| u.to_string()).into(),
+            ],
+        ))
+        .await?;
+    }
+    if let Some(channel_id) = input.channel_id {
+        let res = tx
+            .execute(rowutil::stmt(
+                "UPDATE party_contact_channels SET channel = $4, channel_value = $5, \
+                 is_primary = $6, updated_at = NOW(), row_version = row_version + 1 \
+                 WHERE contact_channel_id = $1::uuid AND party_id = $2::uuid \
+                   AND entity_id = $3::uuid",
+                vec![
+                    channel_id.to_string().into(),
+                    party_id.to_string().into(),
+                    inv.context.entity_id().to_string().into(),
+                    input.channel.as_str().into(),
+                    input.channel_value.clone().into(),
+                    input.is_primary.into(),
+                ],
+            ))
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(MasterDataError::not_found(
+                "party_contact_channels",
+                channel_id,
+            ));
+        }
+        return Ok(());
     }
     let channel_id = digest::channel_identity(&party_id, &input.channel_key, &inv.command_id);
     tx.execute(rowutil::stmt(
@@ -542,9 +654,11 @@ pub async fn update(
         }
     }
 
+    require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
     tx.execute(rowutil::stmt(
         "UPDATE parties SET display_name = COALESCE($3, display_name), \
          status = COALESCE($4, status), notes = COALESCE($5, notes), \
+         default_payment_terms_id = COALESCE($6::uuid, default_payment_terms_id), \
          updated_at = NOW(), row_version = row_version + 1 \
          WHERE party_id = $1::uuid AND entity_id = $2::uuid",
         vec![
@@ -553,6 +667,7 @@ pub async fn update(
             spec.display_name.clone().into(),
             spec.status.map(|s| s.as_str().to_string()).into(),
             spec.notes.clone().into(),
+            spec.default_payment_terms_id.map(|u| u.to_string()).into(),
         ],
     ))
     .await?;
