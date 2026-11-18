@@ -1780,6 +1780,7 @@ pub fn decode_partycreatespec_v(
             )?,
             external_ref: opt_string_field(v, "external_ref")?,
             notes: string_field(v, "notes")?,
+            default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
             roles: list_field(
                 v,
                 "roles",
@@ -1804,6 +1805,7 @@ pub fn decode_addressinput_v(
 ) -> Result<crate::finance::commercial::master_data::types::AddressInput, ApiErr> {
     Ok(
         crate::finance::commercial::master_data::types::AddressInput {
+            address_id: opt_uuid_field(v, "address_id")?,
             address_key: string_field(v, "address_key")?,
             address_kind: enum_field::<crate::finance::commercial::master_data::types::AddressKind>(
                 v,
@@ -1832,6 +1834,7 @@ pub fn decode_channelinput_v(
 ) -> Result<crate::finance::commercial::master_data::types::ChannelInput, ApiErr> {
     Ok(
         crate::finance::commercial::master_data::types::ChannelInput {
+            channel_id: opt_uuid_field(v, "channel_id")?,
             channel_key: string_field(v, "channel_key")?,
             channel: enum_field::<crate::finance::commercial::master_data::types::ChannelKind>(
                 v, "channel",
@@ -1882,6 +1885,7 @@ pub fn decode_partyupdatespec_v(
                 v, "status",
             )?,
             notes: opt_string_field(v, "notes")?,
+            default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
             open_roles: list_field(
                 v,
                 "open_roles",
