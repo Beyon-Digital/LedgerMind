@@ -14,7 +14,7 @@ use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{
     AddressInput, AddressKind, ChannelInput, ChannelKind, PartyCreateSpec, PartyKind,
-    PartyRoleKind, PartyUpdateSpec, TaxIdentityInput, TermsSpec,
+    PartyRoleKind, PartyUpdateSpec, TaxIdentityInput, TaxTreatment, TermsSpec,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
 use serde_json::Value as Json;
@@ -104,7 +104,7 @@ pub async fn get_party(reg: &DbRegistry, t: &Tenant, party_id: &str) -> Json {
     )
     .await;
     assert_eq!(rows.len(), 1, "party {party_id} readable");
-    rows.into_iter().next().unwrap()
+    core_lib::api::v2::suite::reads::with_derived_party_facts(rows.into_iter().next().unwrap())
 }
 
 pub fn address(
@@ -145,6 +145,9 @@ pub fn spec(name: &str) -> PartyCreateSpec {
         external_ref: None,
         notes: String::new(),
         default_payment_terms_id: None,
+        credit_limit: None,
+        default_currency: None,
+        tax_treatment: None,
         roles: vec![PartyRoleKind::Customer],
         addresses: vec![],
         channels: vec![],
@@ -160,6 +163,9 @@ pub fn update(party_id: uuid::Uuid, version: i64) -> PartyUpdateSpec {
         status: None,
         notes: None,
         default_payment_terms_id: None,
+        credit_limit: None,
+        default_currency: None,
+        tax_treatment: None,
         open_roles: vec![],
         close_roles: vec![],
         addresses: vec![],
@@ -415,4 +421,217 @@ pub async fn p1b_default_terms_must_exist_in_the_entity(reg: &DbRegistry, t: &Te
         .await,
         0
     );
+}
+
+/// True when a command was refused: an error, or a receipt that is not SUCCEEDED.
+pub fn refused(
+    r: &Result<Execution, core_lib::finance::commercial::master_data::MasterDataError>,
+) -> bool {
+    match r {
+        Err(_) => true,
+        Ok(Execution::Committed { receipt, .. }) => receipt.state.as_str() != "SUCCEEDED",
+        Ok(_) => false,
+    }
+}
+
+pub fn tax(jurisdiction: &str, ty: &str, value: &str) -> TaxIdentityInput {
+    TaxIdentityInput {
+        jurisdiction: jurisdiction.into(),
+        identity_type: ty.into(),
+        identity_value: value.into(),
+        valid_from: None,
+        valid_to: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P3 (stored) — tax identities are checked per type and stored normalized.
+// ---------------------------------------------------------------------------
+pub async fn p3_tax_identities_are_validated_and_stored_normalized(reg: &DbRegistry, t: &Tenant) {
+    // A GSTIN with a wrong check digit is refused and nothing is created.
+    let mut bad = spec("Bad Gstin Co");
+    bad.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZA")];
+    assert!(
+        refused(&md::create_party(reg, &t.ctx, "p3-bad", bad).await),
+        "bad checksum refused"
+    );
+    assert_eq!(
+        count(
+            reg,
+            t,
+            "SELECT count(*) AS n FROM parties WHERE display_name = 'Bad Gstin Co'"
+        )
+        .await,
+        0,
+        "a refused command leaves no party behind"
+    );
+
+    // Lower case and spaces are normalized before storing.
+    let mut ok = spec("Good Gstin Co");
+    ok.tax_identities = vec![
+        tax("IN", "gstin", " 27aapfu0939f1zv "),
+        tax("IN", "PAN", "aapfu0939f"),
+    ];
+    let (id, v) = make_party(reg, t, "p3-ok", ok).await;
+    let p = get_party(reg, t, &id.to_string()).await;
+    let ids = p["tax_identities"].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    let gstin = ids
+        .iter()
+        .find(|i| i["identity_type"] == "GSTIN")
+        .expect("GSTIN stored upper-case");
+    assert_eq!(gstin["identity_value"], "27AAPFU0939F1ZV");
+    assert_eq!(gstin["state_name"], "Maharashtra");
+    assert_eq!(gstin["pan"], "AAPFU0939F");
+    assert_eq!(gstin["checksum_valid"], true);
+
+    // An update with an invalid PAN is refused and the old value survives.
+    let mut u = update(id, v);
+    u.tax_identities = vec![tax("IN", "PAN", "NOTAPAN")];
+    assert!(refused(&md::update_party(reg, &t.ctx, "p3-upd", u).await));
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(
+        p["row_version"], v,
+        "a refused update does not advance the version"
+    );
+    assert!(p["tax_identities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["identity_value"] == "AAPFU0939F"));
+}
+
+// ---------------------------------------------------------------------------
+// P4 — state derivation and mismatch warnings reach the record and the receipt.
+// ---------------------------------------------------------------------------
+pub async fn p4_state_mismatch_and_missing_gstin_are_warnings_not_errors(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    let mut s = spec("Mismatch Traders");
+    s.tax_treatment = Some(TaxTreatment::Registered);
+    s.addresses = vec![address(
+        AddressKind::Billing,
+        "b",
+        "1 Lake Road",
+        "Karnataka",
+        true,
+    )];
+    s.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZV")];
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p4-create", s)
+            .await
+            .expect("a mismatch is not an error"),
+        "create",
+    );
+    let warnings = out["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["code"], "state_mismatch");
+    let id = out["party_id"].as_str().unwrap().to_string();
+
+    let p = get_party(reg, t, &id).await;
+    let w = p["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0]["address_id"], p["addresses"][0]["address_id"]);
+
+    // Fixing the region clears the warning.
+    let addr_id: uuid::Uuid = p["addresses"][0]["address_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut u = update(id.parse().unwrap(), p["row_version"].as_i64().unwrap());
+    let mut a = address(
+        AddressKind::Billing,
+        "b",
+        "1 Lake Road",
+        "Maharashtra",
+        true,
+    );
+    a.address_id = Some(addr_id);
+    u.addresses = vec![a];
+    let out = committed(
+        md::update_party(reg, &t.ctx, "p4-fix", u).await.unwrap(),
+        "fix",
+    );
+    assert_eq!(out["warnings"].as_array().unwrap().len(), 0);
+
+    // Registered with no GSTIN at all warns; an overseas party does not.
+    let mut r = spec("No Gstin Co");
+    r.tax_treatment = Some(TaxTreatment::Registered);
+    r.addresses = vec![address(
+        AddressKind::Billing,
+        "b",
+        "2 Hill Road",
+        "Gujarat",
+        true,
+    )];
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p4-nogstin", r)
+            .await
+            .unwrap(),
+        "no gstin",
+    );
+    assert_eq!(out["warnings"][0]["code"], "missing_gstin");
+    let mut o = spec("Overseas Co");
+    o.tax_treatment = Some(TaxTreatment::Overseas);
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p4-overseas", o)
+            .await
+            .unwrap(),
+        "overseas",
+    );
+    assert_eq!(out["warnings"].as_array().unwrap().len(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// P5 (stored) — credit limit, default currency and tax treatment round-trip exactly.
+// ---------------------------------------------------------------------------
+pub async fn p5_credit_limit_currency_and_treatment_round_trip(reg: &DbRegistry, t: &Tenant) {
+    let mut s = spec("Credit Co");
+    s.credit_limit = Some("125000.5".into());
+    s.default_currency = Some("INR".into());
+    s.tax_treatment = Some(TaxTreatment::Composition);
+    let (id, v) = make_party(reg, t, "p5-create", s).await;
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(
+        p["credit_limit"], "125000.5000",
+        "exact four-digit decimal text, never a float"
+    );
+    assert_eq!(p["default_currency"], "INR");
+    assert_eq!(p["tax_treatment"], "COMPOSITION");
+
+    // An update changes only what it names.
+    let mut u = update(id, v);
+    u.credit_limit = Some("0.0001".into());
+    committed(
+        md::update_party(reg, &t.ctx, "p5-upd", u).await.unwrap(),
+        "update",
+    );
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(p["credit_limit"], "0.0001");
+    assert_eq!(p["default_currency"], "INR");
+    assert_eq!(p["tax_treatment"], "COMPOSITION");
+
+    // Refused: negative, five fractional digits, bad currency. Nothing changes.
+    for (i, (limit, cur)) in [
+        (Some("-1"), None),
+        (Some("1.00001"), None),
+        (None, Some("inr")),
+        (None, Some("RUPEE")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut u = update(id, p["row_version"].as_i64().unwrap());
+        u.credit_limit = limit.map(str::to_string);
+        u.default_currency = cur.map(str::to_string);
+        assert!(
+            refused(&md::update_party(reg, &t.ctx, &format!("p5-bad-{i}"), u).await),
+            "case {i}"
+        );
+    }
+    let after = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(after["credit_limit"], "0.0001");
+    assert_eq!(after["row_version"], p["row_version"]);
 }

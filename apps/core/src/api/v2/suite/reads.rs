@@ -152,6 +152,7 @@ SELECT p.party_id::text AS party_id,
        p.display_name, p.party_kind, p.status, p.external_ref, p.notes,
        p.row_version, p.created_at, p.updated_at,
        p.default_payment_terms_id::text AS default_payment_terms_id,
+       p.credit_limit::text AS credit_limit, p.default_currency, p.tax_treatment,
        (SELECT jsonb_build_object(
                    'payment_terms_id', t.payment_terms_id, 'code', t.code,
                    'label', t.label, 'due_days', t.due_days)
@@ -541,10 +542,57 @@ async fn get_party(
                 vec![s(r.entity().to_string()), s(party_id.to_string())],
             )
             .await?;
-            wire::found(items.into_iter().next())
+            wire::found(items.into_iter().next().map(with_derived_party_facts))
         })
     })
     .await
+}
+
+/// Adds what Postgres cannot compute: for each GSTIN its state and PAN, and the
+/// record's warnings (spec party-item-data 2.3, 2.4). Pure over the row.
+pub fn with_derived_party_facts(mut row: Value) -> Value {
+    use crate::finance::commercial::master_data::validate as v;
+    let mut facts = v::PartyFacts {
+        tax_treatment: row
+            .get("tax_treatment")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        ..Default::default()
+    };
+    if let Some(ids) = row.get_mut("tax_identities").and_then(Value::as_array_mut) {
+        for id in ids.iter_mut() {
+            let field = |k: &str| id.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let (j, t, val) = (
+                field("jurisdiction"),
+                field("identity_type"),
+                field("identity_value"),
+            );
+            if j == "IN" && t.eq_ignore_ascii_case("GSTIN") {
+                if let Some((code, pan)) = v::gstin_parts(&val) {
+                    id["state_code"] = json!(code);
+                    id["state_name"] = json!(v::state_name(code));
+                    id["pan"] = json!(pan);
+                    id["checksum_valid"] = json!(true);
+                } else {
+                    id["checksum_valid"] = json!(false);
+                }
+            }
+            facts.identities.push((j, t, val));
+        }
+    }
+    if let Some(addrs) = row.get("addresses").and_then(Value::as_array) {
+        for a in addrs {
+            let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+            facts.addresses.push((
+                s("address_id").unwrap_or_default(),
+                s("country_code").unwrap_or_default(),
+                s("region"),
+            ));
+        }
+    }
+    row["warnings"] =
+        crate::finance::commercial::master_data::service::warnings_json(&v::warnings(&facts));
+    row
 }
 
 /// `commercial/list_beneficiaries` — a party's payee bank records, masked. The

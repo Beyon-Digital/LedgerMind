@@ -92,6 +92,23 @@ fn opt_uuid_v(v: Option<Uuid>) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// Warnings as the wire shape clients render: a stable `code`, a sentence and,
+/// for an address warning, the address it is about.
+pub fn warnings_json(warnings: &[super::validate::Warning]) -> serde_json::Value {
+    serde_json::Value::Array(
+        warnings
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "code": w.code,
+                    "message": w.message,
+                    "address_id": w.address_id,
+                })
+            })
+            .collect(),
+    )
+}
+
 fn require_party_write(ctx: &ResolvedExecutionContext) -> Result<(), MasterDataError> {
     if !ctx.has_capability(capability::PARTY_WRITE) {
         return Err(MasterDataError::forbidden("capability:party:write"));
@@ -125,12 +142,16 @@ pub async fn create_party(
             let roles = super::parties::live_roles(tx, party.party_id)
                 .await
                 .map_err(MasterDataError::into_command)?;
+            let warnings = super::parties::warnings_for(tx, party.party_id)
+                .await
+                .map_err(MasterDataError::into_command)?;
             let result = serde_json::json!({
                 "party_id": party.party_id.to_string(),
                 "adopted": adopted,
                 "status": party.status.as_str(),
                 "row_version": party.row_version,
                 "roles": roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+                "warnings": warnings_json(&warnings),
             });
             let mut effects = vec![effect(
                 EFFECT_PARTY,
@@ -189,11 +210,15 @@ pub async fn update_party(
             let roles = super::parties::live_roles(tx, party.party_id)
                 .await
                 .map_err(MasterDataError::into_command)?;
+            let warnings = super::parties::warnings_for(tx, party.party_id)
+                .await
+                .map_err(MasterDataError::into_command)?;
             let result = serde_json::json!({
                 "party_id": party.party_id.to_string(),
                 "status": party.status.as_str(),
                 "row_version": party.row_version,
                 "roles": roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+                "warnings": warnings_json(&warnings),
             });
             Ok(uow::succeeded(
                 result,
