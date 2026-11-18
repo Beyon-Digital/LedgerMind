@@ -76,6 +76,9 @@ mod digest;
 #[path = "../../src/finance/commercial/master_data/error.rs"]
 mod error;
 #[allow(dead_code)]
+#[path = "../../src/finance/commercial/master_data/import.rs"]
+mod import;
+#[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/merge.rs"]
 mod merge;
 #[allow(dead_code)]
