@@ -1848,14 +1848,25 @@ async fn v2_reporting_reads_answer_over_posted_journals() {
     assert_eq!(data["expenses"]["total"], "0.0000", "{data}");
     assert_eq!(data["net_income"], "500.0000", "{data}");
 
-    // balance_sheet — typed sections; liabilities_plus_equity excludes
-    // current-period income (the same semantics the v1 route served).
+    // balance_sheet — typed sections; equity carries the 500.0000 of profit
+    // not yet closed to equity as its own row, so the sheet balances without
+    // a closing entry (it did not before: 1700 assets against 1200 equity).
     let (status, body) = get(&fx, "/api/v2/finance/reads/reporting/balance_sheet").await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     let data = &body["data"];
     assert_eq!(data["assets"]["total"], "1700.0000", "{data}");
-    assert_eq!(data["equity"]["total"], "1200.0000", "{data}");
-    assert_eq!(data["liabilities_plus_equity"], "1200.0000", "{data}");
+    assert_eq!(data["equity"]["total"], "1700.0000", "{data}");
+    assert_eq!(data["liabilities_plus_equity"], "1700.0000", "{data}");
+    assert_eq!(data["balanced"], true, "{data}");
+    assert!(
+        data["equity"]["rows"]
+            .as_array()
+            .expect("equity rows")
+            .iter()
+            .any(|r| r["account_name"] == "Earnings not yet closed to equity"
+                && r["net_balance"] == "500.0000"),
+        "{data}"
+    );
 
     // Date-bound variant answers too — bounds filter `posted_at` (posting
     // instant, same v1 semantics), so use the actual posting dates rather

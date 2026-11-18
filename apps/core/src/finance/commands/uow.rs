@@ -146,13 +146,13 @@ tokio::task_local! {
 
 /// The catalog connection of the command currently executing, when called
 /// from inside [`execute`]; `None` outside a unit of work.
-pub(crate) fn ambient_catalog() -> Option<sea_orm::DatabaseConnection> {
+pub fn ambient_catalog() -> Option<sea_orm::DatabaseConnection> {
     AMBIENT.try_with(|a| a.catalog.clone()).ok()
 }
 
 /// Attach a machine-readable note (e.g. `sod_waiver`) to the executing
 /// command's audit row. A no-op outside [`execute`].
-pub(crate) fn record_audit_note(key: &str, value: serde_json::Value) {
+pub fn record_audit_note(key: &str, value: serde_json::Value) {
     let _ = AMBIENT.try_with(|a| {
         if let Ok(mut notes) = a.notes.lock() {
             notes.insert(key.to_string(), value);

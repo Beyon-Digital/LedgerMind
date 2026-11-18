@@ -28,6 +28,9 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod config {
+    pub use core_lib::config::*;
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
