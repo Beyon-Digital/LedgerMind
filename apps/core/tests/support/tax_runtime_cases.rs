@@ -165,7 +165,7 @@ pub async fn p4_bundled_packs_install_once_through_the_registry(
     tenants: &[Tenant],
 ) {
     let t = &tenants[0];
-    let target = target_for(reg, &t).await;
+    let target = target_for(reg, t).await;
     let entity = store::ensure_bundled(reg, target.clone())
         .await
         .expect("first seed");
