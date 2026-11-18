@@ -24,6 +24,8 @@ pub static OPS: &[&str] = &[
     "close.period.request_reopen",
     "close.fiscal_year.open",
     crate::finance::commercial::master_data::OP_PARTY_MERGE,
+    crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
+    crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -95,6 +97,116 @@ async fn merge_party(State(state): State<AppState>, headers: HeaderMap, body: By
     .await
 }
 
+/// `commercial.party.import_rows` — the confirmed rows of a CSV import.
+async fn import_party_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{CommitRow, MAX_ROWS};
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
+        |c| {
+            Box::pin(async move {
+                let items = c
+                    .payload
+                    .get("rows")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| ApiErr::invalid_field("rows", "expected_array"))?;
+                if items.is_empty() || items.len() > MAX_ROWS {
+                    return Err(ApiErr::invalid_field("rows", "batch_size"));
+                }
+                let rows = items
+                    .iter()
+                    .map(CommitRow::from_json)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| ApiErr::invalid_field("rows", e))?;
+                Ok(crate::finance::commercial::master_data::import_party_rows(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    c.payload.clone(),
+                    rows,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `commercial.party.bulk_update` — one patch for many parties.
+async fn bulk_update_parties(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{BulkPatch, MAX_ROWS};
+    use crate::finance::commercial::master_data::types::{
+        PartyRoleKind, PartyStatus, TaxTreatment,
+    };
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
+        |c| {
+            Box::pin(async move {
+                let list = c
+                    .payload
+                    .get("parties")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| ApiErr::invalid_field("parties", "expected_array"))?;
+                if list.is_empty() || list.len() > MAX_ROWS {
+                    return Err(ApiErr::invalid_field("parties", "batch_size"));
+                }
+                let targets = list
+                    .iter()
+                    .map(|p| {
+                        Ok((
+                            wire::uuid_field(p, "party_id")?,
+                            wire::i64_field(p, "expected_version")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, ApiErr>>()?;
+                let roles = |field: &str| -> Result<Vec<PartyRoleKind>, ApiErr> {
+                    wire::opt_list_field(c.payload, field, wire::enum_v::<PartyRoleKind>)
+                        .map(Option::unwrap_or_default)
+                };
+                let patch = BulkPatch {
+                    status: wire::opt_enum_field::<PartyStatus>(c.payload, "status")?,
+                    add_roles: roles("add_roles")?,
+                    remove_roles: roles("remove_roles")?,
+                    default_payment_terms_id: wire::opt_uuid_field(
+                        c.payload,
+                        "default_payment_terms_id",
+                    )?,
+                    default_currency: wire::opt_string_field(c.payload, "default_currency")?,
+                    tax_treatment: wire::opt_enum_field::<TaxTreatment>(
+                        c.payload,
+                        "tax_treatment",
+                    )?,
+                };
+                Ok(
+                    crate::finance::commercial::master_data::bulk_update_parties(
+                        c.registry,
+                        c.ctx,
+                        c.key(),
+                        c.payload.clone(),
+                        targets,
+                        patch,
+                    )
+                    .await?,
+                )
+            })
+        },
+    )
+    .await
+}
+
 /// `close.period.request_reopen` — see `close::service::period_request_reopen`.
 async fn request_reopen(
     State(state): State<AppState>,
@@ -160,5 +272,13 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/commercial.party.merge",
             post(merge_party),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.import_rows",
+            post(import_party_rows),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.bulk_update",
+            post(bulk_update_parties),
         )
 }

@@ -11,10 +11,11 @@
 //! Rows are produced by Postgres (`to_jsonb`) so the response keys are the SQL
 //! column aliases written below.
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::Router;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, Value as DbValue};
@@ -34,6 +35,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "commercial",
         "get_party",
         "/api/v2/finance/reads/commercial/get_party",
+    ),
+    (
+        "commercial",
+        "preview_party_import",
+        "/api/v2/finance/reads/commercial/preview_party_import",
     ),
     (
         "commercial",
@@ -673,6 +679,55 @@ async fn find_party_duplicates(
     .await
 }
 
+/// `commercial/preview_party_import` — classify the rows of a CSV import
+/// WITHOUT writing: `create`, `update` (with the fields that would change),
+/// `duplicate` or `invalid`. A read, so it runs in a read-only transaction; the
+/// parsed rows travel in a POST body because they do not fit a query string.
+async fn preview_party_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{self, ImportRow, MAX_ROWS};
+    let rows: Result<Vec<ImportRow>, ApiErr> = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| ApiErr::invalid_field("body", "expected_json"))
+        .and_then(|v| {
+            let items = v
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ApiErr::invalid_field("rows", "expected_array"))?;
+            if items.is_empty() || items.len() > MAX_ROWS {
+                return Err(ApiErr::invalid_field("rows", "batch_size"));
+            }
+            items
+                .iter()
+                .map(ImportRow::from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ApiErr::invalid_field("rows", e))
+        });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let items = import::preview(tx, r.entity(), &rows).await?;
+            let count = |action: &str| items.iter().filter(|i| i.action == action).count();
+            Ok(json!({
+                "items": items.iter().map(import::PreviewItem::to_json).collect::<Vec<_>>(),
+                "counts": {
+                    "create": count("create"),
+                    "update": count("update"),
+                    "duplicate": count("duplicate"),
+                    "invalid": count("invalid"),
+                },
+            }))
+        })
+    })
+    .await
+}
+
 /// `commercial/list_beneficiaries` — a party's payee bank records, masked. The
 /// sealed reference and detail hash are never returned.
 async fn list_beneficiaries(
@@ -1187,6 +1242,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/commercial/find_party_duplicates",
             get(find_party_duplicates),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/preview_party_import",
+            post(preview_party_import),
         )
         .route(
             "/api/v2/finance/reads/commercial/list_beneficiaries",

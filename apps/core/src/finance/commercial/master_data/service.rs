@@ -26,6 +26,8 @@ use crate::finance::commands::uow::Execution;
 pub const OP_PARTY_CREATE: &str = "commercial.party.create";
 pub const OP_PARTY_UPDATE: &str = "commercial.party.update";
 pub const OP_PARTY_MERGE: &str = "commercial.party.merge";
+pub const OP_PARTY_IMPORT_ROWS: &str = "commercial.party.import_rows";
+pub const OP_PARTY_BULK_UPDATE: &str = "commercial.party.bulk_update";
 pub const OP_BENEFICIARY_REGISTER: &str = "commercial.beneficiary.register";
 pub const OP_BENEFICIARY_REVISE: &str = "commercial.beneficiary.revise";
 pub const OP_CONTACT_MAP: &str = "commercial.contact.map";
@@ -556,6 +558,103 @@ pub async fn merge_parties(
                         Some(spec.source_party_id.to_string()),
                     ),
                 ],
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.party.import_rows` — import the rows a person confirmed after the
+/// preview, all in one transaction (the file is imported whole or not at all).
+/// `echo` is the request payload, so a replay with different rows under the
+/// same key is a conflict, not a silent reuse.
+pub async fn import_party_rows(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    echo: serde_json::Value,
+    rows: Vec<super::import::CommitRow>,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let env = envelope(ctx, OP_PARTY_IMPORT_ROWS, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let report = super::import::apply(tx, &inv, &rows)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "created": report.created,
+                "updated": report.updated,
+                "unchanged": report.unchanged,
+                "party_ids": report.party_ids.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+            });
+            let effects = report
+                .party_ids
+                .iter()
+                .map(|id| {
+                    effect(
+                        EFFECT_PARTY,
+                        format!("party:{id}"),
+                        None,
+                        Some(id.to_string()),
+                    )
+                })
+                .collect();
+            Ok(uow::succeeded(
+                result,
+                report
+                    .party_ids
+                    .iter()
+                    .map(|id| bid("parties", id))
+                    .collect(),
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.party.bulk_update` — one patch for many parties. A party whose
+/// version moved, or that cannot take the change, is skipped and reported.
+pub async fn bulk_update_parties(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    echo: serde_json::Value,
+    targets: Vec<(Uuid, i64)>,
+    patch: super::import::BulkPatch,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let env = envelope(ctx, OP_PARTY_BULK_UPDATE, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let report = super::import::bulk_update(tx, &inv, &targets, &patch)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "updated": report.updated.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+                "skipped": report.skipped.iter().map(|(id, reason)| {
+                    serde_json::json!({"party_id": id.to_string(), "reason": reason})
+                }).collect::<Vec<_>>(),
+            });
+            let effects = report
+                .updated
+                .iter()
+                .map(|id| {
+                    effect(
+                        EFFECT_PARTY,
+                        format!("party:{id}"),
+                        None,
+                        Some(id.to_string()),
+                    )
+                })
+                .collect();
+            Ok(uow::succeeded(
+                result,
+                report.updated.iter().map(|id| bid("parties", id)).collect(),
+                effects,
             ))
         })
     })

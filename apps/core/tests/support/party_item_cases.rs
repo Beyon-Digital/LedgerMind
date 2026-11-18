@@ -11,6 +11,9 @@ use core_lib::auth::TenantContext;
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::ResolvedExecutionContext;
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::master_data::import::{
+    BulkPatch, CommitRow, ImportRow, PreviewItem,
+};
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{
     AddressInput, AddressKind, ChannelInput, ChannelKind, PartyClearField, PartyCreateSpec,
@@ -1263,4 +1266,306 @@ pub async fn p11_reactivating_restores_the_same_party(reg: &DbRegistry, t: &Tena
     let p = get_party(reg, t, &id.to_string()).await;
     assert_eq!(p["channels"].as_array().unwrap().len(), 1, "history intact");
     assert_eq!(p["row_version"], v + 2);
+}
+
+// ---------------------------------------------------------------------------
+// P12 — the import preview writes nothing; the commit applies exactly the
+// previewed create and update rows; a re-import creates nothing.
+// ---------------------------------------------------------------------------
+async fn preview_rows(reg: &DbRegistry, t: &Tenant, rows: &[ImportRow]) -> Vec<PreviewItem> {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let out =
+        core_lib::finance::commercial::master_data::import::preview(&tx, t.ctx.entity_id(), rows)
+            .await
+            .expect("preview");
+    tx.rollback().await.ok();
+    out
+}
+
+fn irow(row: i64, name: &str) -> ImportRow {
+    ImportRow {
+        row,
+        name: name.into(),
+        roles: vec!["CUSTOMER".into()],
+        ..Default::default()
+    }
+}
+
+fn commit_rows(rows: &[ImportRow], items: &[PreviewItem]) -> Vec<CommitRow> {
+    items
+        .iter()
+        .filter(|i| i.action == "create" || (i.action == "update" && !i.changes.is_empty()))
+        .map(|i| CommitRow {
+            row: rows.iter().find(|r| r.row == i.row).unwrap().clone(),
+            create: i.action == "create",
+            party_id: i.party_id,
+            expected_version: i.row_version,
+        })
+        .collect()
+}
+
+pub async fn p12_import_previews_without_writing_and_commits_exactly_the_preview(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    make_terms(reg, t, "NET30", 30).await;
+    let mut acme = spec("Acme Traders");
+    acme.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZV")];
+    make_party(reg, t, "p12-acme", acme).await;
+    make_party(reg, t, "p12-bright", spec("Bright Supplies")).await;
+
+    let mut new = irow(2, "Cobalt Works");
+    new.email = Some("hello@cobalt.test".into());
+    new.tax_number = Some("06AAACM5586C1ZL".into());
+    new.payment_terms = Some("NET30".into());
+    new.credit_limit = Some("1000".into());
+    new.address_line1 = Some("4 Forge Lane".into());
+    new.address_region = Some("Karnataka".into());
+    let mut by_tax = irow(3, "Acme Traders Pvt Ltd");
+    by_tax.tax_number = Some("27AAPFU0939F1ZV".into());
+    by_tax.email = Some("ap@acme.test".into());
+    let mut by_name = irow(4, "BRIGHT supplies");
+    by_name.phone = Some("+91 80 5550103".into());
+    let no_name = irow(5, "");
+    let repeat = {
+        let mut r = irow(6, "Cobalt Works");
+        r.tax_number = Some("06AAACM5586C1ZL".into());
+        r
+    };
+    let mut bad_terms = irow(7, "Delta Co");
+    bad_terms.payment_terms = Some("NET99".into());
+    let rows = vec![new, by_tax, by_name, no_name, repeat, bad_terms];
+
+    let parties_before = count(reg, t, "SELECT count(*) AS n FROM parties").await;
+    let first = preview_rows(reg, t, &rows).await;
+    let second = preview_rows(reg, t, &rows).await;
+    assert_eq!(first, second, "the same file previews the same way");
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before,
+        "preview writes nothing"
+    );
+    let actions: Vec<_> = first.iter().map(|i| i.action).collect();
+    assert_eq!(
+        actions,
+        vec![
+            "create",
+            "update",
+            "update",
+            "invalid",
+            "duplicate",
+            "invalid"
+        ],
+        "{first:#?}"
+    );
+    assert_eq!(
+        first[1].changes,
+        vec!["email"],
+        "matched by tax number; only the email differs"
+    );
+    assert_eq!(
+        first[2].changes,
+        vec!["phone"],
+        "matched by normalized name"
+    );
+    assert!(first[3].errors[0].contains("Name is required"));
+    assert!(
+        first[4].errors[0].contains("row 2"),
+        "repeat in the file points at the first row"
+    );
+    assert!(first[5].errors[0].contains("NET99"));
+
+    // Commit exactly the previewed create and update rows.
+    let chosen = commit_rows(&rows, &first);
+    assert_eq!(chosen.len(), 3);
+    let echo = serde_json::json!({"rows": chosen.iter().map(|c| c.row.row).collect::<Vec<_>>()});
+    let out = committed(
+        md::import_party_rows(reg, &t.ctx, "p12-import", echo.clone(), chosen.clone())
+            .await
+            .expect("import"),
+        "import",
+    );
+    assert_eq!(
+        (out["created"].as_i64(), out["updated"].as_i64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before + 1
+    );
+    let cobalt = count(reg, t, "SELECT count(*) AS n FROM parties p JOIN party_addresses a USING (party_id) JOIN party_contact_channels c USING (party_id) JOIN party_tax_identities x USING (party_id) WHERE p.display_name = 'Cobalt Works' AND p.credit_limit = 1000 AND p.default_payment_terms_id IS NOT NULL").await;
+    assert_eq!(cobalt, 1, "the new record carries every imported cell");
+
+    // The same file again: nothing is new, nothing changes.
+    let again = preview_rows(reg, t, &rows).await;
+    let actions: Vec<_> = again.iter().map(|i| i.action).collect();
+    assert_eq!(actions[..3], ["update", "update", "update"], "{again:#?}");
+    assert!(
+        again[..3].iter().all(|i| i.changes.is_empty()),
+        "already up to date: {again:#?}"
+    );
+    assert!(
+        commit_rows(&rows, &again).is_empty(),
+        "there is nothing left to import"
+    );
+    // Replaying the first commit returns its receipt and does not import twice.
+    let replay = md::import_party_rows(reg, &t.ctx, "p12-import", echo, chosen)
+        .await
+        .expect("replay");
+    assert!(matches!(replay, Execution::Replay { .. }));
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before + 1
+    );
+
+    // Atomic: one bad row among good ones imports none of them.
+    let (_, version) = make_party(reg, t, "p12-edge", spec("Edge Co")).await;
+    let mut good = irow(2, "Fresh Co One");
+    good.email = Some("one@fresh.test".into());
+    let mut stale = irow(3, "Edge Co");
+    stale.phone = Some("+91 11 5550104".into());
+    let before = count(reg, t, "SELECT count(*) AS n FROM parties").await;
+    let all_or_nothing = vec![
+        CommitRow {
+            row: good,
+            create: true,
+            party_id: None,
+            expected_version: None,
+        },
+        CommitRow {
+            row: stale,
+            create: false,
+            party_id: Some(
+                uuid::Uuid::parse_str(
+                    &text_of(
+                        reg,
+                        t,
+                        "SELECT party_id::text AS v FROM parties WHERE display_name = 'Edge Co'",
+                    )
+                    .await,
+                )
+                .unwrap(),
+            ),
+            expected_version: Some(version + 9),
+        },
+    ];
+    assert!(refused(
+        &md::import_party_rows(
+            reg,
+            &t.ctx,
+            "p12-atomic",
+            serde_json::json!({}),
+            all_or_nothing
+        )
+        .await
+    ));
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        before,
+        "nothing was imported"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P13 — bulk edit applies to every current party and skips, rather than fails on, the rest.
+// ---------------------------------------------------------------------------
+pub async fn p13_bulk_update_applies_and_reports_skipped_parties(reg: &DbRegistry, t: &Tenant) {
+    let (a, av) = make_party(reg, t, "p13-a", spec("Bulk A")).await;
+    let (b, bv) = make_party(reg, t, "p13-b", spec("Bulk B")).await;
+    let (c, cv) = make_party(reg, t, "p13-c", spec("Bulk C")).await;
+    // C moves on after the list was read.
+    let mut u = update(c, cv);
+    u.notes = Some("changed elsewhere".into());
+    committed(
+        md::update_party(reg, &t.ctx, "p13-move", u).await.unwrap(),
+        "move",
+    );
+
+    let patch = BulkPatch {
+        status: Some(PartyStatus::Inactive),
+        add_roles: vec![PartyRoleKind::Payee],
+        ..Default::default()
+    };
+    let out = committed(
+        md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-bulk",
+            serde_json::json!({}),
+            vec![(a, av), (b, bv), (c, cv)],
+            patch,
+        )
+        .await
+        .expect("bulk"),
+        "bulk",
+    );
+    assert_eq!(out["updated"].as_array().unwrap().len(), 2);
+    let skipped = out["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["party_id"], c.to_string());
+    assert!(
+        skipped[0]["reason"].as_str().unwrap().contains("parties"),
+        "{skipped:?}"
+    );
+    for id in [a, b] {
+        let p = get_party(reg, t, &id.to_string()).await;
+        assert_eq!(p["status"], "INACTIVE");
+        assert_eq!(p["roles"], serde_json::json!(["CUSTOMER", "PAYEE"]));
+    }
+    let untouched = get_party(reg, t, &c.to_string()).await;
+    assert_eq!(
+        untouched["status"], "ACTIVE",
+        "a skipped party is left exactly as it was"
+    );
+    assert_eq!(untouched["row_version"], cv + 1);
+
+    // Removing a party's only role is skipped, not applied halfway.
+    let (d, dv) = make_party(reg, t, "p13-d", spec("Bulk D")).await;
+    let out = committed(
+        md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-roles",
+            serde_json::json!({"n": 2}),
+            vec![(d, dv)],
+            BulkPatch {
+                remove_roles: vec![PartyRoleKind::Customer],
+                status: Some(PartyStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap(),
+        "roles",
+    );
+    assert_eq!(out["updated"].as_array().unwrap().len(), 0);
+    assert!(out["skipped"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("party_needs_at_least_one_role"));
+    let d_after = get_party(reg, t, &d.to_string()).await;
+    assert_eq!(
+        (d_after["status"].as_str(), d_after["row_version"].as_i64()),
+        (Some("ACTIVE"), Some(dv))
+    );
+
+    // An empty patch is refused.
+    assert!(refused(
+        &md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-empty",
+            serde_json::json!({"n": 3}),
+            vec![(d, dv)],
+            BulkPatch::default()
+        )
+        .await
+    ));
 }

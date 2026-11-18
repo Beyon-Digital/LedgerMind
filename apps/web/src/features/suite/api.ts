@@ -420,6 +420,113 @@ export async function mergeParties(
   return result;
 }
 
+// ---- bulk import and edit (spec party-item-data 4.x) -----------------------
+
+export type ImportAction = "create" | "update" | "duplicate" | "invalid";
+
+/** The server's verdict on one CSV row. Nothing is written by a preview. */
+export interface ImportPreviewItem {
+  row: number;
+  name: string;
+  action: ImportAction;
+  /** The party an `update` or `duplicate` row matched. */
+  party_id: string | null;
+  row_version: number | null;
+  matched_name: string | null;
+  /** Fields an `update` would change. Empty means the row is already up to date. */
+  changes: string[];
+  /** Why a row is `invalid` or `duplicate`, one sentence each. */
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ImportPreview {
+  items: ImportPreviewItem[];
+  counts: Record<ImportAction, number>;
+}
+
+/** What the commit sends for one row: the file's cells plus the preview's decision. */
+export type ImportCommitRow = Record<string, unknown> & {
+  row: number;
+  action: "create" | "update";
+  party_id?: string;
+  expected_version?: number;
+};
+
+/** `reads/commercial/preview_party_import`: a read that takes the parsed rows in a
+ * POST body (they do not fit a query string). It runs in a read-only transaction. */
+export async function previewPartyImport(
+  rows: readonly object[],
+  options: CallOptions = {},
+): Promise<ImportPreview> {
+  return unwrapV2Read<ImportPreview>(
+    await requestJson<unknown>(
+      "/api/v2/finance/reads/commercial/preview_party_import",
+      { method: "POST", body: JSON.stringify({ rows }) },
+      options,
+    ),
+  );
+}
+
+export interface ImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+}
+
+/** `commercial.party.import_rows`: every row in one transaction, so the file is
+ * imported whole or not at all. One attempt key per confirm; a retry reuses it. */
+export async function importParties(
+  rows: readonly ImportCommitRow[],
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<ImportResult> {
+  const payload: JsonRecord = { rows: rows as unknown as JsonRecord[] };
+  const result = await command("commercial.party.import_rows", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    created: Number(out.created ?? 0),
+    updated: Number(out.updated ?? 0),
+    unchanged: Number(out.unchanged ?? 0),
+  };
+}
+
+export interface BulkPatch {
+  status?: "ACTIVE" | "INACTIVE";
+  add_roles?: PartyRole[];
+  remove_roles?: PartyRole[];
+  default_payment_terms_id?: string;
+  default_currency?: string;
+  tax_treatment?: TaxTreatment;
+}
+
+export interface BulkResult {
+  updated: string[];
+  skipped: Array<{ party_id: string; reason: string }>;
+}
+
+/** `commercial.party.bulk_update`: one patch for many parties. A party whose
+ * version moved is skipped and reported; the rest still apply. */
+export async function bulkUpdateParties(
+  parties: ReadonlyArray<{ party_id: string; row_version: number }>,
+  patch: BulkPatch,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<BulkResult> {
+  const payload: JsonRecord = {
+    parties: parties.map((p) => ({ party_id: p.party_id, expected_version: p.row_version })),
+    ...(patch as unknown as JsonRecord),
+  };
+  const result = await command("commercial.party.bulk_update", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    updated: (out.updated as string[] | undefined) ?? [],
+    skipped: (out.skipped as BulkResult["skipped"] | undefined) ?? [],
+  };
+}
+
 /** `commercial.terms.upsert`: terms are keyed by code. */
 export async function upsertPaymentTerms(
   input: { code: string; label: string; due_days: number },

@@ -630,6 +630,17 @@ pub async fn create(
     inv: &Invocation,
     spec: &super::types::PartyCreateSpec,
 ) -> Result<(Party, bool), MasterDataError> {
+    create_with_key(tx, inv, spec, &inv.envelope.idempotency_key).await
+}
+
+/// [`create`] with an explicit key naming the new party's id, so a batch can
+/// create many parties under one command (the bulk import derives one key per row).
+pub async fn create_with_key(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    spec: &super::types::PartyCreateSpec,
+    idempotency_key: &str,
+) -> Result<(Party, bool), MasterDataError> {
     validate_party_input(
         &spec.display_name,
         spec.external_ref.as_deref(),
@@ -654,7 +665,7 @@ pub async fn create(
         }
     }
 
-    let party_id = digest::party_identity(&entity_id, &inv.envelope.idempotency_key);
+    let party_id = digest::party_identity(&entity_id, idempotency_key);
     insert_party(tx, inv, party_id, spec).await?;
 
     for role in &spec.roles {
@@ -719,6 +730,20 @@ pub async fn update(
         return Err(MasterDataError::forbidden("clear_and_set_conflict"));
     }
 
+    // An update never leaves a party with no open role (requirement 1.5). Checked
+    // before the first write so a bulk edit can skip this party cleanly.
+    if !spec.close_roles.is_empty() {
+        let remaining = live_roles(tx, spec.party_id)
+            .await?
+            .iter()
+            .map(|r| r.role)
+            .filter(|r| !spec.close_roles.contains(r))
+            .chain(spec.open_roles.iter().copied())
+            .count();
+        if remaining == 0 {
+            return Err(MasterDataError::forbidden("party_needs_at_least_one_role"));
+        }
+    }
     require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
     let credit = check_commercial(
         spec.credit_limit.as_deref(),

@@ -205,3 +205,5 @@ db_case!(p6_duplicates_are_found_by_tax_number_name_and_email);
 db_case!(p8_merge_unions_records_and_rewrites_no_posted_document);
 db_case!(p10_clearing_and_removing_fields_removes_them_everywhere);
 db_case!(p11_reactivating_restores_the_same_party);
+db_case!(p12_import_previews_without_writing_and_commits_exactly_the_preview);
+db_case!(p13_bulk_update_applies_and_reports_skipped_parties);

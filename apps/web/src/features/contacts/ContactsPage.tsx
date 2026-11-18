@@ -18,6 +18,8 @@ import { accountingApi, type Contact } from "../../lib/accounting-api";
 import { navigate } from "../../lib/router";
 import { findPartyDuplicates } from "../suite/api";
 import { DuplicateList, recordHref } from "./PartyDuplicates";
+import { PartyBulkDialog } from "./PartyBulkDialog";
+import { PartyImportDialog } from "./PartyImportDialog";
 import { queryError } from "../../lib/ui-hooks";
 
 /** Creates the party with the basics, then opens its record so the rest
@@ -161,6 +163,10 @@ export function ContactsPage({
   singular: string;
 }): React.JSX.Element {
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState(false);
   const [search, setSearch] = useState("");
   const queryClient = useQueryClient();
   const contactsQuery = useQuery({
@@ -189,11 +195,48 @@ export function ContactsPage({
         title={title}
         subtitle={description}
         actions={
-          <Button icon="plus" onClick={() => setCreating(true)}>
-            New {singular.toLowerCase()}
-          </Button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSelecting((on) => !on);
+                setSelected(new Set());
+              }}
+            >
+              {selecting ? "Stop selecting" : "Select"}
+            </Button>
+            <Button variant="secondary" onClick={() => setImporting(true)}>
+              Import CSV
+            </Button>
+            <Button icon="plus" onClick={() => setCreating(true)}>
+              New {singular.toLowerCase()}
+            </Button>
+          </div>
         }
       />
+      {selecting ? (
+        <div
+          role="status"
+          style={{ display: "flex", gap: 12, alignItems: "center", padding: "8px" }}
+        >
+          <Text variant="small">{selected.size} selected</Text>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              setSelected(
+                new Set(
+                  contacts.filter((c) => c.party_id != null).map((c) => c.party_id as string),
+                ),
+              )
+            }
+          >
+            Select all shown
+          </Button>
+          <Button variant="secondary" disabled={selected.size === 0} onClick={() => setBulk(true)}>
+            Edit selected
+          </Button>
+        </div>
+      ) : null}
       <DataCard
         title={title}
         subtitle={`${contacts.length} records`}
@@ -225,6 +268,24 @@ export function ContactsPage({
               label: contact.is_active ? "Active" : "Inactive",
               tone: contact.is_active ? "success" : "neutral",
             }}
+            trailingTop={
+              selecting && contact.party_id != null ? (
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${contact.name}`}
+                  checked={selected.has(contact.party_id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) =>
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(contact.party_id as string);
+                      else next.delete(contact.party_id as string);
+                      return next;
+                    })
+                  }
+                />
+              ) : undefined
+            }
             trailingBottom={
               contact.party_id != null ? (
                 <button
@@ -248,6 +309,24 @@ export function ContactsPage({
           />
         ))}
       </DataCard>
+      {importing ? (
+        <PartyImportDialog kind={kind} open onOpenChange={(o) => !o && setImporting(false)} />
+      ) : null}
+      {bulk ? (
+        <PartyBulkDialog
+          open
+          parties={contacts
+            .filter((c) => c.party_id != null && selected.has(c.party_id))
+            .map((c) => ({ party_id: c.party_id as string, row_version: c.row_version as number }))}
+          onOpenChange={(o) => {
+            if (!o) {
+              setBulk(false);
+              setSelected(new Set());
+              setSelecting(false);
+            }
+          }}
+        />
+      ) : null}
       {creating ? (
         <ContactEditor open kind={kind} singular={singular} onClose={() => setCreating(false)} />
       ) : null}

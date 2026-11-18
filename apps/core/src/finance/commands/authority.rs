@@ -215,7 +215,15 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "commercial.document_series.upsert",
         p(&["policy:manage"], false, &[]),
     ),
+    (
+        "commercial.party.bulk_update",
+        p(&["party:write"], false, &[]),
+    ),
     ("commercial.party.create", p(&["party:write"], false, &[])),
+    (
+        "commercial.party.import_rows",
+        p(&["party:write"], false, &[]),
+    ),
     (
         "commercial.party.merge",
         p(&["party:write"], false, &["PARTY_ALIAS"]),

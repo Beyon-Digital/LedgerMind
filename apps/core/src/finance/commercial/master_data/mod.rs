@@ -27,6 +27,7 @@ pub mod catalog;
 pub mod contact_map;
 pub mod digest;
 pub mod error;
+pub mod import;
 pub mod merge;
 pub mod parties;
 pub mod rowutil;
@@ -42,10 +43,11 @@ mod ddl;
 pub use ddl::TENANT_DDL;
 pub use error::MasterDataError;
 pub use service::{
-    create_party, import_contacts, map_account_role, map_contact, merge_parties,
-    register_beneficiary, revise_beneficiary, update_party, upsert_catalog_item, upsert_terms,
-    OP_ACCOUNT_ROLE_MAP, OP_BENEFICIARY_REGISTER, OP_BENEFICIARY_REVISE, OP_CATALOG_UPSERT,
-    OP_CONTACTS_IMPORT, OP_CONTACT_MAP, OP_PARTY_CREATE, OP_PARTY_MERGE, OP_PARTY_UPDATE,
+    bulk_update_parties, create_party, import_contacts, import_party_rows, map_account_role,
+    map_contact, merge_parties, register_beneficiary, revise_beneficiary, update_party,
+    upsert_catalog_item, upsert_terms, OP_ACCOUNT_ROLE_MAP, OP_BENEFICIARY_REGISTER,
+    OP_BENEFICIARY_REVISE, OP_CATALOG_UPSERT, OP_CONTACTS_IMPORT, OP_CONTACT_MAP,
+    OP_PARTY_BULK_UPDATE, OP_PARTY_CREATE, OP_PARTY_IMPORT_ROWS, OP_PARTY_MERGE, OP_PARTY_UPDATE,
     OP_TERMS_UPSERT,
 };
 pub use types::{
