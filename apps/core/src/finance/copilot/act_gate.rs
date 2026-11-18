@@ -194,7 +194,7 @@ pub enum ActVerdict {
 
 /// The truthful outcome of one gated Act dispatch, with the canonical
 /// breadcrumbs (approval/digest/command) attached for the envelope.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ActGateResult {
     pub verdict: ActVerdict,
     /// `committed_version` of the journal.post receipt when known.
@@ -253,6 +253,11 @@ impl ActGateResult {
             tracking_error: self.error.clone().unwrap_or_default(),
             deduplicated: self.deduplicated,
         }
+    }
+
+    /// A copy for callers that fold the result into the perimeter's gate shape.
+    pub fn clone_for_gate(&self) -> Self {
+        self.clone()
     }
 
     fn bare(verdict: ActVerdict) -> Self {
@@ -794,6 +799,61 @@ pub fn command_facts(op: &str, origin: Origin, profile_id: &str, tool_facts: &To
         facts.insert("currency".into(), json!(currency));
     }
     Value::Object(facts)
+}
+
+/// Replay a durable dispatch's recorded outcome, if one exists (receipt-first,
+/// for callers that must not re-stage against a world the write already
+/// changed). `Ok(None)` = nothing recorded for this execution and digest.
+pub async fn replay_for(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    operation: &str,
+    execution_id: Uuid,
+    expected_digest: &str,
+) -> Result<Option<ActGateResult>, PersistenceError> {
+    let fctx = match resolve_lane(registry, ctx).await? {
+        Ok(fctx) => fctx,
+        Err(_) => return Ok(None),
+    };
+    Ok(replay_from_receipt(
+        registry,
+        &fctx,
+        operation,
+        &anchor_for(Some(execution_id)),
+        expected_digest,
+    )
+    .await)
+}
+
+/// Would the workspace policy refuse this staged write outright (DENY)? Used at
+/// stage time so a write the policy would refuse never spends a person's click.
+/// Records the policy decision like any evaluation (decisions dedupe on their
+/// input hash). `Ok(true)` = DENY.
+pub async fn staged_write_denied(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    staged: &StagedWrite,
+    binding: &ReachBinding,
+    origin: Origin,
+) -> Result<bool, PersistenceError> {
+    let fctx = match resolve_lane(registry, ctx).await? {
+        Ok(fctx) => fctx,
+        Err(_) => return Ok(false),
+    };
+    let input = PolicyInput {
+        command_type: staged.op().to_string(),
+        contract_version: staged.contract_version() as i32,
+        book_id: fctx.book_id(),
+        target: None,
+        payload_digest: staged.bound_digest().to_string(),
+        facts: command_facts(staged.op(), origin, binding.profile_id, staged.facts()),
+    };
+    match workflow_service::evaluate_agent_write(registry, &fctx, input).await {
+        Ok((_, verdict)) => Ok(verdict.outcome == PolicyEffect::Deny),
+        // An evaluation failure never blocks staging; the full chain re-judges
+        // at execution and fails closed.
+        Err(_) => Ok(false),
+    }
 }
 
 /// Submit one staged command through the governed chain (spec section 6).

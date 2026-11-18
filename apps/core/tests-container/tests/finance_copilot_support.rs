@@ -185,6 +185,7 @@ pub fn req(mode: &str, message: &str) -> StartRunRequest {
         step_budget: None,
         tool_call_budget: None,
         token_budget: None,
+        profile: None,
     }
 }
 
