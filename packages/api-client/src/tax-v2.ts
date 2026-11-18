@@ -48,6 +48,8 @@ export interface TaxEngine {
   approximate: boolean;
   code_count: number;
   source_refs: string[];
+  /** What the business's registration number is called here (GSTIN, VAT ID). */
+  registration_label?: string;
 }
 
 export interface TaxCatalogQuery {
@@ -78,6 +80,50 @@ export interface SaveTaxProfileInput {
   source_refs?: string[];
   /** Only accepted for custom-rules@1; at least one source ref is required. */
   custom_codes?: TaxRuleDefinition[];
+  /** Filing identity recorded on the registration a bundled plugin enables. */
+  registration_number?: string | null;
+}
+
+/** A pack family offered to this workspace, with its active jurisdictions. */
+export interface TaxPack {
+  pack_id: string;
+  version: string;
+  display_name: string;
+  registration_label: string;
+  registration_hint: string | null;
+  notes: string | null;
+  /** Statewide or base rates only; combined or local rates may differ. */
+  approximate: boolean;
+  jurisdictions: Array<{
+    id: string;
+    name: string;
+    code_count: number;
+    codes: string[];
+  }>;
+}
+
+/** One enabled (or disabled) tax registration. */
+export interface TaxRegistration {
+  id: string;
+  pack_id: string;
+  pack_version: string;
+  jurisdiction: string;
+  registration_number: string;
+  is_active: boolean;
+  display_name: string | null;
+  registration_label: string | null;
+  active_code_count: number;
+  enabled_at: string;
+  disabled_at: string | null;
+  upgraded_from_version: string | null;
+  /** A newer active pack version exists; `upgrade` moves the registration to it. */
+  update_available: boolean;
+}
+
+export interface EnableTaxRegistrationInput {
+  pack_id: string;
+  jurisdiction: string;
+  registration_number?: string;
 }
 
 export interface TaxProfile {
@@ -190,6 +236,59 @@ export const taxV2Api = {
   preview: (params: TaxPreviewQuery, options: CallOptions = {}) =>
     read<TaxPreviewResult>(
       `/api/v2/finance/reads/tax/preview${query({ ...params })}`,
+      options,
+    ),
+
+  packs: (options: CallOptions = {}) =>
+    read<{ packs: TaxPack[]; can_configure: boolean }>(
+      "/api/v2/finance/reads/tax/packs",
+      options,
+    ),
+
+  registrations: (
+    params: { include_inactive?: boolean } = {},
+    options: CallOptions = {},
+  ) =>
+    read<{ registrations: TaxRegistration[]; can_configure: boolean }>(
+      `/api/v2/finance/reads/tax/registrations${query({
+        include_inactive: params.include_inactive ? "true" : undefined,
+      })}`,
+      options,
+    ),
+
+  enableRegistration: (
+    input: EnableTaxRegistrationInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    financeV2Api.commandWithRecovery(
+      "tax.registration.enable",
+      input as unknown as JsonRecord,
+      idempotencyKey,
+      options,
+    ),
+
+  disableRegistration: (
+    registrationId: string,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    financeV2Api.commandWithRecovery(
+      "tax.registration.disable",
+      { registration_id: registrationId },
+      idempotencyKey,
+      options,
+    ),
+
+  upgradeRegistration: (
+    registrationId: string,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    financeV2Api.commandWithRecovery(
+      "tax.registration.upgrade",
+      { registration_id: registrationId },
+      idempotencyKey,
       options,
     ),
 };

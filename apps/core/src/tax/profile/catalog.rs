@@ -26,6 +26,8 @@ pub struct TaxEngineView {
     pub approximate: bool,
     pub code_count: usize,
     pub source_refs: Vec<String>,
+    /// What the business's registration number is called here.
+    pub registration_label: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +114,7 @@ pub fn catalog_from(
                 approximate: pack.approximate,
                 code_count,
                 source_refs: vec![descriptor_ref(&pack.pack_id, &jurisdiction.id, &pack.version)],
+                registration_label: pack.registration_label.clone(),
             });
         }
     }
@@ -126,6 +129,7 @@ pub fn catalog_from(
         approximate: false,
         code_count: 0,
         source_refs: vec![],
+        registration_label: String::new(),
     });
     engines.sort_by(|a, b| (&a.plugin_id, &a.jurisdiction).cmp(&(&b.plugin_id, &b.jurisdiction)));
     Ok(TaxCatalog {
