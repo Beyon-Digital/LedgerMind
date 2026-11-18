@@ -7,6 +7,8 @@ mod errs;
 mod extraction;
 pub mod meta;
 mod ops;
+#[cfg(test)]
+mod reach_coverage;
 pub mod readmodels;
 pub mod rows;
 pub mod specs;
