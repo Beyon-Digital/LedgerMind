@@ -75,7 +75,9 @@ toolchain:
   default `azure` when the vault envs are set, else `local`),
   `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
-  Importing `core_lib` needs none of these; starting the binary does.
+  Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
+  vault (`commercial.bank_detail.store`); unset, storing fails closed. Importing
+  `core_lib` needs none of these; starting the binary does.
 
 - REST perimeter post-HC11: financial routes are the canonical
   `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads
@@ -130,10 +132,16 @@ toolchain:
   through `render::format_money` (exactly 4 fractional digits); timestamps only
   through `render::format_utc_isoformat` (Python isoformat style, `+00:00`).
   Never binary float anywhere.
-- The AI copilot is advisory-only: every ledger mutation flows through the
+- AI writes are gated, never direct: every ledger mutation flows through the
   single Command_Gate (`copilot::command_gate`), which scope-checks, audits
   BEFORE forwarding, and delegates to `ledger::commit`. Copilot code never
-  writes ledger tables directly.
+  writes ledger tables directly. ADR-0011
+  (`docs/finance-os/adr/0011-policy-bounded-ai-autonomy.md`) replaces the old
+  "advisory-only" wording: the target is that every AI write also passes the
+  workflow policy gate (preview, then policy verdict), with payment release and
+  marking a return filed always needing a person. Until that lands (roadmap
+  Phase 2) a person approves each AI write; do not add any AI write path that
+  bypasses the gate.
 - Auth failures inside GraphQL become GraphQL errors (context yields no tenant;
   guards raise UNAUTHENTICATED/FORBIDDEN) — never an HTTP 401 short-circuit on
   `/graphql`. `GET /health` is the only unauthenticated route.
@@ -183,6 +191,14 @@ checkboxes and append dated Progress Log entries as you implement.
 ## Style gates
 
 ESLint runs with `--max-warnings=0`; Prettier has `format` check scripts per
-JS/TS package. Frontend follows the Stripe-like design tokens in
-`docs/ui-spec.md` / `packages/design-tokens` (tabular numerals for
-financial figures, semantic colors reserved for status).
+JS/TS package. Visual language follows the shared design specification
+(`/Users/jai/.agents/DESIGN.md`, ADR-0012); `docs/ui-spec.md` is superseded for
+appearance but still describes navigation and Copilot behaviour (tabular
+numerals for financial figures, status never conveyed by colour alone).
+
+Web styling migration (ADR-0012): new screens use Tailwind utilities and the
+Radix-based primitives from `@finops/ui/primitives`; legacy CSS stays
+unlayered, so it still wins over layered utilities on the elements it targets.
+Do not import Tailwind preflight. Class names must come from the token theme in
+`packages/ui/src/tailwind.css` (no arbitrary values; icon stroke is
+`stroke-icon`). `apps/web/vite.config.mts` is ESM on purpose.

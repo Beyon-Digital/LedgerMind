@@ -14,6 +14,10 @@
 //!   `core-worker --check-readiness` — per-tenant probe → JSON, exit 0
 //!     only when every served tenant has a recent RUNNING beat at the
 //!     expected schema epoch.
+//!   `core-worker --register-principal` — DEV ONLY (needs `CORE_DEV_AUTH=1`):
+//!     idempotently maps the seed tenant to an entity, ensures a dev owner,
+//!     registers the `dev-worker` service principal and prints its UUID for
+//!     `FINANCE_WORKER_PRINCIPAL_ID`. Needs none of the `FINANCE_WORKER_*` envs.
 //!
 //! Fleet topology (deployment contract — `hc05-worker-host.md`):
 //! one or more `core-worker` replicas share one fleet
@@ -152,6 +156,100 @@ async fn check_readiness(registry: &DbRegistry, ws: &WorkerSettings) -> i32 {
     }
 }
 
+/// Dev bootstrap for the worker's service principal (see module docs). Mirrors
+/// `local::embedded::local_worker_principal`, minus the embedded-only parts.
+async fn register_dev_principal(
+    registry: &DbRegistry,
+    tenant_id: uuid::Uuid,
+) -> Result<uuid::Uuid, String> {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+    let st = |sql: &str, v: Vec<sea_orm::Value>| {
+        Statement::from_sql_and_values(DbBackend::Postgres, sql, v)
+    };
+    let e = |what: &str, err: &dyn std::fmt::Display| format!("{what}: {err}");
+
+    let schema: String = registry
+        .catalog
+        .query_one(st(
+            "SELECT target_schema_name FROM global_catalog.tenants WHERE id=$1::uuid",
+            vec![tenant_id.to_string().into()],
+        ))
+        .await
+        .map_err(|x| e("tenant lookup", &x))?
+        .and_then(|r| r.try_get::<String>("", "target_schema_name").ok())
+        .ok_or("seed tenant has no schema")?;
+    let safe =
+        core_lib::identifiers::assert_safe_schema_name(&schema).map_err(|x| e("schema", &x))?;
+    // The seed schema carries no workspace_preferences row; the entity profile
+    // seed needs one or the entity maps PROVISIONING and nothing can register.
+    let conn = registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .map_err(|x| e("tenant pool", &x))?;
+    let tx = conn.begin().await.map_err(|x| e("tx", &x))?;
+    tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{safe}\", public"))
+        .await
+        .map_err(|x| e("search_path", &x))?;
+    tx.execute_unprepared(
+        "INSERT INTO workspace_preferences (base_currency,country,fiscal_year_start_month,business_type) \
+         VALUES ('INR','IN',1,'service') ON CONFLICT (singleton) DO NOTHING",
+    )
+    .await
+    .map_err(|x| e("prefs", &x))?;
+    tx.commit().await.map_err(|x| e("prefs commit", &x))?;
+
+    let mapped = core_lib::finance::identity::map_existing_tenant(registry, tenant_id)
+        .await
+        .map_err(|x| e("entity map", &x))?;
+    let owner =
+        uuid::Uuid::parse_str(core_lib::local::LOCAL_USER_ID).map_err(|x| e("owner id", &x))?;
+    registry
+        .catalog
+        .execute(st(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ($1,'dev-owner@local.invalid','!dev-no-login','Dev','Owner') ON CONFLICT (id) DO NOTHING",
+            vec![owner.into()],
+        ))
+        .await
+        .map_err(|x| e("owner user", &x))?;
+    registry
+        .catalog
+        .execute(st(
+            "INSERT INTO global_catalog.entity_memberships (entity_id,user_id,role,granted_scopes) \
+             SELECT $1,$2,'COMPANY_OWNER'::global_catalog.user_role,$3 \
+             WHERE NOT EXISTS (SELECT 1 FROM global_catalog.entity_memberships WHERE entity_id=$1 AND user_id=$2)",
+            vec![mapped.entity_id.into(), owner.into(), core_lib::local::local_scopes().into()],
+        ))
+        .await
+        .map_err(|x| e("owner membership", &x))?;
+
+    if let Some(row) = registry
+        .catalog
+        .query_one(st(
+            "SELECT id::text AS id FROM global_catalog.service_principals \
+             WHERE entity_id=$1 AND display_name='dev-worker' AND status='ACTIVE' ORDER BY created_at LIMIT 1",
+            vec![mapped.entity_id.into()],
+        ))
+        .await
+        .map_err(|x| e("principal lookup", &x))?
+    {
+        let raw: String = row.try_get("", "id").map_err(|x| e("principal decode", &x))?;
+        return uuid::Uuid::parse_str(&raw).map_err(|x| e("principal uuid", &x));
+    }
+    core_lib::finance::identity::register_service_principal(
+        registry,
+        owner,
+        mapped.entity_id,
+        "dev-worker",
+        &core_lib::local::local_scopes(),
+        "dev://compose-worker",
+        None,
+    )
+    .await
+    .map(|p| p.id)
+    .map_err(|x| e("principal register", &x))
+}
+
 fn main() {
     if let Some(code) = core_lib::document_process::maybe_run_worker() {
         std::process::exit(code);
@@ -161,6 +259,16 @@ fn main() {
 
 #[tokio::main]
 async fn run() {
+    // Logs go to stderr so the stdout contracts (principal id, readiness JSON,
+    // --once summaries) stay machine-readable.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "core=info,tower=info".into()),
+        )
+        .init();
+
     // Optional AI field suggestions use the same configured dsir provider.
     let _ = core_lib::copilot::lm::bind_from_env_lenient().await;
 
@@ -168,10 +276,35 @@ async fn run() {
     let once = args.iter().any(|a| a == "--once");
     let readiness = args.iter().any(|a| a == "--check-readiness");
 
+    let register = args.iter().any(|a| a == "--register-principal");
     let settings = Settings::from_env().unwrap_or_else(|e| {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
     });
+    if register {
+        if std::env::var("CORE_DEV_AUTH").as_deref() != Ok("1") {
+            eprintln!("core-worker: --register-principal is dev-only; set CORE_DEV_AUTH=1");
+            std::process::exit(2);
+        }
+        let registry = DbRegistry::from_settings(&settings)
+            .await
+            .unwrap_or_else(|e| {
+                eprintln!("core-worker registry: {e}");
+                std::process::exit(2);
+            });
+        let boot = db::bootstrap(&registry).await.unwrap_or_else(|e| {
+            eprintln!("core-worker bootstrap: {e}");
+            std::process::exit(2);
+        });
+        match register_dev_principal(&registry, boot.tenant_id).await {
+            Ok(id) => println!("{id}"),
+            Err(e) => {
+                eprintln!("core-worker register-principal: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let worker_settings = WorkerSettings::from_env().unwrap_or_else(|e| {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
@@ -191,6 +324,12 @@ async fn run() {
     if readiness {
         std::process::exit(check_readiness(&registry, &worker_settings).await);
     }
+
+    // Use the admin-managed default AI provider (DB default > environment):
+    // one refresh now, then, for the long-running loop only, a poller that
+    // adopts later changes. Not reached by --check-readiness/--register-principal.
+    let mut lm_stamp = None;
+    core_lib::admin::lm_sync::sync_once(&registry, &mut lm_stamp).await;
 
     let host = compose(registry.clone(), &worker_settings);
     if let Err(e) = host.validate() {
@@ -225,6 +364,9 @@ async fn run() {
         }
         return;
     }
+
+    let _lm_sync =
+        core_lib::admin::lm_sync::spawn_platform_lm_sync_from(registry.clone(), lm_stamp);
 
     // The supervised loop: run until SIGTERM/SIGINT flips the token.
     let handle = host.spawn();

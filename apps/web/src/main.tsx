@@ -7,8 +7,12 @@ import { bootstrapLocalSession } from "./lib/auth";
 import { getValidAccessToken, startSessionSync } from "./lib/auth-session";
 import { bindWorkspaceCache, createAppQueryClient } from "./lib/query";
 import { isLocalRuntime, loadRuntimeConfig } from "./lib/runtime-config";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
+import "./tailwind.css";
 import "./styles.css";
 import "./studio.css";
+import "./spec-guard.css";
 
 // The Vite data layer: ONE QueryClient for the app. Query keys are
 // tenant-scoped (["lm", tenantId, domain, ...]) so a workspace switch can

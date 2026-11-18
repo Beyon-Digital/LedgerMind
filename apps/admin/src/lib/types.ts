@@ -1,0 +1,246 @@
+/** Wire types for the admin API. Mirrors docs/admin/api-contract.md (v1). */
+
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export interface Me {
+  subject: string;
+  scopes: string[];
+}
+
+export interface CountSeriesPoint {
+  date: string;
+  count: number;
+}
+
+export interface MrrEntry {
+  currency: string;
+  /** Exact decimal string with four fractional digits. Never parse to a float. */
+  amount: string;
+}
+
+export interface Overview {
+  range_days: number;
+  tenants: { total: number; active: number; suspended: number; new_in_range: number };
+  users: { total: number; active: number; new_in_range: number };
+  subscriptions: { trialing: number; active: number; past_due: number; canceled: number };
+  mrr: MrrEntry[];
+  ai: {
+    runs: number;
+    tokens: number;
+    by_model: { model_id: string; runs: number; tokens: number }[];
+  };
+  series: { tenant_signups: CountSeriesPoint[]; user_signups: CountSeriesPoint[] };
+}
+
+export type TenantStatus = "ACTIVE" | "PROVISIONING" | "FAILED" | "SUSPENDED";
+export type SubscriptionStatus = "TRIALING" | "ACTIVE" | "PAST_DUE" | "CANCELED";
+export type LiveSubscriptionStatus = Exclude<SubscriptionStatus, "CANCELED">;
+
+export interface TenantSubscriptionSummary {
+  plan_code: string;
+  plan_name: string;
+  status: SubscriptionStatus;
+}
+
+export interface Tenant {
+  id: string;
+  name: string;
+  tier: string;
+  region: string;
+  status: TenantStatus;
+  created_at: string;
+  member_count: number;
+  subscription: TenantSubscriptionSummary | null;
+}
+
+export interface TenantMember {
+  user_id: string;
+  email: string;
+  role: string;
+  granted_scopes: string[];
+}
+
+export interface SubscriptionDetail {
+  id: string;
+  tenant_id: string;
+  tenant_name: string;
+  plan_id: string;
+  plan_code: string;
+  plan_name: string;
+  price_id: string;
+  currency: string;
+  interval: PriceInterval;
+  amount: string;
+  status: SubscriptionStatus;
+  trial_ends_at: string | null;
+  current_period_start: string;
+  current_period_end: string;
+  cancel_at_period_end: boolean;
+  canceled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TenantDetail extends Omit<Tenant, "subscription"> {
+  entity_status: string;
+  members: TenantMember[];
+  subscription: SubscriptionDetail | null;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  is_active: boolean;
+  created_at: string;
+  tenant_count: number;
+}
+
+export interface UserMembership {
+  tenant_id: string;
+  tenant_name: string;
+  role: string;
+  granted_scopes: string[];
+}
+
+export interface UserDetail extends AdminUser {
+  memberships: UserMembership[];
+}
+
+export type PriceInterval = "MONTH" | "YEAR";
+export type CatalogStatus = "ACTIVE" | "ARCHIVED";
+
+export interface Price {
+  id: string;
+  plan_id: string;
+  currency: string;
+  interval: PriceInterval;
+  amount: string;
+  status: CatalogStatus;
+  created_at: string;
+}
+
+export interface Plan {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  status: CatalogStatus;
+  created_at: string;
+  updated_at: string;
+  prices: Price[];
+}
+
+/** `anthropic` is reserved by the contract for a native Messages-API path; no preset uses it yet. */
+export type ProviderKind = "azure_openai" | "openai" | "anthropic" | "mock";
+
+/** Which HTTP API the backend calls: OpenAI's newer Responses API or Chat Completions. */
+export type WireApi = "chat_completions" | "responses";
+
+export interface Provider {
+  id: string;
+  code: string;
+  kind: ProviderKind;
+  label: string;
+  endpoint: string | null;
+  deployment: string | null;
+  api_version: string | null;
+  model_ids: string[];
+  /** Missing on rows written before the field existed; treat as `chat_completions`. */
+  wire_api?: WireApi;
+  /** Preset id the provider was created from. Informational only. */
+  preset?: string | null;
+  enabled: boolean;
+  is_default: boolean;
+  has_secret: boolean;
+  /** Last four characters of the stored key. The key itself is never returned. */
+  secret_hint: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProviderInput {
+  code?: string;
+  kind?: ProviderKind;
+  label?: string;
+  endpoint?: string | null;
+  deployment?: string | null;
+  api_version?: string | null;
+  model_ids?: string[];
+  wire_api?: WireApi;
+  preset?: string | null;
+  /**
+   * Not listed in the contract's mutation bodies, but `Provider.enabled` exists and the UI
+   * needs a way to change it. Sent on PATCH; see the report for the open contract question.
+   */
+  enabled?: boolean;
+  /** Write-only. Omit to keep the stored secret. */
+  api_key?: string;
+}
+
+export type PresetKeyMode = "required" | "optional" | "none";
+
+/** A one-click starting point from `GET /ai/presets` (static, identical for every caller). */
+export interface Preset {
+  id: string;
+  label: string;
+  description: string;
+  kind: ProviderKind;
+  /** `null` means the admin must enter one. */
+  endpoint: string | null;
+  endpoint_hint: string | null;
+  wire_api: WireApi;
+  wire_api_choices: WireApi[];
+  api_key: PresetKeyMode;
+  supports_discovery: boolean;
+  docs_url: string;
+  suggested_code: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  label: string;
+  owned_by: string | null;
+  created: string | null;
+}
+
+/** Exactly one of `api_key` / `provider_id`, unless the endpoint needs no key. */
+export interface DiscoverModelsInput {
+  kind: ProviderKind;
+  endpoint?: string;
+  api_version?: string;
+  api_key?: string;
+  provider_id?: string;
+}
+
+export interface DiscoverModelsResult {
+  models: DiscoveredModel[];
+  host: string;
+  /** True when the provider listed more models than the server returns (1000). */
+  truncated: boolean;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  latency_ms: number;
+  detail: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor_id: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ListParams {
+  limit?: number;
+  cursor?: string;
+}

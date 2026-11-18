@@ -1,6 +1,9 @@
 # ADR-0005: Deterministic financial logic; AI is a constrained caller
 
-- Status: LOCKED (P01, 2026-10-02)
+- Status: LOCKED (P01, 2026-10-02). The consequence "AI money-affecting writes
+  require explicit human approval" is superseded by
+  [ADR-0011](0011-policy-bounded-ai-autonomy.md) (18 November 2026); the rest
+  of this ADR stands.
 - Source: handoff §2 ADR-05, §16.
 
 ## Decision

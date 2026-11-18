@@ -26,15 +26,10 @@ import {
 } from "@finops/ui";
 
 import { navigate } from "../../lib/router";
-import { usePrimaryBook } from "../../lib/finance";
 import { stale, workspaceKeys } from "../../lib/query";
 import { ErrorState } from "../common/States";
-import {
-  commandErrorText,
-  extractUuid,
-  listCashAccounts,
-  runV2Command,
-} from "../payments/paymentsLib";
+import { commandErrorText, extractUuid, runV2Command } from "../payments/paymentsLib";
+import { listBankAccounts, suiteKeys } from "../suite/api";
 import {
   candidatesPayload,
   fetchSession,
@@ -52,15 +47,13 @@ function sessionParam(): string | null {
 
 const MONEY_RE = /^-?\d+(\.\d{1,4})?$/;
 
-/** Session-open form — bank account (from treasury cash-account mappings),
+/** Session-open form — bank account (from the bank account register),
  * window dates, asserted balances. Errors render the server reason; a
  * `session_already_open:<id>` conflict offers a jump to that session. */
 function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }) {
-  const bookQuery = usePrimaryBook();
-  const bookId = bookQuery.data ?? null;
   const cash = useQuery({
-    queryKey: workspaceKeys.cashAccounts(),
-    queryFn: ({ signal }) => listCashAccounts(bookId, { signal }),
+    queryKey: suiteKeys.bankAccounts(),
+    queryFn: ({ signal }) => listBankAccounts({ signal }),
     staleTime: stale.accounts,
   });
   const [accountId, setAccountId] = useState("");
@@ -72,7 +65,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
   const [error, setError] = useState<string | null>(null);
 
   const existingSession = extractUuid(error);
-  const bankAccounts = (cash.data ?? []).filter((a) => a.bank_account_id);
+  const bankAccounts = cash.data ?? [];
 
   const open = useMutation({
     mutationFn: async () =>
@@ -139,8 +132,8 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
           >
             <option value="">Choose…</option>
             {bankAccounts.map((a) => (
-              <option key={a.bank_account_id!} value={a.bank_account_id!}>
-                {a.cash_key} · {a.currency}
+              <option key={a.bank_account_id} value={a.bank_account_id}>
+                {a.display_name} · {a.currency}
               </option>
             ))}
           </Select>
@@ -179,8 +172,7 @@ function OpenSessionForm({ onOpened }: { onOpened: (sessionId: string) => void }
       </div>
       {bankAccounts.length === 0 && !cash.isLoading ? (
         <Notice tone="info" style={{ marginTop: 10 }}>
-          No bank-linked ledger accounts yet — map a cash account to a bank account first (treasury
-          setup).
+          Open a bank account above first. A matching session needs one to reconcile.
         </Notice>
       ) : null}
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>

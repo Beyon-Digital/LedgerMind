@@ -1,0 +1,59 @@
+# ADR-0011: Policy-bounded AI autonomy
+
+Date: 18 November 2026.
+Status: accepted by owner direction (planning session of 18 November 2026); implementation pending.
+Supersedes: the consequence in [ADR-0005](0005-deterministic-finance-constrained-ai.md) (status LOCKED) that "AI money-affecting writes require explicit human approval", and the "advisory-only" invariant in the root `AGENTS.md`. Every other part of ADR-0005 stands, including deterministic financial logic, approvals bound to the exact payload digest, constrained agent profiles and evidence-as-data.
+Roadmap: [Phase 2 and 3](../../roadmap/2026-11-ai-run-suite.md).
+
+## Context
+
+The product goal is an AI-run service in which people review exceptions instead of performing routine bookkeeping and tax work. The audit of 18 November 2026 found the current gate satisfies neither "strictly advisory" nor "governed":
+
+- Chat writes need a click on a stored proposal, but the journal path (`finance/copilot/act_gate.rs`) then creates a workflow approval and approves it in code under the same principal. The policy engine (`finance/workflow/policy.rs`) is not consulted, and there is no amount limit.
+- `POST /api/v1/copilot/tools/invoke` and the local MCP surface post journals with no approval step beyond the call itself.
+- Only chat starts an AI run. Nothing is triggered by a document, a bank line or a deadline, and `copilot/automation.rs` (an unattended runner) is dead code.
+- No per-workspace setting describes how much the AI may do.
+
+Autonomy therefore has to be introduced deliberately, with limits the owner of a workspace can see and change, rather than by widening the side doors.
+
+## Decision
+
+1. **One gate for every AI-originated write.** Chat approvals, REST tool invocation, MCP and triggered or scheduled agent runs all follow the same path: tool call, then `workflow.preview.create`, then `policy::evaluate_and_record`, then a verdict. The existing `act_gate` is generalised into this gate; no second rules system is introduced.
+2. **Verdicts.**
+   - `ALLOW`: the command executes under an approval issued by the policy decision, bound to the same payload, version and digest a human approval would bind. The approver of record is the policy set revision, never the principal that requested the write.
+   - `REQUIRE_APPROVAL`: the preview waits in one review queue for a person with the required capability.
+   - `DENY`: refused, with the rule that refused it recorded.
+3. **Autonomy settings are policy sets.** A workspace chooses a preset: "Review everything" (the default for every new workspace), "Routine on its own" (amount caps, known parties, extraction confidence above a threshold, open period) or a custom set. Changing the active set needs `policy:manage` and is itself an audited command.
+4. **Floor rules enforced in code, not data.** No policy set can relax these:
+   - releasing a payment always requires a person;
+   - marking a tax return as filed always requires a person.
+   Further floor rules need a new ADR.
+5. **No self-escalation (implementer's addition for owner review).** An AI-originated call can never edit a policy set, change autonomy settings, decide an approval, or register or activate an automation. These need a human principal.
+6. **Every autonomous action is reversible and visible.** It appears in "Done for you" with a correct or undo action. Undo is a recorded compensating command, never a rewrite of history.
+7. **Audit first, as today.** `TOOL_INVOKED` and `COMMAND_SUBMITTED` audit rows are written before anything is forwarded, and a failed audit write blocks the call. The policy decision, its rule keys and its inputs are stored with the execution.
+8. **Retire what the gate replaces.** Delete `copilot/automation.rs`; remove the self-approval in `act_gate`; route `tools/invoke` and MCP through the gate.
+
+## Consequences
+
+- AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.
+- A workspace left on the default preset behaves as today (a person approves each write) but through the policy engine, so the guarantee holds in every transport.
+- The policy engine's default-deny stance means a policy set must exist. The provisioning seed in `identity/seed.rs` creates the default set (this also fixes the current inability to execute approved previews).
+- Rules can only test facts the gate supplies. Phase 2 must define the fact set (operation, amount and currency, party known or new, extraction confidence, period state, channel, agent profile) and cover each with a property test.
+- The evaluator's treatment of unknown facts (an unevaluable safety rule cannot grant) is kept: a missing fact never turns a hold into an allow.
+
+## Rejected alternatives
+
+- **An autonomy-level flag checked inside the copilot.** It duplicates the policy engine and leaves REST and MCP unguarded.
+- **Always propose, never auto-execute.** Safe, but it is an assistant with a large queue, not the service the owner asked for.
+- **Full autonomy including payment release and filing.** Highest risk; deferred until live payment connectors and filing partners exist, and then through a new ADR.
+
+## Not authorised by this ADR
+
+This is a documentation change. It does not change production code, enable any autonomous behaviour, activate live payments or filing, or alter any workspace's current approval behaviour.
+
+## Open items for the Phase 2 spec
+
+- Currency handling for amount caps in multi-currency workspaces.
+- How extraction confidence is calibrated and who may change the threshold.
+- Per-agent-profile caps in addition to workspace caps.
+- How "undo" behaves once a period containing the action has closed.

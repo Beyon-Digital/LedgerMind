@@ -1,0 +1,130 @@
+//! Hand-written v2 additions for the "usable core" program (roadmap Phase 1).
+//!
+//! `ops.rs` and `domains/*` are generator output, so new endpoints live here
+//! (like `tax.rs`) with their own OPS/READS lists that `meta.rs` chains into the
+//! capabilities report. Nothing in this module bypasses the canonical command
+//! boundary: commands go through `wire::command` -> `uow::execute`, reads through
+//! `wire::read_tx`.
+
+pub mod members;
+pub mod reads;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::post;
+use axum::Router;
+
+use crate::api::v2::wire::{self, ApiErr};
+use crate::AppState;
+
+pub static OPS: &[&str] = &[
+    crate::finance::vault::STORE_OPERATION,
+    "close.period.request_reopen",
+    "close.fiscal_year.open",
+];
+/// Reads live in [`reads::READS`]; this alias keeps the capability report's
+/// `suite::READS` chain simple.
+pub static READS: &[(&str, &str, &str)] = reads::READS;
+
+/// `commercial.bank_detail.store` — seal bank details into the tenant vault.
+///
+/// The raw account number is read from the request payload here and goes only
+/// into `vault::store`, which keeps it out of the command envelope, receipt,
+/// effects and audit trail (see `finance/vault.rs`). It is never echoed back:
+/// the response carries `{secret_ref, account_display}`.
+async fn store_bank_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::vault::STORE_OPERATION,
+        |c| {
+            Box::pin(async move {
+                let account_number = c.string("account_number")?;
+                let routing_code = c.opt_string("routing_code")?;
+                let account_holder = c.opt_string("account_holder")?;
+                let input = crate::finance::vault::BankDetailsInput {
+                    account_number,
+                    routing_code,
+                    account_holder,
+                };
+                Ok(
+                    crate::finance::vault::store(c.registry, c.ctx, c.key(), input)
+                        .await
+                        .map_err(ApiErr::from)?,
+                )
+            })
+        },
+    )
+    .await
+}
+
+/// `close.period.request_reopen` — see `close::service::period_request_reopen`.
+async fn request_reopen(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "close.period.request_reopen", |c| {
+        Box::pin(async move {
+            let fiscal_period_id = c.uuid("fiscal_period_id")?;
+            let reason = c.string("reason")?;
+            let request_nonce = c.opt_i64("request_nonce")?.unwrap_or(1);
+            Ok(crate::finance::close::service::period_request_reopen(
+                c.registry,
+                c.ctx,
+                c.key(),
+                fiscal_period_id,
+                reason,
+                request_nonce,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+/// `close.fiscal_year.open` — see `close::service::fiscal_year_open`.
+async fn open_fiscal_year(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "close.fiscal_year.open", |c| {
+        Box::pin(async move {
+            let expected_start_date = c.string("expected_start_date")?;
+            Ok(crate::finance::close::service::fiscal_year_open(
+                c.registry,
+                c.ctx,
+                c.key(),
+                expected_start_date,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .merge(reads::router())
+        .merge(members::router())
+        .route(
+            "/api/v2/finance/commands/commercial.bank_detail.store",
+            post(store_bank_detail),
+        )
+        .route(
+            "/api/v2/finance/commands/close.period.request_reopen",
+            post(request_reopen),
+        )
+        .route(
+            "/api/v2/finance/commands/close.fiscal_year.open",
+            post(open_fiscal_year),
+        )
+}

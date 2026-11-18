@@ -31,6 +31,39 @@ pub const AZURE_OPENAI_VARS: [&str; 4] = [
     AZURE_OPENAI_API_VERSION_ENV,
 ];
 
+/// Optional env var selecting the wire API of the env-configured provider:
+/// `chat_completions` (default) or `responses`. Ignored by `mock`.
+pub const COPILOT_LM_WIRE_API_ENV: &str = "COPILOT_LM_WIRE_API";
+/// [`LMSettings::params`] key carrying the wire API (not a credential).
+pub const WIRE_API_PARAM: &str = "LEDGERMIND_WIRE_API";
+
+/// Which OpenAI wire protocol an OpenAI-compatible provider is spoken to with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WireApi {
+    /// `POST {base}/chat/completions` (the original behaviour).
+    #[default]
+    ChatCompletions,
+    /// `POST {base}/responses` (OpenAI Responses API).
+    Responses,
+}
+
+impl WireApi {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "chat_completions" => Some(WireApi::ChatCompletions),
+            "responses" => Some(WireApi::Responses),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WireApi::ChatCompletions => "chat_completions",
+            WireApi::Responses => "responses",
+        }
+    }
+}
+
 pub const PROVIDER_AZURE_OPENAI: &str = "azure_openai";
 pub const PROVIDER_MOCK: &str = "mock";
 /// Hosted LedgerMind cloud inference — the only provider that talks to the
@@ -88,6 +121,36 @@ impl LMSettings {
     pub fn param(&self, name: &str) -> Option<&str> {
         self.params.get(name).map(String::as_str)
     }
+
+    /// The wire API (`chat_completions` unless the settings say otherwise).
+    pub fn wire_api(&self) -> WireApi {
+        self.param(WIRE_API_PARAM)
+            .and_then(WireApi::parse)
+            .unwrap_or_default()
+    }
+
+    /// Record the wire API; `chat_completions` is the absent default so
+    /// existing settings (and their equality) are unchanged.
+    pub fn with_wire_api(mut self, wire: WireApi) -> Self {
+        if wire == WireApi::Responses {
+            self.params
+                .insert(WIRE_API_PARAM.to_string(), wire.as_str().to_string());
+        } else {
+            self.params.remove(WIRE_API_PARAM);
+        }
+        self
+    }
+}
+
+/// Read the optional `COPILOT_LM_WIRE_API` override. Unset/blank = default;
+/// an unrecognised value names the variable (fail fast, no value echoed).
+fn env_wire_api() -> Result<WireApi, CopilotConfigError> {
+    match std::env::var(COPILOT_LM_WIRE_API_ENV) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            WireApi::parse(&raw).ok_or_else(|| CopilotConfigError::new(COPILOT_LM_WIRE_API_ENV))
+        }
+        _ => Ok(WireApi::default()),
+    }
 }
 
 /// Resolve [`LMSettings`] from the process environment, failing fast.
@@ -112,7 +175,8 @@ pub fn load_lm_settings() -> Result<LMSettings, CopilotConfigError> {
         return Ok(LMSettings {
             provider: PROVIDER_AZURE_OPENAI.to_string(),
             params,
-        });
+        }
+        .with_wire_api(env_wire_api()?));
     }
 
     if provider == PROVIDER_MOCK {
@@ -148,7 +212,8 @@ pub fn load_lm_settings() -> Result<LMSettings, CopilotConfigError> {
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "ledgermind-copilot".to_string()),
             token,
-        ));
+        )
+        .with_wire_api(env_wire_api()?));
     }
 
     // Unrecognized provider: the provider variable itself is the offender.
@@ -192,13 +257,7 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
             let _api_version = settings
                 .param(AZURE_OPENAI_API_VERSION_ENV)
                 .ok_or_else(|| CopilotConfigError::new(AZURE_OPENAI_API_VERSION_ENV))?;
-            dsir::LM::builder()
-                .base_url(endpoint.to_string())
-                .api_key(api_key.to_string())
-                .model(deployment.to_string())
-                .build()
-                .await
-                .map_err(|_| CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV))
+            build_openai_compatible(endpoint, api_key, deployment, settings.wire_api()).await
         }
         PROVIDER_HOSTED => {
             let endpoint = settings
@@ -210,15 +269,39 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
             let model = settings
                 .param(HOSTED_MODEL)
                 .ok_or_else(|| CopilotConfigError::new(HOSTED_MODEL))?;
-            dsir::LM::builder()
-                .base_url(endpoint.to_string())
-                .api_key(token.to_string())
-                .model(model.to_string())
-                .build()
-                .await
-                .map_err(|_| CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV))
+            build_openai_compatible(endpoint, token, model, settings.wire_api()).await
         }
         _ => Err(CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV)),
+    }
+}
+
+/// Build an OpenAI-compatible LM speaking `wire`. Chat Completions is dsir's
+/// own case-1 build; Responses swaps in the Responses model (vendored dsir
+/// patch, `LMClient::from_openai_responses`) behind the same `LM`, so every
+/// consumer of the global binding is unaffected. No network I/O here.
+async fn build_openai_compatible(
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    wire: WireApi,
+) -> Result<dsir::LM, CopilotConfigError> {
+    // rig joins `{base}/{path}`; a trailing slash would produce `//`.
+    let base = endpoint.trim().trim_end_matches('/');
+    let fail = |_| CopilotConfigError::new(COPILOT_LM_PROVIDER_ENV);
+    let lm = dsir::LM::builder()
+        .base_url(base.to_string())
+        .api_key(api_key.to_string())
+        .model(model.to_string())
+        .build()
+        .await
+        .map_err(fail)?;
+    match wire {
+        WireApi::ChatCompletions => Ok(lm),
+        WireApi::Responses => {
+            let client =
+                dsir::LMClient::from_openai_responses(base, api_key, model).map_err(fail)?;
+            lm.with_client(client).await.map_err(fail)
+        }
     }
 }
 
@@ -227,6 +310,15 @@ pub async fn build_lm(settings: &LMSettings) -> Result<dsir::LM, CopilotConfigEr
 /// must belong to (otherwise a caller could point inference at an arbitrary
 /// azure deployment / hosted model by name).
 pub fn catalog_model_ids(settings: &LMSettings) -> Vec<String> {
+    // A platform-managed provider (admin console) may advertise several
+    // models; the list travels as a JSON array in one non-credential param.
+    if let Some(raw) = settings.param(PLATFORM_MODEL_IDS_PARAM) {
+        if let Ok(ids) = serde_json::from_str::<Vec<String>>(raw) {
+            if !ids.is_empty() {
+                return ids;
+            }
+        }
+    }
     match settings.provider.as_str() {
         PROVIDER_MOCK => vec!["openai:gpt-4o-mini".to_string()],
         PROVIDER_AZURE_OPENAI => settings
@@ -268,6 +360,39 @@ pub async fn build_lm_for_model(
             build_lm(&overridden).await
         }
         _ => build_lm(settings).await,
+    }
+}
+
+/// Optional [`LMSettings::params`] key carrying the advertised model ids of a
+/// platform-managed provider as a JSON array (not a credential).
+pub const PLATFORM_MODEL_IDS_PARAM: &str = "LEDGERMIND_PLATFORM_MODEL_IDS";
+
+/// Settings of the platform default provider chosen in the admin console.
+/// When present they take precedence over the environment-derived settings.
+static PLATFORM_LM_SETTINGS: std::sync::RwLock<Option<LMSettings>> = std::sync::RwLock::new(None);
+
+/// Install (or clear, with `None`) the platform default provider settings.
+pub fn set_platform_lm_settings(settings: Option<LMSettings>) {
+    *PLATFORM_LM_SETTINGS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+}
+
+/// The platform default provider settings, when an operator selected one.
+pub fn platform_lm_settings() -> Option<LMSettings> {
+    PLATFORM_LM_SETTINGS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The settings every per-run LM construction must use: the admin-selected
+/// platform default when one exists, otherwise the environment (unchanged
+/// legacy behaviour).
+pub fn effective_lm_settings() -> Result<LMSettings, CopilotConfigError> {
+    match platform_lm_settings() {
+        Some(settings) => Ok(settings),
+        None => load_lm_settings(),
     }
 }
 
@@ -387,6 +512,132 @@ mod tests {
             Some("https://acct.example/openai/v1")
         );
         assert_eq!(lm.model, "deploy-x");
+    }
+
+    #[test]
+    fn wire_api_parses_and_round_trips_through_settings() {
+        assert_eq!(WireApi::parse("responses"), Some(WireApi::Responses));
+        assert_eq!(
+            WireApi::parse(" chat_completions "),
+            Some(WireApi::ChatCompletions)
+        );
+        assert_eq!(WireApi::parse("chat"), None);
+        assert_eq!(WireApi::parse(""), None);
+        let base = hosted_settings("https://x.example/v1", "m", "k");
+        assert_eq!(base.wire_api(), WireApi::ChatCompletions);
+        let responses = base.clone().with_wire_api(WireApi::Responses);
+        assert_eq!(responses.wire_api(), WireApi::Responses);
+        assert_ne!(base, responses);
+        // chat_completions is the absent default: settings equal the original.
+        assert_eq!(responses.with_wire_api(WireApi::ChatCompletions), base);
+    }
+
+    #[test]
+    fn env_wire_api_override_is_validated() {
+        let _guard = env_lock();
+        clear_env();
+        std::env::set_var(COPILOT_LM_WIRE_API_ENV, "responses");
+        assert_eq!(env_wire_api().unwrap(), WireApi::Responses);
+        std::env::set_var(COPILOT_LM_WIRE_API_ENV, "  ");
+        assert_eq!(env_wire_api().unwrap(), WireApi::ChatCompletions);
+        std::env::set_var(COPILOT_LM_WIRE_API_ENV, "bogus");
+        let err = env_wire_api().unwrap_err();
+        assert_eq!(err.variable_name, COPILOT_LM_WIRE_API_ENV);
+        assert!(!err.to_string().contains("bogus"));
+        std::env::remove_var(COPILOT_LM_WIRE_API_ENV);
+    }
+
+    /// A local OpenAI-shaped server recording which paths were hit.
+    async fn fake_openai() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::{routing::post, Json, Router};
+        use serde_json::json;
+        let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let chat_hits = hits.clone();
+        let resp_hits = hits.clone();
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(_): Json<serde_json::Value>| {
+                    let hits = chat_hits.clone();
+                    async move {
+                        hits.lock().unwrap().push("/v1/chat/completions".into());
+                        Json(json!({
+                            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
+                            "choices": [{"index": 0, "finish_reason": "stop",
+                                "message": {"role": "assistant", "content": "ok"}}],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses",
+                post(move |Json(_): Json<serde_json::Value>| {
+                    let hits = resp_hits.clone();
+                    async move {
+                        hits.lock().unwrap().push("/v1/responses".into());
+                        Json(json!({
+                            "id": "resp_1", "object": "response", "created_at": 1,
+                            "status": "completed", "error": null, "incomplete_details": null,
+                            "instructions": null, "max_output_tokens": null, "model": "m",
+                            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
+                                "input_tokens_details": {"cached_tokens": 0},
+                                "output_tokens_details": {"reasoning_tokens": 0}},
+                            "output": [{"type": "message", "id": "msg_1", "role": "assistant",
+                                "status": "completed",
+                                "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
+                            "tools": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}/v1"), hits)
+    }
+
+    async fn probe(settings: &LMSettings) -> Result<(), String> {
+        let lm = build_lm(settings).await.map_err(|e| e.to_string())?;
+        let chat = dsir::Chat::new(vec![dsir::Message::user("ping")]);
+        lm.call(chat, vec![])
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn responses_wire_posts_to_responses_and_chat_wire_to_chat_completions() {
+        let (base, hits) = fake_openai().await;
+        let hosted = hosted_settings(format!("{base}/"), "m", "test-key");
+
+        // Default (and explicit) chat_completions: the original path.
+        probe(&hosted).await.expect("chat completions probe");
+        assert_eq!(hits.lock().unwrap().as_slice(), ["/v1/chat/completions"]);
+
+        // Responses: same provider config, different endpoint and parser.
+        hits.lock().unwrap().clear();
+        probe(&hosted.clone().with_wire_api(WireApi::Responses))
+            .await
+            .expect("responses probe");
+        assert_eq!(hits.lock().unwrap().as_slice(), ["/v1/responses"]);
+
+        // Azure v1 base URLs go through the same switch.
+        hits.lock().unwrap().clear();
+        let azure = LMSettings {
+            provider: PROVIDER_AZURE_OPENAI.to_string(),
+            params: BTreeMap::from([
+                (AZURE_OPENAI_ENDPOINT_ENV.to_string(), base.clone()),
+                (AZURE_OPENAI_API_KEY_ENV.to_string(), "k".to_string()),
+                (AZURE_OPENAI_DEPLOYMENT_ENV.to_string(), "dep".to_string()),
+                (AZURE_OPENAI_API_VERSION_ENV.to_string(), "v1".to_string()),
+            ]),
+        }
+        .with_wire_api(WireApi::Responses);
+        probe(&azure).await.expect("azure responses probe");
+        assert_eq!(hits.lock().unwrap().as_slice(), ["/v1/responses"]);
     }
 
     #[test]

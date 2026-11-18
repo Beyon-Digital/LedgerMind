@@ -1,17 +1,20 @@
 //! `screen.receipt-recorded` — post-receipt confirmation ("recorded, not
 //! sent" state): the settlement read back from `get_settlement` — declared
-//! vs allocated vs residual, each allocation leg to its invoice. "Match
-//! bank transfer" routes to the banking lane (lane D — placeholder).
+//! vs allocated vs residual, each allocation leg to its invoice. A recorded
+//! receipt can be reversed here; "Match bank transfer" routes to Banking.
 
 import { useQuery } from "@tanstack/react-query";
 
 import { Button, DataCard, ErrorState, PageHeader, Surface, Text } from "@finops/ui";
+import { Button as ActionButton, InlineError } from "@finops/ui/primitives";
 
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { getSettlementDetail, listCommercialContacts } from "./api";
+import { getPaymentBySettlement } from "./invoice-changes";
 import { isZeroMoney } from "./model";
+import { ReverseReceiptDialog } from "./ReverseReceiptDialog";
 import { LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
 
 export function ReceiptRecordedPage({
@@ -30,6 +33,13 @@ export function ReceiptRecordedPage({
     queryKey: workspaceKeys.moneyCustomers(tenant),
     staleTime: stale.accounts,
     queryFn: ({ signal }) => listCommercialContacts("CUSTOMER", { signal }),
+  });
+
+  const paymentQuery = useQuery({
+    queryKey: [...workspaceKeys.moneySettlement(settlementId, tenant), "payment"],
+    staleTime: stale.feed,
+    enabled: detailQuery.data != null,
+    queryFn: ({ signal }) => getPaymentBySettlement(settlementId, { signal }),
   });
 
   if (detailQuery.isLoading) {
@@ -56,13 +66,21 @@ export function ReceiptRecordedPage({
 
   const { settlement, allocations } = detail;
   const applied = allocations.filter((a) => a.kind === "APPLY");
+  const payment = paymentQuery.data ?? null;
+  const reversed = payment?.lifecycle === "REVERSED";
+  const reverseBook = payment?.book_id ?? settlement.book_id;
 
   return (
     <div className="lm-page">
       <PageHeader
-        title={`Receipt ${settlement.source_ref} recorded`}
+        title={`Receipt ${settlement.source_ref} ${reversed ? "reversed" : "recorded"}`}
         subtitle={`${shortDate(settlement.accounting_date)} · ${partyName(contactsQuery.data, settlement.party_id)}`}
-        actions={<StatusPill label="Recorded" tone="success" />}
+        actions={
+          <StatusPill
+            label={reversed ? "Reversed" : "Recorded"}
+            tone={reversed ? "neutral" : "success"}
+          />
+        }
       />
 
       <DataCard title="Settlement">
@@ -123,8 +141,9 @@ export function ReceiptRecordedPage({
 
       <Surface tone="secondary" radius="md" style={{ padding: "12px 14px" }}>
         <Text variant="small" color="secondary">
-          The receipt is booked and applied — nothing is sent to the customer, and the bank feed
-          match happens separately in Banking.
+          {reversed
+            ? "This receipt has been reversed. The invoices it paid are owed again."
+            : "The receipt is booked and applied. Nothing is sent to the customer, and the bank feed match happens separately in Banking."}
         </Text>
       </Surface>
 
@@ -147,7 +166,25 @@ export function ReceiptRecordedPage({
         >
           Record another
         </Button>
+        {payment && !reversed && payment.payment_id && reverseBook ? (
+          <ReverseReceiptDialog
+            tenant={tenant}
+            receiptRef={settlement.source_ref}
+            paymentId={payment.payment_id}
+            bookId={reverseBook}
+          />
+        ) : null}
       </div>
+      {paymentQuery.isError ? (
+        <InlineError
+          message="Couldn’t check whether this receipt can be reversed."
+          action={
+            <ActionButton size="compact" onClick={() => void paymentQuery.refetch()}>
+              Try again
+            </ActionButton>
+          }
+        />
+      ) : null}
     </div>
   );
 }

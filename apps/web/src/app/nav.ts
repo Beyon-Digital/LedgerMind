@@ -76,7 +76,7 @@ export const TOOL_ENTRIES: ToolEntry[] = [
   {
     id: "expenses",
     label: "Expenses",
-    href: "/app/tools/expense",
+    href: "/app/tools/expenses",
     icon: "expenses",
     blurb: "Employee expense submission and review",
     roles: ["employee", "approver"],

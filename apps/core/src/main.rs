@@ -74,6 +74,18 @@ async fn run() {
     let lm_bound = core_lib::copilot::lm::bind_from_env_lenient().await;
     tracing::info!(lm_bound, "copilot LM binding resolved");
 
+    // The AI provider every backend process uses comes from the admin-managed
+    // registry (DB default > environment > unbound). A fresh install imports
+    // the environment configuration once so the panel shows what is in use;
+    // then one synchronous refresh binds the DB default before serving, and a
+    // background loop adopts later changes made on any replica.
+    let seeded = core_lib::admin::lm_sync::seed_from_env_if_empty(&registry).await;
+    tracing::info!(?seeded, "AI provider registry seed check complete");
+    let mut lm_stamp = None;
+    core_lib::admin::lm_sync::sync_once(&registry, &mut lm_stamp).await;
+    let _lm_sync =
+        core_lib::admin::lm_sync::spawn_platform_lm_sync_from(Arc::clone(&registry), lm_stamp);
+
     let app = app_router_with(Some(Arc::clone(&registry)));
 
     // DEV-ONLY convenience issuer (compose/dev): when CORE_DEV_AUTH=1, expose

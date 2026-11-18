@@ -151,6 +151,30 @@ pub fn balance_sheet(accounts: &[AccountTotals], as_of: Option<String>) -> Balan
             _ => {}
         }
     }
+    // Profit that has not been closed to equity yet. Revenue and expense
+    // accounts are not part of the sheet, so without this line a business with
+    // any profit or loss shows a sheet that does not balance until a closing
+    // entry exists. Credit-positive: revenue (a credit balance) adds, expense
+    // (a debit balance) subtracts. A posted closing journal is deliberately not
+    // required (it would zero that period's income statement); once the profit
+    // is closed into an equity account this line is zero.
+    let unclosed: Decimal = accounts
+        .iter()
+        .filter(|a| matches!(a.account_type.as_str(), "REVENUE" | "EXPENSE"))
+        .map(|a| -a.net_balance)
+        .sum();
+    if !unclosed.is_zero() {
+        equity += unclosed;
+        equity_rows.push(ReportRow {
+            account_id: String::new(),
+            account_number: String::new(),
+            account_name: "Earnings not yet closed to equity".to_string(),
+            account_type: "EQUITY".to_string(),
+            debit_total: render::format_money(&Decimal::ZERO),
+            credit_total: render::format_money(&Decimal::ZERO),
+            net_balance: render::format_money(&unclosed),
+        });
+    }
     let liab_plus_eq = liabilities + equity;
     BalanceSheet {
         as_of,
@@ -285,6 +309,48 @@ mod tests {
         assert_eq!(bs.liabilities.total, "150.0000");
         assert_eq!(bs.equity.total, "250.0000");
         assert!(bs.balanced);
+    }
+
+    #[test]
+    fn balance_sheet_balances_with_profit_not_yet_closed_to_equity() {
+        // 500 revenue earned in cash, 300 of expense paid in cash: cash is 200.
+        let asset = AccountTotals {
+            net_balance: Decimal::from_str("200").unwrap(),
+            ..totals("ASSET", "500", "300")
+        };
+        let revenue = totals("REVENUE", "0", "500");
+        let expense = totals("EXPENSE", "300", "0");
+        let bs = balance_sheet(&[asset, revenue, expense], None);
+        assert_eq!(bs.assets.total, "200.0000");
+        assert_eq!(bs.equity.total, "200.0000");
+        assert!(bs.balanced, "assets equal liabilities plus equity");
+        assert_eq!(bs.equity.rows.len(), 1);
+        assert_eq!(
+            bs.equity.rows[0].account_name,
+            "Earnings not yet closed to equity"
+        );
+        assert_eq!(bs.equity.rows[0].net_balance, "200.0000");
+    }
+
+    #[test]
+    fn a_loss_reduces_equity_and_no_line_appears_without_activity() {
+        let asset = AccountTotals {
+            net_balance: Decimal::from_str("-50").unwrap(),
+            ..totals("ASSET", "0", "50")
+        };
+        let loss = totals("EXPENSE", "50", "0");
+        let bs = balance_sheet(&[asset, loss], None);
+        assert_eq!(bs.equity.total, "-50.0000");
+        assert!(bs.balanced);
+        let quiet = balance_sheet(
+            &[totals("ASSET", "400", "0"), totals("EQUITY", "0", "400")],
+            None,
+        );
+        assert!(quiet
+            .equity
+            .rows
+            .iter()
+            .all(|r| r.account_name != "Earnings not yet closed to equity"));
     }
 
     #[test]

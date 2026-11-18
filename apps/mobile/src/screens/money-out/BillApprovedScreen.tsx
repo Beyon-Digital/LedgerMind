@@ -19,8 +19,8 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 
-/** screen.bill-approved — "Bill approved, not paid". The payment CTA hands
- * off to the payments lane placeholder (`/money/payments`). */
+/** screen.bill-approved — "Bill approved, not paid". The payment CTA opens the
+ * payments lane (`/payments`). */
 export function BillApprovedScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -139,7 +139,7 @@ export function BillApprovedScreen(): React.JSX.Element {
         </NText>
         <Button
           icon="wallet"
-          onPress={() => router.push("/money/payments" as never)}
+          onPress={() => router.push("/payments" as never)}
           block
         >
           Go to payments

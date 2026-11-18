@@ -36,4 +36,5 @@ pub mod simulation;
 pub mod temporal;
 pub mod treasury;
 pub mod v2reads;
+pub mod vault;
 pub mod workflow;

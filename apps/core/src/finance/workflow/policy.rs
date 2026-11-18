@@ -321,6 +321,51 @@ async fn insert_rule(
     }
 }
 
+/// The workspace-wide set that previews, expense submission and the Copilot gate
+/// resolve to when they do not name another one.
+pub const DEFAULT_SET_NAME: &str = "default";
+
+/// Create the default set the first time it is needed (usable-core task 4).
+///
+/// With no active set the engine denies everything, so a new workspace could
+/// never execute an approved preview or submit an expense claim. The default is
+/// "review everything": no rules, and a default effect of REQUIRE_APPROVAL, so
+/// each governed action waits for a person (ADR-0011's starting posture).
+///
+/// It is created only when the entity has NEVER had a set of that name. An owner
+/// who retires or replaces it keeps that choice; this never recreates it.
+/// Concurrent first uses converge: the set identity is derived from
+/// (entity, name, revision) and the insert is `ON CONFLICT DO NOTHING`.
+async fn ensure_default_set(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+) -> Result<Option<PolicySetRow>, WorkflowError> {
+    let ever = tx
+        .query_one(stmt(
+            "SELECT 1 AS one FROM policy_sets WHERE entity_id = $1::uuid AND name = $2 LIMIT 1",
+            vec![ctx.entity_id().to_string().into(), DEFAULT_SET_NAME.into()],
+        ))
+        .await?;
+    if ever.is_some() {
+        return active_set(tx, ctx.entity_id(), DEFAULT_SET_NAME).await;
+    }
+    let set = upsert_set(
+        tx,
+        ctx,
+        &NewPolicySet {
+            name: DEFAULT_SET_NAME.to_string(),
+            description: Some(
+                "Default: every governed action waits for a person's approval.".to_string(),
+            ),
+            default_effect: PolicyEffect::RequireApproval,
+            rules: Vec::new(),
+            activate: true,
+        },
+    )
+    .await?;
+    Ok(Some(set))
+}
+
 /// The ACTIVE revision for `(entity, name)`, if any.
 pub async fn active_set(
     tx: &DatabaseTransaction,
@@ -767,6 +812,35 @@ pub async fn evaluate_and_record(
     command_id: Option<Uuid>,
 ) -> Result<(PolicyDecisionRow, PolicyVerdict), WorkflowError> {
     let set = active_set(tx, ctx.entity_id(), set_name).await?;
+    evaluate_with_set(tx, ctx, set, input, command_id).await
+}
+
+/// [`evaluate_and_record`] for the product flows that must work in a brand-new
+/// workspace (preview creation, expense submission): when the named set is the
+/// default one and none exists yet, create the "review everything" default
+/// first. The explicit `workflow.policy.evaluate` command stays strict
+/// (missing set = DENY) so authoring and testing behave as documented.
+pub async fn evaluate_and_record_defaulting(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    set_name: &str,
+    input: &PolicyInput,
+    command_id: Option<Uuid>,
+) -> Result<(PolicyDecisionRow, PolicyVerdict), WorkflowError> {
+    let mut set = active_set(tx, ctx.entity_id(), set_name).await?;
+    if set.is_none() && set_name == DEFAULT_SET_NAME {
+        set = ensure_default_set(tx, ctx).await?;
+    }
+    evaluate_with_set(tx, ctx, set, input, command_id).await
+}
+
+async fn evaluate_with_set(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    set: Option<PolicySetRow>,
+    input: &PolicyInput,
+    command_id: Option<Uuid>,
+) -> Result<(PolicyDecisionRow, PolicyVerdict), WorkflowError> {
     let rules = match &set {
         Some(s) => rules_for(tx, &s.policy_set_id).await?,
         None => Vec::new(),

@@ -144,14 +144,26 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ("close.definition.retire", p(&["entity:manage"], false, &[])),
     ("close.definition.revise", p(&["entity:manage"], false, &[])),
     ("close.evidence.attach", p(&["period:close"], false, &[])),
+    (
+        "close.fiscal_year.open",
+        p(&["period:close"], false, &["FISCAL_YEAR"]),
+    ),
     ("close.period.commit", p(&["period:close"], false, &[])),
     ("close.period.reopen", p(&["period:reopen"], false, &[])),
+    (
+        "close.period.request_reopen",
+        p(&["period:reopen"], false, &["APPROVAL"]),
+    ),
     ("close.readiness.evaluate", p(&["period:close"], false, &[])),
     ("close.run.open", p(&["period:close"], false, &[])),
     ("close.signoff.record", p(&["period:close"], false, &[])),
     (
         "commercial.account_role.map",
         p(&["party:write"], false, &[]),
+    ),
+    (
+        "commercial.bank_detail.store",
+        p(&["party:write"], false, &["BANK_DETAIL_SECRET"]),
     ),
     (
         "commercial.beneficiary.register",

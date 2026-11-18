@@ -10,6 +10,7 @@ mod ops;
 pub mod readmodels;
 pub mod rows;
 pub mod specs;
+pub mod suite;
 pub mod tax;
 pub mod wire;
 
@@ -25,4 +26,5 @@ pub fn v2_router() -> Router<AppState> {
         .merge(readmodels::router())
         .merge(extraction::router())
         .merge(tax::router())
+        .merge(suite::router())
 }

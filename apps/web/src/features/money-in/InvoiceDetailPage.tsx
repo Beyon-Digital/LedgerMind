@@ -17,7 +17,9 @@ import {
   listCommercialContacts,
   listDocumentLines,
 } from "./api";
+import { InvoiceChangeDialog } from "./InvoiceChangeDialog";
 import { documentRef, invoiceScreenState } from "./model";
+import { PrintInvoiceButton } from "./PrintInvoiceButton";
 import { LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
 
 const STATE_TONE = {
@@ -88,34 +90,45 @@ export function InvoiceDetailPage({
   }
 
   const item = itemQuery.data?.item ?? null;
-  const state = invoiceScreenState(header, item);
+  // The backend's void status is "VOID"; the shared model only knows "VOIDED".
+  const isVoid = header.status === "VOID" || header.status === "VOIDED";
+  const isIssued = header.status === "ISSUED";
+  const state = invoiceScreenState(isVoid ? { status: "VOIDED" } : header, item);
   const badge = STATE_TONE[state];
   const allocations = (itemQuery.data?.allocations ?? []).filter((a) => a.kind === "APPLY");
 
   return (
-    <div className="lm-page">
+    <div className="lm-page lm-print-area">
       <PageHeader
         title={documentRef(header)}
         subtitle={`${partyName(contactsQuery.data, header.party_id)} · ${header.currency}`}
         actions={
           <>
             <StatusPill label={badge.label} tone={badge.tone} />
-            {state === "draft" ? (
-              <Button
-                icon="check"
-                onClick={() => navigate(`/app/money/invoices/${headerId}/review`)}
-              >
-                Review & issue
-              </Button>
-            ) : null}
-            {(state === "issued-unpaid" || state === "part-paid") && item ? (
-              <Button
-                icon="receipt"
-                onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
-              >
-                Record payment
-              </Button>
-            ) : null}
+            <span className="lm-no-print flex flex-wrap items-center gap-2">
+              {state === "draft" ? (
+                <Button
+                  icon="check"
+                  onClick={() => navigate(`/app/money/invoices/${headerId}/review`)}
+                >
+                  Review & issue
+                </Button>
+              ) : null}
+              {(state === "issued-unpaid" || state === "part-paid") && item ? (
+                <Button
+                  icon="receipt"
+                  onClick={() => navigate(`/app/money/receipts/new/${item.open_item_id}`)}
+                >
+                  Record payment
+                </Button>
+              ) : null}
+              {isIssued ? (
+                <>
+                  <PrintInvoiceButton />
+                  <InvoiceChangeDialog tenant={tenant} header={header} />
+                </>
+              ) : null}
+            </span>
           </>
         }
       />
@@ -277,7 +290,7 @@ export function InvoiceDetailPage({
         </table>
       </DataCard>
 
-      <div>
+      <div className="lm-no-print">
         <Button variant="ghost" icon="chevron-down" onClick={() => navigate("/app/money/incoming")}>
           Back to money in
         </Button>

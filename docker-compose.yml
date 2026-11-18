@@ -3,8 +3,11 @@
 # and `zealous_fermat` redis on :6379 — same instances every other app
 # targets). Core owns its migrations and self-bootstraps its schemas, so only
 # the two databases must pre-exist on the shared instance:
-#   docker exec postgres createdb -U postgres global_catalog
-#   docker exec postgres createdb -U postgres tenant_pool
+#   docker exec <postgres-container> createdb -U postgres global_catalog
+#   docker exec <postgres-container> createdb -U postgres tenant_pool
+# Redis is NOT part of this compose: a shared standalone container
+# (`redis-shared`, 127.0.0.1:6379, 32 dbs) serves every app; each app claims its
+# own db index in its URL. LedgerMind uses db 1.
 services:
   core:
     build:
@@ -32,9 +35,21 @@ services:
       AUTH_SERVICE_JWKS_URL: http://host.docker.internal:8001/.well-known/jwks.json
       # The browser uses host port 5198 because that origin is registered for
       # the OAuth callback; allow both local spellings at the GraphQL edge.
-      CORE_CORS_ORIGINS: http://localhost:5198,http://127.0.0.1:5198
-      COPILOT_LM_PROVIDER: mock
-      REDIS_URL: redis://host.docker.internal:6379
+      CORE_CORS_ORIGINS: http://localhost:5198,http://127.0.0.1:5198,http://localhost:5200,http://127.0.0.1:5200
+      # Super-user admin panel (apps/admin): 32-byte base64 key that seals AI
+      # provider API keys at rest (AES-256-GCM). Lives in the git-ignored .env;
+      # empty => storing a provider key is refused, everything else works.
+      ADMIN_SECRETS_KEY: ${ADMIN_SECRETS_KEY:-}
+      # Seals payee bank details (commercial.bank_detail.store): 32 bytes,
+      # base64 (`openssl rand -base64 32`). Empty => storing bank details is
+      # refused, everything else works. Losing it makes stored details
+      # unrecoverable.
+      FINANCE_SECRETS_KEY: ${FINANCE_SECRETS_KEY:-}
+      # `mock` has an empty script, so every chat run fails until a real
+      # provider is chosen in the admin panel (database default wins over this
+      # variable) or this is overridden, e.g. COPILOT_LM_PROVIDER=azure_openai.
+      COPILOT_LM_PROVIDER: ${COPILOT_LM_PROVIDER:-mock}
+      REDIS_URL: redis://host.docker.internal:6379/1
       # Dev-issuer fallback, INERT while canonical auth is configured above
       # (main.rs refuses to mount /dev/token in that case).
       CORE_DEV_AUTH: "1"
@@ -85,7 +100,6 @@ services:
       # Required — the service_principals row this worker claims jobs as.
       # Empty => the unit exits at boot naming this variable.
       FINANCE_WORKER_PRINCIPAL_ID: ${FINANCE_WORKER_PRINCIPAL_ID:-}
-      FINANCE_WORKER_ID: core-worker-1
       # Operational knobs live in config.rs WorkerSettings (defaults are
       # production-safe): FINANCE_WORKER_{POLL_MS,CLAIM_LIMIT,LEASE_MS,
       # MAX_INFLIGHT,HEARTBEAT_MS,TENANT_REFRESH_MS,TENANTS,
@@ -115,7 +129,7 @@ services:
       # with audience http://127.0.0.1:8001/control-plane/v1. The sign-in gate
       # refuses to render the button until all three are set.
       VITE_AUTH_ISSUER_URL: http://127.0.0.1:8001
-      VITE_AUTH_CLIENT_ID: ledgermind
+      VITE_AUTH_CLIENT_ID: ledgermind-web-local
       VITE_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
     command: >-
       sh -c "if [ ! -d /app/node_modules/@rollup/rollup-linux-x64-musl ]; then npm ci; fi
@@ -127,6 +141,31 @@ services:
       # The app derives its redirect from window.location.origin, so it must be
       # served on a registered origin — not the previous host port 3000.
       - "5198:3000"
+
+  # Super-user admin panel (apps/admin, React 19 + Astryx). Signs in through the
+  # auth service with the `ledgermind-admin-local` public client; the signed-in
+  # account must also hold `platform:admin` and be in global_catalog.platform_admins
+  # (see docs/admin/api-contract.md, "Granting platform admin"). Its own
+  # node_modules volumes keep Alpine-built native deps off the host tree.
+  admin:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - ./:/app:cached
+      - /app/node_modules
+      - /app/apps/admin/node_modules
+    depends_on:
+      - core
+    environment:
+      VITE_API_URL: http://localhost:8101
+      VITE_AUTH_ISSUER_URL: http://127.0.0.1:8001
+      VITE_AUTH_CLIENT_ID: ledgermind-admin-local
+      VITE_AUTH_AUDIENCE: http://127.0.0.1:8001/control-plane/v1
+    command: >-
+      sh -c "if [ ! -d /app/apps/admin/node_modules/react ] || [ ! -d /app/node_modules/@rollup/rollup-linux-x64-musl ]; then npm ci; fi
+      && npm run dev -w @finops/admin -- --host 0.0.0.0 --port 5200"
+    ports:
+      - "5200:5200"
 
 volumes:
   ledgermind-media:

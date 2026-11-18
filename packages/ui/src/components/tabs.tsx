@@ -6,7 +6,7 @@ export interface TabItemProps extends React.ButtonHTMLAttributes<HTMLButtonEleme
   selected?: boolean;
 }
 
-/** TabItem — Figma atom: h34 r10, selected = accent-subtle + accent-strong. */
+/** TabItem — Figma atom: h36 r10, selected = accent-subtle + accent-strong. */
 export function TabItem({ selected = false, className, type = "button", ...props }: TabItemProps) {
   return (
     <button
@@ -22,7 +22,8 @@ export interface SegmentedControlProps extends React.HTMLAttributes<HTMLDivEleme
   children: React.ReactNode;
 }
 
-/** SegmentedControl — Figma molecule: surface/secondary track (pad 2, h38),
+/** SegmentedControl — Figma molecule: surface/secondary track (pad 2, h40 =
+ * 36px TabItem + 2px padding each side, so tabs never overflow the track),
  * TabItems inside; used by ReconciliationWorkbench + record views. */
 export function SegmentedControl({ className, style, children, ...props }: SegmentedControlProps) {
   return (
@@ -33,7 +34,7 @@ export function SegmentedControl({ className, style, children, ...props }: Segme
         display: "inline-flex",
         alignItems: "center",
         gap: 2,
-        height: 38,
+        height: 40,
         padding: 2,
         borderRadius: 12,
         background: "var(--lm-surface-secondary)",

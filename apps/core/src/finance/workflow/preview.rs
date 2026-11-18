@@ -248,7 +248,7 @@ pub async fn materialize(
         facts: input.policy_facts.clone(),
     };
     let (decision, verdict) =
-        policy::evaluate_and_record(tx, ctx, &set_name, &policy_input, None).await?;
+        policy::evaluate_and_record_defaulting(tx, ctx, &set_name, &policy_input, None).await?;
     let set = policy::active_set(tx, ctx.entity_id(), &set_name).await?;
     let policy_revision = set.as_ref().map(policy::revision_token);
 

@@ -1,7 +1,7 @@
 # ADR-0010: Finance-only runtime and hard cutover
 
 Date: 5 October 2026.
-Status: owner-directed decision; implementation pending.
+Status: owner-directed decision; implemented. All 14 tasks (HC00 to HC13) in [tasks.json](../hard-cutover/tasks.json) are `merged_verified` (checked 18 November 2026). Eight documentation-drift findings (F-1 to F-8) remain recorded in the final acceptance evidence.
 Supersedes: indefinite legacy financial transport/runtime compatibility in ADR-0008 and earlier handoffs; the requirement in ADR-0003 to maintain a live legacy primary projection after all callers have migrated. Other invariants remain unchanged.
 
 ## Context

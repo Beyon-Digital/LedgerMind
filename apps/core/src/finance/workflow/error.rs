@@ -48,6 +48,18 @@ impl WorkflowError {
         )
     }
 
+    /// The requester tried to decide their own request while another
+    /// eligible approver exists (or the sole-approver waiver does not
+    /// apply). The stable code/reason stay `FORBIDDEN`/`self_approval`; the
+    /// next action says what the caller can do about it.
+    pub fn self_approval() -> Self {
+        Self::new(
+            vocab::FORBIDDEN,
+            "self_approval",
+            "another eligible approver must decide this request",
+        )
+    }
+
     /// Referenced row does not exist in this entity scope.
     pub fn not_found(kind: &str, id: impl fmt::Display) -> Self {
         Self::new(

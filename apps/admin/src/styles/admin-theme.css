@@ -1,0 +1,964 @@
+/*
+ * LedgerMind admin: app-level design tokens and layout styles.
+ *
+ * Colour, type, radius, control sizes, focus and motion come from the Astryx theme in
+ * src/themes/ledgermind (loaded before this file). This is the only other place raw
+ * values may appear, and only as the custom properties in the first block. Everything
+ * below the tokens reads var(--...) values: no hex, no ad-hoc pixel sizes.
+ *
+ * Motion rules: 120-200 ms, ease-out, opacity and transform only, nothing loops except the
+ * Astryx spinner and the skeleton pulse, and everything is quiet under reduced motion.
+ */
+
+:root {
+  /* Spacing scale 4 / 8 / 12 / 16 / 24 / 32 / 48 / 64, as Astryx spacing tokens. */
+  --space-1: var(--spacing-1);
+  --space-2: var(--spacing-2);
+  --space-3: var(--spacing-3);
+  --space-4: var(--spacing-4);
+  --space-6: var(--spacing-6);
+  --space-8: var(--spacing-8);
+  --space-12: var(--spacing-12);
+  --space-16: 4rem;
+
+  /* Layout */
+  --content-max: 70rem;
+  --narrow-max: 35rem;
+  --auth-card-max: 26rem;
+  --gutter: var(--space-4);
+  --bottom-nav-h: var(--space-16);
+  --nav-indicator-w: 0.125rem;
+  --icon-tile: var(--space-12);
+  --chart-h: 10rem;
+  --chart-h-phone: 7rem;
+  --chart-gutter: var(--space-8);
+  --stat-min: 14rem;
+  /* Height of a key figure's line; touch screens use larger type, so the skeleton follows. */
+  --stat-value-h: var(--space-8);
+  --filter-min: 14rem;
+  --filter-max: 20rem;
+  --touch-target: 2.75rem;
+  --model-list-h: min(20rem, 40dvh);
+  --toast-clear-bottom: calc(
+    var(--bottom-nav-h) + env(safe-area-inset-bottom) + var(--space-16) + var(--space-3)
+  );
+  --z-bottom-nav: 20;
+  --z-sticky-actions: 19;
+
+  /* Motion: one set of tokens, reused by every animation in this file. */
+  --motion-fast: var(--duration-fast);
+  --motion-base: var(--duration-medium);
+  --motion-ease: var(--ease-entrance);
+  --motion-ease-exit: var(--ease-exit);
+  --motion-rise: var(--space-2);
+  --motion-stagger: 12ms;
+  --motion-card-rise: var(--space-1);
+}
+
+@media (min-width: 40rem) {
+  :root {
+    --gutter: var(--space-6);
+  }
+}
+
+@media (pointer: coarse) and (max-width: 63.999rem) {
+  :root {
+    --stat-value-h: calc(var(--space-8) + var(--space-2));
+  }
+}
+
+@media (min-width: 64rem) {
+  :root {
+    --gutter: var(--space-8);
+  }
+}
+
+/* Reduced motion: rises and staggers go away, so what is left is a short opacity change. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-rise: 0px;
+    --motion-card-rise: 0px;
+    --motion-stagger: 0ms;
+  }
+}
+
+:root.reduce-motion {
+  --motion-rise: 0px;
+  --motion-card-rise: 0px;
+  --motion-stagger: 0ms;
+}
+
+@keyframes enter-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-rise));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes enter-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes enter-fade-small {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-card-rise));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes exit-fade {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+/* ---- Base ---------------------------------------------------------------------- */
+
+html {
+  background: var(--color-background-body);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+.astryx-heading[data-level="1"] {
+  letter-spacing: -0.01em;
+}
+
+a:not([class]) {
+  color: var(--color-text-accent);
+}
+
+/* Programmatic focus on the page heading after navigation: no ring unless keyboard-driven. */
+/* Astryx controls draw their own ring from the --focus-outline-* tokens. These cover the
+   hand-made focusable pieces: plain links and the chart. Headings that only receive focus
+   from script (page title, dialog title) show no ring. */
+a:not([class]):focus-visible,
+.chart-frame:focus-visible {
+  outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+
+.page h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
+/* ---- Page and route transition ------------------------------------------------- */
+
+.page {
+  width: 100%;
+  max-width: var(--content-max);
+  min-width: 0;
+  margin-inline: auto;
+  padding-block: var(--space-4) var(--space-12);
+}
+
+.page-enter {
+  animation: enter-rise var(--motion-base) var(--motion-ease) backwards;
+}
+
+/* A view transition is already animating this navigation, so skip the keyframe. */
+html[data-vt="page"] .page-enter {
+  animation: none;
+}
+
+@supports (view-transition-name: none) {
+  .page-enter {
+    view-transition-name: admin-page;
+  }
+}
+
+/* Only opacity and transform move: the browser's default group animation resizes the
+   captured box, so it is switched off along with the root cross-fade. */
+html[data-vt="page"]::view-transition-group(root),
+html[data-vt="page"]::view-transition-group(admin-page),
+html[data-vt="page"]::view-transition-old(root),
+html[data-vt="page"]::view-transition-new(root) {
+  animation: none;
+}
+
+html[data-vt="page"]::view-transition-old(admin-page) {
+  animation: exit-fade var(--motion-fast) var(--motion-ease-exit) both;
+}
+
+html[data-vt="page"]::view-transition-new(admin-page) {
+  animation: enter-rise var(--motion-base) var(--motion-ease) backwards;
+}
+
+html[data-vt="theme"]::view-transition-group(root) {
+  animation: none;
+}
+
+html[data-vt="theme"]::view-transition-old(root) {
+  animation: exit-fade var(--motion-fast) var(--motion-ease-exit) both;
+}
+
+html[data-vt="theme"]::view-transition-new(root) {
+  animation: enter-fade var(--motion-fast) var(--motion-ease) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-vt]::view-transition-old(*),
+  html[data-vt]::view-transition-new(*),
+  html[data-vt]::view-transition-group(*) {
+    animation-duration: 0.01ms;
+  }
+}
+
+html.reduce-motion[data-vt]::view-transition-old(*),
+html.reduce-motion[data-vt]::view-transition-new(*),
+html.reduce-motion[data-vt]::view-transition-group(*) {
+  animation-duration: 0.01ms;
+}
+
+/* ---- Auth screens -------------------------------------------------------------- */
+
+.auth-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  padding-block: max(var(--space-4), env(safe-area-inset-top))
+    max(var(--space-4), env(safe-area-inset-bottom));
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+}
+
+.auth-stack {
+  width: 100%;
+  max-width: var(--auth-card-max);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  animation: enter-rise var(--motion-base) var(--motion-ease) backwards;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-primary);
+}
+
+.brand-mark {
+  flex: none;
+  width: var(--icon-tile);
+  height: var(--icon-tile);
+  border-radius: var(--radius-element);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  display: grid;
+  place-items: center;
+}
+
+.brand-mark svg {
+  width: var(--space-8);
+  height: var(--space-8);
+}
+
+.brand-name {
+  display: flex;
+  flex-direction: column;
+}
+
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-8);
+  background: var(--color-background-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+}
+
+.auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.auth-foot {
+  text-align: center;
+}
+
+.auth-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 39.999rem) {
+  .auth-card {
+    padding: var(--space-6);
+  }
+
+  .auth-screen {
+    place-items: start center;
+    padding-block-start: var(--space-12);
+  }
+}
+
+/* ---- Key figures --------------------------------------------------------------- */
+
+.narrow {
+  width: 100%;
+  max-width: var(--narrow-max);
+}
+
+/* Ruled cells inside one rounded frame: no nested boxes, no shadows. */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  overflow: hidden;
+}
+
+.stat-grid-auto {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--stat-min)), 1fr));
+}
+
+@media (min-width: 48rem) {
+  .stat-grid:not(.stat-grid-auto) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.stat {
+  padding: var(--space-4);
+  /* Separators are outer shadows, so the frame's own clipped edge needs no special cases. */
+  box-shadow:
+    var(--border-width) 0 0 0 var(--color-border),
+    0 var(--border-width) 0 0 var(--color-border);
+  min-width: 0;
+}
+
+.stat-value {
+  display: block;
+  animation: enter-fade var(--motion-base) var(--motion-ease) backwards;
+}
+
+/* ---- Signups chart ------------------------------------------------------------- */
+
+.chart-frame {
+  position: relative;
+  padding-inline-start: var(--chart-gutter);
+  touch-action: pan-y;
+  cursor: crosshair;
+  border-radius: var(--radius-inner);
+}
+
+.chart-max {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  line-height: 1;
+}
+
+.chart-min {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  line-height: 1;
+}
+
+.chart-plot {
+  display: block;
+  width: 100%;
+  height: var(--chart-h);
+  overflow: visible;
+}
+
+/* The lines draw in left to right with a transform, then the marker follows the reader. */
+.chart-series {
+  transform-box: view-box;
+  transform-origin: 0 100%;
+  animation: chart-reveal var(--motion-base) var(--motion-ease) backwards;
+}
+
+@keyframes chart-reveal {
+  from {
+    opacity: 0;
+    transform: scaleX(0.6);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chart-marker {
+  stroke: var(--color-text-secondary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-axis,
+.chart-grid {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-grid {
+  stroke-dasharray: 2 3;
+}
+
+.series-tenants,
+.series-users {
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* One accent plus one neutral; the dash pattern also tells the series apart. */
+.series-tenants {
+  stroke: var(--color-accent);
+}
+
+.series-users {
+  stroke: var(--color-text-secondary);
+  stroke-dasharray: 6 4;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.legend-swatch {
+  width: var(--space-6);
+  height: var(--space-1);
+  overflow: visible;
+}
+
+.legend-swatch line {
+  vector-effect: none;
+  stroke-width: 2;
+}
+
+/* ---- Lists and forms ----------------------------------------------------------- */
+
+.filter-field {
+  min-width: min(var(--filter-min), 100%);
+  flex: 1 1 var(--filter-min);
+  max-width: var(--filter-max);
+}
+
+.topbar-end {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.topbar-subject {
+  min-width: 0;
+  max-width: min(18rem, 32vw);
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.card-row {
+  border-block-end: var(--border-width) solid var(--color-border);
+  min-width: 0;
+}
+
+.card-list > li {
+  border-block-end: var(--border-width) solid var(--color-border);
+  border-radius: 0;
+}
+
+.card-list > li:has(+ .card-actions) {
+  border-block-end: 0;
+}
+
+.card-actions {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) var(--space-3);
+}
+
+.card-skeleton {
+  padding: var(--space-4) 0;
+}
+
+/* Tables bleed to the content edge sideways, but never up into the filters above them. */
+.astryx-table-scroll-wrapper {
+  margin-block-start: 0;
+}
+
+/* First rows fade in one after another: at most eight, 12 ms apart, so under 240 ms in all. */
+.card-list > li,
+.astryx-table tbody tr {
+  animation: enter-fade-small var(--motion-fast) var(--motion-ease) backwards;
+}
+
+.card-list > li:nth-child(1),
+.astryx-table tbody tr:nth-child(1) {
+  animation-delay: calc(0 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(2),
+.astryx-table tbody tr:nth-child(2) {
+  animation-delay: calc(1 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(3),
+.astryx-table tbody tr:nth-child(3) {
+  animation-delay: calc(2 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(4),
+.astryx-table tbody tr:nth-child(4) {
+  animation-delay: calc(3 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(5),
+.astryx-table tbody tr:nth-child(5) {
+  animation-delay: calc(4 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(6),
+.astryx-table tbody tr:nth-child(6) {
+  animation-delay: calc(5 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(7),
+.astryx-table tbody tr:nth-child(7) {
+  animation-delay: calc(6 * var(--motion-stagger));
+}
+
+.card-list > li:nth-child(8),
+.astryx-table tbody tr:nth-child(8) {
+  animation-delay: calc(7 * var(--motion-stagger));
+}
+
+/* Rows past the eighth, and rows added by "Load more", appear without animation. */
+.card-list > li:nth-child(n + 9),
+.astryx-table tbody tr:nth-child(n + 9) {
+  animation: none;
+}
+
+/* Exit for dialogs and sheets (set by ResponsiveDialog just before it unmounts). */
+dialog[data-exiting],
+dialog[data-exiting]::backdrop {
+  animation: exit-fade var(--motion-fast) var(--motion-ease-exit) forwards;
+}
+
+/* ---- Sheets and sticky actions ------------------------------------------------- */
+
+.sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+}
+
+.sheet-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Destination rows in the More sheet read as a list: label and icon start-aligned. */
+.sheet-content > .astryx-button {
+  justify-content: flex-start;
+}
+
+.sheet-footer {
+  position: sticky;
+  inset-block-end: 0;
+  padding-block-start: var(--space-3);
+  padding-block-end: calc(var(--space-3) + env(safe-area-inset-bottom));
+  border-block-start: var(--border-width) solid var(--color-border);
+  background: var(--color-background-surface);
+}
+
+.sticky-actions {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
+  z-index: var(--z-sticky-actions);
+  padding: var(--space-3) max(var(--space-4), env(safe-area-inset-right)) var(--space-3)
+    max(var(--space-4), env(safe-area-inset-left));
+  background: var(--color-background-surface);
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+/* ---- Navigation ---------------------------------------------------------------- */
+
+.nav-track {
+  position: relative;
+}
+
+/* The accent bar slides to the active item with a transform; the item keeps its own fill. */
+.nav-indicator {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: var(--nav-indicator-w);
+  height: var(--ind-h, 0);
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  transform: translateY(var(--ind-y, 0));
+  transition: transform var(--motion-base) var(--motion-ease);
+  opacity: var(--ind-o, 0);
+  pointer-events: none;
+}
+
+.bottom-nav {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--z-bottom-nav);
+  min-height: var(--bottom-nav-h);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  padding-block-end: env(safe-area-inset-bottom);
+  background: var(--color-background-surface);
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.bottom-nav .astryx-tab-strip {
+  width: 100%;
+  overflow: visible;
+}
+
+.bottom-nav .astryx-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--bottom-nav-h);
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+  font-size: var(--font-size-xs);
+}
+
+/* The sliding .tab-indicator replaces Astryx's per-tab underline in the bottom bar. */
+.bottom-nav .astryx-tab-indicator {
+  display: none;
+}
+
+/* Five equal slots: the indicator is one slot wide and moves by whole slots. */
+.tab-indicator {
+  position: absolute;
+  inset-block-start: calc(-1 * var(--border-width));
+  inset-inline-start: 0;
+  width: 20%;
+  height: var(--nav-indicator-w);
+  display: flex;
+  justify-content: center;
+  transform: translateX(calc(var(--tab-index, 0) * 100%));
+  transition: transform var(--motion-base) var(--motion-ease);
+  pointer-events: none;
+}
+
+.tab-indicator::after {
+  content: "";
+  width: var(--space-8);
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+
+/* The ghost back button keeps its hit area but lines its label up with the page edge. */
+.page-back {
+  margin-inline-start: calc(-1 * var(--space-4));
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.no-shrink {
+  flex: none;
+}
+
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ---- Feedback ------------------------------------------------------------------ */
+
+/* A quiet track under the progress fill (the neutral theme paints it with the control outline). */
+.astryx-progress-bar {
+  --color-background-muted: var(--color-border);
+}
+
+/* Only opacity and transform animate. Astryx also eases colours on these controls; state
+   colours change at once instead, which keeps hover and press feeling immediate. */
+.astryx-button,
+.astryx-icon-button,
+.astryx-selector,
+.astryx-segmented-control-item,
+.astryx-tab,
+.astryx-text-input,
+.astryx-text-area,
+.astryx-side-nav-item,
+.astryx-list-item,
+.astryx-switch {
+  transition-property: opacity, transform;
+}
+
+/* ---- Phones -------------------------------------------------------------------- */
+
+.page {
+  padding-inline: 0;
+}
+
+@media (max-width: 39.999rem) {
+  .page {
+    padding-inline: max(var(--gutter), env(safe-area-inset-left))
+      max(var(--gutter), env(safe-area-inset-right));
+    padding-block-end: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + var(--space-6));
+  }
+
+  .page:has(.sticky-actions) {
+    padding-block-end: calc(
+      var(--bottom-nav-h) + env(safe-area-inset-bottom) + var(--space-12) + var(--space-6)
+    );
+  }
+
+  /* 16px text stops iOS Safari zooming into a focused field. */
+  input,
+  textarea {
+    font-size: 1rem;
+  }
+
+  .chart-plot {
+    height: var(--chart-h-phone);
+  }
+
+  .filter-field {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+/* Touch targets: at least 44px on phones and any coarse pointer. */
+@media (max-width: 39.999rem), (pointer: coarse) {
+  .astryx-button,
+  .astryx-text-input,
+  .astryx-text-area,
+  .astryx-selector,
+  .astryx-tab,
+  .astryx-segmented-control {
+    min-height: var(--touch-target);
+  }
+
+  .astryx-button {
+    min-width: var(--touch-target);
+  }
+
+  .astryx-segmented-control-item,
+  .astryx-collapsible-trigger {
+    min-height: var(--touch-target);
+  }
+
+  .touch-row {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-target);
+  }
+}
+
+/* ---- AI provider wizard --------------------------------------------------------- */
+
+.wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A bar over each step: filled for done and current, so progress is also readable by shape. */
+.wizard-step-item {
+  padding-block-start: var(--space-2);
+  border-block-start: var(--space-1) solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.wizard-step-item[data-state="done"],
+.wizard-step-item[data-state="current"] {
+  border-block-start-color: var(--color-accent);
+}
+
+.wizard-step-item[data-state="current"] {
+  color: var(--color-text-primary);
+}
+
+.wizard-step {
+  animation: enter-fade-small var(--motion-fast) var(--motion-ease) backwards;
+}
+
+.wizard-heading:focus {
+  outline: none;
+}
+
+.preset-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.preset-list > li {
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+
+.preset-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--touch-target);
+  padding: var(--space-3) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-element);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.preset-row:hover {
+  background: var(--color-overlay-hover);
+}
+
+.preset-row:focus-visible {
+  outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+  outline-offset: calc(-1 * var(--focus-outline-width));
+}
+
+.preset-row > svg {
+  flex: none;
+  align-self: center;
+  color: var(--color-icon-accent);
+}
+
+.preset-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.preset-badges {
+  padding-block-start: var(--space-1);
+}
+
+/* Neutral monogram tile: letters from the label, never a brand mark. */
+.monogram {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--icon-tile);
+  height: var(--icon-tile);
+  border-radius: var(--radius-element);
+  border: var(--border-width) solid var(--color-border);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.preset-row[aria-current="true"] .monogram {
+  border-color: var(--color-accent);
+  color: var(--color-text-accent);
+}
+
+.model-list {
+  max-height: var(--model-list-h);
+  overflow-y: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
+  overscroll-behavior: contain;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-target);
+  padding-inline: var(--space-3);
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+
+.model-row:last-child {
+  border-block-end: 0;
+}
+
+.model-empty {
+  display: block;
+  padding: var(--space-4) var(--space-3);
+}
+
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.no-shrink {
+  flex: none;
+}
+
+.field-error {
+  color: var(--color-text-error);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wizard-step {
+    animation-duration: 0.01ms;
+  }
+}

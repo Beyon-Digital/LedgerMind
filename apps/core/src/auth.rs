@@ -67,17 +67,58 @@ pub struct TenantContext {
 ///
 /// Authentication remains owned by the configured issuer, while LedgerMind
 /// owns the catalog membership and scope intersection that follows it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExternalUser {
     subject: String,
     canonical_identity: Option<String>,
     scopes: Vec<String>,
     is_system_admin: bool,
+    jti: Option<String>,
+    session_id: Option<String>,
+    exp: i64,
+}
+
+// Token identifiers are credentials-adjacent: never print them.
+impl std::fmt::Debug for ExternalUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalUser")
+            .field("subject", &self.subject)
+            .field("canonical_identity", &self.canonical_identity)
+            .field("scopes", &self.scopes)
+            .field("is_system_admin", &self.is_system_admin)
+            .field("jti", &self.jti.as_ref().map(|_| "<redacted>"))
+            .field(
+                "session_id",
+                &self.session_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field("exp", &self.exp)
+            .finish()
+    }
 }
 
 impl ExternalUser {
+    /// The token's unique id (`jti`), when it carries a usable one.
+    pub fn jti(&self) -> Option<&str> {
+        self.jti.as_deref()
+    }
+
+    /// The auth-service session the token belongs to (`session_id`).
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// The token's expiry as a Unix timestamp (seconds).
+    pub fn expires_at_unix(&self) -> i64 {
+        self.exp
+    }
+
     pub fn central_identity_id(&self) -> &str {
         self.canonical_identity.as_deref().unwrap_or(&self.subject)
+    }
+
+    /// The scopes granted by the verified token (read-only projection).
+    pub fn scopes(&self) -> &[String] {
+        &self.scopes
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -107,12 +148,13 @@ struct ExternalClaims {
     #[allow(dead_code)]
     iss: Option<String>,
     aud: Option<Value>,
-    #[allow(dead_code)]
     exp: i64,
     #[allow(dead_code)]
     iat: i64,
     #[serde(rename = "type")]
     typ: String,
+    jti: Option<String>,
+    session_id: Option<String>,
     central_user_id: Option<String>,
     auth_user_id: Option<String>,
     scopes: Option<Vec<String>>,
@@ -281,23 +323,111 @@ impl ExternalVerifier {
             return Err("token subject is missing".to_string());
         }
 
-        let scopes = claims.scopes.unwrap_or_else(|| {
-            claims
-                .scope
-                .as_deref()
-                .unwrap_or_default()
-                .split_whitespace()
-                .map(str::to_string)
-                .collect()
+        Ok(project_claims(claims))
+    }
+}
+
+/// Project verified claims into the identity/scope/revocation view.
+fn project_claims(claims: ExternalClaims) -> ExternalUser {
+    let scopes = claims.scopes.unwrap_or_else(|| {
+        claims
+            .scope
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    });
+    let is_system_admin = claims.is_system_admin.unwrap_or(false)
+        || claims.identity_class.as_deref() == Some("system_admin");
+    ExternalUser {
+        subject: claims.sub,
+        canonical_identity: claims.central_user_id.or(claims.auth_user_id),
+        scopes,
+        is_system_admin,
+        jti: clean_id(claims.jti),
+        session_id: clean_id(claims.session_id),
+        exp: claims.exp,
+    }
+}
+
+/// A blank identifier is the same as an absent one.
+fn clean_id(raw: Option<String>) -> Option<String> {
+    raw.map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Longest identifier the denylist can hold (`CHECK (length(value) <= 128)`).
+pub const MAX_REVOCATION_ID_LEN: usize = 128;
+
+/// Pure decision for one denylist lookup. `Ok(true)` means a live row matched.
+/// A lookup error is NEVER read as "not revoked": it rejects the request
+/// without telling the client to sign out (503-class, not 401).
+fn revocation_decision(lookup: Result<bool, ()>) -> Result<(), AuthError> {
+    match lookup {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(AuthError::Unauthorized("token revoked")),
+        Err(()) => Err(AuthError::ServerMisconfiguration(
+            "token revocation check unavailable",
+        )),
+    }
+}
+
+/// Look a `jti` / `session_id` pair up in `global_catalog.revoked_access_tokens`
+/// (one indexed query). Tokens with neither identifier skip the lookup.
+pub async fn ensure_ids_not_revoked(
+    registry: &crate::db::DbRegistry,
+    jti: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<(), AuthError> {
+    let jti = jti.map(str::trim).filter(|v| !v.is_empty());
+    let session_id = session_id.map(str::trim).filter(|v| !v.is_empty());
+    if jti.is_none() && session_id.is_none() {
+        return Ok(());
+    }
+    let lookup = registry
+        .catalog
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT 1 AS one FROM global_catalog.revoked_access_tokens \
+             WHERE expires_at > now() \
+               AND ((kind = 'JTI' AND value = $1::text) \
+                 OR (kind = 'SESSION' AND value = $2::text)) \
+             LIMIT 1",
+            [
+                jti.map(str::to_string).into(),
+                session_id.map(str::to_string).into(),
+            ],
+        ))
+        .await
+        .map(|row| row.is_some())
+        .map_err(|error| {
+            tracing::error!(%error, "revoked_access_tokens lookup failed; rejecting request");
         });
-        let is_system_admin = claims.is_system_admin.unwrap_or(false)
-            || claims.identity_class.as_deref() == Some("system_admin");
-        Ok(ExternalUser {
-            subject: claims.sub,
-            canonical_identity: claims.central_user_id.or(claims.auth_user_id),
-            scopes,
-            is_system_admin,
-        })
+    revocation_decision(lookup)
+}
+
+/// The shared revocation gate. Call it right after `ExternalVerifier::verify`
+/// on EVERY path that accepts an external bearer.
+pub async fn ensure_not_revoked(
+    registry: &crate::db::DbRegistry,
+    user: &ExternalUser,
+) -> Result<(), AuthError> {
+    ensure_ids_not_revoked(registry, user.jti(), user.session_id()).await
+}
+
+/// Same gate for call sites whose registry is optional. A token that carries
+/// identifiers cannot be checked without the catalog, so that fails closed.
+pub async fn ensure_not_revoked_opt(
+    registry: Option<&Arc<crate::db::DbRegistry>>,
+    user: &ExternalUser,
+) -> Result<(), AuthError> {
+    match registry {
+        Some(registry) => ensure_not_revoked(registry, user).await,
+        None if user.jti().is_none() && user.session_id().is_none() => Ok(()),
+        None => Err(AuthError::ServerMisconfiguration(
+            "auth data plane is not configured",
+        )),
     }
 }
 
@@ -354,6 +484,7 @@ pub async fn resolve_external_tenant_context(
         .verify(token)
         .await
         .map_err(|_| unauthorized("Invalid or expired token"))?;
+    ensure_not_revoked(registry, &user).await?;
     let user_id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| unauthorized("Malformed token claims"))?;
 
@@ -362,7 +493,11 @@ pub async fn resolve_external_tenant_context(
             "SELECT ta.tenant_id::text AS tenant_id, t.target_schema_name, ta.granted_scopes \
              FROM global_catalog.tenant_assignments ta \
              JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
+             LEFT JOIN global_catalog.users u ON u.id = ta.user_id \
              WHERE ta.user_id = $1::uuid AND ta.tenant_id = $2::uuid \
+               AND COALESCE(u.is_active, TRUE) \
+               AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                               WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
              LIMIT 1",
             vec![user_id.to_string().into(), tenant_id.to_string().into()],
         ),
@@ -370,7 +505,11 @@ pub async fn resolve_external_tenant_context(
             "SELECT ta.tenant_id::text AS tenant_id, t.target_schema_name, ta.granted_scopes \
              FROM global_catalog.tenant_assignments ta \
              JOIN global_catalog.tenants t ON t.id = ta.tenant_id \
-             WHERE ta.user_id = $1::uuid ORDER BY ta.created_at ASC LIMIT 1",
+             LEFT JOIN global_catalog.users u ON u.id = ta.user_id \
+             WHERE ta.user_id = $1::uuid AND COALESCE(u.is_active, TRUE) \
+               AND NOT EXISTS (SELECT 1 FROM global_catalog.legal_entity_directory d \
+                               WHERE d.tenant_id = ta.tenant_id AND d.status = 'SUSPENDED') \
+             ORDER BY ta.created_at ASC LIMIT 1",
             vec![user_id.to_string().into()],
         ),
     };
@@ -698,5 +837,70 @@ mod tests {
         let ctx = resolve_tenant_context(&mint(claims), SECRET, None).unwrap();
         assert_eq!(ctx.scopes, Vec::<String>::new());
         assert_eq!(ctx.schema_name, "");
+    }
+
+    fn external_claims(extra: Value) -> ExternalClaims {
+        let mut base = json!({
+            "sub": "3f2b8c1e-5a47-4d0e-9b6a-1c2d3e4f5a6b",
+            "iss": "http://issuer",
+            "aud": "http://aud",
+            "exp": 1_900_000_000i64,
+            "iat": 1_899_999_100i64,
+            "type": "access",
+            "scope": "openid platform:admin",
+        });
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn external_claims_project_jti_session_and_exp() {
+        let user = project_claims(external_claims(json!({
+            "jti": "jti-1", "session_id": "sess-1"
+        })));
+        assert_eq!(user.jti(), Some("jti-1"));
+        assert_eq!(user.session_id(), Some("sess-1"));
+        assert_eq!(user.expires_at_unix(), 1_900_000_000);
+        assert!(user.has_scope("platform:admin"));
+    }
+
+    #[test]
+    fn missing_or_blank_identifiers_read_as_absent() {
+        let none = project_claims(external_claims(json!({})));
+        assert_eq!((none.jti(), none.session_id()), (None, None));
+        let blank = project_claims(external_claims(json!({
+            "jti": "  ", "session_id": ""
+        })));
+        assert_eq!((blank.jti(), blank.session_id()), (None, None));
+        let padded = project_claims(external_claims(json!({"jti": " abc "})));
+        assert_eq!(padded.jti(), Some("abc"));
+    }
+
+    #[test]
+    fn debug_output_redacts_token_identifiers() {
+        let user = project_claims(external_claims(json!({
+            "jti": "secret-jti-value", "session_id": "secret-session-value"
+        })));
+        let printed = format!("{user:?}");
+        assert!(!printed.contains("secret-jti-value"));
+        assert!(!printed.contains("secret-session-value"));
+        assert!(printed.contains("<redacted>"));
+    }
+
+    #[test]
+    fn revocation_decision_is_exhaustive_and_fails_closed() {
+        assert!(revocation_decision(Ok(false)).is_ok());
+        assert!(matches!(
+            revocation_decision(Ok(true)),
+            Err(AuthError::Unauthorized("token revoked"))
+        ));
+        // A lookup error rejects (never "not revoked") and is not a 401, so
+        // clients do not sign out on a transient database failure.
+        assert!(matches!(
+            revocation_decision(Err(())),
+            Err(AuthError::ServerMisconfiguration(_))
+        ));
     }
 }

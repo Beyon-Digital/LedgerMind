@@ -22,6 +22,7 @@ import {
   reviewedDocumentFields,
   type DocumentLine,
 } from "@finops/api-client";
+import { PayeePicker } from "../suite/PayeePicker";
 import { useDocumentExtraction } from "./useDocumentExtraction";
 import { DocumentSource } from "./DocumentSource";
 import { StatementReview } from "./StatementReview";
@@ -42,6 +43,9 @@ import {
  * A draft is never a posting; the copy says exactly that. */
 interface ReviewDraft {
   vendor_party_id: string;
+  /** The payee bank record the bill is pinned to (optional). Only the masked label is kept. */
+  beneficiary_id?: string;
+  beneficiary_label?: string;
   vendor_reference: string;
   vendor_invoice_date: string;
   declared_total: string;
@@ -414,12 +418,14 @@ function DocumentReviewBody({
           vendor_reference: draft.vendor_reference,
           vendor_invoice_date: draft.vendor_invoice_date,
           evidence_id: evidenceId,
+          beneficiary_id: draft.beneficiary_id ?? null,
         },
         commandIdempotencyKey("document.bill.register", {
           headerId,
           vendor_reference: draft.vendor_reference,
           vendor_invoice_date: draft.vendor_invoice_date,
           evidenceId,
+          ...(draft.beneficiary_id ? { beneficiary_id: draft.beneficiary_id } : {}),
         }),
       );
       const payload = registration.receipt.result as {
@@ -641,7 +647,13 @@ function DocumentReviewBody({
                     disabled={busy || !!draft.header_id}
                     aria-label="Vendor"
                     value={draft.vendor_party_id}
-                    onChange={(event) => set({ vendor_party_id: event.target.value })}
+                    onChange={(event) =>
+                      set({
+                        vendor_party_id: event.target.value,
+                        beneficiary_id: undefined,
+                        beneficiary_label: undefined,
+                      })
+                    }
                   >
                     <option value="">Choose a vendor…</option>
                     {(vendors.data?.contacts ?? [])
@@ -653,6 +665,23 @@ function DocumentReviewBody({
                       ))}
                   </Select>
                 </FormField>
+                <PayeePicker
+                  partyId={draft.vendor_party_id || null}
+                  currency={currency || undefined}
+                  disabled={busy || !!draft.header_id}
+                  value={
+                    draft.beneficiary_id
+                      ? {
+                          id: draft.beneficiary_id,
+                          label: draft.beneficiary_label ?? "Payee bank account",
+                          currency,
+                        }
+                      : null
+                  }
+                  onChange={(payee) =>
+                    set({ beneficiary_id: payee?.id, beneficiary_label: payee?.label })
+                  }
+                />
                 <div className="lm-form-grid">
                   <FormField label="Vendor reference" required>
                     <TextField

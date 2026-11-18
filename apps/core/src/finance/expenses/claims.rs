@@ -976,7 +976,7 @@ pub async fn submit(
         "card_party_id": claim.card_party_id.map(|p| p.to_string()),
         "claim_reference": claim.claim_reference,
     });
-    let (decision, verdict) = p10_policy::evaluate_and_record(
+    let (decision, verdict) = p10_policy::evaluate_and_record_defaulting(
         tx,
         ctx,
         &spec.policy_set_name,

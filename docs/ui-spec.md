@@ -1,5 +1,15 @@
 # LedgerMind UI specification
 
+> **Visual language superseded (18 November 2026).** The shared design
+> specification (`/Users/jai/.agents/DESIGN.md`) now governs colour, type,
+> components, elevation and empty states, as decided in
+> [ADR-0012](finance-os/adr/0012-shared-design-system-migration.md). Where this
+> document and that specification disagree on appearance, the specification
+> wins. The information architecture, Copilot modes, human review of AI
+> proposals, exact-money rendering and recovery-state requirements below remain
+> in force until the AI-first surface in the
+> [roadmap](roadmap/2026-11-ai-run-suite.md) (Phase 3) replaces them.
+
 LedgerMind is a calm, exact accounting workspace for small businesses. The
 web app is a Vite React SPA backed by the Rust core. The interface hides ledger
 complexity behind task language: money in, money out, banking, stock, reports,

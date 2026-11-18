@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::api::v2::wire::ApiErr;
-use crate::api::v2::{ops, specs, tax, wire};
+use crate::api::v2::{ops, specs, suite, tax, wire};
 use crate::errors::AuthError;
 use crate::finance::authorization;
 use crate::finance::commands::{authority, uow};
@@ -76,6 +76,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let mut operations: Vec<Value> = ops::OPS
         .iter()
         .chain(tax::OPS.iter())
+        .chain(suite::OPS.iter())
         .map(|op| capability_row(op, &ctx, false))
         .collect();
     operations.extend(
@@ -86,6 +87,8 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let reads: Vec<Value> = ops::READS
         .iter()
         .chain(tax::READS.iter())
+        .chain(suite::READS.iter())
+        .chain(suite::members::READS.iter())
         .map(|(dom, name, route)| {
             json!({
                 "domain": dom,
@@ -117,6 +120,17 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "unavailable_reason": Value::Null,
     }));
     inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
+    for op in suite::OPS {
+        let domain = op.split('.').next().unwrap_or("suite");
+        inventory.push(json!({
+            "operation": op,
+            "domain": domain,
+            "state": "implemented",
+            "mounted": true,
+            "route": format!("/api/v2/finance/commands/{op}"),
+            "unavailable_reason": Value::Null,
+        }));
+    }
     wire::ok_json(json!({
         "scope": {
             "tenant_id": wire::uuid_json(&ctx.tenant_id()),
@@ -208,6 +222,9 @@ async fn requester(
                 .verify(&token)
                 .await
                 .map_err(|_| ApiErr::from(AuthError::Unauthorized("invalid or expired token")))?;
+            crate::auth::ensure_not_revoked(&registry, &user)
+                .await
+                .map_err(ApiErr::from)?;
             (
                 user.central_identity_id().to_string(),
                 verifier.issuer().to_string(),

@@ -165,6 +165,28 @@ pub const WORKER_DISABLED_CONNECTORS_ENV: &str = "FINANCE_WORKER_DISABLED_CONNEC
 /// Readiness freshness window for `--check-readiness` (default 15000).
 pub const WORKER_READY_MAX_AGE_MS_ENV: &str = "FINANCE_WORKER_READY_MAX_AGE_MS";
 
+/// Kill switch for the sole-approver separation-of-duties waiver
+/// (`finance::workflow::approval`). Enabled by default; `0`, `false`, `off`
+/// or `no` (any case) disables it, which restores the strict
+/// `requester_neq_approver` behaviour. Read once per process.
+pub const SOLO_SOD_WAIVER_ENV: &str = "FINANCE_SOLO_SOD_WAIVER";
+
+/// Parse a default-on boolean flag: unset/blank/unknown = enabled; only the
+/// explicit off tokens disable it.
+pub fn parse_default_on_flag(raw: Option<&str>) -> bool {
+    match raw.map(|v| v.trim().to_ascii_lowercase()) {
+        Some(v) => !matches!(v.as_str(), "0" | "false" | "off" | "no"),
+        None => true,
+    }
+}
+
+/// Whether the sole-approver SoD waiver is enabled for this process (env
+/// read once, then cached).
+pub fn solo_sod_waiver_enabled() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| parse_default_on_flag(std::env::var(SOLO_SOD_WAIVER_ENV).ok().as_deref()))
+}
+
 /// Validated worker settings — `from_env` fails fast naming the bad var.
 #[derive(Clone, Debug)]
 pub struct WorkerSettings {
@@ -192,7 +214,19 @@ impl WorkerSettings {
         let worker_id = std::env::var(WORKER_ID_ENV)
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("core-worker-{}", std::process::id()));
+            .unwrap_or_else(|| {
+                // Containers all run as PID 1, so the pid alone would give
+                // every replica the same lease-owner identity; the hostname
+                // (the container id under Docker/Kubernetes) disambiguates.
+                let host = std::env::var("HOSTNAME")
+                    .ok()
+                    .map(|h| h.trim().to_string())
+                    .filter(|h| !h.is_empty() && h.len() <= 48);
+                match host {
+                    Some(h) => format!("core-worker-{h}-{}", std::process::id()),
+                    None => format!("core-worker-{}", std::process::id()),
+                }
+            });
         let parse_u64 = |name: &str, default: u64| -> Result<u64, PersistenceConfigError> {
             match std::env::var(name) {
                 Ok(v) if !v.trim().is_empty() => v
@@ -366,6 +400,18 @@ mod tests {
             prop_assert_eq!(settings.tenant_pool.port, ports[1]);
             prop_assert_eq!(&settings.tenant_pool.database, &dbs[1]);
             prop_assert_eq!(&settings.tenant_pool.user, &users[1]);
+        }
+    }
+
+    #[test]
+    fn default_on_flag_parsing() {
+        assert!(parse_default_on_flag(None));
+        assert!(parse_default_on_flag(Some("")));
+        assert!(parse_default_on_flag(Some("1")));
+        assert!(parse_default_on_flag(Some("true")));
+        assert!(parse_default_on_flag(Some("garbage")));
+        for off in ["0", "false", "FALSE", " off ", "No", "no"] {
+            assert!(!parse_default_on_flag(Some(off)), "{off}");
         }
     }
 

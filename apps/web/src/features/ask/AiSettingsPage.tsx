@@ -1,7 +1,6 @@
-import { Button, EmptyState, PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
+import { PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
 import { useCopilotCapabilities, useCopilotModels } from "../../lib/copilot-hooks";
-import { navigate } from "../../lib/router";
 import { Card, ErrorState } from "../common/States";
 
 const MODE_COPY: Record<string, { label: string; body: string }> = {
@@ -20,25 +19,16 @@ const MODE_COPY: Record<string, { label: string; body: string }> = {
 };
 
 /** screen.ai-settings — workspace layout. Inspect what Ask can do (real
- * capability catalog), which model serves it, and what private context it
- * holds — plus the forget path (memory-cleared state). */
+ * capability catalog) and which model serves it. */
 export function AiSettingsPage(): React.JSX.Element {
   const capabilities = useCopilotCapabilities();
   const models = useCopilotModels();
-
-  const forget = () => {
-    // There is no private-memory delete endpoint on the retained perimeter —
-    // the honest flow clears this client's Ask session state and lands on
-    // the designed confirmation screen. Server-side retention, if any, is
-    // flagged in the coverage ledger as a contract gap.
-    navigate("/app/ask/memory-cleared");
-  };
 
   return (
     <div className="lm-page">
       <PageHeader
         title="AI settings"
-        subtitle="What Ask LedgerMind can read, which model answers, and what it remembers."
+        subtitle="What Ask LedgerMind can read and which model answers."
       />
 
       <Card style={{ marginBottom: 16 }}>
@@ -95,22 +85,11 @@ export function AiSettingsPage(): React.JSX.Element {
 
       <Card>
         <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 4 }}>
-          Private preferences
+          Private notes
         </Text>
-        <Text variant="small" color="secondary" style={{ display: "block", marginBottom: 12 }}>
-          Preferences Ask learns from your corrections stay private to this workspace. Forgetting
-          them does not delete documents, conversations, or posted transactions.
+        <Text variant="small" color="secondary" style={{ display: "block" }}>
+          Copilot doesn&rsquo;t keep private notes about you yet.
         </Text>
-        <EmptyState
-          icon="shield"
-          title="No private preferences stored"
-          body="There is nothing to forget right now — Ask hasn't retained personal preferences for this workspace."
-        />
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-          <Button variant="secondary" size="sm" onClick={forget}>
-            Forget private preferences
-          </Button>
-        </div>
       </Card>
     </div>
   );

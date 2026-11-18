@@ -32,6 +32,13 @@ pub mod command {
     pub const PERIOD_COMMIT: &str = "close.period.commit";
     /// `close.period.reopen` — `period:reopen` + a bound P10 approval.
     pub const PERIOD_REOPEN: &str = "close.period.reopen";
+    /// `close.period.request_reopen` — `period:reopen`; opens the bound
+    /// approval `close.period.reopen` later verifies (no client can compute
+    /// that digest, so the server requests it).
+    pub const PERIOD_REQUEST_REOPEN: &str = "close.period.request_reopen";
+    /// `close.fiscal_year.open` — `period:close`; opens the next fiscal year
+    /// and its twelve monthly periods.
+    pub const FISCAL_YEAR_OPEN: &str = "close.fiscal_year.open";
 }
 
 /// Effect kinds emitted on `command_effects`.

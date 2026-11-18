@@ -49,7 +49,7 @@
   padding: 16px 22px 24px !important;
   border-radius: 16px;
 }
-.lm-settings-sections .lm-settings-card > .fu-reset {
+.lm-settings-sections .lm-settings-card > .fu-reset:not([role="tablist"]) {
   padding: 3px 0 20px !important;
 }
 .lm-settings-sections h2 {
@@ -214,4 +214,77 @@
 }
 .lm-settings-fields:disabled {
   opacity: 0.65;
+}
+
+/* Team panel (Settings > Team). Layout only; colour and type come from the
+ * shared spec tokens and the primitives' utilities. */
+.lm-team {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.lm-team-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lm-team h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.lm-team p {
+  margin: 0;
+  max-width: 68ch;
+}
+.lm-team-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lm-team-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.lm-team-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.lm-team-main {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.lm-team-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lm-team-select {
+  width: 200px;
+  max-width: 100%;
+}
+.lm-team-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.lm-team-copy > input {
+  flex: 1 1 240px;
+  min-width: 0;
 }

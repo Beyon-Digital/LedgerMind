@@ -9,11 +9,13 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./styles.css": "./styles.css"
+    "./styles.css": "./styles.css",
+    "./spec.css": "./spec.css"
   },
   "files": [
     "src",
-    "styles.css"
+    "styles.css",
+    "spec.css"
   ],
   "scripts": {
     "build": "tsc --noEmit",

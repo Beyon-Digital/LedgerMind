@@ -1,0 +1,10 @@
+# Vite production build
+/dist
+
+# Test / tooling caches
+/coverage
+*.tsbuildinfo
+
+# Local env (dev-only token switch lives here; never commit)
+.env.local
+.env.*.local

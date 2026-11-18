@@ -1,0 +1,49 @@
+{
+  "name": "@finops/admin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vite React super-user admin console for the Unified FinOps Engine (Astryx UI, React 19).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "vite preview",
+    "mock": "node scripts/mock-server.mjs",
+    "theme:build": "astryx theme build src/themes/ledgermind/ledgermindTheme.ts",
+    "theme:check": "astryx theme build src/themes/ledgermind/ledgermindTheme.ts --check",
+    "lint": "eslint . --ext .ts,.tsx --max-warnings=0",
+    "typecheck": "tsc --noEmit",
+    "test": "NODE_OPTIONS=--no-experimental-webstorage vitest run --passWithNoTests",
+    "format": "prettier --check \"src/**/*.{ts,tsx,css}\""
+  },
+  "dependencies": {
+    "@astryxdesign/core": "0.7.16",
+    "@astryxdesign/theme-neutral": "0.7.16",
+    "@finops/api-client": "*",
+    "@stylexjs/stylex": "0.19.2",
+    "@tanstack/react-query": "5.102.8",
+    "lucide-react": "1.73.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "0.7.16",
+    "@finops/config": "*",
+    "@testing-library/jest-dom": "6.5.0",
+    "@testing-library/react": "16.3.0",
+    "@testing-library/user-event": "14.6.10",
+    "@types/node": "20.16.11",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "@typescript-eslint/eslint-plugin": "7.18.0",
+    "@typescript-eslint/parser": "7.18.0",
+    "@vitejs/plugin-react": "4.3.2",
+    "eslint": "8.57.1",
+    "jsdom": "25.0.1",
+    "prettier": "3.3.3",
+    "typescript": "5.6.3",
+    "vite": "5.4.21",
+    "vitest": "2.1.5"
+  }
+}

@@ -1,0 +1,1102 @@
+//! List, search and detail reads the app needs and the generated surface lacks
+//! (usable-core task 2). Every read:
+//! * resolves the caller's scope through `wire::read_tx` (repeatable-read,
+//!   read-only, binding-verified) and filters by the resolved entity;
+//! * checks a capability (any-of) before touching data;
+//! * pages with a keyset cursor that really advances (several generated list
+//!   reads only echo the caller's cursor);
+//! * returns money as text (every NUMERIC is cast `::text`), never a JSON
+//!   number, and never selects secrets (`secret_ref`, statement `content`).
+//!
+//! Rows are produced by Postgres (`to_jsonb`) so the response keys are the SQL
+//! column aliases written below.
+
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::get;
+use axum::Router;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, Value as DbValue};
+use serde_json::{json, Map, Value};
+
+use crate::api::v2::wire::{self, ApiErr, ReadCtx};
+use crate::finance::authorization::capability as cap;
+use crate::AppState;
+
+pub static READS: &[(&str, &str, &str)] = &[
+    (
+        "commercial",
+        "search_parties",
+        "/api/v2/finance/reads/commercial/search_parties",
+    ),
+    (
+        "commercial",
+        "get_party",
+        "/api/v2/finance/reads/commercial/get_party",
+    ),
+    (
+        "commercial",
+        "list_beneficiaries",
+        "/api/v2/finance/reads/commercial/list_beneficiaries",
+    ),
+    (
+        "commercial",
+        "list_payment_terms",
+        "/api/v2/finance/reads/commercial/list_payment_terms",
+    ),
+    (
+        "commercial",
+        "list_headers",
+        "/api/v2/finance/reads/commercial/list_headers",
+    ),
+    (
+        "commercial",
+        "preview_totals",
+        "/api/v2/finance/reads/commercial/preview_totals",
+    ),
+    (
+        "commercial",
+        "list_catalog_items",
+        "/api/v2/finance/reads/commercial/list_catalog_items",
+    ),
+    (
+        "banking",
+        "list_accounts",
+        "/api/v2/finance/reads/banking/list_accounts",
+    ),
+    (
+        "banking",
+        "get_account",
+        "/api/v2/finance/reads/banking/get_account",
+    ),
+    (
+        "banking",
+        "list_staged_rows",
+        "/api/v2/finance/reads/banking/list_staged_rows",
+    ),
+    (
+        "expenses",
+        "list_claims",
+        "/api/v2/finance/reads/expenses/list_claims",
+    ),
+    (
+        "inventory",
+        "list_items",
+        "/api/v2/finance/reads/inventory/list_items",
+    ),
+    (
+        "projects",
+        "list_projects",
+        "/api/v2/finance/reads/projects/list_projects",
+    ),
+    (
+        "core",
+        "search_accounts",
+        "/api/v2/finance/reads/core/search_accounts",
+    ),
+];
+
+/// One read's SQL and the output columns it is ordered by. Kept as named
+/// constants so the database test can run every query against the real schema.
+pub struct ReadSql {
+    pub name: &'static str,
+    pub sql: &'static str,
+    pub order: &'static str,
+}
+
+pub const Q_SEARCH_PARTIES: ReadSql = ReadSql {
+    name: "search_parties",
+    sql: r#"
+SELECT p.party_id::text AS party_id,
+       p.display_name,
+       p.party_kind,
+       p.status,
+       p.external_ref,
+       p.row_version,
+       lower(p.display_name) AS sort_key,
+       COALESCE((SELECT array_agg(pr.role ORDER BY pr.role)
+                 FROM party_roles pr
+                 WHERE pr.party_id = p.party_id AND pr.closed_at IS NULL), '{}') AS roles,
+       (SELECT c.channel_value FROM party_contact_channels c
+         WHERE c.party_id = p.party_id AND c.channel = 'EMAIL'
+         ORDER BY c.is_primary DESC, c.created_at DESC, c.contact_channel_id LIMIT 1) AS email,
+       (SELECT c.channel_value FROM party_contact_channels c
+         WHERE c.party_id = p.party_id AND c.channel = 'PHONE'
+         ORDER BY c.is_primary DESC, c.created_at DESC, c.contact_channel_id LIMIT 1) AS phone,
+       (SELECT t.identity_value FROM party_tax_identities t
+         WHERE t.party_id = p.party_id
+         ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id
+FROM parties p
+WHERE p.entity_id = $1::uuid
+  AND ($2::text IS NULL OR p.status = $2::text)
+  AND ($3::text IS NULL OR EXISTS (
+        SELECT 1 FROM party_roles pr
+         WHERE pr.party_id = p.party_id AND pr.role = $3::text AND pr.closed_at IS NULL))
+  AND ($4::text IS NULL
+       OR p.display_name ILIKE $4::text
+       OR p.external_ref ILIKE $4::text
+       OR EXISTS (SELECT 1 FROM party_tax_identities t
+                   WHERE t.party_id = p.party_id AND t.identity_value ILIKE $4::text))
+  AND ($5::text IS NULL
+       OR (lower(p.display_name), p.party_id::text) > ($5::text, $6::text))
+ORDER BY lower(p.display_name), p.party_id::text
+LIMIT $7
+"#,
+    order: "sort_key, party_id",
+};
+pub const Q_GET_PARTY: ReadSql = ReadSql {
+    name: "get_party",
+    sql: r#"
+SELECT p.party_id::text AS party_id,
+       p.display_name, p.party_kind, p.status, p.external_ref, p.notes,
+       p.row_version, p.created_at, p.updated_at,
+       COALESCE((SELECT array_agg(pr.role ORDER BY pr.role)
+                 FROM party_roles pr
+                 WHERE pr.party_id = p.party_id AND pr.closed_at IS NULL), '{}') AS roles,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'address_id', a.address_id, 'address_kind', a.address_kind,
+                   'line1', a.line1, 'line2', a.line2, 'city', a.city,
+                   'region', a.region, 'postal_code', a.postal_code,
+                   'country_code', a.country_code, 'is_primary', a.is_primary,
+                   'created_at', a.created_at)
+                 ORDER BY a.created_at DESC, a.address_id)
+                 FROM party_addresses a WHERE a.party_id = p.party_id), '[]'::jsonb) AS addresses,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'channel_id', c.contact_channel_id, 'channel', c.channel,
+                   'channel_value', c.channel_value, 'is_primary', c.is_primary,
+                   'verified', c.verified, 'created_at', c.created_at)
+                 ORDER BY c.created_at DESC, c.contact_channel_id)
+                 FROM party_contact_channels c WHERE c.party_id = p.party_id), '[]'::jsonb) AS channels,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'jurisdiction', t.jurisdiction, 'identity_type', t.identity_type,
+                   'identity_value', t.identity_value,
+                   'valid_from', t.valid_from::text, 'valid_to', t.valid_to::text)
+                 ORDER BY t.jurisdiction, t.identity_type)
+                 FROM party_tax_identities t WHERE t.party_id = p.party_id), '[]'::jsonb) AS tax_identities
+FROM parties p
+WHERE p.entity_id = $1::uuid AND p.party_id = $2::uuid
+"#,
+    order: "party_id",
+};
+pub const Q_LIST_BENEFICIARIES: ReadSql = ReadSql {
+    name: "list_beneficiaries",
+    sql: r#"
+SELECT beneficiary_id::text AS beneficiary_id, party_id::text AS party_id, label,
+       currency, account_display, status, current_revision, row_version,
+       created_at, updated_at
+FROM beneficiary_details
+WHERE entity_id = $1::uuid AND party_id = $2::uuid
+  AND ($3::text IS NULL OR status = $3::text)
+"#,
+    order: "label, beneficiary_id",
+};
+pub const Q_LIST_PAYMENT_TERMS: ReadSql = ReadSql {
+    name: "list_payment_terms",
+    sql: r#"
+SELECT payment_terms_id::text AS payment_terms_id, code, label, due_days,
+       discount_percent::text AS discount_percent, discount_days, row_version
+FROM payment_terms
+WHERE entity_id = $1::uuid
+"#,
+    order: "code",
+};
+pub const Q_LIST_HEADERS: ReadSql = ReadSql {
+    name: "list_headers",
+    sql: r#"
+SELECT h.header_id::text AS header_id,
+       h.document_kind, h.status, h.document_number, h.temporary_ref,
+       h.party_id::text AS party_id, p.display_name AS party_name,
+       h.currency, h.issue_date::text AS issue_date, h.due_date::text AS due_date,
+       h.accounting_date::text AS accounting_date,
+       h.net_total::text AS net_total, h.tax_total::text AS tax_total,
+       h.gross_total::text AS gross_total,
+       (SELECT COALESCE(SUM(l.gross_amount), 0)::text
+          FROM commercial_lines_v2 l WHERE l.header_id = h.header_id) AS lines_gross_total,
+       h.memo, h.original_header_id::text AS original_header_id,
+       h.row_version, h.created_at
+FROM commercial_headers_v2 h
+LEFT JOIN parties p ON p.party_id = h.party_id
+WHERE h.entity_id = $1::uuid
+  AND ($2::text IS NULL OR h.document_kind = $2::text)
+  AND ($3::text IS NULL OR h.status = $3::text)
+  AND ($4::text IS NULL OR h.party_id = $4::uuid)
+  AND ($5::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) >= $5::date)
+  AND ($6::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) <= $6::date)
+  AND ($7::text IS NULL
+       OR h.document_number ILIKE $7::text
+       OR h.temporary_ref ILIKE $7::text
+       OR p.display_name ILIKE $7::text)
+  AND ($8::text IS NULL
+       OR (h.created_at, h.header_id) < ($8::timestamptz, $9::uuid))
+LIMIT $10
+"#,
+    order: "created_at DESC, header_id DESC",
+};
+pub const Q_LIST_CATALOG_ITEMS: ReadSql = ReadSql {
+    name: "list_catalog_items",
+    sql: r#"
+SELECT catalog_item_id::text AS catalog_item_id, sku, label, description,
+       item_kind, uom_code, status, row_version
+FROM catalog_items
+WHERE entity_id = $1::uuid
+  AND ($2::text IS NULL OR status = $2::text)
+  AND ($3::text IS NULL OR item_kind = $3::text)
+  AND ($4::text IS NULL OR sku ILIKE $4::text OR label ILIKE $4::text)
+  AND ($5::text IS NULL OR (sku, catalog_item_id::text) > ($5::text, $6::text))
+LIMIT $7
+"#,
+    order: "sku, catalog_item_id",
+};
+pub const Q_LIST_STAGED_ROWS: ReadSql = ReadSql {
+    name: "list_staged_rows",
+    sql: r#"
+SELECT row_index, status, booking_date::text AS booking_date, value_date::text AS value_date,
+       amount::text AS amount, currency::text AS currency, direction, description,
+       reference, payee, parse_error
+FROM bank_import_rows
+WHERE entity_id = $1::uuid AND import_id = $2::uuid
+  AND ($3::text IS NULL OR status = $3::text)
+  AND ($4::bigint IS NULL OR row_index > $4::bigint)
+LIMIT $5
+"#,
+    order: "row_index",
+};
+pub const Q_LIST_CLAIMS: ReadSql = ReadSql {
+    name: "list_claims",
+    sql: r#"
+SELECT c.claim_id::text AS claim_id, c.employee_party_id::text AS employee_party_id,
+       p.display_name AS employee_name, c.claim_reference,
+       c.report_date::text AS report_date, c.currency, c.lifecycle, c.duplicate_state,
+       c.personal_total::text AS personal_total, c.card_total::text AS card_total,
+       c.mileage_total::text AS mileage_total, c.line_count,
+       c.approval_id::text AS approval_id,
+       c.planned_accounting_date::text AS planned_accounting_date,
+       c.employee_header_id::text AS employee_header_id,
+       c.card_header_id::text AS card_header_id,
+       c.reimbursement_state, c.row_version, c.created_at
+FROM expense_claims c
+JOIN parties p ON p.party_id = c.employee_party_id
+WHERE c.entity_id = $1::uuid
+  AND ($2::text IS NULL OR c.lifecycle = $2::text)
+  AND ($3::text IS NULL OR c.employee_party_id = $3::uuid)
+  AND ($4::text IS NULL OR (c.created_at, c.claim_id) < ($4::timestamptz, $5::uuid))
+LIMIT $6
+"#,
+    order: "created_at DESC, claim_id DESC",
+};
+pub const Q_LIST_ITEMS: ReadSql = ReadSql {
+    name: "list_items",
+    sql: r#"
+SELECT i.item_id::text AS item_id, i.sku, i.name, i.base_uom, i.lifecycle, i.row_version,
+       COALESCE((SELECT SUM(b.qty_physical) FROM inv_stock_balances b
+                  WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS qty_on_hand,
+       COALESCE((SELECT SUM(b.qty_reserved) FROM inv_stock_balances b
+                  WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS qty_reserved,
+       COALESCE((SELECT SUM(b.value) FROM inv_stock_balances b
+                  WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS stock_value
+FROM inv_items i
+WHERE i.entity_id = $1::uuid
+  AND ($2::text IS NULL OR i.lifecycle = $2::text)
+  AND ($3::text IS NULL OR i.sku ILIKE $3::text OR i.name ILIKE $3::text)
+  AND ($4::text IS NULL OR (i.sku, i.item_id::text) > ($4::text, $5::text))
+LIMIT $6
+"#,
+    order: "sku, item_id",
+};
+pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
+    name: "list_projects",
+    sql: r#"
+SELECT j.project_id::text AS project_id, j.code, j.name,
+       j.customer_party_id::text AS customer_party_id, p.display_name AS customer_name,
+       j.currency, j.lifecycle, j.privacy,
+       j.start_date::text AS start_date, j.end_date::text AS end_date, j.row_version
+FROM proj_projects j
+LEFT JOIN parties p ON p.party_id = j.customer_party_id
+WHERE j.entity_id = $1::uuid
+  AND ($2::text IS NULL OR j.lifecycle = $2::text)
+  AND ($3::text IS NULL OR j.customer_party_id = $3::uuid)
+  AND ($4::text IS NULL OR j.code ILIKE $4::text OR j.name ILIKE $4::text)
+  AND ($5::boolean OR j.privacy = 'STANDARD')
+  AND ($6::text IS NULL OR (j.code, j.project_id::text) > ($6::text, $7::text))
+LIMIT $8
+"#,
+    order: "code, project_id",
+};
+pub const Q_SEARCH_ACCOUNTS: ReadSql = ReadSql {
+    name: "search_accounts",
+    sql: r#"
+SELECT id::text AS id, account_number, account_name, account_type, is_active
+FROM chart_of_accounts
+WHERE ($1::text IS NULL OR account_type = $1::text)
+  AND ($2::boolean IS FALSE OR is_active)
+  AND ($3::text IS NULL OR account_number ILIKE $3::text OR account_name ILIKE $3::text)
+  AND ($4::text IS NULL OR (account_number, id::text) > ($4::text, $5::text))
+LIMIT $6
+"#,
+    order: "account_number, id",
+};
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+fn storage(e: sea_orm::DbErr) -> ApiErr {
+    ApiErr::from(crate::errors::PersistenceError::Storage(e.to_string()))
+}
+
+/// Require at least one of `caps`.
+fn need_any(r: &ReadCtx<'_>, caps: &[&str]) -> Result<(), ApiErr> {
+    if caps.iter().any(|c| r.ctx.has_capability(c)) {
+        return Ok(());
+    }
+    Err(ApiErr::new(
+        "FORBIDDEN",
+        format!("capability:{}", caps.join("|")),
+        "request the missing capability",
+    ))
+}
+
+/// Run `sql` and return each row as a JSON object. `order` is applied OUTSIDE
+/// the subquery so the order is guaranteed, and must name output columns.
+async fn rows(
+    tx: &DatabaseTransaction,
+    sql: &str,
+    order: &str,
+    params: Vec<DbValue>,
+) -> Result<Vec<Value>, ApiErr> {
+    let wrapped = format!("SELECT to_jsonb(t)::text AS j FROM ({sql}) t ORDER BY {order}");
+    let found = tx
+        .query_all(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            &wrapped,
+            params,
+        ))
+        .await
+        .map_err(storage)?;
+    found
+        .iter()
+        .map(|row| {
+            let text: String = row.try_get("", "j").map_err(storage)?;
+            serde_json::from_str(&text).map_err(|_| ApiErr::dependency("row_json_invalid"))
+        })
+        .collect()
+}
+
+fn one_of(value: Option<String>, field: &str, allowed: &[&str]) -> Result<Option<String>, ApiErr> {
+    match value {
+        None => Ok(None),
+        Some(v) if allowed.contains(&v.as_str()) => Ok(Some(v)),
+        Some(_) => Err(ApiErr::invalid_field(field, "unknown_value")),
+    }
+}
+
+/// `%text%` for ILIKE with LIKE metacharacters escaped; `None` for blank input.
+fn like(q: Option<String>) -> Option<String> {
+    q.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let escaped = s
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            format!("%{escaped}%")
+        })
+}
+
+fn uuid_text(v: Option<uuid::Uuid>) -> Option<String> {
+    v.map(|u| u.to_string())
+}
+
+fn encode_cursor(parts: &[String]) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(parts).unwrap_or_default())
+}
+
+/// Decode a cursor made by [`encode_cursor`] with exactly `n` parts.
+fn decode_cursor(raw: Option<String>, n: usize) -> Result<Option<Vec<String>>, ApiErr> {
+    let Some(raw) = raw else { return Ok(None) };
+    let bytes = URL_SAFE_NO_PAD
+        .decode(raw.trim())
+        .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?;
+    let parts: Vec<String> =
+        serde_json::from_slice(&bytes).map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?;
+    if parts.len() != n {
+        return Err(ApiErr::invalid_field("cursor", "invalid"));
+    }
+    Ok(Some(parts))
+}
+
+fn text_of(item: &Value, key: &str) -> String {
+    match item.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Trim the lookahead row and attach a cursor built from the last kept row.
+fn finish(mut items: Vec<Value>, limit: i64, keys: &[&str]) -> Value {
+    let more = items.len() as i64 > limit;
+    items.truncate(limit.max(0) as usize);
+    let next = if more {
+        items
+            .last()
+            .map(|last| encode_cursor(&keys.iter().map(|k| text_of(last, k)).collect::<Vec<_>>()))
+    } else {
+        None
+    };
+    wire::paged(items, next)
+}
+
+/// Optional cursor parts as bindable values (`NULL` when absent).
+fn cursor_values(parts: &Option<Vec<String>>, n: usize) -> Vec<DbValue> {
+    (0..n)
+        .map(|i| {
+            parts.as_ref().and_then(|p| p.get(i).cloned()).map_or_else(
+                || DbValue::String(None),
+                |s| DbValue::String(Some(Box::new(s))),
+            )
+        })
+        .collect()
+}
+
+fn s(v: impl Into<String>) -> DbValue {
+    DbValue::String(Some(Box::new(v.into())))
+}
+
+fn opt(v: Option<String>) -> DbValue {
+    DbValue::String(v.map(Box::new))
+}
+
+// ---------------------------------------------------------------------------
+// commercial: parties
+// ---------------------------------------------------------------------------
+
+const PARTY_READ: &[&str] = &[cap::PARTY_READ, cap::PARTY_WRITE];
+
+/// `commercial/search_parties` — text search over name, external reference and
+/// tax identity, filtered by live role (CUSTOMER, VENDOR or PAYEE, so employees
+/// are findable) and status. `list_contacts` cannot do any of this.
+async fn search_parties(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let role = one_of(
+                r.q_string("role")?,
+                "role",
+                &["CUSTOMER", "VENDOR", "PAYEE"],
+            )?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .unwrap_or_else(|| "ACTIVE".to_string());
+            let status = (status != "ANY").then_some(status);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(status),
+                opt(role),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_SEARCH_PARTIES.sql, Q_SEARCH_PARTIES.order, params).await?;
+            Ok(finish(items, limit, &["sort_key", "party_id"]))
+        })
+    })
+    .await
+}
+
+/// `commercial/get_party` — one party with its roles, addresses, channels and
+/// tax identities. Addresses and channels are append-only (an update inserts new
+/// rows), so each carries `created_at`; the newest of a kind is the current one.
+async fn get_party(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            let items = rows(
+                tx,
+                Q_GET_PARTY.sql,
+                Q_GET_PARTY.order,
+                vec![s(r.entity().to_string()), s(party_id.to_string())],
+            )
+            .await?;
+            wire::found(items.into_iter().next())
+        })
+    })
+    .await
+}
+
+/// `commercial/list_beneficiaries` — a party's payee bank records, masked. The
+/// sealed reference and detail hash are never returned.
+async fn list_beneficiaries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let party_id = r.q_uuid_req("party_id")?;
+            let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "RETIRED"])?;
+            let items = rows(
+                tx,
+                Q_LIST_BENEFICIARIES.sql,
+                Q_LIST_BENEFICIARIES.order,
+                vec![
+                    s(r.entity().to_string()),
+                    s(party_id.to_string()),
+                    opt(status),
+                ],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `commercial/list_payment_terms`.
+async fn list_payment_terms(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let items = rows(
+                tx,
+                Q_LIST_PAYMENT_TERMS.sql,
+                Q_LIST_PAYMENT_TERMS.order,
+                vec![s(r.entity().to_string())],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// commercial: documents
+// ---------------------------------------------------------------------------
+
+const DOC_READ: &[&str] = &[
+    cap::PARTY_READ,
+    cap::INVOICE_DRAFT,
+    cap::BILL_DRAFT,
+    cap::REPORT_EXPORT,
+];
+
+/// `commercial/list_headers` — documents by kind, status (DRAFT included),
+/// party, date range and text. A draft has zero header totals until issue, so
+/// `lines_gross_total` (the sum of its calculated lines) is returned too.
+async fn list_headers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let kind = one_of(
+                r.q_string("kind")?,
+                "kind",
+                &["INVOICE", "BILL", "QUOTE", "CREDIT_NOTE", "DEBIT_NOTE"],
+            )?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["DRAFT", "ISSUED", "VOID"],
+            )?;
+            let party = uuid_text(r.q_uuid("party_id")?);
+            let from = r.q_naive_date("from")?.map(|d| d.to_string());
+            let to = r.q_naive_date("to")?.map(|d| d.to_string());
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(kind),
+                opt(status),
+                opt(party),
+                opt(from),
+                opt(to),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_HEADERS.sql, Q_LIST_HEADERS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "header_id"]))
+        })
+    })
+    .await
+}
+
+/// `commercial/preview_totals` — the shared calculator over a draft's current
+/// lines (what issue would freeze), with no writes. Money is exact text.
+async fn preview_totals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let header_id = r.q_uuid_req("header_id")?;
+            let calc =
+                crate::finance::commercial::documents::drafts::preview(tx, r.ctx, &header_id)
+                    .await
+                    .map_err(ApiErr::from)?;
+            let m = |d: &rust_decimal::Decimal| crate::render::format_money(d);
+            let lines: Vec<Value> = calc
+                .lines
+                .iter()
+                .map(|l| {
+                    json!({
+                        "line_key": l.line_key,
+                        "extended": m(&l.extended),
+                        "line_discount": m(&l.line_discount),
+                        "doc_discount_share": m(&l.doc_discount_share),
+                        "tax_base": m(&l.tax_base),
+                        "net": m(&l.net),
+                        "tax": m(&l.tax),
+                        "gross": m(&l.gross),
+                        "tax_code": l.tax_code,
+                        "components": l.components.iter().map(|c| json!({
+                            "name": c.name,
+                            "rate": c.rate,
+                            "account_number": c.account_number,
+                            "tax_amount": m(&c.tax_amount),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "header_id": header_id.to_string(),
+                "lines": lines,
+                "extended_total": m(&calc.extended_total),
+                "discount_total": m(&calc.discount_total),
+                "net_total": m(&calc.net_total),
+                "tax_total": m(&calc.tax_total),
+                "gross_total": m(&calc.gross_total),
+                "residual_net": m(&calc.residual_net),
+            }))
+        })
+    })
+    .await
+}
+
+/// `commercial/list_catalog_items` — the document-side item catalogue.
+async fn list_catalog_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, DOC_READ)?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .unwrap_or_else(|| "ACTIVE".to_string());
+            let status = (status != "ANY").then_some(status);
+            let kind = one_of(r.q_string("item_kind")?, "item_kind", &["GOOD", "SERVICE"])?;
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(status),
+                opt(kind),
+                opt(pattern),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(
+                tx,
+                Q_LIST_CATALOG_ITEMS.sql,
+                Q_LIST_CATALOG_ITEMS.order,
+                params,
+            )
+            .await?;
+            Ok(finish(items, limit, &["sku", "catalog_item_id"]))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// banking
+// ---------------------------------------------------------------------------
+
+const BANK_READ: &[&str] = &[
+    cap::BANK_IMPORT,
+    cap::BANK_MATCH,
+    cap::REPORT_EXPORT,
+    cap::AUDIT_READ,
+];
+
+const BANK_ACCOUNT_COLUMNS: &str = r#"
+SELECT bank_account_id::text AS bank_account_id, party_id::text AS party_id,
+       account_key, display_name, institution, currency::text AS currency,
+       external_ref_masked, connector, posting_role,
+       ledger_account_id::text AS ledger_account_id,
+       clearing_account_id::text AS clearing_account_id,
+       status, opened_at, closed_at, row_version
+FROM bank_accounts
+"#;
+
+/// `banking/list_accounts` — registered bank and cash accounts with their
+/// `row_version`, which `banking.account.update` needs and nothing else exposes.
+async fn list_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let status = one_of(r.q_string("status")?, "status", &["ACTIVE", "CLOSED"])?;
+            let sql = format!(
+                "{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)"
+            );
+            let items = rows(
+                tx,
+                &sql,
+                "display_name, bank_account_id",
+                vec![s(r.entity().to_string()), opt(status)],
+            )
+            .await?;
+            Ok(json!({ "items": items }))
+        })
+    })
+    .await
+}
+
+/// `banking/get_account`.
+async fn get_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, BANK_READ)?;
+            let id = r.q_uuid_req("bank_account_id")?;
+            let sql = format!(
+                "{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND bank_account_id = $2::uuid"
+            );
+            let items = rows(
+                tx,
+                &sql,
+                "bank_account_id",
+                vec![s(r.entity().to_string()), s(id.to_string())],
+            )
+            .await?;
+            wire::found(items.into_iter().next())
+        })
+    })
+    .await
+}
+
+/// `banking/list_staged_rows` — what a parse produced, before commit, so an
+/// import can be reviewed (parsed, malformed, duplicate) first.
+async fn list_staged_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::BANK_IMPORT, cap::BANK_MATCH])?;
+            let import_id = r.q_uuid_req("import_id")?;
+            let status = one_of(
+                r.q_string("status")?,
+                "status",
+                &["PARSED", "MALFORMED", "COMMITTED", "DUPLICATE"],
+            )?;
+            let limit = r.limit(100)?;
+            let after = r.cursor()?;
+            let after_index: Option<i64> = match after {
+                None => None,
+                Some(c) => Some(
+                    c.parse::<i64>()
+                        .map_err(|_| ApiErr::invalid_field("cursor", "invalid"))?,
+                ),
+            };
+            let items = rows(
+                tx,
+                Q_LIST_STAGED_ROWS.sql,
+                Q_LIST_STAGED_ROWS.order,
+                vec![
+                    s(r.entity().to_string()),
+                    s(import_id.to_string()),
+                    opt(status),
+                    DbValue::BigInt(after_index),
+                    DbValue::BigInt(Some(limit + 1)),
+                ],
+            )
+            .await?;
+            Ok(finish(items, limit, &["row_index"]))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// expenses
+// ---------------------------------------------------------------------------
+
+/// `expenses/list_claims` — claims by lifecycle and claimant.
+async fn list_claims(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::PARTY_READ, cap::BILL_DRAFT, cap::BILL_APPROVE])?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &[
+                    "DRAFT",
+                    "SUBMITTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "POSTED",
+                    "VOIDED",
+                    "CANCELLED",
+                    "DUPLICATE",
+                ],
+            )?;
+            let employee = uuid_text(r.q_uuid("employee_party_id")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(lifecycle), opt(employee)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_CLAIMS.sql, Q_LIST_CLAIMS.order, params).await?;
+            Ok(finish(items, limit, &["created_at", "claim_id"]))
+        })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// inventory, projects, accounts
+// ---------------------------------------------------------------------------
+
+/// `inventory/list_items` — stock items with on-hand and reserved quantity.
+async fn list_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(
+                r,
+                &[
+                    cap::PARTY_READ,
+                    cap::REPORT_EXPORT,
+                    cap::INVOICE_DRAFT,
+                    cap::BILL_DRAFT,
+                ],
+            )?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .unwrap_or_else(|| "ACTIVE".to_string());
+            let lifecycle = (lifecycle != "ANY").then_some(lifecycle);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(lifecycle), opt(pattern)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_ITEMS.sql, Q_LIST_ITEMS.order, params).await?;
+            Ok(finish(items, limit, &["sku", "item_id"]))
+        })
+    })
+    .await
+}
+
+/// `projects/list_projects`. A RESTRICTED project is listed only for callers
+/// holding `audit:read`.
+async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, &[cap::PARTY_READ, cap::AUDIT_READ, cap::REPORT_EXPORT])?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["DRAFT", "ACTIVE", "ON_HOLD", "CLOSED", "CANCELLED"],
+            )?;
+            let customer = uuid_text(r.q_uuid("customer_party_id")?);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let may_see_restricted = r.ctx.has_capability(cap::AUDIT_READ);
+            let mut params = vec![
+                s(r.entity().to_string()),
+                opt(lifecycle),
+                opt(customer),
+                opt(pattern),
+                DbValue::Bool(Some(may_see_restricted)),
+            ];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_PROJECTS.sql, Q_LIST_PROJECTS.order, params).await?;
+            Ok(finish(items, limit, &["code", "project_id"]))
+        })
+    })
+    .await
+}
+
+/// `core/search_accounts` — chart-of-accounts picker with text and type filters
+/// (`core/accounts` has neither). Balances are not returned.
+async fn search_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(
+                r,
+                &[
+                    cap::PARTY_READ,
+                    cap::JOURNAL_POST,
+                    cap::REPORT_EXPORT,
+                    cap::INVOICE_DRAFT,
+                    cap::BILL_DRAFT,
+                    cap::BANK_IMPORT,
+                ],
+            )?;
+            let account_type = r.q_string("account_type")?;
+            let active = r.q_bool("active")?.unwrap_or(true);
+            let pattern = like(r.q_string("q")?);
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![opt(account_type), DbValue::Bool(Some(active)), opt(pattern)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_SEARCH_ACCOUNTS.sql, Q_SEARCH_ACCOUNTS.order, params).await?;
+            Ok(finish(items, limit, &["account_number", "id"]))
+        })
+    })
+    .await
+}
+
+/// Every query this module runs, including the two bank-account reads that
+/// share a column list (`sql` for those is built here, as the handlers do).
+pub fn all_queries() -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = [
+        &Q_SEARCH_PARTIES,
+        &Q_GET_PARTY,
+        &Q_LIST_BENEFICIARIES,
+        &Q_LIST_PAYMENT_TERMS,
+        &Q_LIST_HEADERS,
+        &Q_LIST_CATALOG_ITEMS,
+        &Q_LIST_STAGED_ROWS,
+        &Q_LIST_CLAIMS,
+        &Q_LIST_ITEMS,
+        &Q_LIST_PROJECTS,
+        &Q_SEARCH_ACCOUNTS,
+    ]
+    .iter()
+    .map(|q| (q.name.to_string(), q.sql.to_string(), q.order.to_string()))
+    .collect();
+    out.push((
+        "list_accounts".into(),
+        format!("{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)"),
+        "display_name, bank_account_id".into(),
+    ));
+    out.push((
+        "get_account".into(),
+        format!("{BANK_ACCOUNT_COLUMNS} WHERE entity_id = $1::uuid AND bank_account_id = $2::uuid"),
+        "bank_account_id".into(),
+    ));
+    out
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v2/finance/reads/commercial/search_parties",
+            get(search_parties),
+        )
+        .route("/api/v2/finance/reads/commercial/get_party", get(get_party))
+        .route(
+            "/api/v2/finance/reads/commercial/list_beneficiaries",
+            get(list_beneficiaries),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/list_payment_terms",
+            get(list_payment_terms),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/list_headers",
+            get(list_headers),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/preview_totals",
+            get(preview_totals),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/list_catalog_items",
+            get(list_catalog_items),
+        )
+        .route(
+            "/api/v2/finance/reads/banking/list_accounts",
+            get(list_accounts),
+        )
+        .route(
+            "/api/v2/finance/reads/banking/get_account",
+            get(get_account),
+        )
+        .route(
+            "/api/v2/finance/reads/banking/list_staged_rows",
+            get(list_staged_rows),
+        )
+        .route(
+            "/api/v2/finance/reads/expenses/list_claims",
+            get(list_claims),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/list_items",
+            get(list_items),
+        )
+        .route(
+            "/api/v2/finance/reads/projects/list_projects",
+            get(list_projects),
+        )
+        .route(
+            "/api/v2/finance/reads/core/search_accounts",
+            get(search_accounts),
+        )
+}

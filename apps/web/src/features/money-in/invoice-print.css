@@ -1,0 +1,44 @@
+/* Print or save as PDF for an issued invoice.
+ *
+ * Scoped: nothing here applies on screen. When printing, only the element
+ * marked .lm-print-area is visible (app chrome, navigation, dialogs and
+ * anything marked .lm-no-print are hidden), set black on white so the
+ * browser's print-to-PDF produces a clean invoice. */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  .lm-print-area,
+  .lm-print-area * {
+    visibility: visible !important;
+  }
+
+  .lm-print-area {
+    position: absolute !important;
+    top: 0;
+    left: 0;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+
+  .lm-print-area * {
+    background: transparent !important;
+    color: black !important;
+    border-color: black !important;
+    box-shadow: none !important;
+  }
+
+  .lm-no-print,
+  .lm-print-area .lm-no-print {
+    display: none !important;
+  }
+
+  .lm-print-area table {
+    break-inside: avoid;
+  }
+}

@@ -1,0 +1,559 @@
+//! `screen.bill-new` — enter a vendor bill by hand.
+//!
+//! Save is two commands: `commercial.document.draft` (kind BILL), then
+//! `payables.bill.register` over that draft. The bill then goes to the usual
+//! review, submit, approve and post lifecycle on `BillReviewPage`. If the draft
+//! saves but registering fails, the draft is kept and "Try again" re-runs only
+//! the register step. Totals are never worked out here; the server does that.
+
+import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plus, X } from "lucide-react";
+
+import { PageHeader } from "@finops/ui";
+import {
+  Button,
+  EntityPicker,
+  Field,
+  InlineError,
+  Input,
+  Select,
+  type PickerItem,
+} from "@finops/ui/primitives";
+
+import { usePrimaryBook } from "../../lib/finance";
+import { getPreferences } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
+import { navigate } from "../../lib/router";
+import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { PayeePicker, type PayeeOption } from "../suite/PayeePicker";
+import { failureMessage, succeeded } from "../suite/api";
+import { AddVendorDialog } from "./AddVendorDialog";
+import {
+  draftHeaderId,
+  draftManualBill,
+  hasErrors,
+  readRegisterOutcome,
+  registerManualBill,
+  searchExpenseAccounts,
+  searchVendors,
+  validateBill,
+  type BillFormValues,
+  type BillLineValues,
+} from "./billEntry";
+
+const COMMON_CURRENCIES = [
+  "INR",
+  "USD",
+  "EUR",
+  "GBP",
+  "AUD",
+  "CAD",
+  "SGD",
+  "AED",
+  "JPY",
+  "CHF",
+  "CNY",
+  "HKD",
+  "NZD",
+  "ZAR",
+] as const;
+
+const BILLS_PATH = "/app/money/bills";
+
+/** What the last save attempt left the screen saying. */
+type Notice =
+  | { kind: "invalid"; message: string }
+  | { kind: "draft-failed"; message: string }
+  | { kind: "register-failed"; message: string }
+  | { kind: "conflict"; message: string; billId: string | null }
+  | { kind: "already"; message: string; billId: string };
+
+export function BillNewPage(): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const book = usePrimaryBook();
+  const prefs = useQuery({
+    queryKey: workspaceKeys.preferences(tenant),
+    queryFn: ({ signal }) => getPreferences({ signal }),
+    staleTime: stale.accounts,
+  });
+
+  const rowIds = useRef(0);
+  const newLine = (): BillLineValues => ({
+    rowId: rowIds.current++,
+    description: "",
+    quantity: "1",
+    unitPrice: "",
+    account: null,
+  });
+
+  const [vendor, setVendor] = useState<PickerItem | null>(null);
+  const [payee, setPayee] = useState<PayeeOption | null>(null);
+  const [vendorReference, setVendorReference] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [currency, setCurrency] = useState<string | null>(null);
+  const [memo, setMemo] = useState("");
+  const [lines, setLines] = useState<BillLineValues[]>(() => [newLine()]);
+  const [addingVendor, setAddingVendor] = useState(false);
+
+  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  /** The saved draft, once `commercial.document.draft` has succeeded. */
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const draftEpoch = useRef(0);
+  const registerEpoch = useRef(0);
+  const referenceInput = useRef<HTMLInputElement>(null);
+
+  const effectiveCurrency = currency ?? prefs.data?.base_currency ?? null;
+  const currencyCodes: string[] = [...COMMON_CURRENCIES];
+  if (effectiveCurrency && !currencyCodes.includes(effectiveCurrency)) {
+    currencyCodes.push(effectiveCurrency);
+  }
+  const currencyOptions = currencyCodes.map((code) => ({ value: code, label: code }));
+
+  const values: BillFormValues = {
+    vendor,
+    vendorReference,
+    invoiceDate,
+    dueDate,
+    currency: effectiveCurrency,
+    memo,
+    lines,
+  };
+  const errors = validateBill(values);
+  const show = submitted;
+  /** The draft's own fields freeze once it is saved; the register details stay editable. */
+  const locked = draftId != null;
+  const bookId = book.data ?? null;
+  const noBook = !book.isLoading && !book.isError && bookId == null;
+
+  const updateLine = (rowId: number, patch: Partial<BillLineValues>) =>
+    setLines((prev) => prev.map((l) => (l.rowId === rowId ? { ...l, ...patch } : l)));
+
+  const finishWith = async (path: string) => {
+    await queryClient.invalidateQueries({
+      queryKey: [...workspaceKeys.tenant(tenant), "money-out"],
+    });
+    navigate(path);
+  };
+
+  const register = async (headerId: string): Promise<void> => {
+    let result;
+    try {
+      result = await registerManualBill(
+        {
+          headerId,
+          vendorReference,
+          invoiceDate,
+          beneficiaryId: payee?.id ?? null,
+        },
+        registerEpoch.current,
+      );
+    } catch (reason) {
+      // Unknown outcome: keep the key so a retry replays it.
+      setNotice({
+        kind: "register-failed",
+        message: `Your draft is saved, but the bill isn't registered yet. ${queryError(reason)}`,
+      });
+      return;
+    }
+    if (!succeeded(result)) {
+      registerEpoch.current += 1;
+      setNotice({
+        kind: "register-failed",
+        message: `Your draft is saved, but the bill isn't registered yet. ${failureMessage(result)}`,
+      });
+      return;
+    }
+    const outcome = readRegisterOutcome(result);
+    switch (outcome.kind) {
+      case "registered":
+        await finishWith(`${BILLS_PATH}/${outcome.billId}`);
+        return;
+      case "suspect":
+        // The existing duplicate page explains the match and offers the decision.
+        await finishWith(`${BILLS_PATH}/${outcome.billId}/duplicate`);
+        return;
+      case "already":
+        setNotice({
+          kind: "already",
+          billId: outcome.billId,
+          message: `You already entered a bill from ${vendor?.label ?? "this vendor"} with the reference "${vendorReference.trim()}" and the same amount, so no second bill was created.`,
+        });
+        return;
+      case "conflict":
+        setNotice({
+          kind: "conflict",
+          billId: outcome.existingBillId,
+          message: `You already have a bill from ${vendor?.label ?? "this vendor"} with the reference "${vendorReference.trim()}", but with a different amount or date. This one wasn't registered. Change the reference if it is a different invoice.`,
+        });
+        return;
+      case "unknown":
+        setNotice({
+          kind: "register-failed",
+          message:
+            "Your draft is saved, but the server didn't say which bill it became. Check the bills list before trying again.",
+        });
+    }
+  };
+
+  const save = async () => {
+    setSubmitted(true);
+    setNotice(null);
+    if (hasErrors(errors)) {
+      setNotice({ kind: "invalid", message: "Fix the fields marked below, then save again." });
+      return;
+    }
+    if (!bookId) return;
+    setBusy(true);
+    try {
+      let headerId = draftId;
+      if (!headerId) {
+        let drafted;
+        try {
+          drafted = await draftManualBill(values, bookId, draftEpoch.current);
+        } catch (reason) {
+          setNotice({
+            kind: "draft-failed",
+            message: `Nothing was saved. ${queryError(reason)}`,
+          });
+          return;
+        }
+        if (!succeeded(drafted)) {
+          draftEpoch.current += 1;
+          setNotice({
+            kind: "draft-failed",
+            message: `Nothing was saved. ${failureMessage(drafted)}`,
+          });
+          return;
+        }
+        headerId = draftHeaderId(drafted);
+        if (!headerId) {
+          setNotice({
+            kind: "draft-failed",
+            message: "The draft was saved, but its reference didn't come back. Save again.",
+          });
+          return;
+        }
+        setDraftId(headerId);
+      }
+      await register(headerId);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const editDetails = () => {
+    setDraftId(null);
+    setNotice(null);
+  };
+
+  const disabled = busy;
+  const saveLabel = !draftId ? "Save bill" : notice ? "Try again" : "Register bill";
+
+  return (
+    <div className="lm-page">
+      <PageHeader
+        title="Enter a bill"
+        subtitle="Record a vendor invoice by hand. You review it before it goes for approval."
+      />
+
+      <form
+        noValidate
+        className="flex max-w-reading flex-col gap-8"
+        onSubmit={(event) => {
+          event.preventDefault();
+          // Dialogs inside the form's React tree (add payee) bubble their own submits here.
+          if (event.target !== event.currentTarget) return;
+          void save();
+        }}
+      >
+        <section aria-labelledby="bill-new-invoice" className="flex flex-col gap-4">
+          <h2 id="bill-new-invoice" className="text-xl font-semibold text-text">
+            Invoice
+          </h2>
+          <Field label="Vendor" required error={show ? errors.vendor : null}>
+            {(control) => (
+              <EntityPicker<PickerItem>
+                {...control}
+                value={vendor}
+                onChange={(next) => {
+                  setVendor(next);
+                  setPayee(null);
+                }}
+                search={(query, signal) => searchVendors(query, { signal })}
+                placeholder="Choose a vendor"
+                searchPlaceholder="Search vendors"
+                emptyText="No vendors found"
+                disabled={disabled || locked}
+                footer={
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    className="w-full justify-start"
+                    onClick={() => setAddingVendor(true)}
+                  >
+                    <Plus aria-hidden="true" />
+                    Add vendor
+                  </Button>
+                }
+              />
+            )}
+          </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field
+              label="Vendor invoice number"
+              required
+              error={show ? errors.vendorReference : null}
+            >
+              {(control) => (
+                <Input
+                  {...control}
+                  ref={referenceInput}
+                  value={vendorReference}
+                  autoComplete="off"
+                  disabled={disabled}
+                  onChange={(event) => setVendorReference(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Invoice date" required error={show ? errors.invoiceDate : null}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="date"
+                  value={invoiceDate}
+                  disabled={disabled}
+                  onChange={(event) => setInvoiceDate(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Due date" help="Optional." error={show ? errors.dueDate : null}>
+              {(control) => (
+                <Input
+                  {...control}
+                  type="date"
+                  value={dueDate}
+                  disabled={disabled || locked}
+                  onChange={(event) => setDueDate(event.target.value)}
+                />
+              )}
+            </Field>
+            <Field label="Currency" required error={show ? errors.currency : null}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={effectiveCurrency}
+                  onValueChange={setCurrency}
+                  options={currencyOptions}
+                  placeholder={prefs.isLoading ? "Loading" : "Choose a currency"}
+                  disabled={disabled || locked}
+                />
+              )}
+            </Field>
+          </div>
+          <PayeePicker
+            partyId={vendor?.id ?? null}
+            currency={effectiveCurrency ?? undefined}
+            value={payee}
+            onChange={setPayee}
+            disabled={disabled}
+            help="Optional. Needed before this bill can be paid."
+          />
+          <Field label="Memo" help="Optional.">
+            {(control) => (
+              <Input
+                {...control}
+                value={memo}
+                autoComplete="off"
+                disabled={disabled || locked}
+                onChange={(event) => setMemo(event.target.value)}
+              />
+            )}
+          </Field>
+        </section>
+
+        <section aria-labelledby="bill-new-lines" className="flex flex-col gap-4">
+          <h2 id="bill-new-lines" className="text-xl font-semibold text-text">
+            Lines
+          </h2>
+          <ul className="m-0 flex list-none flex-col p-0">
+            {lines.map((line, index) => {
+              const lineErrors = show ? errors.lines[index] : undefined;
+              return (
+                <li
+                  key={line.rowId}
+                  role="group"
+                  aria-label={`Line ${index + 1}`}
+                  className="flex flex-col gap-3 border-b border-border py-4 first:pt-0"
+                >
+                  <div className="flex items-end gap-2">
+                    <Field
+                      label="Description"
+                      required
+                      className="min-w-0 flex-1"
+                      error={lineErrors?.description}
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          value={line.description}
+                          autoComplete="off"
+                          disabled={disabled || locked}
+                          onChange={(event) =>
+                            updateLine(line.rowId, { description: event.target.value })
+                          }
+                        />
+                      )}
+                    </Field>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Remove line ${index + 1}`}
+                      disabled={disabled || locked || lines.length <= 1}
+                      onClick={() => setLines((prev) => prev.filter((l) => l.rowId !== line.rowId))}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Field label="Quantity" required error={lineErrors?.quantity}>
+                      {(control) => (
+                        <Input
+                          {...control}
+                          inputMode="decimal"
+                          value={line.quantity}
+                          autoComplete="off"
+                          disabled={disabled || locked}
+                          className="tabular-nums"
+                          onChange={(event) =>
+                            updateLine(line.rowId, { quantity: event.target.value })
+                          }
+                        />
+                      )}
+                    </Field>
+                    <Field
+                      label={`Unit price${effectiveCurrency ? ` (${effectiveCurrency})` : ""}`}
+                      required
+                      error={lineErrors?.unitPrice}
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          inputMode="decimal"
+                          value={line.unitPrice}
+                          autoComplete="off"
+                          disabled={disabled || locked}
+                          className="tabular-nums"
+                          onChange={(event) =>
+                            updateLine(line.rowId, { unitPrice: event.target.value })
+                          }
+                        />
+                      )}
+                    </Field>
+                    <Field label="Expense account" help="Optional.">
+                      {(control) => (
+                        <EntityPicker<PickerItem>
+                          {...control}
+                          value={line.account}
+                          onChange={(account) => updateLine(line.rowId, { account })}
+                          search={(query, signal) =>
+                            searchExpenseAccounts(query, bookId, { signal })
+                          }
+                          placeholder="Choose an account"
+                          searchPlaceholder="Search accounts"
+                          emptyText="No expense accounts found"
+                          disabled={disabled || locked || !bookId}
+                          clearable
+                        />
+                      )}
+                    </Field>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {show && errors.noLines ? <InlineError message={errors.noLines} /> : null}
+          <div>
+            <Button
+              variant="secondary"
+              disabled={disabled || locked}
+              onClick={() => setLines((prev) => [...prev, newLine()])}
+            >
+              <Plus aria-hidden="true" />
+              Add line
+            </Button>
+          </div>
+        </section>
+
+        {book.isError ? (
+          <InlineError
+            message={`Couldn't check this workspace's books. ${queryError(book.error)}`}
+            action={
+              <Button size="compact" onClick={() => void book.refetch()}>
+                Try again
+              </Button>
+            }
+          />
+        ) : null}
+        {noBook ? (
+          <InlineError message="This workspace has no accounting book yet, so bills can't be saved." />
+        ) : null}
+        {notice ? (
+          <InlineError
+            message={notice.message}
+            action={
+              notice.kind === "conflict" || notice.kind === "already" ? (
+                <>
+                  {notice.billId ? (
+                    <Button
+                      size="compact"
+                      onClick={() => navigate(`${BILLS_PATH}/${notice.billId}`)}
+                    >
+                      {notice.kind === "already" ? "Open the bill" : "Open the existing bill"}
+                    </Button>
+                  ) : null}
+                  {notice.kind === "conflict" ? (
+                    <Button size="compact" onClick={() => referenceInput.current?.focus()}>
+                      Change the reference
+                    </Button>
+                  ) : null}
+                </>
+              ) : undefined
+            }
+          />
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={disabled || book.isLoading || bookId == null}
+          >
+            {busy ? "Saving" : saveLabel}
+          </Button>
+          <Button variant="secondary" disabled={disabled} onClick={() => navigate(BILLS_PATH)}>
+            Cancel
+          </Button>
+          {locked ? (
+            <Button variant="ghost" disabled={disabled} onClick={editDetails}>
+              Edit details
+            </Button>
+          ) : null}
+        </div>
+      </form>
+
+      <AddVendorDialog
+        open={addingVendor}
+        onOpenChange={setAddingVendor}
+        onCreated={(created) => {
+          setVendor(created);
+          setPayee(null);
+        }}
+      />
+    </div>
+  );
+}

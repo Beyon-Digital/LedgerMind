@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge, Button, CardShell } from "@finops/ui";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
+import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import {
   FactGrid,
@@ -13,7 +14,6 @@ import {
   Workbench,
   displayMoney,
   fmtDate,
-  shortId,
   statusTone,
   titleCase,
 } from "../workbench/Workbench";
@@ -24,6 +24,7 @@ import {
   type StockBalanceRow,
   type StockMovementRow,
 } from "../../lib/workbench";
+import { WAREHOUSE_LABEL } from "./items";
 
 export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -42,11 +43,25 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
     staleTime: stale.accounts,
     queryFn: ({ signal }) => listStockMovements({ item_id: id, limit: 200 }, { signal }),
   });
+  // Account names for the item's ledger accounts (never show their ids).
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  const accounts = useQuery({
+    queryKey: [...workspaceKeys.accounts(tenant, bookId ?? undefined), "inventory-item-names"],
+    staleTime: stale.accounts,
+    enabled: bookId != null,
+    queryFn: ({ signal }) => listBookAccounts(bookId as string, { signal }),
+  });
+  const accountName = (accountId: string | null): string => {
+    if (!accountId) return "—";
+    const found = accounts.data?.find((a) => a.id === accountId);
+    return found ? `${found.account_number} ${found.account_name}` : "—";
+  };
   const i = item.data;
   return (
     <Workbench
       title={i ? `${i.sku} — ${i.name}` : "Inventory item"}
-      subtitle={i ? `Item ${shortId(i.item_id)}` : "Loading item…"}
+      subtitle={i ? i.name : "Loading item…"}
       actions={
         <Button variant="ghost" onClick={() => navigate("/app/tools/inventory")}>
           ← Inventory
@@ -65,9 +80,9 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
                 label: "Lifecycle",
                 value: <Badge tone={statusTone(i.lifecycle)}>{titleCase(i.lifecycle)}</Badge>,
               },
-              { label: "Inventory account", value: shortId(i.inventory_account_id) },
-              { label: "COGS account", value: shortId(i.cogs_account_id) },
-              { label: "Adjustment account", value: shortId(i.adjustment_account_id) },
+              { label: "Inventory account", value: accountName(i.inventory_account_id) },
+              { label: "COGS account", value: accountName(i.cogs_account_id) },
+              { label: "Adjustment account", value: accountName(i.adjustment_account_id) },
             ]}
           />
         </CardShell>
@@ -83,8 +98,7 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         emptyTitle="No stock"
         emptyBody="This item has no recorded stock balances."
         columns={[
-          { label: "Warehouse", width: "130px", render: (b) => shortId(b.warehouse_id) },
-          { label: "Location", width: "110px", render: (b) => shortId(b.location_id) },
+          { label: "Warehouse", width: "130px", render: () => WAREHOUSE_LABEL },
           { label: "Physical", width: "110px", align: "right", render: (b) => b.qty_physical },
           { label: "Reserved", width: "110px", align: "right", render: (b) => b.qty_reserved },
           {
@@ -111,18 +125,17 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         emptyTitle="No movements"
         emptyBody="This item has no recorded stock movements."
         columns={[
-          { label: "Seq", width: "60px", align: "right", render: (m) => String(m.seq) },
+          { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
           { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
-          { label: "Qty Δ", width: "100px", align: "right", render: (m) => m.qty_delta },
+          { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+          { label: "Qty change", width: "100px", align: "right", render: (m) => m.qty_delta },
           { label: "Qty after", width: "100px", align: "right", render: (m) => m.qty_after },
           {
-            label: "Value Δ",
-            width: "120px",
+            label: "Value change",
+            width: "130px",
             align: "right",
             render: (m) => displayMoney(m.value_delta),
           },
-          { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
-          { label: "Journal", width: "90px", render: (m) => shortId(m.journal_id) },
         ]}
         rows={movements.data?.items ?? []}
         getKey={(m) => m.movement_id}

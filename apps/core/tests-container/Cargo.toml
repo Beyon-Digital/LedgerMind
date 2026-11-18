@@ -25,6 +25,7 @@ uuid = { version = "1.18.1", features = ["v4", "serde"] }
 chrono = { version = "0.4.42" }
 jsonwebtoken = "9.3.1"
 tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1.41"
 
 [dev-dependencies]
 axum = { version = "0.8.4", features = ["ws"] }
@@ -36,6 +37,10 @@ rust_decimal = "1.37.2"
 # Scripted copilot LMs share dsir's exact-pinned tree.
 dsir = "0.1.1"
 rig-core = "0.31.0"
+
+# Same dsir patch as apps/core/Cargo.toml (this manifest resolves on its own).
+[patch.crates-io]
+dsir = { path = "../vendor/dsir" }
 
 # Slim profiles (mirror apps/core/Cargo.toml): the container suite links
 # 60+ test binaries against the whole dep tree — full debuginfo pushes each

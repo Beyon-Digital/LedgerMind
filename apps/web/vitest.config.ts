@@ -27,6 +27,9 @@ export default defineConfig({
       "@finops/ui/aiux": fileURLToPath(
         new URL("../../packages/ui/src/aiux/index.ts", import.meta.url),
       ),
+      "@finops/ui/primitives": fileURLToPath(
+        new URL("../../packages/ui/src/primitives/index.ts", import.meta.url),
+      ),
       "@finops/ui": fileURLToPath(new URL("../../packages/ui/src/index.ts", import.meta.url)),
       "@finops/icons": fileURLToPath(new URL("../../packages/icons/src/index.ts", import.meta.url)),
       "@finops/api-client": fileURLToPath(

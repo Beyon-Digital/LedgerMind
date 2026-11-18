@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureClientEnvironment } from "@finops/api-client";
@@ -153,6 +154,21 @@ beforeEach(() => {
           next_cursor: null,
         });
       if (path.endsWith("/treasury/list_cash_accounts")) return read({ cash_accounts: [] });
+      if (path.endsWith("/commercial/list_beneficiaries"))
+        return read({
+          items: [
+            {
+              beneficiary_id: "ben-1",
+              party_id: "vendor-1",
+              label: "Main account",
+              currency: "INR",
+              account_display: "****7890",
+              status: "ACTIVE",
+              current_revision: 1,
+              row_version: 1,
+            },
+          ],
+        });
       if (path.endsWith("/evidence/extraction_status")) {
         return jobError
           ? json({ error: "Not found" }, jobError)
@@ -780,5 +796,66 @@ describe("document review against the shared REST transport", () => {
       evidence_id: EVIDENCE,
     });
     expect(registrations[0]).toEqual(registrations[1]);
+  });
+
+  it("pins the chosen payee bank account to the registered bill, and registers without one when none is chosen", async () => {
+    runs = [
+      run({
+        suggestions: {
+          vendor_reference: "PPS-208",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+          currency: "INR",
+        },
+      }),
+    ];
+    mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    expect(screen.getByRole("combobox", { name: /Payee bank account/ })).toBeDisabled();
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    expect(screen.getByText("Needed to pay this bill")).toBeVisible();
+    await userEvent.click(screen.getByRole("combobox", { name: /Payee bank account/ }));
+    await userEvent.click(await screen.findByText("Main account, ****7890, INR"));
+    const confirm = screen.getByRole("button", { name: "Confirm details" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+    const registration = requests
+      .filter((request) => request.path.endsWith("/commands/payables.bill.register"))
+      .map(
+        (request) => JSON.parse(String(request.init.body)) as { payload: Record<string, unknown> },
+      );
+    expect(registration).toHaveLength(1);
+    expect(registration[0]?.payload).toMatchObject({ beneficiary_id: "ben-1" });
+  });
+
+  it("leaves the payee unset when the bill is confirmed without choosing one", async () => {
+    runs = [
+      run({
+        suggestions: {
+          vendor_reference: "PPS-209",
+          vendor_invoice_date: "2026-10-01",
+          declared_total: "1000.0000",
+          currency: "INR",
+        },
+      }),
+    ];
+    mount();
+    await screen.findByRole("option", { name: "Paper Supply" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Vendor" }), {
+      target: { value: "vendor-1" },
+    });
+    const confirm = screen.getByRole("button", { name: "Confirm details" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(window.location.pathname).toBe("/app/money/bills/bill-1"));
+    const registration = requests
+      .filter((request) => request.path.endsWith("/commands/payables.bill.register"))
+      .map(
+        (request) => JSON.parse(String(request.init.body)) as { payload: Record<string, unknown> },
+      );
+    expect(registration[0]?.payload).toMatchObject({ beneficiary_id: null });
   });
 });
