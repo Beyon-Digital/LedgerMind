@@ -67,7 +67,7 @@ pub async fn catalog_tx(
     entity_kind: EntityKind,
     as_of: &str,
 ) -> Result<TaxCatalog, CommandError> {
-    let packs = crate::tax::store::load_catalog_tx(tx, entity_id).await?;
+    let packs = crate::tax::store::load_catalog_tx(tx, Some(entity_id)).await?;
     catalog_from(&packs, country_code, entity_kind, as_of)
 }
 
@@ -113,7 +113,11 @@ pub fn catalog_from(
                 reason,
                 approximate: pack.approximate,
                 code_count,
-                source_refs: vec![descriptor_ref(&pack.pack_id, &jurisdiction.id, &pack.version)],
+                source_refs: vec![descriptor_ref(
+                    &pack.pack_id,
+                    &jurisdiction.id,
+                    &pack.version,
+                )],
                 registration_label: pack.registration_label.clone(),
             });
         }
@@ -154,7 +158,7 @@ pub async fn snapshot_tx(
     entity_id: uuid::Uuid,
     spec: &SaveTaxProfile,
 ) -> Result<TaxProfileSnapshot, CommandError> {
-    let packs = crate::tax::store::load_catalog_tx(tx, entity_id).await?;
+    let packs = crate::tax::store::load_catalog_tx(tx, Some(entity_id)).await?;
     snapshot_from(&packs, spec)
 }
 
@@ -238,7 +242,10 @@ pub fn snapshot_from(
                 return Err(CommandError::feature_unavailable("tax_plugin_unavailable"));
             }
             let pack = packs.descriptor(id, &jurisdiction).ok_or_else(|| {
-                invalid("jurisdiction", "the plugin has no rules for this jurisdiction")
+                invalid(
+                    "jurisdiction",
+                    "the plugin has no rules for this jurisdiction",
+                )
             })?;
             if version != pack.version {
                 return Err(CommandError::version_conflict("tax_plugin", id));

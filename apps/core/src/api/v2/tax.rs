@@ -28,7 +28,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "profile", "/api/v2/finance/reads/tax/profile"),
     ("tax", "preview", "/api/v2/finance/reads/tax/preview"),
     ("tax", "packs", "/api/v2/finance/reads/tax/packs"),
-    ("tax", "registrations", "/api/v2/finance/reads/tax/registrations"),
+    (
+        "tax",
+        "registrations",
+        "/api/v2/finance/reads/tax/registrations",
+    ),
     ("tax", "resolve", "/api/v2/finance/reads/tax/resolve"),
 ];
 
@@ -98,7 +102,7 @@ async fn packs(
     wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
         Box::pin(async move {
             reg_cmd::require_read(r.ctx)?;
-            let packs = registrations::list_packs_tx(tx, r.ctx.entity_id())
+            let packs = registrations::list_packs_tx(tx, Some(r.ctx.entity_id()))
                 .await
                 .map_err(cmd_err)?;
             Ok(json!({"packs": packs, "can_configure": can_configure(r.ctx)}))
@@ -117,7 +121,7 @@ async fn list_registrations(
             reg_cmd::require_read(r.ctx)?;
             let include_inactive = r.q_bool("include_inactive")?.unwrap_or(false);
             let list =
-                registrations::list_registrations_tx(tx, r.ctx.entity_id(), include_inactive)
+                registrations::list_registrations_tx(tx, Some(r.ctx.entity_id()), include_inactive)
                     .await
                     .map_err(cmd_err)?;
             Ok(json!({"registrations": list, "can_configure": can_configure(r.ctx)}))
@@ -146,7 +150,7 @@ async fn resolve(
                 party_treatment: r.q_string("party_treatment")?,
                 reverse_charge: r.q_bool("reverse_charge")?,
             };
-            let rows = registrations::resolve_tx(tx, r.ctx.entity_id(), &req)
+            let rows = registrations::resolve_tx(tx, Some(r.ctx.entity_id()), &req)
                 .await
                 .map_err(cmd_err)?;
             Ok(json!({"suggestions": rows}))

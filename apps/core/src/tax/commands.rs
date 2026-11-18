@@ -113,7 +113,10 @@ fn outcome(command_id: Uuid, change: RegistrationChange) -> HandlerOutcome {
 
 /// Make sure the entity's bundled packs are installed before the command's
 /// own transaction reads the catalog.
-async fn prepare(registry: &DbRegistry, ctx: &ResolvedExecutionContext) -> Result<(), CommandError> {
+async fn prepare(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+) -> Result<(), CommandError> {
     let target = crate::finance::authorization::open_routing_target(registry, ctx.route())
         .await
         .map_err(CommandError::from)?;
@@ -147,7 +150,7 @@ pub async fn enable(
             let change = registrations::enable_tx(
                 tx,
                 &inv.context.tenant_id().to_string(),
-                inv.context.entity_id(),
+                Some(inv.context.entity_id()),
                 &req,
                 EnableMode::Explicit,
             )
@@ -176,9 +179,12 @@ pub async fn disable(
     );
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
-            let change =
-                registrations::disable_tx(tx, inv.context.entity_id(), &input.registration_id)
-                    .await?;
+            let change = registrations::disable_tx(
+                tx,
+                Some(inv.context.entity_id()),
+                &input.registration_id,
+            )
+            .await?;
             Ok(outcome(inv.command_id, change))
         })
     })
@@ -206,7 +212,7 @@ pub async fn upgrade(
             let change = registrations::upgrade_tx(
                 tx,
                 &inv.context.tenant_id().to_string(),
-                inv.context.entity_id(),
+                Some(inv.context.entity_id()),
                 &input.registration_id,
             )
             .await?;

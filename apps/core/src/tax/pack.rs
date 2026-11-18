@@ -59,8 +59,13 @@ pub struct AppliesWhen {
 }
 
 /// Counterparty treatments a determination rule may name.
-pub const PARTY_TREATMENTS: &[&str] =
-    &["registered", "unregistered", "composition", "sez", "overseas"];
+pub const PARTY_TREATMENTS: &[&str] = &[
+    "registered",
+    "unregistered",
+    "composition",
+    "sez",
+    "overseas",
+];
 /// Supply classifications a determination rule may name.
 pub const SUPPLIES: &[&str] = &["domestic", "intra_state", "inter_state", "export"];
 

@@ -171,26 +171,24 @@ pub async fn save_profile(
             // registration and codes, in this same transaction. Custom rules
             // stay a captured draft calculation.
             let registration = match (&captured.plugin_id, spec.plugin_id.as_deref()) {
-                (Some(pack_id), Some(plugin)) if plugin != super::types::CUSTOM_PLUGIN_ID => {
-                    Some(
-                        crate::tax::registrations::enable_tx(
-                            tx,
-                            &inv.context.tenant_id().to_string(),
-                            entity_id,
-                            &crate::tax::EnableRequest {
-                                pack_id: pack_id.clone(),
-                                jurisdiction: captured.jurisdiction.clone(),
-                                registration_number: spec
-                                    .registration_number
-                                    .clone()
-                                    .unwrap_or_default(),
-                                account_map: spec.account_map.clone(),
-                            },
-                            crate::tax::EnableMode::Ensure,
-                        )
-                        .await?,
+                (Some(pack_id), Some(plugin)) if plugin != super::types::CUSTOM_PLUGIN_ID => Some(
+                    crate::tax::registrations::enable_tx(
+                        tx,
+                        &inv.context.tenant_id().to_string(),
+                        Some(entity_id),
+                        &crate::tax::EnableRequest {
+                            pack_id: pack_id.clone(),
+                            jurisdiction: captured.jurisdiction.clone(),
+                            registration_number: spec
+                                .registration_number
+                                .clone()
+                                .unwrap_or_default(),
+                            account_map: spec.account_map.clone(),
+                        },
+                        crate::tax::EnableMode::Ensure,
                     )
-                }
+                    .await?,
+                ),
                 _ => None,
             };
             let result_ref = format!("tax-profile:{entity_id}@{version}");
@@ -312,6 +310,7 @@ pub async fn preview(
 
 #[cfg(test)]
 mod tests {
+    use super::super::catalog::snapshot;
     use super::*;
 
     fn fixture() -> TaxProfile {

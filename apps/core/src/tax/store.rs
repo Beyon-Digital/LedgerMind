@@ -176,7 +176,8 @@ struct RatePayload {
 }
 
 fn parse_date(field: &str, s: &str) -> Result<NaiveDate, PackError> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| err(format!("{field} '{s}' is not a date")))
+    NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .map_err(|_| err(format!("{field} '{s}' is not a date")))
 }
 
 fn fmt_date(d: NaiveDate) -> String {
@@ -224,20 +225,18 @@ pub fn export_manifest(
     opts: &ExportOptions<'_>,
 ) -> Result<Value, PackError> {
     validate_pack(pack)?;
-    let spec = pack
-        .jurisdiction(jurisdiction)
-        .ok_or_else(|| err(format!("pack {} has no jurisdiction '{jurisdiction}'", pack.pack_id)))?;
+    let spec = pack.jurisdiction(jurisdiction).ok_or_else(|| {
+        err(format!(
+            "pack {} has no jurisdiction '{jurisdiction}'",
+            pack.pack_id
+        ))
+    })?;
     let id = ext_pack_id(&pack.pack_id, jurisdiction);
     if id.len() > 64 {
         return Err(err(format!("pack id '{id}' exceeds 64 characters")));
     }
     let reviewed = opts.reviewed.then(|| pack.version.clone());
-    let row = |key: &str,
-               kind: &str,
-               from: &str,
-               to: Option<String>,
-               payload: Value|
-     -> Value {
+    let row = |key: &str, kind: &str, from: &str, to: Option<String>, payload: Value| -> Value {
         json!({
             "row_key": key,
             "row_kind": kind,
@@ -377,17 +376,24 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
     let meta: MetaPayload = serde_json::from_value(meta_row.payload.clone())
         .map_err(|e| err(format!("tax-pack-meta: {e}")))?;
     if meta.schema != META_SCHEMA {
-        return Err(err(format!("unsupported tax pack schema '{}'", meta.schema)));
+        return Err(err(format!(
+            "unsupported tax pack schema '{}'",
+            meta.schema
+        )));
     }
     if meta.family != family {
         return Err(err("tax-pack-meta family does not match the pack id"));
     }
     let mut rates: Vec<(u32, CodeTemplate)> = Vec::new();
-    for r in stored.rows.iter().filter(|r| r.kind == ConfigRowKind::TaxRate) {
+    for r in stored
+        .rows
+        .iter()
+        .filter(|r| r.kind == ConfigRowKind::TaxRate)
+    {
         let p: RatePayload = serde_json::from_value(r.payload.clone())
             .map_err(|e| err(format!("row {}: {e}", r.row_key)))?;
-        let effective_from = (fmt_date(r.effective_from) != OPEN_FROM)
-            .then(|| fmt_date(r.effective_from));
+        let effective_from =
+            (fmt_date(r.effective_from) != OPEN_FROM).then(|| fmt_date(r.effective_from));
         let effective_to = r.effective_to.map(|d| fmt_date(d - Duration::days(1)));
         rates.push((
             p.order,
@@ -402,7 +408,7 @@ pub fn assemble(stored: &StoredPack) -> Result<PackDescriptor, PackError> {
             },
         ));
     }
-    rates.sort_by(|a, b| a.0.cmp(&b.0));
+    rates.sort_by_key(|(order, _)| *order);
     let pack = PackDescriptor {
         pack_id: family,
         version: stored.version.clone(),
@@ -540,8 +546,13 @@ fn ext_err(e: crate::finance::extensions::ExtensionError) -> TaxError {
     TaxError::Conflict(format!("tax pack registry: {e}"))
 }
 
-/// The tenant's legal entity — there is exactly one per tenant schema.
-pub async fn entity_for_tenant(tx: &sea_orm::DatabaseTransaction) -> Result<Uuid, TaxError> {
+/// The tenant's legal entity — there is exactly one per tenant schema, and
+/// none until the workspace has been mapped to a finance entity. Without one
+/// tax serves the compiled-in packs read-only (as it always did) and cannot
+/// install or activate registry packs.
+pub async fn entity_for_tenant(
+    tx: &sea_orm::DatabaseTransaction,
+) -> Result<Option<Uuid>, TaxError> {
     use sea_orm::{DbBackend, Statement};
     let row = crate::db::observe::query_one(
         tx,
@@ -553,10 +564,14 @@ pub async fn entity_for_tenant(tx: &sea_orm::DatabaseTransaction) -> Result<Uuid
         ),
     )
     .await
-    .map_err(db_err)?
-    .ok_or_else(|| TaxError::NotFound("the workspace has no legal entity yet".into()))?;
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
     let id: String = row.try_get("", "entity_id").map_err(db_err)?;
-    Uuid::parse_str(&id).map_err(|_| TaxError::NotFound("legal entity id".into()))
+    Uuid::parse_str(&id)
+        .map(Some)
+        .map_err(|_| TaxError::NotFound("legal entity id".into()))
 }
 
 /// Load the active catalog for an entity: only `ACTIVATED`, compatible
@@ -564,8 +579,11 @@ pub async fn entity_for_tenant(tx: &sea_orm::DatabaseTransaction) -> Result<Uuid
 /// `rejected` and never offered.
 pub async fn load_catalog_tx(
     tx: &sea_orm::DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
 ) -> Result<PackCatalog, TaxError> {
+    let Some(entity_id) = entity_id else {
+        return Ok(PackCatalog::bundled());
+    };
     let mut packs = Vec::new();
     let mut rejected = Vec::new();
     for (pack, rows) in install::active_packs_with_rows_tx(tx, entity_id, EXT_PREFIX)
@@ -587,11 +605,17 @@ pub async fn load_catalog_tx(
 /// registration stays explainable after its pack version is superseded.
 pub async fn load_pinned_tx(
     tx: &sea_orm::DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     family: &str,
     jurisdiction: &str,
     version: &str,
 ) -> Result<Option<PackDescriptor>, TaxError> {
+    let Some(entity_id) = entity_id else {
+        return Ok(PackCatalog::bundled()
+            .descriptor(family, jurisdiction)
+            .filter(|d| d.version == version)
+            .cloned());
+    };
     let id = ext_pack_id(family, jurisdiction);
     let Some((pack, rows)) = install::pack_version_with_rows_tx(tx, entity_id, &id, version)
         .await
@@ -631,8 +655,14 @@ pub async fn ensure_bundled_tx(
             }
             let manifest = bundled_manifest(&pack, &j.id)
                 .map_err(|e| TaxError::Conflict(format!("bundled pack {id}: {}", e.0)))?;
-            match install::install_reviewed_pack_tx(tx, entity_id, &manifest, SYSTEM_REVIEWER, today)
-                .await
+            match install::install_reviewed_pack_tx(
+                tx,
+                entity_id,
+                &manifest,
+                SYSTEM_REVIEWER,
+                today,
+            )
+            .await
             {
                 Ok(_) => ran += 1,
                 // Drift: the stored pack stays; do not brick the tenant.
@@ -657,20 +687,25 @@ fn seeded() -> &'static Mutex<HashSet<Uuid>> {
 pub async fn ensure_bundled(
     registry: &crate::db::DbRegistry,
     target: crate::db::routing::Target,
-) -> Result<Uuid, TaxError> {
-    crate::db::with_tenant_connection::<Uuid, TaxError, _>(registry, target, |tx| {
+) -> Result<Option<Uuid>, TaxError> {
+    crate::db::with_tenant_connection::<Option<Uuid>, TaxError, _>(registry, target, |tx| {
         Box::pin(async move {
-            let entity = entity_for_tenant(tx).await?;
-            let done = seeded().lock().map(|s| s.contains(&entity)).unwrap_or(false);
+            let Some(entity) = entity_for_tenant(tx).await? else {
+                return Ok(None);
+            };
+            let done = seeded()
+                .lock()
+                .map(|s| s.contains(&entity))
+                .unwrap_or(false);
             if !done {
                 ensure_bundled_tx(tx, entity, chrono::Utc::now().date_naive()).await?;
             }
-            Ok(entity)
+            Ok(Some(entity))
         })
     })
     .await
     .inspect(|entity| {
-        if let Ok(mut s) = seeded().lock() {
+        if let (Some(entity), Ok(mut s)) = (entity, seeded().lock()) {
             s.insert(*entity);
         }
     })
@@ -721,7 +756,13 @@ mod tests {
     fn p1_bundled_packs_round_trip_through_stored_rows() {
         for pack in builtin_packs() {
             for j in &pack.jurisdictions {
-                assert_eq!(roundtrip(&pack, &j.id), single(&pack, &j.id), "{}/{}", pack.pack_id, j.id);
+                assert_eq!(
+                    roundtrip(&pack, &j.id),
+                    single(&pack, &j.id),
+                    "{}/{}",
+                    pack.pack_id,
+                    j.id
+                );
             }
         }
     }
@@ -766,17 +807,24 @@ mod tests {
         let pack = builtin_packs().into_iter().next().unwrap();
         let j = pack.jurisdictions[0].id.clone();
         let manifest = bundled_manifest(&pack, &j).unwrap();
-        let mut stored =
-            StoredPack::from_manifest(&parse_manifest(&manifest).unwrap()).unwrap();
+        let mut stored = StoredPack::from_manifest(&parse_manifest(&manifest).unwrap()).unwrap();
         // Undeclared role.
         let mut bad = stored.clone();
-        for r in bad.rows.iter_mut().filter(|r| r.kind == ConfigRowKind::TaxRate) {
+        for r in bad
+            .rows
+            .iter_mut()
+            .filter(|r| r.kind == ConfigRowKind::TaxRate)
+        {
             r.payload["components"][0]["account_role"] = json!("NOPE");
         }
         assert!(assemble(&bad).unwrap_err().0.contains("undeclared role"));
         // Negative rate.
         let mut bad = stored.clone();
-        for r in bad.rows.iter_mut().filter(|r| r.kind == ConfigRowKind::TaxRate) {
+        for r in bad
+            .rows
+            .iter_mut()
+            .filter(|r| r.kind == ConfigRowKind::TaxRate)
+        {
             r.payload["components"][0]["rate"] = json!("-1");
         }
         assert!(assemble(&bad).is_err());
@@ -844,8 +892,13 @@ mod tests {
             prop::collection::vec(
                 (
                     "[A-Za-z]{1,6}",
-                    (0u32..100, 0u32..1000)
-                        .prop_map(|(a, b)| if b % 2 == 0 { format!("{a}") } else { format!("{a}.{b}") }),
+                    (0u32..100, 0u32..1000).prop_map(|(a, b)| {
+                        if b % 2 == 0 {
+                            format!("{a}")
+                        } else {
+                            format!("{a}.{b}")
+                        }
+                    }),
                     any::<bool>(),
                 ),
                 1..3,
@@ -855,23 +908,25 @@ mod tests {
             let codes = templates
                 .into_iter()
                 .enumerate()
-                .map(|(i, (code, name, inclusive, (from, to), applies_when, comps))| CodeTemplate {
-                    code: format!("{code}{i}"),
-                    name,
-                    inclusive,
-                    effective_from: from,
-                    effective_to: to,
-                    applies_when,
-                    components: comps
-                        .into_iter()
-                        .map(|(n, rate, compound)| ComponentTemplate {
-                            name: n,
-                            rate,
-                            account_role: "OUT".into(),
-                            compound,
-                        })
-                        .collect(),
-                })
+                .map(
+                    |(i, (code, name, inclusive, (from, to), applies_when, comps))| CodeTemplate {
+                        code: format!("{code}{i}"),
+                        name,
+                        inclusive,
+                        effective_from: from,
+                        effective_to: to,
+                        applies_when,
+                        components: comps
+                            .into_iter()
+                            .map(|(n, rate, compound)| ComponentTemplate {
+                                name: n,
+                                rate,
+                                account_role: "OUT".into(),
+                                compound,
+                            })
+                            .collect(),
+                    },
+                )
                 .collect();
             PackDescriptor {
                 pack_id: "xx-vat".into(),

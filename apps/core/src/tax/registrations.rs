@@ -199,7 +199,7 @@ pub(crate) async fn with_entity<T, F>(
 ) -> Result<T, TaxError>
 where
     T: 'static,
-    F: for<'c> FnOnce(&'c DatabaseTransaction, Uuid) -> TxFuture<'c, T>,
+    F: for<'c> FnOnce(&'c DatabaseTransaction, Option<Uuid>) -> TxFuture<'c, T>,
 {
     let target = db::routing::resolve_target(registry, ctx).await?;
     let entity = store::ensure_bundled(registry, target.clone()).await?;
@@ -209,7 +209,7 @@ where
 /// The pack catalog for the entity, grouped by family.
 pub async fn list_packs_tx(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
 ) -> Result<Vec<PackView>, TaxError> {
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
@@ -297,7 +297,7 @@ async fn list_registrations_with(
 /// List registrations — active first, then by enable order.
 pub async fn list_registrations_tx(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     include_inactive: bool,
 ) -> Result<Vec<TaxRegistration>, TaxError> {
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
@@ -426,14 +426,12 @@ async fn ensure_role_accounts_tx(
                 created.push(number.clone());
                 // Refresh so a later role on the same number gets the
                 // compatibility check against the account just created.
-                if let Some(account) = crate::accounting::service::accounts_by_numbers_in(
-                    tx,
-                    vec![number.clone()],
-                )
-                .await
-                .map_err(|e| TaxError::validation("account_map", e.to_string()))?
-                .into_values()
-                .next()
+                if let Some(account) =
+                    crate::accounting::service::accounts_by_numbers_in(tx, vec![number.clone()])
+                        .await
+                        .map_err(|e| TaxError::validation("account_map", e.to_string()))?
+                        .into_values()
+                        .next()
                 {
                     existing.insert(number.clone(), account);
                 }
@@ -559,12 +557,16 @@ async fn upsert_materialized_code(
 pub async fn enable_tx(
     tx: &DatabaseTransaction,
     tenant_id: &str,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     req: &EnableRequest,
     mode: EnableMode,
 ) -> Result<RegistrationChange, TaxError> {
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
-    if !catalog.descriptors().iter().any(|d| d.pack_id == req.pack_id) {
+    if !catalog
+        .descriptors()
+        .iter()
+        .any(|d| d.pack_id == req.pack_id)
+    {
         return Err(TaxError::validation(
             "pack_id",
             format!("unknown or inactive pack '{}'", req.pack_id),
@@ -750,7 +752,7 @@ pub async fn enable_registration(
 /// already-disabled registration changes nothing.
 pub async fn disable_tx(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     id: &str,
 ) -> Result<RegistrationChange, TaxError> {
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
@@ -832,7 +834,7 @@ pub async fn disable_registration(
 pub async fn upgrade_tx(
     tx: &DatabaseTransaction,
     tenant_id: &str,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     id: &str,
 ) -> Result<RegistrationChange, TaxError> {
     let catalog = store::load_catalog_tx(tx, entity_id).await?;
@@ -990,7 +992,7 @@ fn owns_resolved_code(
 /// narrow the set; both absent ⇒ all active registrations answer.
 pub async fn resolve_tx(
     tx: &DatabaseTransaction,
-    entity_id: Uuid,
+    entity_id: Option<Uuid>,
     req: &ResolveRequest,
 ) -> Result<Vec<ResolveRow>, TaxError> {
     let direction = match &req.direction {
@@ -1165,7 +1167,10 @@ mod tests {
 
     #[test]
     fn resolve_account_map_prefers_overrides() {
-        let pack = crate::tax::provider::provider("in-gst").unwrap().descriptor().clone();
+        let pack = crate::tax::provider::provider("in-gst")
+            .unwrap()
+            .descriptor()
+            .clone();
         let mut overrides = HashMap::new();
         overrides.insert("CGST_PAYABLE".to_string(), "2150".to_string());
         let map = resolve_account_map(&pack, &overrides);
