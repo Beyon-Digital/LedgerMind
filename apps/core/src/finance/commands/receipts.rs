@@ -109,7 +109,13 @@ pub async fn get_receipt(
     row.as_ref().map(decode).transpose()
 }
 
-/// The claim race (§6.4 step 4). `Claimed` = this transaction inserted the
+/// The claim race (§6.4 step 4). The insert deliberately names no conflict
+/// target: `command_id` is a deterministic hash of the tenant, operation,
+/// key and payload digest, so racing same-key lanes collide on BOTH the
+/// primary key and the `(operation, idempotency_key)` unique index, and
+/// Postgres raises (rather than skips) a violation on an index that is not
+/// the named arbiter. Without a target every collision is a no-op and the
+/// loser reads the winner's row below. `Claimed` = this transaction inserted the
 /// row and owns execution; `Existing` = the locked row evaluation decides
 /// replay/conflict/denial. Bounded re-claim attempts cover the
 /// winner-rolled-back interleave.
@@ -128,7 +134,7 @@ pub async fn claim_receipt(
                  VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8::uuid, \
                   $9::uuid, $10::uuid, $11::uuid, $12, 'RECEIVED', '[]'::jsonb, \
                   $13, $14) \
-                 ON CONFLICT (operation, idempotency_key) DO NOTHING \
+                 ON CONFLICT DO NOTHING \
                  RETURNING command_id::text AS command_id",
                 [
                     new.command_id.to_string().into(),
