@@ -12,6 +12,7 @@ pub mod grants;
 pub mod registry;
 pub mod stage;
 pub mod tool;
+pub mod tools;
 
 pub use decision::{Decision, Row};
 pub use decisions::DECISIONS;
