@@ -263,14 +263,25 @@ LIMIT $10
 pub const Q_LIST_CATALOG_ITEMS: ReadSql = ReadSql {
     name: "list_catalog_items",
     sql: r#"
-SELECT catalog_item_id::text AS catalog_item_id, sku, label, description,
-       item_kind, uom_code, status, row_version
-FROM catalog_items
-WHERE entity_id = $1::uuid
-  AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR item_kind = $3::text)
-  AND ($4::text IS NULL OR sku ILIKE $4::text OR label ILIKE $4::text)
-  AND ($5::text IS NULL OR (sku, catalog_item_id::text) > ($5::text, $6::text))
+SELECT c.catalog_item_id::text AS catalog_item_id, c.sku, c.label, c.description,
+       c.item_kind, c.uom_code, c.status, c.row_version,
+       c.hsn_sac, c.tax_category, c.inv_item_id::text AS inv_item_id,
+       (SELECT i.name FROM inv_items i WHERE i.item_id = c.inv_item_id) AS stock_name,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'currency', x.currency, 'unit_price', x.unit_price::text)
+                 ORDER BY x.currency)
+                 FROM (SELECT DISTINCT ON (p.currency) p.currency, p.unit_price
+                         FROM prices p
+                        WHERE p.catalog_item_id = c.catalog_item_id AND p.price_list = 'BASE'
+                          AND p.valid_from <= CURRENT_DATE
+                          AND (p.valid_to IS NULL OR p.valid_to >= CURRENT_DATE)
+                        ORDER BY p.currency, p.valid_from DESC) x), '[]'::jsonb) AS prices
+FROM catalog_items c
+WHERE c.entity_id = $1::uuid
+  AND ($2::text IS NULL OR c.status = $2::text)
+  AND ($3::text IS NULL OR c.item_kind = $3::text)
+  AND ($4::text IS NULL OR c.sku ILIKE $4::text OR c.label ILIKE $4::text)
+  AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
 LIMIT $7
 "#,
     order: "sku, catalog_item_id",
@@ -316,6 +327,8 @@ pub const Q_LIST_ITEMS: ReadSql = ReadSql {
     name: "list_items",
     sql: r#"
 SELECT i.item_id::text AS item_id, i.sku, i.name, i.base_uom, i.lifecycle, i.row_version,
+       (SELECT c.catalog_item_id::text FROM catalog_items c
+         WHERE c.inv_item_id = i.item_id) AS catalog_item_id,
        COALESCE((SELECT SUM(b.qty_physical) FROM inv_stock_balances b
                   WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS qty_on_hand,
        COALESCE((SELECT SUM(b.qty_reserved) FROM inv_stock_balances b

@@ -207,3 +207,5 @@ db_case!(p10_clearing_and_removing_fields_removes_them_everywhere);
 db_case!(p11_reactivating_restores_the_same_party);
 db_case!(p12_import_previews_without_writing_and_commits_exactly_the_preview);
 db_case!(p13_bulk_update_applies_and_reports_skipped_parties);
+db_case!(p14_item_master_links_codes_and_stock);
+db_case!(p15_editing_an_item_never_rewrites_a_document_line);

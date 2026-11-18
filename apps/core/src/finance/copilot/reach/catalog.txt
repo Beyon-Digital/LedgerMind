@@ -57,6 +57,7 @@ commercial.account_role.map	EXCLUDE
 commercial.bank_detail.store	EXCLUDE
 commercial.beneficiary.register	EXCLUDE
 commercial.beneficiary.revise	EXCLUDE
+commercial.catalog.link_stock	ALWAYS
 commercial.catalog.upsert	ALWAYS
 commercial.contact.map	EXCLUDE
 commercial.contacts.import	EXCLUDE

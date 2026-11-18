@@ -1388,6 +1388,8 @@ pub fn decode_catalogitemspec_v(
             )?,
             uom: dec_opt_field(v, "uom", decode_uominput_v)?,
             price: dec_opt_field(v, "price", decode_priceinput_v)?,
+            hsn_sac: opt_string_field(v, "hsn_sac")?,
+            tax_category: opt_string_field(v, "tax_category")?,
         },
     )
 }

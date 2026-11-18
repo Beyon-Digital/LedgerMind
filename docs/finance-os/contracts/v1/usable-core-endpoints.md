@@ -104,6 +104,21 @@ default_payment_terms_id?, default_currency?, tax_treatment?}` and returns
 `{updated, skipped: [{party_id, reason}]}`; a stale, merged or role-less-after-change
 party is skipped and the rest apply.
 
+### Item master: `commercial.catalog.upsert` additions and `commercial.catalog.link_stock` (`party:write`)
+
+`catalog.upsert` takes optional `hsn_sac` (4, 6 or 8 digits) and `tax_category` (a
+lowercase slug of at most 31 characters); an absent field leaves the stored value, an
+empty string clears it, and a malformed one is `FORBIDDEN` (`invalid_hsn_sac`,
+`invalid_tax_category`). `list_catalog_items` returns `hsn_sac`, `tax_category`,
+`inv_item_id`, `stock_name` and `prices` (the current BASE-list price per currency, as
+exact decimal text); `inventory/list_items` returns the reverse `catalog_item_id`.
+`link_stock` is `{catalog_item_id, inv_item_id | null, expected_version}`: it links or
+unlinks the stock item an item is tracked as. The stock item must exist in the entity,
+carry the same SKU, and not be linked to another catalog item (the database enforces
+one catalog item per stock item); a service cannot be linked. Editing an item never
+changes a document line: lines keep their own description and price and the id of the
+item they were entered from.
+
 ### `commercial.party.merge` (`party:write`)
 
 `{source_party_id, target_party_id, expected_source_version, expected_target_version}`.

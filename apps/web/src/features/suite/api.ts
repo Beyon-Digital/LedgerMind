@@ -123,6 +123,7 @@ export const suiteKeys = {
   closeDefinitions: (bookId: string) => [...suiteKeys.root(), "close-definitions", bookId] as const,
   periods: (bookId: string) => [...suiteKeys.root(), "periods", bookId] as const,
   items: (q?: string) => [...suiteKeys.root(), "items", q ?? ""] as const,
+  catalog: (q?: string) => [...suiteKeys.root(), "catalog", q ?? ""] as const,
   projects: (q?: string) => [...suiteKeys.root(), "projects", q ?? ""] as const,
 };
 
@@ -525,6 +526,96 @@ export async function bulkUpdateParties(
     updated: (out.updated as string[] | undefined) ?? [],
     skipped: (out.skipped as BulkResult["skipped"] | undefined) ?? [],
   };
+}
+
+// ---- the item master (spec party-item-data 5.x) -----------------------------
+
+export interface CatalogItem {
+  catalog_item_id: string;
+  sku: string;
+  label: string;
+  description: string;
+  item_kind: "GOOD" | "SERVICE";
+  uom_code: string | null;
+  status: "ACTIVE" | "INACTIVE";
+  row_version: number;
+  /** 4, 6 or 8 digits, or null. */
+  hsn_sac: string | null;
+  /** A lowercase slug the tax packs' determination rules read, or null. */
+  tax_category: string | null;
+  /** The linked stock item, if any. */
+  inv_item_id: string | null;
+  stock_name: string | null;
+  /** Current base-list prices, one per currency, as exact decimal text. */
+  prices: Array<{ currency: string; unit_price: string }>;
+}
+
+export function listCatalogItems(
+  params: { q?: string; status?: string; kind?: string; limit?: number; cursor?: string },
+  options: CallOptions = {},
+): Promise<Page<CatalogItem>> {
+  return readPage<CatalogItem>("commercial", "list_catalog_items", params, options);
+}
+
+export interface CatalogItemInput {
+  sku: string;
+  label: string;
+  description: string;
+  item_kind: "GOOD" | "SERVICE";
+  /** Unit code such as EA or KG. It is created when it does not exist. */
+  uom_code?: string;
+  /** Empty string clears; undefined leaves the stored value. */
+  hsn_sac?: string;
+  tax_category?: string;
+  price?: { currency: string; unit_price: string };
+}
+
+/** `commercial.catalog.upsert`: keyed by SKU. Returns the item's id and version. */
+export async function upsertCatalogItem(
+  input: CatalogItemInput,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<{ catalog_item_id: string; row_version: number }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const payload: JsonRecord = {
+    sku: input.sku,
+    label: input.label,
+    description: input.description,
+    item_kind: input.item_kind,
+    uom: input.uom_code
+      ? { code: input.uom_code, label: input.uom_code, dimension: "COUNT", base_ratio: null }
+      : null,
+    price: input.price
+      ? {
+          price_list: "BASE",
+          currency: input.price.currency,
+          unit_price: input.price.unit_price,
+          valid_from: today,
+          valid_to: null,
+        }
+      : null,
+    ...(input.hsn_sac !== undefined ? { hsn_sac: input.hsn_sac } : {}),
+    ...(input.tax_category !== undefined ? { tax_category: input.tax_category } : {}),
+  };
+  const result = await command("commercial.catalog.upsert", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    catalog_item_id: String(out.catalog_item_id ?? ""),
+    row_version: Number(out.row_version ?? 0),
+  };
+}
+
+/** `commercial.catalog.link_stock`: link a catalog item to a stock item, or pass
+ * null to unlink. The stock item's SKU must equal the catalog SKU. */
+export async function linkStockItem(
+  input: { catalog_item_id: string; inv_item_id: string | null; expected_version: number },
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<void> {
+  const payload: JsonRecord = { ...input };
+  const result = await command("commercial.catalog.link_stock", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
 }
 
 /** `commercial.terms.upsert`: terms are keyed by code. */

@@ -173,6 +173,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "commercial.beneficiary.revise",
         p(&["party:write"], false, &["WORK_ITEM"]),
     ),
+    (
+        "commercial.catalog.link_stock",
+        p(&["party:write"], false, &[]),
+    ),
     ("commercial.catalog.upsert", p(&["party:write"], false, &[])),
     ("commercial.contact.map", p(&["party:write"], false, &[])),
     (

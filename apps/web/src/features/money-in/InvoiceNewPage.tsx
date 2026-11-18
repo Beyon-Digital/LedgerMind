@@ -44,6 +44,8 @@ import {
   type InvoiceLineInput,
 } from "./model";
 import { DecisionBar, LaneLoading, LaneNotice } from "./shared";
+import { priceFor, trimPrice } from "../items/itemModel";
+import { ItemPicker, type ItemChoice } from "../suite/ItemPicker";
 
 /** Inline "new customer" — `commercial.party.create` with the customer
  * role; the new party_id is selected in the picker on success. */
@@ -136,7 +138,25 @@ function NewCustomerModal({
   );
 }
 
-const blankLine = (): InvoiceLineInput => ({ description: "", quantity: "1", unit_price: "" });
+/** A line plus what the picker shows. `item` is for display only and never sent. */
+type Line = InvoiceLineInput & { item?: ItemChoice | null };
+
+const blankLine = (): Line => ({ description: "", quantity: "1", unit_price: "" });
+
+/** Picking an item fills what is still empty: the description and the unit price
+ * in the invoice's currency. Anything the person already typed stays. */
+function withItem(line: Line, choice: ItemChoice | null, currency: string): Line {
+  if (!choice) return { ...line, item: null, catalog_item_id: null, uom_code: null };
+  const price = priceFor(choice.item, currency);
+  return {
+    ...line,
+    item: choice,
+    catalog_item_id: choice.item.catalog_item_id,
+    uom_code: choice.item.uom_code,
+    description: line.description.trim() ? line.description : choice.item.label,
+    unit_price: line.unit_price.trim() || !price ? line.unit_price : trimPrice(price),
+  };
+}
 
 export function InvoiceNewPage({
   tenant,
@@ -179,7 +199,7 @@ export function InvoiceNewPage({
   const [currency, setCurrency] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState("");
   const [memo, setMemo] = useState("");
-  const [lines, setLines] = useState<InvoiceLineInput[]>([blankLine()]);
+  const [lines, setLines] = useState<Line[]>([blankLine()]);
   const [hydrated, setHydrated] = useState(false);
   const [error, setError] = useState("");
   const [customerModal, setCustomerModal] = useState(false);
@@ -204,6 +224,15 @@ export function InvoiceNewPage({
             description: l.description,
             quantity: l.quantity,
             unit_price: l.unit_price,
+            catalog_item_id: l.catalog_item_id,
+            uom_code: l.uom_code,
+            item: l.catalog_item_id
+              ? ({
+                  id: l.catalog_item_id,
+                  label: "Linked item",
+                  item: undefined,
+                } as unknown as ItemChoice)
+              : null,
           }))
         : [blankLine()],
     );
@@ -225,6 +254,8 @@ export function InvoiceNewPage({
                 description: l.description.trim(),
                 quantity: l.quantity.trim(),
                 unit_price: l.unit_price.trim(),
+                catalog_item_id: l.catalog_item_id ?? null,
+                uom_code: l.uom_code ?? null,
               })),
             },
             draft.book_id,
@@ -239,6 +270,8 @@ export function InvoiceNewPage({
               description: l.description.trim(),
               quantity: l.quantity.trim(),
               unit_price: l.unit_price.trim(),
+              catalog_item_id: l.catalog_item_id ?? null,
+              uom_code: l.uom_code ?? null,
             })),
           }),
     onSuccess: () => void invalidateMoneyInWrites(queryClient, tenant),
@@ -368,6 +401,16 @@ export function InvoiceNewPage({
               {lines.map((line, index) => (
                 <Surface key={index} tone="secondary" radius="md" style={{ padding: 12 }}>
                   <div className="lm-form">
+                    <ItemPicker
+                      value={line.item ?? null}
+                      onChange={(choice) =>
+                        setLines((prev) =>
+                          prev.map((l, i) =>
+                            i === index ? withItem(l, choice, effectiveCurrency) : l,
+                          ),
+                        )
+                      }
+                    />
                     <FormField label={`Line ${index + 1}`} required>
                       <TextField
                         value={line.description}

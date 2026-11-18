@@ -26,6 +26,7 @@ pub static OPS: &[&str] = &[
     crate::finance::commercial::master_data::OP_PARTY_MERGE,
     crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
     crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
+    crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -207,6 +208,37 @@ async fn bulk_update_parties(
     .await
 }
 
+/// `commercial.catalog.link_stock` — link a catalog item to its stock item.
+async fn link_catalog_stock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
+        |c| {
+            Box::pin(async move {
+                let spec = crate::finance::commercial::master_data::CatalogLinkSpec {
+                    catalog_item_id: c.uuid("catalog_item_id")?,
+                    inv_item_id: wire::opt_uuid_field(c.payload, "inv_item_id")?,
+                    expected_version: c.i64("expected_version")?,
+                };
+                Ok(crate::finance::commercial::master_data::link_catalog_stock(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
 /// `close.period.request_reopen` — see `close::service::period_request_reopen`.
 async fn request_reopen(
     State(state): State<AppState>,
@@ -280,5 +312,9 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/commercial.party.bulk_update",
             post(bulk_update_parties),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.catalog.link_stock",
+            post(link_catalog_stock),
         )
 }

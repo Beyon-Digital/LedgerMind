@@ -67,6 +67,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "commercial.bank_detail.store", decision: Decision::Exclude, reason: "seals bank details into the vault; secrets are never an AI surface" },
     Row { op: "commercial.beneficiary.register", decision: Decision::Exclude, reason: "Creates a payment destination that later payments.prepare / payments.payment.record can pin. A model-introduced payee..." },
     Row { op: "commercial.beneficiary.revise", decision: Decision::Exclude, reason: "Changes where money goes and cascades into approvals (APPROVAL_STALE beneficiary_moved). Retire is one-way: reactivat..." },
+    Row { op: "commercial.catalog.link_stock", decision: Decision::Always, reason: "Links a sellable item to its stock item, which decides what documents and stock movements refer to; a person decides." },
     Row { op: "commercial.catalog.upsert", decision: Decision::Always, reason: "Master data that feeds invoice amounts. Upserts overwrite in place (item and price rows), so a bad price silently cha..." },
     Row { op: "commercial.contact.map", decision: Decision::Exclude, reason: "Legacy-migration plumbing. The binding never changes once claimed (INSERT ON CONFLICT DO NOTHING; a different party i..." },
     Row { op: "commercial.contacts.import", decision: Decision::Exclude, reason: "Bulk, migration-era operation creating many parties and append-only mappings; party rows cannot be deleted, only deac..." },

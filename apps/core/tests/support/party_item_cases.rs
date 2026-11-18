@@ -16,9 +16,9 @@ use core_lib::finance::commercial::master_data::import::{
 };
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{
-    AddressInput, AddressKind, ChannelInput, ChannelKind, PartyClearField, PartyCreateSpec,
-    PartyKind, PartyMergeSpec, PartyRoleKind, PartyStatus, PartyUpdateSpec, TaxIdentityInput,
-    TaxIdentityKey, TaxTreatment, TermsSpec,
+    AddressInput, AddressKind, CatalogItemKind, CatalogItemSpec, CatalogLinkSpec, ChannelInput,
+    ChannelKind, PartyClearField, PartyCreateSpec, PartyKind, PartyMergeSpec, PartyRoleKind,
+    PartyStatus, PartyUpdateSpec, TaxIdentityInput, TaxIdentityKey, TaxTreatment, TermsSpec,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
 use serde_json::Value as Json;
@@ -1568,4 +1568,368 @@ pub async fn p13_bulk_update_applies_and_reports_skipped_parties(reg: &DbRegistr
         )
         .await
     ));
+}
+
+// ---------------------------------------------------------------------------
+// P14 + P15 — one item master: HSN/SAC and tax category on the item, at most one
+// stock item per catalog item, and editing an item never rewrites a document line.
+// ---------------------------------------------------------------------------
+fn item_spec(
+    sku: &str,
+    label: &str,
+    kind: CatalogItemKind,
+    hsn: Option<&str>,
+    category: Option<&str>,
+) -> CatalogItemSpec {
+    CatalogItemSpec {
+        sku: sku.into(),
+        label: label.into(),
+        description: String::new(),
+        item_kind: kind,
+        uom: None,
+        price: None,
+        hsn_sac: hsn.map(str::to_string),
+        tax_category: category.map(str::to_string),
+    }
+}
+
+async fn catalog_rows(reg: &DbRegistry, t: &Tenant) -> Vec<Json> {
+    read(
+        reg,
+        t,
+        "list_catalog_items",
+        vec![
+            text(&t.ctx.entity_id().to_string()),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::BigInt(Some(50)),
+        ],
+    )
+    .await
+}
+
+pub async fn p14_item_master_links_codes_and_stock(reg: &DbRegistry, t: &Tenant) {
+    let entity = t.ctx.entity_id();
+    let up = |key: &str, spec: CatalogItemSpec| {
+        let key = key.to_string();
+        async move { md::upsert_catalog_item(reg, &t.ctx, &key, spec).await }
+    };
+
+    // HSN/SAC is 4, 6 or 8 digits; a category is a lowercase slug. Nothing is stored on refusal.
+    for (i, bad) in ["847", "84711", "847112345", "84A1", " 8471"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            refused(
+                &up(
+                    &format!("p14-hsn-{i}"),
+                    item_spec("BAD-1", "Bad", CatalogItemKind::Good, Some(bad), None)
+                )
+                .await
+            ),
+            "{bad}"
+        );
+    }
+    for (i, bad) in ["Goods", "1goods", "has space", "x".repeat(32).as_str()]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            refused(
+                &up(
+                    &format!("p14-cat-{i}"),
+                    item_spec("BAD-2", "Bad", CatalogItemKind::Good, None, Some(bad))
+                )
+                .await
+            ),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM catalog_items").await,
+        0,
+        "refusals store nothing"
+    );
+
+    // Stored, left alone when absent, cleared by an empty string.
+    let out = committed(
+        up(
+            "p14-1",
+            item_spec(
+                "WID-1",
+                "Widget",
+                CatalogItemKind::Good,
+                Some("8471"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "create",
+    );
+    let item_id: uuid::Uuid = out["catalog_item_id"].as_str().unwrap().parse().unwrap();
+    let rows = catalog_rows(reg, t).await;
+    assert_eq!(
+        (
+            rows[0]["hsn_sac"].as_str(),
+            rows[0]["tax_category"].as_str()
+        ),
+        (Some("8471"), Some("goods"))
+    );
+    committed(
+        up(
+            "p14-2",
+            item_spec("WID-1", "Widget renamed", CatalogItemKind::Good, None, None),
+        )
+        .await
+        .unwrap(),
+        "rename keeps codes",
+    );
+    let rows = catalog_rows(reg, t).await;
+    assert_eq!(rows[0]["label"], "Widget renamed");
+    assert_eq!(
+        rows[0]["hsn_sac"], "8471",
+        "an absent value leaves the stored one"
+    );
+    let out = committed(
+        up(
+            "p14-3",
+            item_spec(
+                "WID-1",
+                "Widget renamed",
+                CatalogItemKind::Good,
+                Some(""),
+                Some(""),
+            ),
+        )
+        .await
+        .unwrap(),
+        "clear",
+    );
+    let rows = catalog_rows(reg, t).await;
+    assert!(rows[0]["hsn_sac"].is_null() && rows[0]["tax_category"].is_null());
+    let mut version = out["row_version"].as_i64().unwrap();
+    committed(
+        up(
+            "p14-4",
+            item_spec(
+                "WID-1",
+                "Widget renamed",
+                CatalogItemKind::Good,
+                Some("847130"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "restore",
+    );
+    version += 1;
+
+    // Stock items to link to.
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO chart_of_accounts(account_number, account_name, account_type) VALUES \
+              ('1200','Inventory','ASSET'),('5000','Cost of goods sold','EXPENSE'),('5100','Stock adjustments','EXPENSE'); \
+             INSERT INTO inv_items(item_id, entity_id, sku, name, base_uom, stock_policy, inventory_account_id, cogs_account_id, adjustment_account_id, created_command_id) \
+              SELECT v.id::uuid, '{entity}', v.sku, v.name, 'EA', 'NON_NEGATIVE', \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '1200'), \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '5000'), \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '5100'), \
+                     'cccccccc-0000-0000-0000-000000000001' \
+              FROM (VALUES ('aaaaaaaa-1111-0000-0000-000000000001','WID-1','Widget stock'), \
+                           ('aaaaaaaa-1111-0000-0000-000000000002','OTHER-1','Other stock')) AS v(id, sku, name);"
+        ),
+    )
+    .await;
+    let stock = uuid::Uuid::parse_str("aaaaaaaa-1111-0000-0000-000000000001").unwrap();
+    let other = uuid::Uuid::parse_str("aaaaaaaa-1111-0000-0000-000000000002").unwrap();
+    let link = |key: &str, inv: Option<uuid::Uuid>, v: i64| {
+        let key = key.to_string();
+        async move {
+            md::link_catalog_stock(
+                reg,
+                &t.ctx,
+                &key,
+                CatalogLinkSpec {
+                    catalog_item_id: item_id,
+                    inv_item_id: inv,
+                    expected_version: v,
+                },
+            )
+            .await
+        }
+    };
+    assert!(
+        refused(&link("p14-l1", Some(other), version).await),
+        "a stock item with another SKU is refused"
+    );
+    assert!(
+        refused(&link("p14-l2", Some(stock), version + 7).await),
+        "a stale version is refused"
+    );
+    assert!(
+        refused(&link("p14-l3", Some(uuid::Uuid::new_v4()), version).await),
+        "an unknown stock item is refused"
+    );
+    // A service cannot be tracked in stock.
+    let svc = committed(
+        up(
+            "p14-svc",
+            item_spec(
+                "SVC-1",
+                "Consulting",
+                CatalogItemKind::Service,
+                Some("998314"),
+                Some("services"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "service",
+    );
+    let svc_id: uuid::Uuid = svc["catalog_item_id"].as_str().unwrap().parse().unwrap();
+    assert!(refused(
+        &md::link_catalog_stock(
+            reg,
+            &t.ctx,
+            "p14-l4",
+            CatalogLinkSpec {
+                catalog_item_id: svc_id,
+                inv_item_id: Some(stock),
+                expected_version: svc["row_version"].as_i64().unwrap()
+            },
+        )
+        .await
+    ));
+
+    let out = committed(
+        link("p14-link", Some(stock), version).await.unwrap(),
+        "link",
+    );
+    assert_eq!(out["inv_item_id"], stock.to_string());
+    let rows = catalog_rows(reg, t).await;
+    let widget = rows.iter().find(|r| r["sku"] == "WID-1").unwrap();
+    assert_eq!(widget["inv_item_id"], stock.to_string());
+    assert_eq!(widget["stock_name"], "Widget stock");
+    // A stock item belongs to at most one catalog item, even past the command checks.
+    let direct = reg.dedicated_tenant_pool_connection().await.unwrap();
+    let tx = direct.begin().await.unwrap();
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .unwrap();
+    let dup = tx
+        .execute_unprepared(&format!(
+            "UPDATE catalog_items SET inv_item_id = '{stock}' WHERE sku = 'SVC-1'"
+        ))
+        .await;
+    assert!(
+        dup.is_err(),
+        "the database refuses a second catalog item for one stock item"
+    );
+    tx.rollback().await.ok();
+    // The reverse link shows on the stock list.
+    let stock_rows = read(
+        reg,
+        t,
+        "list_items",
+        vec![
+            text(&entity.to_string()),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::BigInt(Some(50)),
+        ],
+    )
+    .await;
+    let s = stock_rows.iter().find(|r| r["sku"] == "WID-1").unwrap();
+    assert_eq!(s["catalog_item_id"], item_id.to_string());
+    assert!(
+        stock_rows.iter().find(|r| r["sku"] == "OTHER-1").unwrap()["catalog_item_id"].is_null()
+    );
+
+    // Unlink.
+    let out = committed(
+        link("p14-unlink", None, version + 1).await.unwrap(),
+        "unlink",
+    );
+    assert!(out["inv_item_id"].is_null());
+}
+
+pub async fn p15_editing_an_item_never_rewrites_a_document_line(reg: &DbRegistry, t: &Tenant) {
+    let entity = t.ctx.entity_id();
+    let out = committed(
+        md::upsert_catalog_item(
+            reg,
+            &t.ctx,
+            "p15-item",
+            item_spec(
+                "LINE-1",
+                "Line item",
+                CatalogItemKind::Good,
+                Some("8471"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "item",
+    );
+    let item_id = out["catalog_item_id"].as_str().unwrap().to_string();
+    let (party, _) = make_party(reg, t, "p15-party", spec("Line Customer")).await;
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO commercial_headers_v2(header_id, entity_id, document_kind, status, party_id, temporary_ref, currency, created_command_id, created_by_kind, created_by_id) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000c1','{entity}','INVOICE','DRAFT','{party}','DRAFT-P15','INR','cccccccc-0000-0000-0000-000000000002','USER','dddddddd-0000-0000-0000-000000000001'); \
+             INSERT INTO commercial_lines_v2(line_id, header_id, entity_id, ordinal, description, catalog_item_id, uom_code, quantity, unit_price, extended, tax_base, net_amount, tax_amount, gross_amount) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000d1','eeeeeeee-0000-0000-0000-0000000000c1','{entity}',1,'Line item as typed','{item_id}',NULL,2,100,200,200,200,36,236);"
+        ),
+    )
+    .await;
+    let fingerprint = "SELECT md5(l::text) AS v FROM commercial_lines_v2 l WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'";
+    let before = text_of(reg, t, fingerprint).await;
+    // Change everything about the item.
+    committed(
+        md::upsert_catalog_item(
+            reg,
+            &t.ctx,
+            "p15-edit",
+            item_spec(
+                "LINE-1",
+                "Renamed completely",
+                CatalogItemKind::Good,
+                Some("998314"),
+                Some("services"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "edit",
+    );
+    assert_eq!(
+        text_of(reg, t, fingerprint).await,
+        before,
+        "the line is byte-identical after the item changed"
+    );
+    assert_eq!(
+        text_of(reg, t, "SELECT catalog_item_id::text AS v FROM commercial_lines_v2 WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'").await,
+        item_id,
+        "the line still names its item"
+    );
+    assert_eq!(
+        text_of(reg, t, "SELECT description AS v FROM commercial_lines_v2 WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'").await,
+        "Line item as typed"
+    );
 }

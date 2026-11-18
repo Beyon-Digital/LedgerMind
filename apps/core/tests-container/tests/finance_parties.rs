@@ -1532,6 +1532,8 @@ async fn catalog_terms_and_account_roles() {
                 valid_from: "2026-01-01".to_string(),
                 valid_to: None,
             }),
+            hsn_sac: None,
+            tax_category: None,
         },
     )
     .await;
