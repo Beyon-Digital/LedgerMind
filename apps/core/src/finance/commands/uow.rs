@@ -144,6 +144,147 @@ tokio::task_local! {
     static AMBIENT: std::sync::Arc<Ambient>;
 }
 
+/// What a grant verifies inside the transaction. Implemented by the caller (the
+/// AI write gate verifies and consumes a bound approval), so the unit of work
+/// itself stays free of workflow concerns.
+pub trait GrantCheck: Send + Sync {
+    /// Called after the receipt is claimed and before the domain handler runs.
+    /// `Ok(Some(outcome))` is a RECORDED denial (the receipt finalises normally
+    /// and the handler never runs); `Ok(None)` means the grant's authority was
+    /// verified and consumed and the handler may run.
+    fn check<'a>(
+        &'a self,
+        tx: &'a DatabaseTransaction,
+        inv: &'a Invocation,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<HandlerOutcome>, CommandError>> + Send + 'a>>;
+}
+
+/// A one-shot grant that lets exactly ONE unit of work run under a bound
+/// approval (ADR-0011, `design-2b.md` section 6). It is the fail-closed way to
+/// run an arbitrary domain handler for an AI write: [`execute`] reads it from a
+/// task-local in the caller's frame and WRAPS the handler, so the bound approval
+/// is verified and consumed inside the same transaction as the write, whatever
+/// the domain service does. The domain's own envelope carries echo payloads and
+/// most operations do not verify approvals themselves, so the grant verifies
+/// against the gate's digest, not the envelope's.
+///
+/// Denied (recorded, receipt finalised): the first `execute` under the grant
+/// whose command type differs from `operation`, and any second `execute` under
+/// the same grant. A grant never elevates the principal: operation authority
+/// (`authority::authorize`) still runs first.
+pub struct ActGrant {
+    pub operation: String,
+    pub approval_id: Uuid,
+    check: std::sync::Arc<dyn GrantCheck>,
+    state: std::sync::atomic::AtomicU8,
+}
+
+const GRANT_UNUSED: u8 = 0;
+const GRANT_USED: u8 = 1;
+const GRANT_CONSUMED: u8 = 2;
+
+impl std::fmt::Debug for ActGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActGrant")
+            .field("operation", &self.operation)
+            .field("approval_id", &self.approval_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActGrant {
+    pub fn new(
+        operation: impl Into<String>,
+        approval_id: Uuid,
+        check: std::sync::Arc<dyn GrantCheck>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            operation: operation.into(),
+            approval_id,
+            check,
+            state: std::sync::atomic::AtomicU8::new(GRANT_UNUSED),
+        })
+    }
+
+    /// A unit of work ran under this grant (whatever its outcome).
+    pub fn was_used(&self) -> bool {
+        self.state.load(std::sync::atomic::Ordering::SeqCst) >= GRANT_USED
+    }
+
+    /// The bound approval was verified and consumed inside a handler's
+    /// transaction.
+    pub fn was_consumed(&self) -> bool {
+        self.state.load(std::sync::atomic::Ordering::SeqCst) == GRANT_CONSUMED
+    }
+
+    /// Post-dispatch tripwire: a COMMITTED execution that did not consume the
+    /// approval means the task-local was lost (a spawned task, a changed call
+    /// path). The wrapper is the guard; this catches what the wrapper could not
+    /// see. Replays and recorded denials are fine.
+    pub fn check_postcondition(&self, execution: &Execution) -> Result<(), CommandError> {
+        if matches!(execution, Execution::Committed { receipt, .. } if receipt.state == super::types::ReceiptState::Succeeded)
+            && !self.was_consumed()
+        {
+            tracing::error!(
+                approval_id = %self.approval_id,
+                operation = %self.operation,
+                "ALERT: a command committed under an act grant without consuming its approval"
+            );
+            return Err(CommandError::new(
+                crate::finance::context::error::FEATURE_UNAVAILABLE,
+                "grant_not_consumed",
+                "a write committed without its approval being consumed; stop and investigate",
+            ));
+        }
+        Ok(())
+    }
+}
+
+tokio::task_local! {
+    static GRANT: std::sync::Arc<ActGrant>;
+}
+
+/// Run `fut` (which must perform exactly one [`execute`]) under `grant`.
+pub async fn with_grant<T>(grant: std::sync::Arc<ActGrant>, fut: impl Future<Output = T>) -> T {
+    GRANT.scope(grant, fut).await
+}
+
+/// Enforce the grant inside the transaction, after the receipt is claimed and
+/// before the domain handler runs. `Ok(Some(outcome))` is a RECORDED denial (the
+/// receipt finalises normally); `Ok(None)` means the grant's authority was
+/// verified and consumed and the handler may run.
+async fn enforce_grant(
+    grant: &ActGrant,
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+) -> Result<Option<HandlerOutcome>, CommandError> {
+    use std::sync::atomic::Ordering;
+    let deny = |why: &str| -> Result<Option<HandlerOutcome>, CommandError> {
+        Ok(Some(recorded(
+            OutcomeKind::Denied,
+            crate::finance::context::error::FORBIDDEN,
+            why,
+            serde_json::json!({"approval_id": grant.approval_id.to_string(), "grant": why}),
+        )))
+    };
+    // One shot: a second execute under the same grant never runs.
+    if grant
+        .state
+        .compare_exchange(GRANT_UNUSED, GRANT_USED, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return deny("grant_already_used");
+    }
+    if inv.envelope.command_type != grant.operation {
+        return deny("grant_operation_mismatch");
+    }
+    if let Some(denied) = grant.check.check(tx, inv).await? {
+        return Ok(Some(denied));
+    }
+    grant.state.store(GRANT_CONSUMED, Ordering::SeqCst);
+    Ok(None)
+}
+
 /// The catalog connection of the command currently executing, when called
 /// from inside [`execute`]; `None` outside a unit of work.
 pub fn ambient_catalog() -> Option<sea_orm::DatabaseConnection> {
@@ -258,6 +399,8 @@ where
     let inner_catalog = registry.catalog.clone();
     let inner_envelope = envelope.clone();
     let inner_digest = payload_digest.clone();
+    // An act grant set by the caller wraps the handler (see `ActGrant`).
+    let inner_grant = GRANT.try_with(|g| g.clone()).ok();
     let tenant_run =
         crate::db::routing::with_tenant_connection(registry, target.clone(), move |tx| {
             Box::pin(async move {
@@ -352,17 +495,21 @@ where
                 }
 
                 // §6.4 steps 6–9 — the domain handler on this transaction.
-                let mut outcome = handler(
-                    tx,
-                    Invocation {
-                        context: inner_ctx.clone(),
-                        envelope: inner_envelope.clone(),
-                        command_id,
-                        payload_digest: inner_digest.clone(),
-                        claim: claim.clone(),
+                let invocation = Invocation {
+                    context: inner_ctx.clone(),
+                    envelope: inner_envelope.clone(),
+                    command_id,
+                    payload_digest: inner_digest.clone(),
+                    claim: claim.clone(),
+                };
+                let mut outcome = match &inner_grant {
+                    Some(grant) => match enforce_grant(grant, tx, &invocation).await? {
+                        // A recorded denial: the handler never runs.
+                        Some(denied) => denied,
+                        None => handler(tx, invocation).await?,
                     },
-                )
-                .await?;
+                    None => handler(tx, invocation).await?,
+                };
                 merge_audit_notes(&mut outcome);
 
                 // §6.4 step 10 — effects + receipt + audit, same tx.
@@ -467,6 +614,42 @@ pub async fn resolve_outcome(
                     Ok(None)
                 }
             }
+        })
+    })
+    .await
+}
+
+/// Read the recorded outcome for `(operation, idempotency_key)` WITHOUT writing
+/// an audit row (unlike [`resolve_outcome`], which appends a RECOVERY row every
+/// call). Used for receipt-first replay: a retried dispatch answers from what
+/// was recorded, never from a re-evaluated world. A receipt in another entity
+/// is indistinguishable from absent.
+pub async fn peek_receipt(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    operation: &str,
+    idempotency_key: &str,
+) -> Result<Option<ResolvedOutcome>, CommandError> {
+    let target = open_routing_target(registry, ctx.route())
+        .await
+        .map_err(CommandError::from)?;
+    let inner_ctx = ctx.clone();
+    let operation = operation.to_string();
+    let idempotency_key = idempotency_key.to_string();
+    crate::db::routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            verify_execution_binding(tx, &inner_ctx)
+                .await
+                .map_err(CommandError::from)?;
+            let Some(receipt) = receipts::read_receipt(tx, &operation, &idempotency_key).await?
+            else {
+                return Ok(None);
+            };
+            if receipt.entity_id != inner_ctx.entity_id() {
+                return Ok(None);
+            }
+            let effects = effects::list_effects(tx, receipt.command_id).await?;
+            Ok(Some(ResolvedOutcome { receipt, effects }))
         })
     })
     .await

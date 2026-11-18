@@ -591,22 +591,25 @@ impl BridgedOutcome {
     /// answer without the read round-trip (does not run postcondition
     /// verification; callers wanting that use `resolve_execution`).
     pub fn from_execution(execution: Execution) -> Self {
-        match execution {
-            Execution::Replay { receipt, effects } => BridgedOutcome::Replay { receipt, effects },
-            Execution::Committed { receipt, effects } => match receipt.state {
-                ReceiptState::Succeeded => BridgedOutcome::Committed { receipt, effects },
-                ReceiptState::Denied => BridgedOutcome::Denied {
-                    command_id: receipt.command_id,
-                    code: receipt.error_code.clone().unwrap_or_default(),
-                    reason: receipt.error_reason.clone().unwrap_or_default(),
-                },
-                ReceiptState::Failed => BridgedOutcome::Failed {
-                    command_id: receipt.command_id,
-                    code: receipt.error_code.clone().unwrap_or_default(),
-                    reason: receipt.error_reason.clone().unwrap_or_default(),
-                },
-                _ => BridgedOutcome::CommittedUnverified { receipt, effects },
+        let replay = matches!(execution, Execution::Replay { .. });
+        let (Execution::Committed { receipt, effects } | Execution::Replay { receipt, effects }) =
+            execution;
+        // The recorded state decides, for a replay exactly as for a fresh
+        // commit: a replayed DENIED or FAILED receipt is never a success.
+        match receipt.state {
+            ReceiptState::Succeeded if replay => BridgedOutcome::Replay { receipt, effects },
+            ReceiptState::Succeeded => BridgedOutcome::Committed { receipt, effects },
+            ReceiptState::Denied => BridgedOutcome::Denied {
+                command_id: receipt.command_id,
+                code: receipt.error_code.clone().unwrap_or_default(),
+                reason: receipt.error_reason.clone().unwrap_or_default(),
             },
+            ReceiptState::Failed => BridgedOutcome::Failed {
+                command_id: receipt.command_id,
+                code: receipt.error_code.clone().unwrap_or_default(),
+                reason: receipt.error_reason.clone().unwrap_or_default(),
+            },
+            _ => BridgedOutcome::CommittedUnverified { receipt, effects },
         }
     }
 }

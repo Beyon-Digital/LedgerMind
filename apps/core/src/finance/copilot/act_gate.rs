@@ -49,14 +49,20 @@ use crate::db::{self, DbRegistry};
 use crate::errors::PersistenceError;
 use crate::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
 use crate::finance::commands::types::ReceiptState;
+use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
 use crate::finance::context::error as vocab;
 use crate::finance::copilot::grounding::{
     self, BridgedIntent, BridgedOutcome, ProposalHandle, ProposalRequest,
 };
+use crate::finance::copilot::reach::gate as reach_gate;
+use crate::finance::copilot::reach::stage::{
+    bound_digest as staged_digest, check_amount, facts_hash,
+};
+use crate::finance::copilot::reach::{ReachBinding, Review, StagedWrite, ToolFacts};
 use crate::finance::workflow::service as workflow_service;
 use crate::finance::workflow::types::{
-    ApprovalStepDecision, PolicyDecisionRow, PolicyEffect, PolicyInput, PolicyVerdict,
+    ApprovalStepDecision, NewApproval, PolicyDecisionRow, PolicyEffect, PolicyInput, PolicyVerdict,
 };
 use crate::ledger;
 
@@ -211,6 +217,11 @@ pub struct ActGateResult {
     pub policy_decision_id: Option<Uuid>,
     /// The review-queue item when the write is held for a person.
     pub work_item_id: Option<Uuid>,
+    /// Business ids the committed command produced (`{kind, id}` rows from its
+    /// receipt), e.g. the draft's header id.
+    pub business_ids: Vec<Value>,
+    /// The committed receipt's recorded result, for per-tool summaries.
+    pub result_summary: Option<Value>,
 }
 
 impl ActGateResult {
@@ -256,7 +267,16 @@ impl ActGateResult {
             pending_note: None,
             policy_decision_id: None,
             work_item_id: None,
+            business_ids: Vec::new(),
+            result_summary: None,
         }
+    }
+
+    /// Attach what a committed (or replayed) receipt recorded.
+    fn with_receipt(mut self, receipt: &crate::finance::commands::types::CommandReceipt) -> Self {
+        self.business_ids = receipt.business_ids.as_array().cloned().unwrap_or_default();
+        self.result_summary = receipt.result.clone();
+        self
     }
 }
 
@@ -430,6 +450,195 @@ async fn with_period_fact(
     facts
 }
 
+/// Resolve the copilot lane for `ctx`: the activated profile's entity and ACTIVE
+/// PRIMARY book, then the true copilot channel (MCP-class claims). The outer
+/// error is infrastructure; the inner error is a typed refusal or failure.
+pub async fn resolve_lane(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+) -> Result<Result<ResolvedExecutionContext, ActGateResult>, PersistenceError> {
+    // Lane probe (tenant-scoped): the activated profile's entity + ACTIVE
+    // PRIMARY book must be known before the adapter resolves, because the
+    // claim layer requires the resolved context's bound book to equal the
+    // claim's bound book (LM-PAR-02).
+    let target = db::routing::resolve_target(registry, ctx).await?;
+    let lane = db::with_tenant_connection(registry, target, |tx| {
+        Box::pin(async move { canonical::scope(tx).await.map_err(PersistenceError::from) })
+    })
+    .await?;
+    let (entity_id, book_id) = match lane {
+        LaneScope::Canonical { entity_id, book_id } => (entity_id, book_id),
+        LaneScope::Legacy => {
+            return Ok(Err(failed(
+                "tenant_not_activated:canonical lane absent".to_string(),
+                None,
+                None,
+                None,
+            )));
+        }
+    };
+    let Some(book_id) = book_id else {
+        return Ok(Err(failed(
+            "canonical_book_unresolved:no ACTIVE PRIMARY book".to_string(),
+            None,
+            None,
+            None,
+        )));
+    };
+    // The true copilot channel: MCP-class claims. Principal derives solely
+    // from ctx — a non-catalog identity fails closed here.
+    let selection = RequestSelection {
+        entity_id: Some(entity_id),
+        book_id: Some(book_id),
+        ..RequestSelection::default()
+    };
+    let fctx = match authorization::resolve_mcp(registry, ctx, &selection).await {
+        Ok(fctx) => fctx,
+        Err(e) => {
+            return Ok(Err(denied(
+                format!("{}:{}", e.code(), e.reason()),
+                None,
+                None,
+                None,
+            )))
+        }
+    };
+    if fctx.entity_id() != entity_id {
+        return Ok(Err(failed("entity_mismatch".to_string(), None, None, None)));
+    }
+    Ok(Ok(fctx))
+}
+
+/// The dispatch anchor: a durable execution when bound, else a fresh id.
+fn anchor_for(execution_id: Option<Uuid>) -> String {
+    execution_id
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| Uuid::new_v4().to_string())
+}
+
+/// The approval request nonce. A durable execution gets a nonce derived from
+/// its anchor so a second identical write in a later execution is a fresh
+/// approval rather than a collision with a consumed one; an ad-hoc call keeps
+/// nonce 1 so repeated identical held requests dedupe onto one review item.
+fn request_nonce(anchor: &str, durable: bool) -> i64 {
+    if !durable {
+        return 1;
+    }
+    let hex = crate::finance::workflow::digest::content_digest(&json!(anchor));
+    let n = u64::from_str_radix(&hex[..15], 16).unwrap_or(1);
+    // Kept inside the JavaScript safe-integer range so the value survives JSON.
+    ((n % ((1u64 << 53) - 2)) + 1) as i64
+}
+
+/// Receipt-first replay: when this durable dispatch already recorded an
+/// outcome, answer from it WITHOUT re-evaluating facts or policy. A retried
+/// dispatch must never be judged against a world that has since changed.
+///
+/// A recorded receipt answers only for the SAME write by the SAME actor: the
+/// approval request recorded for this anchor must have bound `expected_digest`
+/// (a reused execution id with a different payload is an idempotency conflict,
+/// never a success), the receipt must belong to the caller's principal, and a
+/// lookup failure fails closed instead of falling through to a fresh chain.
+async fn replay_from_receipt(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+    operation: &str,
+    anchor: &str,
+    expected_digest: &str,
+) -> Option<ActGateResult> {
+    let found = match uow::peek_receipt(
+        registry,
+        fctx,
+        operation,
+        &format!("copilot-act:{anchor}:post"),
+    )
+    .await
+    {
+        Ok(found) => found?,
+        Err(_) => {
+            return Some(failed(
+                "receipt_lookup_unavailable".to_string(),
+                None,
+                None,
+                None,
+            ))
+        }
+    };
+    let receipt = found.receipt;
+    if receipt.principal_id != fctx.principal().id() {
+        return Some(denied(
+            format!("{}:cross_actor_receipt", vocab::FORBIDDEN),
+            None,
+            None,
+            Some(receipt.command_id),
+        ));
+    }
+    // Bind the replay to the write that was approved for this anchor.
+    let recorded_digest = match uow::peek_receipt(
+        registry,
+        fctx,
+        crate::finance::workflow::service::OP_APPROVAL_REQUEST,
+        &format!("copilot-act:{anchor}:request"),
+    )
+    .await
+    {
+        Ok(Some(req)) => req
+            .receipt
+            .result
+            .as_ref()
+            .and_then(|r| r.get("bound_digest"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    };
+    if recorded_digest.as_deref() != Some(expected_digest) {
+        return Some(failed(
+            format!(
+                "{}:execution_reused_with_different_payload",
+                vocab::IDEMPOTENCY_CONFLICT
+            ),
+            None,
+            None,
+            Some(receipt.command_id),
+        ));
+    }
+    Some(match receipt.state {
+        ReceiptState::Succeeded => ActGateResult {
+            aggregate_version: committed_version(&receipt),
+            deduplicated: true,
+            command_id: Some(receipt.command_id),
+            ..ActGateResult::bare(ActVerdict::Committed)
+        }
+        .with_receipt(&receipt),
+        ReceiptState::Denied => denied(
+            format!(
+                "{}:{}",
+                receipt.error_code.clone().unwrap_or_default(),
+                receipt.error_reason.clone().unwrap_or_default()
+            ),
+            None,
+            None,
+            Some(receipt.command_id),
+        ),
+        ReceiptState::Failed => failed(
+            format!(
+                "{}:{}",
+                receipt.error_code.clone().unwrap_or_default(),
+                receipt.error_reason.clone().unwrap_or_default()
+            ),
+            None,
+            None,
+            Some(receipt.command_id),
+        ),
+        _ => ambiguous(
+            Some(grounding::types::PENDING_NOTE.to_string()),
+            None,
+            None,
+            Some(receipt.command_id),
+        ),
+    })
+}
+
 /// Submit one copilot journal tool payload through the governed chain.
 ///
 /// `tool` is the registry name that dispatched (`submit_journal_entry` or
@@ -455,56 +664,11 @@ pub async fn submit_journal(
     execution_id: Option<Uuid>,
     origin: Origin,
 ) -> Result<ActGateResult, PersistenceError> {
-    // Lane probe (tenant-scoped): the activated profile's entity + ACTIVE
-    // PRIMARY book must be known before the adapter resolves, because the
-    // claim layer requires the resolved context's bound book to equal the
-    // claim's bound book (LM-PAR-02).
-    let target = db::routing::resolve_target(registry, ctx).await?;
-    let lane = db::with_tenant_connection(registry, target, |tx| {
-        Box::pin(async move { canonical::scope(tx).await.map_err(PersistenceError::from) })
-    })
-    .await?;
-    let (entity_id, book_id) = match lane {
-        LaneScope::Canonical { entity_id, book_id } => (entity_id, book_id),
-        LaneScope::Legacy => {
-            return Ok(failed(
-                "tenant_not_activated:canonical lane absent".to_string(),
-                None,
-                None,
-                None,
-            ));
-        }
-    };
-    let Some(book_id) = book_id else {
-        return Ok(failed(
-            "canonical_book_unresolved:no ACTIVE PRIMARY book".to_string(),
-            None,
-            None,
-            None,
-        ));
-    };
-
-    // The true copilot channel: MCP-class claims. Principal derives solely
-    // from ctx — a non-catalog identity fails closed here.
-    let selection = RequestSelection {
-        entity_id: Some(entity_id),
-        book_id: Some(book_id),
-        ..RequestSelection::default()
-    };
-    let fctx = match authorization::resolve_mcp(registry, ctx, &selection).await {
+    let fctx = match resolve_lane(registry, ctx).await? {
         Ok(fctx) => fctx,
-        Err(e) => {
-            return Ok(denied(
-                format!("{}:{}", e.code(), e.reason()),
-                None,
-                None,
-                None,
-            ))
-        }
+        Err(refused) => return Ok(refused),
     };
-    if fctx.entity_id() != entity_id {
-        return Ok(failed("entity_mismatch".to_string(), None, None, None));
-    }
+    let entity_id = fctx.entity_id();
 
     // Intent material — plan::decode validation happens inside, before any
     // approval is staged (identical rejection the posting handler emits).
@@ -526,12 +690,27 @@ pub async fn submit_journal(
     // The dispatch anchor: a durable execution when bound, else a fresh id —
     // command idempotency keys derive from it, so replayed dispatches of the
     // same execution replay receipts instead of re-staging.
-    let anchor = execution_id
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let anchor = anchor_for(execution_id);
+
+    let bound_digest = intent.bound_digest(entity_id);
+
+    // Receipt-first: a retried durable dispatch of the SAME write answers from
+    // what it recorded, never from a re-evaluated world.
+    if execution_id.is_some() {
+        if let Some(replayed) = replay_from_receipt(
+            registry,
+            &fctx,
+            crate::finance::copilot::grounding::JOURNAL_OPERATION,
+            &anchor,
+            &bound_digest,
+        )
+        .await
+        {
+            return Ok(replayed);
+        }
+    }
 
     // Policy: facts → recorded decision → floor.
-    let bound_digest = intent.bound_digest(entity_id);
     let facts = with_period_fact(
         registry,
         &fctx,
@@ -579,7 +758,15 @@ pub async fn submit_journal(
         )
     } else {
         drive(
-            registry, &fctx, &intent, &anchor, origin, &verdict, outcome, floored,
+            registry,
+            &fctx,
+            &Bound::Journal(&intent),
+            &anchor,
+            request_nonce(&anchor, execution_id.is_some()),
+            origin,
+            &verdict,
+            outcome,
+            floored,
         )
         .await
     };
@@ -587,13 +774,448 @@ pub async fn submit_journal(
     Ok(result)
 }
 
+/// The facts a policy rule sees for a staged command: the tool's declared extra
+/// facts first, then the base facts, which always win (a tool can never
+/// overwrite `operation`, `agent_channel`, `agent_profile`, `amount` or
+/// `currency`).
+pub fn command_facts(op: &str, origin: Origin, profile_id: &str, tool_facts: &ToolFacts) -> Value {
+    let mut facts = tool_facts.extra.clone();
+    facts.insert("operation".into(), json!(op));
+    facts.insert("agent_channel".into(), json!(origin.channel_fact()));
+    facts.insert("agent_profile".into(), json!(profile_id));
+    facts.remove("amount");
+    facts.remove("currency");
+    if let Some(amount) = &tool_facts.amount {
+        if Decimal::from_str_exact(amount).is_ok() {
+            facts.insert("amount".into(), json!(amount));
+        }
+    }
+    if let Some(currency) = &tool_facts.currency {
+        facts.insert("currency".into(), json!(currency));
+    }
+    Value::Object(facts)
+}
+
+/// Submit one staged command through the governed chain (spec section 6).
+///
+/// The staged write is sealed (only `reach::stage` builds one) and everything
+/// that matters is re-derived here from the tool and the staged payload, never
+/// from the caller: the operation must still be OFFERED in the decision table,
+/// the payload must still equal its own normalisation, the digest and the facts
+/// must still match what was staged, and the policy decision is recorded
+/// against that digest. A mismatch is `preview_stale`: a click authorises
+/// exactly what the person saw or nothing.
+///
+/// Chain: lane -> receipt-first replay -> offered + gate check -> staleness
+/// checks -> facts -> recorded policy decision -> floor and review floor ->
+/// DENY | held | decided approval -> execute under an `ActGrant`.
+pub async fn submit_command(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    staged: &StagedWrite,
+    binding: &ReachBinding,
+    execution_id: Option<Uuid>,
+    origin: Origin,
+) -> Result<ActGateResult, PersistenceError> {
+    let fctx = match resolve_lane(registry, ctx).await? {
+        Ok(fctx) => fctx,
+        Err(refused) => return Ok(refused),
+    };
+    let tool = staged.tool();
+    let op = staged.op();
+    let anchor = anchor_for(execution_id);
+
+    // Receipt-first: a retried durable dispatch answers from what it recorded,
+    // not from a world that may have changed since.
+    if execution_id.is_some() {
+        if let Some(replayed) =
+            replay_from_receipt(registry, &fctx, op, &anchor, staged.bound_digest()).await
+        {
+            return Ok(replayed);
+        }
+    }
+
+    // Only a decision-table OFFER may run, and the gate's own exclusions apply
+    // on top of the table.
+    if let Some(why) = reach_gate::offered_reason(op) {
+        return Ok(denied(
+            format!("AI_FORBIDDEN_OPERATION:{why}"),
+            None,
+            None,
+            None,
+        ));
+    }
+    if let Err(e) = reach_gate::check(binding, tool) {
+        return Ok(denied(
+            format!("AI_FORBIDDEN_OPERATION:{e}"),
+            None,
+            None,
+            None,
+        ));
+    }
+    for cap in tool.caps_all() {
+        if !fctx.has_capability(cap) {
+            return Ok(denied(
+                format!("{}:capability:{cap}", vocab::FORBIDDEN),
+                None,
+                None,
+                None,
+            ));
+        }
+    }
+
+    // Staleness: the payload is canonical, the digest is the one staged, and the
+    // facts the person saw are the facts that hold now.
+    match tool.normalise(staged.payload()) {
+        Ok(again) if &again == staged.payload() => {}
+        _ => {
+            return Ok(failed(
+                "preview_stale:payload_not_canonical".to_string(),
+                None,
+                None,
+                None,
+            ))
+        }
+    }
+    let digest = staged_digest(
+        &fctx.entity_id(),
+        fctx.book_id().as_ref(),
+        op,
+        staged.contract_version(),
+        staged.payload(),
+    );
+    if digest != staged.bound_digest() {
+        return Ok(failed(
+            "preview_stale:digest_changed".to_string(),
+            None,
+            None,
+            None,
+        ));
+    }
+    let fresh = match tool.facts(registry, &fctx, staged.payload()).await {
+        Ok(facts) => facts,
+        Err(e) => return Ok(failed(format!("facts:{e}"), None, None, None)),
+    };
+    if facts_hash(&fresh) != staged.facts_hash() {
+        return Ok(failed(
+            "preview_stale:facts_changed".to_string(),
+            None,
+            None,
+            None,
+        ));
+    }
+    // Never judge an amount-bearing write without its amount: a dropped fact
+    // would defeat every amount cap.
+    if let Err(e) = check_amount(tool, &fresh) {
+        return Ok(failed(format!("facts:{e}"), None, None, None));
+    }
+    // A write bound to a resource version must be able to observe that version
+    // inside its own transaction, or a material change slips through.
+    if fresh.source.as_ref().and_then(|s| s.version).is_some()
+        && tool.observe(staged.payload()).is_none()
+    {
+        return Ok(denied(
+            "AI_FORBIDDEN_OPERATION:the tool does not observe the bound resource version"
+                .to_string(),
+            None,
+            None,
+            None,
+        ));
+    }
+
+    // Policy: facts -> recorded decision -> floors.
+    let input = PolicyInput {
+        command_type: op.to_string(),
+        contract_version: staged.contract_version() as i32,
+        book_id: fctx.book_id(),
+        target: None,
+        payload_digest: staged.bound_digest().to_string(),
+        facts: command_facts(op, origin, binding.profile_id, &fresh),
+    };
+    let verdict = match workflow_service::evaluate_agent_write(registry, &fctx, input).await {
+        Ok((decision, verdict)) => GateVerdict::from_evaluation(&decision, &verdict),
+        Err(e) if refusal(e.code()) => {
+            return Ok(denied(
+                format!("{}:{}", e.code(), e.reason()),
+                None,
+                None,
+                None,
+            ))
+        }
+        Err(e) => {
+            return Ok(failed(
+                format!("{}:{}", e.code(), e.reason()),
+                None,
+                None,
+                None,
+            ))
+        }
+    };
+    let (mut outcome, mut floored) = apply_floor(op, verdict.outcome);
+    if tool.review() == Review::Always && outcome == PolicyEffect::Allow {
+        outcome = PolicyEffect::RequireApproval;
+        floored = true;
+    }
+    let decision_id = verdict.decision_id;
+
+    let mut result = if outcome == PolicyEffect::Deny {
+        denied(
+            format!("policy_denied:{}", verdict.fired_rule_keys.join(",")),
+            None,
+            Some(staged.bound_digest().to_string()),
+            None,
+        )
+    } else {
+        drive(
+            registry,
+            &fctx,
+            &Bound::Command(staged),
+            &anchor,
+            request_nonce(&anchor, execution_id.is_some()),
+            origin,
+            &verdict,
+            outcome,
+            floored,
+        )
+        .await
+    };
+    result.policy_decision_id = Some(decision_id);
+    Ok(result)
+}
+
+/// What the gate is driving: a journal intent (the original path, through the
+/// grounding bridge) or a staged command (through the generic grant).
+enum Bound<'a> {
+    Journal(&'a BridgedIntent),
+    Command(&'a StagedWrite),
+}
+
+/// Request the bound approval for a staged command. Mirrors
+/// `grounding::propose` for commands: the approval binds the staged digest, the
+/// bound resource version and the readable preview, with a short TTL because the
+/// approval is created and decided in the same call.
+#[allow(clippy::too_many_arguments)]
+async fn propose_command(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+    staged: &StagedWrite,
+    approver_spec: Value,
+    policy_versions: Value,
+    proposal_ref: String,
+    nonce: i64,
+    create_work_item: bool,
+    ttl_secs: Option<i64>,
+    idempotency_key: String,
+) -> Result<ProposalHandle, crate::finance::commands::error::CommandError> {
+    use crate::finance::commands::error::CommandError;
+    let facts = staged.facts();
+    let execution = workflow_service::request_approval(
+        registry,
+        fctx,
+        &idempotency_key,
+        NewApproval {
+            operation: staged.op().to_string(),
+            contract_version: staged.contract_version() as i32,
+            bound_digest: staged.bound_digest().to_string(),
+            source_kind: facts.source.as_ref().map(|s| s.kind.clone()),
+            source_id: facts.source.as_ref().map(|s| s.id.clone()),
+            source_version: facts.source.as_ref().and_then(|s| s.version),
+            amount: facts.amount.clone(),
+            currency: facts.currency.clone(),
+            beneficiary_id: None,
+            beneficiary_revision: None,
+            policy_versions,
+            approver_spec,
+            ttl_secs,
+            impact_preview: staged.readable().clone(),
+            proposal_ref: Some(proposal_ref),
+            request_nonce: nonce,
+            create_work_item,
+            book_id: fctx.book_id(),
+        },
+    )
+    .await?;
+    let receipt = match execution {
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
+    };
+    if receipt.state != ReceiptState::Succeeded {
+        // An identical approval already in a terminal state is a refusal, not an
+        // infrastructure failure.
+        if receipt.error_code.as_deref() == Some(vocab::IDEMPOTENCY_CONFLICT) {
+            return Err(CommandError::new(
+                vocab::APPROVAL_STALE,
+                "approval_terminal",
+                "request the write again",
+            ));
+        }
+        return Err(CommandError::new(
+            vocab::FEATURE_UNAVAILABLE,
+            format!(
+                "approval_request_not_succeeded:{}:{}",
+                receipt.error_code.clone().unwrap_or_default(),
+                receipt.error_reason.clone().unwrap_or_default()
+            ),
+            "inspect the recorded denial on the approval request",
+        ));
+    }
+    let result = receipt.result.clone().unwrap_or_else(|| json!({}));
+    let uuid_of = |key: &str| {
+        result
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+    };
+    let approval_id =
+        uuid_of("approval_id").ok_or_else(|| CommandError::retryable("approval_result_missing"))?;
+    Ok(ProposalHandle {
+        approval_id,
+        work_item_id: uuid_of("work_item_id"),
+        evidence_id: uuid_of("evidence_id"),
+        bound_digest: staged.bound_digest().to_string(),
+        deduplicated: result
+            .get("deduplicated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        receipt,
+    })
+}
+
+/// The grant's authority check: verify the bound approval against the staged
+/// digest (and the bound resource's current version, read in the same
+/// transaction) and consume it. Anything the approval does not cover is a
+/// recorded denial.
+struct ApprovalGrant {
+    approval_id: Uuid,
+    bound_digest: String,
+    observe: Option<ObserveFn>,
+}
+
+/// Reads the bound resource's current version inside the write's transaction.
+pub type ObserveFn = std::sync::Arc<
+    dyn for<'c> Fn(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            crate::finance::workflow::types::ObservedFacts,
+                            crate::finance::commands::error::CommandError,
+                        >,
+                    > + Send
+                    + 'c,
+            >,
+        > + Send
+        + Sync,
+>;
+
+impl uow::GrantCheck for ApprovalGrant {
+    fn check<'a>(
+        &'a self,
+        tx: &'a sea_orm::DatabaseTransaction,
+        inv: &'a uow::Invocation,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::finance::commands::types::HandlerOutcome>,
+                        crate::finance::commands::error::CommandError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            use crate::finance::commands::error::CommandError;
+            use crate::finance::commands::types::OutcomeKind;
+            use crate::finance::workflow::approval;
+            let observed = match &self.observe {
+                Some(observe) => observe(tx).await?,
+                None => Default::default(),
+            };
+            let row = match approval::verify_binding(
+                tx,
+                &inv.context,
+                inv,
+                &self.approval_id,
+                &self.bound_digest,
+                &observed,
+            )
+            .await
+            {
+                Ok(row) => row,
+                Err(err) if refusal(err.code()) => {
+                    return Ok(Some(uow::recorded(
+                        OutcomeKind::Denied,
+                        err.code(),
+                        err.reason(),
+                        json!({
+                            "approval_id": self.approval_id.to_string(),
+                            "approval_reason": err.reason(),
+                        }),
+                    )));
+                }
+                Err(err) => return Err(CommandError::from(err)),
+            };
+            // A bound resource version that was never observed cannot be checked:
+            // fail closed rather than let a material change through.
+            if row.source_version.is_some() && observed.source_version.is_none() {
+                return Ok(Some(uow::recorded(
+                    OutcomeKind::Denied,
+                    vocab::APPROVAL_STALE,
+                    "source_version_unobserved",
+                    json!({"approval_id": self.approval_id.to_string()}),
+                )));
+            }
+            approval::consume_binding(tx, &inv.context, inv, &row)
+                .await
+                .map_err(CommandError::from)?;
+            Ok(None)
+        })
+    }
+}
+
+/// Run a staged command under its bound approval. The grant wraps the domain
+/// handler inside `uow::execute`: the approval is verified against the staged
+/// digest and consumed in the same transaction as the write, and any other
+/// command the service tries to run under the grant is a recorded denial.
+async fn execute_command(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+    staged: &StagedWrite,
+    approval_id: Uuid,
+    idempotency_key: &str,
+) -> Result<Execution, crate::finance::commands::error::CommandError> {
+    let tool = staged.tool();
+    let grant = uow::ActGrant::new(
+        staged.op(),
+        approval_id,
+        std::sync::Arc::new(ApprovalGrant {
+            approval_id,
+            bound_digest: staged.bound_digest().to_string(),
+            observe: tool.observe(staged.payload()),
+        }),
+    );
+    let execution = uow::with_grant(
+        grant.clone(),
+        tool.exec(registry, fctx, idempotency_key, staged.payload()),
+    )
+    .await?;
+    grant.check_postcondition(&execution)?;
+    Ok(execution)
+}
+
+/// Approvals minted for staged commands are decided in the same call, so a short
+/// TTL costs nothing and limits stranded approvals.
+const COMMAND_APPROVAL_TTL_SECS: i64 = 900;
+
 /// Stage, decide and execute a write the policy did not deny.
 #[allow(clippy::too_many_arguments)]
 async fn drive(
     registry: &DbRegistry,
     fctx: &ResolvedExecutionContext,
-    intent: &BridgedIntent,
+    bound: &Bound<'_>,
     anchor: &str,
+    nonce: i64,
     origin: Origin,
     verdict: &GateVerdict,
     outcome: PolicyEffect,
@@ -607,29 +1229,52 @@ async fn drive(
     } else {
         approver_spec_from(verdict.requirements.as_ref())
     };
-    let handle = match grounding::propose(
-        registry,
-        fctx,
-        ProposalRequest {
-            intent: intent.clone(),
-            approver_spec,
-            policy_versions: json!({
-                "policy_decision_id": verdict.decision_id.to_string(),
-                "policy_revision": verdict.policy_revision,
-                "outcome": outcome.as_str(),
-            }),
-            impact_preview: json!({}),
-            proposal_ref: Some(format!("copilot:{anchor}")),
-            request_nonce: 1,
-            ttl_secs: None,
-            // A held write must be visible in the review queue; a write that
-            // is decided immediately has nothing to queue.
-            create_work_item: outcome == PolicyEffect::RequireApproval,
-            idempotency_key: format!("copilot-act:{anchor}:request"),
-        },
-    )
-    .await
-    {
+    let policy_versions = json!({
+        "policy_decision_id": verdict.decision_id.to_string(),
+        "policy_revision": verdict.policy_revision,
+        "outcome": outcome.as_str(),
+    });
+    // A held write must be visible in the review queue; a write that is
+    // decided immediately has nothing to queue.
+    let create_work_item = outcome == PolicyEffect::RequireApproval;
+    let proposed = match bound {
+        Bound::Journal(intent) => {
+            grounding::propose(
+                registry,
+                fctx,
+                ProposalRequest {
+                    intent: (*intent).clone(),
+                    approver_spec,
+                    policy_versions,
+                    impact_preview: json!({}),
+                    proposal_ref: Some(format!("copilot:{anchor}")),
+                    request_nonce: nonce,
+                    ttl_secs: None,
+                    create_work_item,
+                    idempotency_key: format!("copilot-act:{anchor}:request"),
+                },
+            )
+            .await
+        }
+        Bound::Command(staged) => {
+            propose_command(
+                registry,
+                fctx,
+                staged,
+                approver_spec,
+                policy_versions,
+                format!("copilot:{anchor}"),
+                nonce,
+                create_work_item,
+                // A short TTL is only right when the approval is decided in this
+                // same call; a held approval waits for a reviewer.
+                (by_policy || origin.has_human_decision()).then_some(COMMAND_APPROVAL_TTL_SECS),
+                format!("copilot-act:{anchor}:request"),
+            )
+            .await
+        }
+    };
+    let handle = match proposed {
         Ok(handle) => handle,
         Err(e) if refusal(e.code()) => {
             return denied(format!("{}:{}", e.code(), e.reason()), None, None, None);
@@ -735,15 +1380,37 @@ async fn drive(
     // Execute `journal.post` under the bound approval — the handler verifies
     // + consumes the binding inside the same tx; authority is re-checked at
     // the fence, never trusted from staging time.
-    let post = match grounding::execute(
-        registry,
-        fctx,
-        handle.approval_id,
-        &format!("copilot-act:{anchor}:post"),
-        intent,
-    )
-    .await
-    {
+    let post_key = format!("copilot-act:{anchor}:post");
+    let executed = match bound {
+        Bound::Journal(intent) => {
+            grounding::execute(registry, fctx, handle.approval_id, &post_key, intent).await
+        }
+        Bound::Command(staged) => {
+            execute_command(registry, fctx, staged, handle.approval_id, &post_key).await
+        }
+    };
+    // A staged command that did not commit leaves its approval live: revoke it
+    // (best effort) so a refused or failed write cannot be replayed later.
+    if matches!(bound, Bound::Command(_)) {
+        let did_not_commit = match &executed {
+            Err(_) => true,
+            Ok(Execution::Committed { receipt, .. }) => {
+                matches!(receipt.state, ReceiptState::Denied | ReceiptState::Failed)
+            }
+            Ok(Execution::Replay { .. }) => false,
+        };
+        if did_not_commit {
+            let _ = workflow_service::revoke_approval(
+                registry,
+                fctx,
+                &format!("copilot-act:{anchor}:revoke"),
+                handle.approval_id,
+                Some("the write did not commit".to_string()),
+            )
+            .await;
+        }
+    }
+    let post = match executed {
         Ok(execution) => execution,
         Err(e) if refusal(e.code()) => {
             return denied(
@@ -768,13 +1435,15 @@ async fn drive(
             false,
             &handle,
             Some(receipt.command_id),
-        ),
+        )
+        .with_receipt(&receipt),
         BridgedOutcome::Replay { receipt, .. } => committed(
             committed_version(&receipt),
             true,
             &handle,
             Some(receipt.command_id),
-        ),
+        )
+        .with_receipt(&receipt),
         BridgedOutcome::Denied {
             command_id,
             code,
@@ -881,6 +1550,101 @@ mod tests {
             let automation_op = format!("agent.automation.{tail}");
             prop_assert!(excluded_reason(&policy_op).is_some());
             prop_assert!(excluded_reason(&automation_op).is_some());
+        }
+    }
+
+    // Property 4: the approval nonce is deterministic, always a positive i64,
+    // 1 for an ad-hoc call, and different durable anchors get different nonces.
+    // Validates: Requirements 1.1
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn nonce_is_positive_and_deterministic(anchor in "[a-f0-9-]{8,40}") {
+            let n = request_nonce(&anchor, true);
+            prop_assert!((1..(1i64 << 53)).contains(&n));
+            prop_assert_eq!(n, request_nonce(&anchor, true));
+            prop_assert_eq!(request_nonce(&anchor, false), 1);
+        }
+
+        // Property 5: a tool can never override the base facts, whatever extra
+        // facts it declares, and an unparseable amount never becomes a fact.
+        // Validates: Requirements 1.8
+        #[test]
+        fn base_facts_always_win(
+            key in prop_oneof![
+                Just("operation"), Just("agent_channel"), Just("agent_profile"),
+                Just("amount"), Just("currency"), Just("party_known")
+            ],
+            value in "[A-Za-z0-9._-]{1,12}",
+            amount in prop_oneof![Just(Some("12.5000".to_string())), Just(Some("abc".to_string())), Just(None)],
+        ) {
+            let mut tool_facts = ToolFacts { amount: amount.clone(), currency: Some("USD".into()), ..ToolFacts::default() };
+            tool_facts.extra.insert(key.to_string(), json!(value));
+            let facts = command_facts("commercial.document.draft", Origin::Trigger, "ap.desk", &tool_facts);
+            prop_assert_eq!(&facts["operation"], &json!("commercial.document.draft"));
+            prop_assert_eq!(&facts["agent_channel"], &json!("TRIGGER"));
+            prop_assert_eq!(&facts["agent_profile"], &json!("ap.desk"));
+            prop_assert_eq!(&facts["currency"], &json!("USD"));
+            match amount.as_deref() {
+                Some("12.5000") => prop_assert_eq!(&facts["amount"], &json!("12.5000")),
+                _ => prop_assert!(facts.get("amount").is_none()),
+            }
+            if key == "party_known" {
+                prop_assert_eq!(&facts["party_known"], &json!(value));
+            }
+        }
+    }
+
+    fn receipt(
+        state: crate::finance::commands::types::ReceiptState,
+    ) -> crate::finance::commands::types::CommandReceipt {
+        crate::finance::commands::types::CommandReceipt {
+            command_id: Uuid::new_v4(),
+            operation: "commercial.document.draft".into(),
+            contract_version: 1,
+            idempotency_key: "k".into(),
+            payload_digest: "d".into(),
+            principal_kind: "USER".into(),
+            principal_id: Uuid::new_v4(),
+            membership_id: None,
+            entity_id: Uuid::new_v4(),
+            book_id: None,
+            claim_id: None,
+            channel: "MCP".into(),
+            state,
+            result: None,
+            error_code: Some("FORBIDDEN".into()),
+            error_reason: Some("grant_already_used".into()),
+            business_ids: json!([]),
+            correlation_id: None,
+            causation_id: None,
+            created_at: None,
+            completed_at: None,
+        }
+    }
+
+    // A replayed receipt is judged by its recorded state: a DENIED or FAILED
+    // replay is never a success.
+    #[test]
+    fn replayed_denied_and_failed_receipts_are_not_successes() {
+        use crate::finance::commands::types::ReceiptState as R;
+        for (state, want) in [
+            (R::Denied, "denied"),
+            (R::Failed, "failed"),
+            (R::Succeeded, "replay"),
+        ] {
+            let out = BridgedOutcome::from_execution(Execution::Replay {
+                receipt: receipt(state),
+                effects: vec![],
+            });
+            let got = match out {
+                BridgedOutcome::Denied { .. } => "denied",
+                BridgedOutcome::Failed { .. } => "failed",
+                BridgedOutcome::Replay { .. } => "replay",
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(got, want);
         }
     }
 
