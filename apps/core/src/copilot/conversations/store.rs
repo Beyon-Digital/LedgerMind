@@ -208,6 +208,9 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
                 .map_err(db_err)?,
         )
         .map_err(|e| storage_err(e.to_string()))?,
+        profile: row
+            .try_get::<Option<String>>("", "profile")
+            .map_err(db_err)?,
         cancellation_requested_at: opt_ts_col(row, "cancellation_requested_at")?,
         started_at: ts(row, "started_at")?,
         finished_at: opt_ts_col(row, "finished_at")?,
@@ -339,7 +342,7 @@ const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id
      provider_id, model_id, last_sequence::bigint AS last_sequence, step_budget, \
      tool_call_budget, token_budget::bigint AS token_budget, tokens_used::bigint AS tokens_used, \
      steps_used, deadline, error, \
-     idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, \
+     idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, profile, \
      cancellation_requested_at, started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
@@ -363,7 +366,7 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.last_sequence::bigint AS last_sequence, r.step_budget, \
      r.tool_call_budget, r.token_budget::bigint AS token_budget, \
      r.tokens_used::bigint AS tokens_used, r.steps_used, r.deadline, r.error, \
-     r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, \
+     r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, r.profile, \
      r.cancellation_requested_at, r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
     "e.run_id::text AS run_id, e.sequence::bigint AS sequence, e.event_type, e.data, e.created_at";
@@ -828,6 +831,8 @@ pub struct NewRun {
     pub token_budget: Option<i64>,
     pub deadline: Option<DateTime<Utc>>,
     pub idempotency_key: Option<String>,
+    /// The agent profile the run executes under (validated by the caller).
+    pub profile: Option<String>,
 }
 
 /// Atomically create a run AND its initiating user message in one
@@ -862,9 +867,9 @@ pub async fn create_run_and_message(
                         "INSERT INTO ai_runs \
                          (id, conversation_id, status, mode, provider_id, model_id, \
                           step_budget, tool_call_budget, token_budget, deadline, \
-                          idempotency_key, proposed_by_user_id) \
+                          idempotency_key, proposed_by_user_id, profile) \
                          SELECT $1::uuid, c.id, 'queued', $2, $3, $4, $5, $6, $7, \
-                                $8::timestamptz, $9, c.owner_user_id \
+                                $8::timestamptz, $9, c.owner_user_id, $12 \
                          FROM ai_conversations c \
                          WHERE c.id = $10::uuid AND c.owner_user_id = $11::uuid \
                          ON CONFLICT (conversation_id, idempotency_key) \
@@ -887,6 +892,7 @@ pub async fn create_run_and_message(
                         new_run.idempotency_key.clone().into(),
                         conversation_id.to_string().into(),
                         owner.to_string().into(),
+                        new_run.profile.clone().into(),
                     ],
                 ),
             )
@@ -977,9 +983,9 @@ pub async fn create_run(
                         "INSERT INTO ai_runs \
                          (id, conversation_id, status, mode, provider_id, model_id, \
                           step_budget, tool_call_budget, token_budget, deadline, \
-                          idempotency_key, proposed_by_user_id) \
+                          idempotency_key, proposed_by_user_id, profile) \
                          SELECT $1::uuid, c.id, 'queued', $2, $3, $4, $5, $6, $7, \
-                                $8::timestamptz, $9, c.owner_user_id \
+                                $8::timestamptz, $9, c.owner_user_id, $12 \
                          FROM ai_conversations c \
                          WHERE c.id = $10::uuid AND c.owner_user_id = $11::uuid \
                          ON CONFLICT (conversation_id, idempotency_key) \
@@ -1001,6 +1007,7 @@ pub async fn create_run(
                         new.idempotency_key.clone().into(),
                         conversation_id.to_string().into(),
                         owner.to_string().into(),
+                        new.profile.clone().into(),
                     ],
                 ),
             )
@@ -2066,6 +2073,9 @@ pub async fn message_count(
 pub fn effect_kind_of(tool: &str) -> &'static str {
     match tool {
         "submit_journal_entry" | "post_taxed_entry" => "gate",
+        // A reach write dispatches through the governed gate under the same
+        // execution anchor, so a redispatch replays its receipts.
+        name if crate::finance::copilot::reach::registry::is_reach_tool(name) => "gate",
         name => {
             match crate::copilot::tools::tool_specs()
                 .iter()

@@ -8,6 +8,8 @@
 pub mod decision;
 pub mod decisions;
 pub mod gate;
+pub mod grants;
+pub mod registry;
 pub mod stage;
 pub mod tool;
 
