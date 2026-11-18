@@ -40,6 +40,7 @@ mod advertise;
 pub mod ddl;
 mod digest;
 mod error;
+pub mod install;
 pub mod manifest;
 mod registry;
 mod rows;

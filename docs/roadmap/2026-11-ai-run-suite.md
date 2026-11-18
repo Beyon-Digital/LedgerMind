@@ -247,3 +247,11 @@ Phase 0: save this document into the repo, write the two ADRs, and then write th
 - [x] Phase 1 spec drafted at `.kiro/specs/usable-core/` for review.
 - [ ] Land or park the uncommitted admin-platform change set. Left to the owner: it is their in-progress work and nothing was committed.
 - [ ] `docs/ux-v2/design-map.json` per-screen statuses are stale (all 69 read "not implemented"). Not edited: each needs checking against the code, scheduled inside Phase 1.
+
+## Phase 5a and 5b progress (18 November 2026)
+
+- [x] Spec at `.kiro/specs/tax-runtime-packs/`.
+- [x] 5a: tax reads activated packs from the extension registry; the six bundled packs install as reviewed seeds; determination rules are pack data; a new country's pack registers, activates, enables and calculates with no code change (`tests/tax_runtime_packs_db.rs`, against a real Postgres).
+- [x] 5b: saving a tax profile enables its registration, accounts and codes atomically; `tax.registration.enable|disable|upgrade` and the packs, registrations and resolve reads are v2 endpoints; the Taxes page shows a registrations section and the GST tab only for India.
+- [ ] Container-suite run of `tax_runtime_packs.rs` and the full gate before merge: see the pull request.
+
