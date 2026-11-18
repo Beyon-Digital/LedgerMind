@@ -195,3 +195,41 @@ fn catalog_matches_the_table() {
         "reach catalog is out of date; rerun with LEDGERMIND_UPDATE_REACH_CATALOG=1 and review the diff"
     );
 }
+
+/// The grant is task-local, so a domain service behind an offered command must
+/// not move its write onto another task (the spawned task would run with no
+/// grant). The decision table's OFFER rows are mapped to their service sources
+/// here; a new OFFER without a mapped source fails this test until someone
+/// adds it and confirms the scan.
+#[test]
+fn offered_services_never_spawn_tasks() {
+    let sources: &[(&str, &str)] = &[
+        (
+            "commercial.document.draft",
+            include_str!("../../finance/commercial/documents/service.rs"),
+        ),
+        (
+            "receivables.open_item.dispute",
+            include_str!("../../finance/receivables/service.rs"),
+        ),
+    ];
+    for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {
+        let src = sources
+            .iter()
+            .find(|(op, _)| *op == r.op)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} is OFFER but has no service source registered in offered_services_never_spawn_tasks",
+                    r.op
+                )
+            })
+            .1;
+        for banned in ["tokio::spawn", "spawn_blocking", "JoinSet", "block_on("] {
+            assert!(
+                !src.contains(banned),
+                "the service behind {} uses {banned}; the act grant is task-local and would be lost",
+                r.op
+            );
+        }
+    }
+}
