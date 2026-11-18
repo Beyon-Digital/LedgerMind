@@ -80,6 +80,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "commercial.document.void", decision: Decision::Always, reason: "The code itself calls void an irreversible posting op. It cascades into receipts (consumed money returns to unapplied..." },
     Row { op: "commercial.document_series.upsert", decision: Decision::Exclude, reason: "Fiscal numbering configuration, and requires_approval toggles the issue approval gate, so letting a model flip it is ..." },
     Row { op: "commercial.party.create", decision: Decision::Always, reason: "Master data that enables later billing and, for VENDOR/PAYEE roles, payments. A created party is by definition not a ..." },
+    Row { op: "commercial.party.merge", decision: Decision::Always, reason: "Folds one party into another via an alias; no unmerge. A person picks the survivor, where open items land." },
     Row { op: "commercial.party.update", decision: Decision::Always, reason: "Can change REMIT_TO addresses, contact channels and tax identities, which is where payment-redirect and tax-identity ..." },
     Row { op: "commercial.terms.upsert", decision: Decision::Always, reason: "Overwrites a terms code in place, rebasing due dates and discounts for later drafts that reference it (issued documen..." },
     Row { op: "consolidation.elimination_rule.create", decision: Decision::Always, reason: "Accounting configuration. The rule lands DRAFT and cannot fire until a different principal reviews it (service.rs:670..." },

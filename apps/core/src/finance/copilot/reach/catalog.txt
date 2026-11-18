@@ -70,6 +70,7 @@ commercial.document.update	PLANNED
 commercial.document.void	ALWAYS
 commercial.document_series.upsert	EXCLUDE
 commercial.party.create	ALWAYS
+commercial.party.merge	ALWAYS
 commercial.party.update	ALWAYS
 commercial.terms.upsert	ALWAYS
 consolidation.elimination_rule.create	ALWAYS
