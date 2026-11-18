@@ -12,11 +12,11 @@ Tick boxes as work lands and append dated entries to the progress log. Run the C
 - [x] 6. Route `tools::invoke`, MCP and `command_gate` callers through it with their channel (1.1).
 - [x] 7. Presets as data and the activation command path (1.10).
 - [x] 8. Delete `copilot/automation.rs`; update `AGENTS.md` and mark ADR-0011 implemented for 2a.
-- [ ] 9. Container and eval cases per outcome; update tests that asserted immediate posting. (Written and compiling; not yet run: Docker's VM went read-only on a full disk.)
+- [x] 9. Container and eval cases per outcome; update tests that asserted immediate posting. (Passing: container suite 698 executed, 697 passed, the one Docker-startup flake passed on rerun.)
 
 ## 2b. Tool reach
 
-- [ ] 10. Tool generator over `api/v2/ops.rs`, excluded list shared with 2a.
+- [~] 10. Decision table over `api/v2/ops.rs` (PR-A done: `finance/copilot/reach/{decision,decisions}.rs`, 334 rows, tripwire tests in `api/v2/reach_coverage.rs`). The design (`design-2b.md`) replaces generation with a registry-checked hand-written table because no generator source exists; requirement 2.1 amendment is owner decision 7.
 - [ ] 11. Domain groups and profile wiring.
 - [ ] 12. Readable previews per write tool.
 - [ ] 13. Eval cases per group and per outcome.
@@ -47,3 +47,4 @@ Tick boxes as work lands and append dated entries to the progress log. Run the C
 
 * 2026-11-18: spec written; 2a started on branch `feat/ai-operator-2a`.
 * 2026-11-18: 2a code done. `act_gate::submit_journal` now takes an `Origin` and runs intent -> excluded check -> facts -> recorded policy decision (`workflow::service::evaluate_agent_write`, in a plain tenant tx because the explicit evaluate command needs `policy:manage`) -> floor -> DENY / Held / ALLOW-by-policy (`approval::decide_by_policy`, actor kind POLICY, stand-in membership from `digest::policy_actor_identity`). `tools::invoke` derives Origin (execution id means a person approved the proposal); `invoke_with_origin` is used by MCP. `copilot/automation.rs` deleted. Presets in `finance/copilot/presets.rs`. Unit and property tests pass (act_gate 8, presets 3). Container tests for each outcome are written and compile but have not run: the host disk filled and Docker's VM went read-only.
+* 2026-11-18: 2a PR #146 opened (CI pending, Auto-fix on). 2b design workflow (19 agents: 6 domain classifiers, 2 scouts, 3 designs, 3 judges, synthesis, 3 attackers with 34 objections, revision) saved as `design-2b.md`. Chosen: typed hand-written reach table kept out of `tool_specs()`, sealed `StagedWrite`, fail-closed uow `ActGrant`, digest- and facts-bound park/approve/execute, chat-only slice 1 (draft invoice, draft bill, dispute item), split into PRs A to E. 2b PR-A done on branch `feat/ai-operator-2b`: decision table for all 333 mounted commands (24 not-for-model, 1 gate-native, 1 floor, 2 offered, 43 planned, 151 always-review, 112 excluded) plus coverage, authority, name-lint, gate-agreement and golden-catalog tests. No behaviour change.

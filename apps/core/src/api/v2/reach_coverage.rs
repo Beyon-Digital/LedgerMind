@@ -1,0 +1,197 @@
+//! Tripwire tests for the AI decision table (roadmap Phase 2b, PR-A).
+//!
+//! The table in `finance/copilot/reach/decisions.rs` must name every mounted
+//! command exactly once, so a command added to the registry cannot become
+//! reachable by a model without a deliberate decision. This module lives under
+//! `api/v2` only because the generated `ops` module is private.
+
+use std::collections::BTreeSet;
+
+use super::{ops, suite, tax};
+use crate::finance::commands::authority;
+use crate::finance::copilot::act_gate::{excluded_reason, is_floor_operation};
+use crate::finance::copilot::reach::{decision_for, Decision, DECISIONS};
+
+fn universe() -> BTreeSet<&'static str> {
+    ops::OPS
+        .iter()
+        .chain(ops::INTERNAL.iter())
+        .chain(suite::OPS.iter())
+        .chain(tax::OPS.iter())
+        .copied()
+        .collect()
+}
+
+#[test]
+fn every_mounted_command_has_exactly_one_decision() {
+    let universe = universe();
+    let table: Vec<&str> = DECISIONS.iter().map(|r| r.op).collect();
+    let distinct: BTreeSet<&str> = table.iter().copied().collect();
+    assert_eq!(table.len(), distinct.len(), "duplicate rows in DECISIONS");
+    let missing: Vec<&&str> = universe
+        .iter()
+        .filter(|o| !distinct.contains(**o))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "commands with no AI decision (add a row to reach/decisions.rs): {missing:?}"
+    );
+    let stale: Vec<&&str> = distinct
+        .iter()
+        .filter(|o| !universe.contains(**o))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "rows for commands that no longer exist: {stale:?}"
+    );
+}
+
+#[test]
+fn table_is_sorted_and_every_row_has_a_reason() {
+    assert!(
+        DECISIONS.windows(2).all(|w| w[0].op < w[1].op),
+        "DECISIONS must be sorted by op with no duplicates"
+    );
+    for r in DECISIONS {
+        assert!(!r.reason.trim().is_empty(), "{} has no reason", r.op);
+        assert!(r.reason.len() <= 120, "{} reason is too long", r.op);
+    }
+}
+
+#[test]
+fn internal_ops_are_never_model_surface() {
+    for op in ops::INTERNAL {
+        let d = decision_for(op).expect("row").decision;
+        assert!(
+            matches!(d, Decision::NotForModel | Decision::Exclude),
+            "internal op {op} is {d:?}"
+        );
+    }
+}
+
+#[test]
+fn excluded_and_floor_rules_agree_with_the_gate() {
+    for r in DECISIONS {
+        if excluded_reason(r.op).is_some() {
+            assert!(
+                matches!(r.decision, Decision::Exclude | Decision::NotForModel),
+                "{} is excluded by the gate but is {:?} in the table",
+                r.op,
+                r.decision
+            );
+        }
+        if is_floor_operation(r.op) {
+            assert_eq!(r.decision, Decision::Floor, "{} must be FLOOR", r.op);
+        }
+        if r.decision == Decision::Floor {
+            assert!(
+                is_floor_operation(r.op),
+                "{} is FLOOR in the table but the gate does not enforce the floor on it",
+                r.op
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_slice_one_commands_are_offered() {
+    let offered: BTreeSet<&str> = DECISIONS
+        .iter()
+        .filter(|r| r.decision.offered_today())
+        .map(|r| r.op)
+        .collect();
+    let expected: BTreeSet<&str> = ["commercial.document.draft", "receivables.open_item.dispute"]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        offered, expected,
+        "the offered set changed: review the design first"
+    );
+}
+
+#[test]
+fn offered_and_planned_ops_pass_the_authority_lints() {
+    let mut violations = Vec::new();
+    for r in DECISIONS {
+        if !matches!(r.decision, Decision::Offer | Decision::Planned) {
+            continue;
+        }
+        let Some(policy) = authority::policy_for(r.op) else {
+            violations.push(format!(
+                "{} is {:?} but has no authority policy",
+                r.op, r.decision
+            ));
+            continue;
+        };
+        if policy
+            .capabilities
+            .iter()
+            .any(|c| matches!(*c, "entity:manage" | "policy:manage"))
+        {
+            violations.push(format!("{} needs an administrative capability", r.op));
+        }
+        if policy.approval_bound {
+            violations.push(format!(
+                "{} verifies its own approval (approval-bound)",
+                r.op
+            ));
+        }
+        if r.decision == Decision::Offer && policy.capabilities.is_empty() {
+            violations.push(format!("{} is offered but has no static capability", r.op));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "these ops cannot be OFFER or PLANNED (make them ALWAYS or EXCLUDE in reach/decisions.rs): {violations:#?}"
+    );
+}
+
+#[test]
+fn decision_ops_never_use_a_name_that_signals_authority() {
+    for r in DECISIONS {
+        if !matches!(r.decision, Decision::Offer | Decision::Planned) {
+            continue;
+        }
+        let name = r.op;
+        let bad_suffix = [
+            ".decide",
+            ".decide_tolerance",
+            ".approve",
+            ".review",
+            ".attest",
+        ]
+        .iter()
+        .any(|s| name.ends_with(s));
+        let bad_infix = [".policy.", ".secret", ".store"]
+            .iter()
+            .any(|s| name.contains(s));
+        assert!(
+            !bad_suffix && !bad_infix,
+            "{name} looks like a decision, approval, policy or secret op and cannot be {:?}",
+            r.decision
+        );
+    }
+}
+
+/// The catalog file records every decision so a change to the table shows up as
+/// a reviewable diff. Regenerate with `LEDGERMIND_UPDATE_REACH_CATALOG=1`.
+#[test]
+fn catalog_matches_the_table() {
+    let rendered: String = DECISIONS
+        .iter()
+        .map(|r| format!("{}\t{}\n", r.op, r.decision.as_str()))
+        .collect();
+    if std::env::var("LEDGERMIND_UPDATE_REACH_CATALOG").is_ok() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/finance/copilot/reach/catalog.txt"
+        );
+        std::fs::write(path, &rendered).expect("write catalog");
+        return;
+    }
+    let committed = include_str!("../../finance/copilot/reach/catalog.txt");
+    assert_eq!(
+        rendered, committed,
+        "reach catalog is out of date; rerun with LEDGERMIND_UPDATE_REACH_CATALOG=1 and review the diff"
+    );
+}
