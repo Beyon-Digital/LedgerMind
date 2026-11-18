@@ -36,6 +36,7 @@ use crate::copilot::conversations::types::{error_code, event, *};
 use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::{lm, tools};
 use crate::db::DbRegistry;
+use crate::finance::copilot::reach::{self, ReachBinding, ReachTool};
 use crate::media::MediaBackend;
 
 /// Messages replayed into the model context (rolling-summary window).
@@ -87,6 +88,9 @@ pub struct RunnerEngine {
     /// Shared with `Spawned::recover`: a sweep that errors removes the
     /// schema again so the next request retries recovery.
     recovered: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// The reach tools a profile-bound run may be offered (Phase 2b). The
+    /// registry's tools by default; tests inject their own.
+    reach_tools: Vec<&'static dyn ReachTool>,
 }
 
 impl RunnerEngine {
@@ -102,7 +106,14 @@ impl RunnerEngine {
             lm_override: None,
             booted_at: Utc::now(),
             recovered: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            reach_tools: reach::registry::all_tools().to_vec(),
         }
+    }
+
+    /// Replace the reach tools (a test seam; production uses the registry).
+    pub fn with_reach_tools(mut self, tools: Vec<&'static dyn ReachTool>) -> Self {
+        self.reach_tools = tools;
+        self
     }
 
     pub fn with_lm(mut self, lm: dsir::LM) -> Self {
@@ -192,6 +203,25 @@ impl RunnerEngine {
             }
         }
 
+        // A profile binds reach tools: it must be a declared profile with a
+        // reach grant, in act mode. Anything else is refused, never ignored.
+        let profile =
+            match request
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                None => None,
+                Some(p) => match ReachBinding::from_run(Some(p), mode) {
+                    Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
+                    _ => return Err(StartError::Invalid(
+                        "profile must be a declared agent profile with write access, in act mode"
+                            .into(),
+                    )),
+                },
+            };
+
         self.sweep_expired_once(ctx);
 
         // Run + initiating message share one commit point: the message only
@@ -202,6 +232,7 @@ impl RunnerEngine {
             ctx,
             conversation_id,
             store::NewRun {
+                profile,
                 mode,
                 provider_id: None,
                 model_id: request.model_id.clone(),
@@ -276,6 +307,7 @@ impl RunnerEngine {
         lm: &dsir::LM,
         ctx: &TenantContext,
         run_id: Uuid,
+        reach_tools: &[&'static dyn ReachTool],
     ) -> Result<(), RunError> {
         let run = store::get_run(registry, ctx, run_id)
             .await
@@ -332,7 +364,13 @@ impl RunnerEngine {
         // LM-PAR-05: capability-gated advertised set — `sme.*` tools only
         // reach the model when this context canonically resolves and holds
         // their declared capabilities.
-        let specs = capabilities::tools_for(registry, run.mode, ctx).await;
+        let mut specs = capabilities::tools_for(registry, run.mode, ctx).await;
+        // Phase 2b: reach tools come ONLY from the profile persisted on the run
+        // row, filtered by the same predicate that gates staging and execution.
+        let binding = ReachBinding::from_run(run.profile.as_deref(), run.mode);
+        if let Some(b) = &binding {
+            specs.extend(reach::gate::specs_for(b, reach_tools, &ctx.scopes));
+        }
         let adapters: Vec<Arc<dyn rig::tool::ToolDyn>> = specs
             .iter()
             .map(|s| Arc::new(SpecTool { spec: s.clone() }) as Arc<dyn rig::tool::ToolDyn>)
@@ -534,11 +572,51 @@ impl RunnerEngine {
                 // name any registry tool; only tools offered to this run's
                 // mode may execute or stage (a write tool in ask/analyze mode
                 // is denied like an unknown tool).
-                match specs
-                    .iter()
-                    .find(|s| s.name == name.as_str())
-                    .map(|s| s.effect)
-                {
+                // A reach write is staged BEFORE it can park: arguments are
+                // normalised, pinned, decoded, given their facts and digested.
+                // A refusal here is shown to the model inline (a reason class,
+                // never a threshold) and costs no approval.
+                let reach_tool = binding.as_ref().and_then(|b| {
+                    reach_tools.iter().copied().find(|t| {
+                        t.name() == name.as_str()
+                            && reach::gate::check(b, *t).is_ok()
+                            && ctx.scopes.iter().any(|s| s == t.required_scope())
+                    })
+                });
+                let reach_stage = match (&binding, reach_tool) {
+                    (Some(b), Some(tool)) => {
+                        Some(reach::stage::stage(registry, ctx, b, tool, &arguments).await)
+                    }
+                    _ => None,
+                };
+                let inline_denial: Option<String> = match (&reach_stage, &binding) {
+                    (Some(Err(e)), _) => Some(e.to_string()),
+                    // A write the workspace policy would refuse never spends a
+                    // person's click; the model sees a reason class only.
+                    (Some(Ok(staged)), Some(b)) => {
+                        match crate::finance::copilot::act_gate::staged_write_denied(
+                            registry,
+                            ctx,
+                            staged,
+                            b,
+                            crate::finance::copilot::act_gate::Origin::Human,
+                        )
+                        .await
+                        {
+                            Ok(true) => Some("refused by workspace policy".to_string()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                match if inline_denial.is_some() {
+                    None
+                } else {
+                    specs
+                        .iter()
+                        .find(|s| s.name == name.as_str())
+                        .map(|s| s.effect)
+                } {
                     Some(ToolEffect::ReadOnly) => {
                         store::append_message(
                             registry,
@@ -687,9 +765,29 @@ impl RunnerEngine {
                             store::StageProposal {
                                 tool_call_id: row.id,
                                 tool: name.clone(),
-                                payload: arguments,
+                                // A reach write parks the NORMALISED payload and
+                                // the digest and facts hash a person's click is
+                                // bound to; anything else parks as before.
+                                payload: match &reach_stage {
+                                    Some(Ok(staged)) => staged.payload().clone(),
+                                    _ => arguments,
+                                },
                                 assistant_message: assistant_tool_call,
-                                target: Some(json!({"effect": format!("{effect:?}")})),
+                                target: Some(match &reach_stage {
+                                    Some(Ok(staged)) => json!({
+                                        "effect": format!("{effect:?}"),
+                                        "tool": name,
+                                        "op": staged.op(),
+                                        "bound_digest": staged.bound_digest(),
+                                        "facts_hash": staged.facts_hash(),
+                                        "preview": staged.readable(),
+                                        "staged_at": Utc::now().to_rfc3339(),
+                                        "source": staged.facts().source.as_ref().map(|s| json!({
+                                            "kind": s.kind, "id": s.id, "version": s.version,
+                                        })),
+                                    }),
+                                    _ => json!({"effect": format!("{effect:?}")}),
+                                }),
                                 expires_at: Utc::now() + chrono::Duration::hours(24),
                                 skipped,
                             },
@@ -708,6 +806,9 @@ impl RunnerEngine {
                         return Ok(());
                     }
                     None => {
+                        let denial = inline_denial
+                            .clone()
+                            .unwrap_or_else(|| "unknown tool".to_string());
                         // Not in this mode's capability set (unknown name,
                         // scope-blocked, or a write tool in a read-only
                         // mode) — deny visibly and let the model see it.
@@ -724,7 +825,7 @@ impl RunnerEngine {
                             ctx,
                             row.id,
                             "denied",
-                            Some(json!({"error": "unknown tool"})),
+                            Some(json!({"error": denial.clone()})),
                             Some(error_code::TOOL_DENIED),
                             None,
                         )
@@ -751,7 +852,7 @@ impl RunnerEngine {
                                     "tool_call_id": row.id,
                                     "provider_call_id": provider_call_id,
                                     "name": name,
-                                    "result": {"error": "unknown tool"},
+                                    "result": {"error": denial.clone()},
                                 }),
                                 context_refs: json!([]),
                                 attachment_ids: json!([]),
@@ -766,7 +867,7 @@ impl RunnerEngine {
                                 call_id: call.call_id.clone(),
                                 content: rig::OneOrMany::one(
                                     rig::completion::message::ToolResultContent::text(
-                                        "{\"error\": \"unknown tool\"}",
+                                        json!({"error": denial}).to_string(),
                                     ),
                                 ),
                             },
@@ -786,6 +887,7 @@ impl RunnerEngine {
             lm_override: self.lm_override.clone(),
             ctx,
             booted_at: self.booted_at,
+            reach_tools: self.reach_tools.clone(),
         }
     }
 
@@ -866,8 +968,16 @@ impl RunnerEngine {
         if approve {
             // Fresh scope re-check at execution time — the approver's ctx is
             // authoritative (not the proposer's, not the client's claim).
-            let required = tools::required_scope(&won.tool)
-                .ok_or_else(|| ResolveError::Unknown(won.tool.clone()))?;
+            let reach_tool = self
+                .reach_tools
+                .iter()
+                .copied()
+                .find(|t| t.name() == won.tool.as_str());
+            let required = match reach_tool {
+                Some(tool) => tool.required_scope(),
+                None => tools::required_scope(&won.tool)
+                    .ok_or_else(|| ResolveError::Unknown(won.tool.clone()))?,
+            };
             if !ctx.scopes.iter().any(|s| s == required) {
                 // Never claimed, never dispatched — settle the approval as
                 // failed and hand the denial back to the model so the run
@@ -908,13 +1018,16 @@ impl RunnerEngine {
                 .await
                 .map_err(ResolveError::Store)?
                 .provider_call_id;
-            let outcome = tools::invoke(
+            let outcome = invoke_proposal(
                 &self.registry,
                 ctx,
+                self.media_backend.as_deref(),
+                &self.reach_tools,
+                claimed.run_id,
                 &claimed.tool,
                 claimed.payload.clone(),
-                self.media_backend.as_deref(),
-                Some(execution.id),
+                claimed.target.as_ref(),
+                execution.id,
             )
             .await;
             let (state, result, audit_id, error, tool_call_status) = settle_view(&outcome);
@@ -994,18 +1107,76 @@ impl RunnerEngine {
     }
 }
 
+/// Dispatch an approved proposal. A reach write runs through the governed gate
+/// against the binding re-derived from the RUN ROW (never from the proposal's
+/// payload or the approving request); everything else takes the existing path.
+#[allow(clippy::too_many_arguments)]
+async fn invoke_proposal(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    media_backend: Option<&MediaBackend>,
+    reach_tools: &[&'static dyn ReachTool],
+    run_id: Uuid,
+    tool: &str,
+    payload: Value,
+    target: Option<&Value>,
+    execution_id: Uuid,
+) -> Result<tools::ToolInvocation, tools::ToolError> {
+    if let Some(reach_tool) = reach_tools.iter().copied().find(|t| t.name() == tool) {
+        let run = store::get_run(registry, ctx, run_id)
+            .await
+            .map_err(|e| tools::ToolError::Service(e.to_string()))?;
+        let Some(binding) = ReachBinding::from_run(run.profile.as_deref(), run.mode) else {
+            return Err(tools::ToolError::Service(
+                "the run has no reach binding".to_string(),
+            ));
+        };
+        if let Err(e) = reach::gate::check(&binding, reach_tool) {
+            return Err(tools::ToolError::Service(format!("refused: {e}")));
+        }
+        let parked = tools::ParkedBinding::from_target(target);
+        return tools::invoke_reach(
+            registry,
+            ctx,
+            reach_tool,
+            &binding,
+            payload,
+            parked.as_ref(),
+            execution_id,
+        )
+        .await;
+    }
+    tools::invoke(
+        registry,
+        ctx,
+        tool,
+        payload,
+        media_backend,
+        Some(execution_id),
+    )
+    .await
+}
+
 /// Least-privilege scopes for a recovered execution: exactly the stored
 /// tool's required scope (derived from the immutable tool name via the
 /// registry — never inherited from whichever request triggered recovery)
 /// plus the domain read scopes the resumed run loop may legitimately need
 /// to finish the operation. A recovered `ledger:write` effect therefore
 /// carries no `tax:write`/`invoice:approve` authority.
-fn recovery_scopes(tool: &str) -> Vec<String> {
+fn recovery_scopes(tool: &str, reach_tools: &[&'static dyn ReachTool]) -> Vec<String> {
     let mut scopes: Vec<String> = ["ledger:read", "tax:read", "media:read"]
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    if let Some(required) = tools::required_scope(tool) {
+    // A reach tool's required scope comes from the SAME tool list the dispatch
+    // uses (the engine's), never from the global registry that excludes it.
+    let required = tools::required_scope(tool).or_else(|| {
+        reach_tools
+            .iter()
+            .find(|t| t.name() == tool)
+            .map(|t| t.required_scope())
+    });
+    if let Some(required) = required {
         if !scopes.iter().any(|s| s == required) {
             scopes.push(required.to_string());
         }
@@ -1383,6 +1554,7 @@ struct Spawned {
     lm_override: Option<dsir::LM>,
     ctx: TenantContext,
     booted_at: DateTime<Utc>,
+    reach_tools: Vec<&'static dyn ReachTool>,
 }
 
 impl Spawned {
@@ -1412,7 +1584,7 @@ impl Spawned {
     /// narrower handling).
     fn gate_owner_ctx(&self, owner_user_id: Uuid, tool: &str) -> TenantContext {
         TenantContext {
-            scopes: recovery_scopes(tool),
+            scopes: recovery_scopes(tool, &self.reach_tools),
             ..self.owner_ctx(owner_user_id)
         }
     }
@@ -1541,13 +1713,16 @@ impl Spawned {
         let proposal = store::get_proposal(&self.registry, &self.ctx, execution.proposal_id)
             .await
             .map_err(ResolveError::Store)?;
-        let outcome = tools::invoke(
+        let outcome = invoke_proposal(
             &self.registry,
             &self.ctx,
+            self.media_backend.as_deref(),
+            &self.reach_tools,
+            execution.run_id,
             &execution.tool,
             proposal.payload.clone(),
-            self.media_backend.as_deref(),
-            Some(execution.id),
+            proposal.target.as_ref(),
+            execution.id,
         )
         .await;
         let (state, result, audit_id, error, tool_call_status) = settle_view(&outcome);
@@ -1739,6 +1914,7 @@ impl Spawned {
             &lm,
             &self.ctx,
             run_id,
+            &self.reach_tools,
         )
         .await;
         if let Err(err) = result {
@@ -1819,6 +1995,11 @@ pub struct StartRunRequest {
     pub tool_call_budget: Option<i32>,
     #[serde(default)]
     pub token_budget: Option<i64>,
+    /// The agent profile the run executes under (Phase 2b). Only a declared
+    /// profile with a reach grant is accepted, and only in `act` mode; it is
+    /// persisted on the run and is the sole source of the run's reach tools.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1847,9 +2028,87 @@ mod tests {
 
     /// P1 — a recovered execution carries only the scope its stored effect
     /// requires (registry-derived), never the full write set.
+    struct FakeReach;
+    impl crate::finance::copilot::reach::ReachTool for FakeReach {
+        fn name(&self) -> &'static str {
+            "fake.reach"
+        }
+        fn op(&self) -> &'static str {
+            "commercial.document.draft"
+        }
+        fn undo(&self) -> crate::finance::copilot::reach::Undo {
+            crate::finance::copilot::reach::Undo::CreationOnly
+        }
+        fn groups(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn description(&self) -> &'static str {
+            "fake"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn normalise(
+            &self,
+            raw: &serde_json::Value,
+        ) -> Result<serde_json::Value, crate::finance::copilot::reach::ReachError> {
+            Ok(raw.clone())
+        }
+        fn facts<'a>(
+            &'a self,
+            _r: &'a crate::db::DbRegistry,
+            _c: &'a crate::finance::authorization::ResolvedExecutionContext,
+            _p: &'a serde_json::Value,
+        ) -> crate::finance::copilot::reach::tool::BoxFut<
+            'a,
+            Result<
+                crate::finance::copilot::reach::ToolFacts,
+                crate::finance::copilot::reach::ReachError,
+            >,
+        > {
+            Box::pin(async { Ok(Default::default()) })
+        }
+        fn exec<'a>(
+            &'a self,
+            _r: &'a crate::db::DbRegistry,
+            _c: &'a crate::finance::authorization::ResolvedExecutionContext,
+            _k: &'a str,
+            _p: &'a serde_json::Value,
+        ) -> crate::finance::copilot::reach::tool::BoxFut<
+            'a,
+            Result<
+                crate::finance::commands::uow::Execution,
+                crate::finance::commands::error::CommandError,
+            >,
+        > {
+            Box::pin(async {
+                Err(crate::finance::commands::error::CommandError::forbidden(
+                    "x",
+                ))
+            })
+        }
+    }
+
+    // A recovered reach write carries exactly its tool's write scope plus the
+    // read scopes, taken from the engine's own tool list.
+    #[test]
+    fn recovery_scopes_cover_a_reach_tool_and_nothing_wider() {
+        static FAKE: FakeReach = FakeReach;
+        let tools: &[&'static dyn crate::finance::copilot::reach::ReachTool] = &[&FAKE];
+        let scopes = recovery_scopes("fake.reach", tools);
+        assert!(scopes.iter().any(|s| s == "ledger:write"), "{scopes:?}");
+        assert!(!scopes
+            .iter()
+            .any(|s| s == "tax:write" || s == "invoice:approve"));
+        // Not offered by this engine: no write scope at all.
+        assert!(!recovery_scopes("fake.reach", &[])
+            .iter()
+            .any(|s| s == "ledger:write"));
+    }
+
     #[test]
     fn recovery_scopes_are_least_privilege() {
-        let ledger = recovery_scopes("submit_journal_entry");
+        let ledger = recovery_scopes("submit_journal_entry", &[]);
         assert!(ledger.iter().any(|s| s == "ledger:write"));
         assert!(!ledger.iter().any(|s| s == "tax:write"));
         assert!(!ledger.iter().any(|s| s == "invoice:approve"));
@@ -1859,13 +2118,13 @@ mod tests {
             assert!(ledger.iter().any(|s| s == read), "missing {read}");
         }
 
-        let tax = recovery_scopes("create_tax_code");
+        let tax = recovery_scopes("create_tax_code", &[]);
         assert!(tax.iter().any(|s| s == "tax:write"));
         assert!(!tax.iter().any(|s| s == "ledger:write"));
         assert!(!tax.iter().any(|s| s == "invoice:approve"));
 
         // A read-effect tool recovered mid-run gets no write scope at all.
-        let read = recovery_scopes("general_ledger");
+        let read = recovery_scopes("general_ledger", &[]);
         assert!(!read.iter().any(|s| s.ends_with(":write")));
         assert!(!read.iter().any(|s| s == "invoice:approve"));
     }

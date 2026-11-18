@@ -269,6 +269,7 @@ fn request(message: &str) -> StartRunRequest {
         step_budget: None,
         tool_call_budget: None,
         token_budget: None,
+        profile: None,
     }
 }
 
@@ -951,6 +952,7 @@ async fn recovery_resumes_stranded_work_under_its_owner() {
         &ctx,
         convo.id,
         store::NewRun {
+            profile: None,
             mode: RunMode::Ask,
             provider_id: None,
             model_id: None,
@@ -1066,6 +1068,7 @@ async fn cancelled_run_keeps_no_late_answer() {
         &ctx,
         convo.id,
         store::NewRun {
+            profile: None,
             mode: RunMode::Ask,
             provider_id: None,
             model_id: None,
@@ -1347,6 +1350,7 @@ async fn cancelled_queued_run_never_executes() {
         &ctx,
         convo.id,
         store::NewRun {
+            profile: None,
             mode: RunMode::Ask,
             provider_id: None,
             model_id: None,
@@ -1519,6 +1523,7 @@ async fn park_failure_rolls_back_atomically() {
         &ctx,
         convo.id,
         store::NewRun {
+            profile: None,
             mode: RunMode::Act,
             provider_id: None,
             model_id: None,

@@ -20,6 +20,9 @@ mod sup;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use core_lib::copilot::conversations::runner::{RunnerEngine, StartError};
+use core_lib::copilot::conversations::store;
+use core_lib::copilot::conversations::types::{event, Run, RunMode, RunStatus};
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::ResolvedExecutionContext;
 use core_lib::finance::commands::error::CommandError;
@@ -33,11 +36,13 @@ use core_lib::finance::copilot::reach::{
 };
 use core_lib::finance::workflow::service as workflow_service;
 use core_lib::finance::workflow::types::{NewPolicyRule, NewPolicySet, PolicyEffect};
+use rig::completion::AssistantContent;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const BINDING: ReachBinding = ReachBinding {
-    profile_id: "test.reach",
+    profile_id: "agent.ar_specialist",
+    mode: RunMode::Act,
 };
 
 /// How the test tool misbehaves in `exec`.
@@ -132,6 +137,23 @@ impl ReachTool for TestDraftTool {
     }
     fn undo(&self) -> Undo {
         Undo::CreationOnly
+    }
+    fn groups(&self) -> &'static [&'static str] {
+        &["receivables"]
+    }
+    fn description(&self) -> &'static str {
+        "Create a draft invoice (test tool)."
+    }
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "memo": {"type": "string"},
+                "amount": {"type": "string"}
+            },
+            "required": ["amount"],
+            "additionalProperties": false
+        })
     }
     fn normalise(&self, raw: &Value) -> Result<Value, ReachError> {
         let obj = raw
@@ -258,7 +280,7 @@ fn allow_drafts() -> NewPolicySet {
             condition: json!([
                 {"op": "command_in", "values": ["commercial.document.draft"]},
                 {"op": "amount_lte", "currency": "USD", "value": "1000.0000"},
-                {"op": "fact_eq", "path": "agent_profile", "value": "test.reach"}
+                {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
             ]),
             approval_spec: None,
         }],
@@ -768,4 +790,433 @@ async fn a_failed_write_revokes_its_approval() {
         Some("REVOKED"),
         "approval must not stay live"
     );
+}
+
+// ---------------------------------------------------------------------------
+// PR-C: a profile-bound chat run stages, parks, approves and executes a reach
+// write; nothing else can see or call a reach tool.
+// ---------------------------------------------------------------------------
+
+async fn reach_run(
+    fx: &sup::sme_support::Fx,
+    ctx: &core_lib::auth::TenantContext,
+    script: Vec<AssistantContent>,
+    profile: Option<&str>,
+    mode: &str,
+    tool: &'static TestDraftTool,
+) -> Result<(RunnerEngine, Run), StartError> {
+    let engine = sup::scripted_engine(fx, script)
+        .await
+        .with_reach_tools(vec![tool]);
+    let convo = store::create_conversation(&fx.harness.registry, ctx, None)
+        .await
+        .unwrap();
+    let mut request = sup::req(mode, "draft an invoice");
+    request.profile = profile.map(str::to_string);
+    let run = engine.start_run(ctx, convo.id, request).await?;
+    Ok((engine, run))
+}
+
+fn reach_call(amount: &str) -> AssistantContent {
+    AssistantContent::tool_call(
+        "call-1",
+        "test.draft_invoice",
+        json!({"memo": "reach test", "amount": amount}),
+    )
+}
+
+/// The full chat path: stage before parking, a person's click, the governed
+/// gate and grant, and the real result handed back to the model.
+#[tokio::test]
+async fn a_profile_bound_run_stages_parks_and_executes_on_approval() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-ok").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250.0"), AssistantContent::text("drafted.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .expect("run starts");
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    assert_eq!(run.profile.as_deref(), Some("agent.ar_specialist"));
+    assert_eq!(headers(&fx).await, 0, "write before approval");
+
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    // The NORMALISED payload is parked (250.0 -> 250), with the digest and facts
+    // hash the click is bound to.
+    assert_eq!(
+        proposal.payload["amount"],
+        json!("250"),
+        "{:?}",
+        proposal.payload
+    );
+    let target = proposal.target.clone().expect("target");
+    assert!(
+        target["bound_digest"]
+            .as_str()
+            .is_some_and(|d| d.len() == 64),
+        "{target}"
+    );
+    assert!(target["facts_hash"].as_str().is_some(), "{target}");
+
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let settled = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(settled.status, RunStatus::Completed, "{settled:?}");
+    assert_eq!(headers(&fx).await, 1);
+    let events = sup::run_events(&fx, &ctx, run.id).await;
+    assert!(
+        events.iter().any(|t| t == event::PROPOSAL_EXECUTED),
+        "{events:?}"
+    );
+    let result = sup::tool_call_result(&fx, run.id, "test.draft_invoice")
+        .await
+        .expect("tool result");
+    assert_eq!(result["status"]["success"], json!(true), "{result}");
+}
+
+/// If the facts changed between what the person saw and the click, the write is
+/// refused as stale and the model is told to re-propose.
+#[tokio::test]
+async fn facts_that_moved_before_the_click_refuse_the_write() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-stale").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("done.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+
+    tool.drift.store(7, Ordering::SeqCst);
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let _ = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(headers(&fx).await, 0, "a stale click wrote");
+    let result = sup::tool_call_result(&fx, run.id, "test.draft_invoice")
+        .await
+        .expect("tool result");
+    assert!(
+        result.to_string().contains("preview_stale"),
+        "the model must be told why: {result}"
+    );
+}
+
+/// A run with no profile never sees a reach tool: the call is denied like an
+/// unknown tool and nothing parks.
+#[tokio::test]
+async fn a_run_without_a_profile_has_no_reach_tools() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-noprofile").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (_engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("could not.")],
+        None,
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(headers(&fx).await, 0);
+}
+
+/// A profile from the wrong desk (payables) is not offered a receivables tool.
+#[tokio::test]
+async fn a_profile_outside_the_tool_group_is_not_offered_the_tool() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-group").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (_engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("no.")],
+        Some("agent.ap_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(headers(&fx).await, 0);
+}
+
+/// A profile must be declared, have a reach grant, and the run must be in act
+/// mode; anything else is refused when the run starts.
+#[tokio::test]
+async fn invalid_profiles_are_refused_at_run_start() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-start").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    for (profile, mode) in [
+        ("agent.nope", "act"),
+        ("agent.controller_reviewer", "act"),
+        ("agent.ar_specialist", "ask"),
+        ("agent.ar_specialist", "analyze"),
+    ] {
+        let out = reach_run(
+            &fx,
+            &ctx,
+            vec![AssistantContent::text("x")],
+            Some(profile),
+            mode,
+            tool,
+        )
+        .await;
+        assert!(
+            matches!(out, Err(StartError::Invalid(_))),
+            "{profile}/{mode}"
+        );
+    }
+}
+
+/// Bad arguments are refused inline at staging: no approval is spent and the
+/// model can correct itself in the same run.
+#[tokio::test]
+async fn bad_arguments_are_refused_inline_without_parking() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-badargs").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let bad = AssistantContent::tool_call(
+        "call-1",
+        "test.draft_invoice",
+        json!({"memo": "reach test", "amount": "1", "kind": "CREDIT_NOTE"}),
+    );
+    let (_engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![bad, AssistantContent::text("sorry.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused call parked"
+    );
+    assert_eq!(headers(&fx).await, 0);
+}
+
+/// Reach tools are not in the global tool list: REST `tools/invoke`, MCP and
+/// the tool listings cannot see or call one.
+#[tokio::test]
+async fn reach_tools_are_invisible_to_rest_and_mcp() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-invisible").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    assert!(
+        core_lib::copilot::tools::tool_specs()
+            .iter()
+            .all(|t| t.name != "test.draft_invoice"
+                && !t.name.starts_with("ar.")
+                && !t.name.starts_with("ap.")),
+        "a reach name leaked into the global tool list"
+    );
+    let listed = core_lib::copilot::capabilities::invocable_for(&fx.harness.registry, &ctx).await;
+    assert!(listed.iter().all(|t| t.name != "test.draft_invoice"));
+    let out = core_lib::copilot::tools::invoke(
+        &fx.harness.registry,
+        &ctx,
+        "test.draft_invoice",
+        json!({"memo": "reach test", "amount": "250"}),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(out, Err(core_lib::copilot::tools::ToolError::Unknown(_))),
+        "{out:?}"
+    );
+    assert_eq!(headers(&fx).await, 0);
+}
+
+/// A redispatch of an execution that already recorded its outcome (crash
+/// recovery) answers from the receipt, even though the world the write changed
+/// no longer matches what was parked.
+#[tokio::test]
+async fn a_redispatch_after_the_write_landed_replays_the_receipt() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-redispatch").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("drafted.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let _ = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(headers(&fx).await, 1);
+
+    // The world moves (the write changed it); the recovery redispatch uses the
+    // same execution id (= the proposal id) and the parked binding.
+    tool.drift.store(9, Ordering::SeqCst);
+    let parked = core_lib::copilot::tools::ParkedBinding::from_target(proposal.target.as_ref());
+    let binding = ReachBinding {
+        profile_id: "agent.ar_specialist",
+        mode: RunMode::Act,
+    };
+    let again = core_lib::copilot::tools::invoke_reach(
+        &fx.harness.registry,
+        &ctx,
+        tool,
+        &binding,
+        proposal.payload.clone(),
+        parked.as_ref(),
+        proposal.id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        again.outcome(),
+        core_lib::copilot::tools::EffectOutcome::Succeeded,
+        "{again:?}"
+    );
+    assert!(again.deduplicated, "{again:?}");
+    assert_eq!(headers(&fx).await, 1, "a redispatch wrote again");
+}
+
+/// A write the workspace policy would refuse is refused at staging: the model
+/// is told in a reason class and no approval click is spent.
+#[tokio::test]
+async fn a_policy_deny_is_refused_before_a_person_is_asked() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-deny").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    install_policy(&fx, deny_everything()).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (_engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("refused.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a denied write asked a person to click"
+    );
+    assert_eq!(headers(&fx).await, 0);
+}
+
+/// A caller whose own scope does not allow the write is never offered the tool.
+#[tokio::test]
+async fn a_caller_without_the_write_scope_is_not_offered_the_tool() {
+    let Some(fx) = sup::sme_support::fixture("reach-run-scope").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let tool = TestDraftTool::leak(Mode::Honest, fx.customer_id);
+    let ctx = sup::owner_tctx(&fx, &["ledger:read", "copilot:write"]);
+    let (_engine, run) = reach_run(
+        &fx,
+        &ctx,
+        vec![reach_call("250"), AssistantContent::text("no.")],
+        Some("agent.ar_specialist"),
+        "act",
+        tool,
+    )
+    .await
+    .unwrap();
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(headers(&fx).await, 0);
 }
