@@ -15,6 +15,9 @@ import {
   suiteKeys,
   type PartyAddress,
   type PartyChannel,
+  type PartyDuplicate,
+  type PartyPatch,
+  type PartyRecord,
   type PartyTaxIdentity,
 } from "../suite/api";
 import { AddPayeeDialog } from "../suite/AddPayeeDialog";
@@ -22,7 +25,15 @@ import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
-import { AddressDialog, ChannelDialog, DetailsDialog, TaxIdentityDialog } from "./PartyDialogs";
+import {
+  AddressDialog,
+  ChannelDialog,
+  DetailsDialog,
+  RemoveDialog,
+  TaxIdentityDialog,
+  usePartyUpdate,
+} from "./PartyDialogs";
+import { DuplicateList, MergeDialog, recordHref } from "./PartyDuplicates";
 import {
   ROLE_LABEL,
   addressLines,
@@ -38,7 +49,9 @@ type Editor =
   | { kind: "address"; address?: PartyAddress }
   | { kind: "channel"; channelKind: "EMAIL" | "PHONE"; channel?: PartyChannel }
   | { kind: "tax"; identity?: PartyTaxIdentity }
-  | { kind: "bank" };
+  | { kind: "bank" }
+  | { kind: "merge"; other: PartyDuplicate }
+  | { kind: "remove"; title: string; description: string; patch: PartyPatch };
 
 function Section({
   id,
@@ -70,6 +83,19 @@ function Row({ children, actions }: { children: React.ReactNode; actions?: React
       <div className="flex min-w-0 flex-col gap-1">{children}</div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </li>
+  );
+}
+
+function ReactivateButton({ party }: { party: PartyRecord }) {
+  const update = usePartyUpdate(party);
+  return (
+    <Button
+      variant="secondary"
+      disabled={update.isPending}
+      onClick={() => update.mutate({ status: "ACTIVE" })}
+    >
+      {update.isPending ? "Reactivating…" : "Reactivate"}
+    </Button>
   );
 }
 
@@ -119,10 +145,13 @@ export function PartyRecordPage({
       title={p?.display_name ?? (party.error ? "Not found" : "Loading…")}
       subtitle={p ? p.roles.map((r) => ROLE_LABEL[r]).join(" · ") : undefined}
       actions={
-        p ? (
-          <Button variant="secondary" onClick={() => open({ kind: "details" })}>
-            Edit details
-          </Button>
+        p && !p.merged_into ? (
+          <div className="flex flex-wrap gap-2">
+            {p.status === "INACTIVE" ? <ReactivateButton party={p} /> : null}
+            <Button variant="secondary" onClick={() => open({ kind: "details" })}>
+              Edit details
+            </Button>
+          </div>
         ) : undefined
       }
     />
@@ -173,6 +202,47 @@ export function PartyRecordPage({
       {back}
       {header}
       <div className="mt-6 flex max-w-reading flex-col gap-12 px-2">
+        {p.merged_into ? (
+          <p
+            role="status"
+            className="m-0 border border-border-strong p-4 text-sm text-text rounded-md"
+          >
+            This record was merged into{" "}
+            <Link
+              href={recordHref(kind, p.merged_into.party_id)}
+              className="font-medium text-accent hover:underline"
+            >
+              {p.merged_into.display_name}
+            </Link>
+            . Open that record to make changes.
+          </p>
+        ) : null}
+
+        {p.duplicates.length > 0 && !p.merged_into ? (
+          <Section id="party-duplicates" title="Possible duplicates">
+            <DuplicateList
+              items={p.duplicates}
+              kind={kind}
+              action={(d) => (
+                <Button
+                  size="compact"
+                  variant="secondary"
+                  aria-label={`Merge ${d.display_name}`}
+                  onClick={() => open({ kind: "merge", other: d })}
+                >
+                  Merge
+                </Button>
+              )}
+            />
+          </Section>
+        ) : null}
+
+        {p.merged_from.length > 0 ? (
+          <p className="m-0 text-sm text-text-2">
+            Merged into this record: {p.merged_from.map((m) => m.display_name).join(", ")}.
+          </p>
+        ) : null}
+
         {p.warnings.length > 0 ? (
           <ul
             aria-label="Things to check"
@@ -266,20 +336,37 @@ export function PartyRecordPage({
                 <Row
                   key={c.channel_id}
                   actions={
-                    <Button
-                      size="compact"
-                      variant="ghost"
-                      aria-label={`Edit ${c.channel === "EMAIL" ? "email" : "phone"} ${c.channel_value}`}
-                      onClick={() =>
-                        open({
-                          kind: "channel",
-                          channelKind: c.channel === "PHONE" ? "PHONE" : "EMAIL",
-                          channel: c,
-                        })
-                      }
-                    >
-                      Edit
-                    </Button>
+                    <>
+                      <Button
+                        size="compact"
+                        variant="ghost"
+                        aria-label={`Edit ${c.channel === "EMAIL" ? "email" : "phone"} ${c.channel_value}`}
+                        onClick={() =>
+                          open({
+                            kind: "channel",
+                            channelKind: c.channel === "PHONE" ? "PHONE" : "EMAIL",
+                            channel: c,
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="compact"
+                        variant="ghost"
+                        aria-label={`Remove ${c.channel === "EMAIL" ? "email" : "phone"} ${c.channel_value}`}
+                        onClick={() =>
+                          open({
+                            kind: "remove",
+                            title: `Remove ${c.channel === "EMAIL" ? "email address" : "phone number"}?`,
+                            description: `${c.channel_value} is removed from this record. Documents already issued keep what they were sent to.`,
+                            patch: { remove_channel_ids: [c.channel_id] },
+                          })
+                        }
+                      >
+                        Remove
+                      </Button>
+                    </>
                   }
                 >
                   <span className="text-sm font-medium text-text">{c.channel_value}</span>
@@ -313,14 +400,31 @@ export function PartyRecordPage({
                     <Row
                       key={a.address_id}
                       actions={
-                        <Button
-                          size="compact"
-                          variant="ghost"
-                          aria-label={`Edit ${g.label.toLowerCase()} address ${a.line1}`}
-                          onClick={() => open({ kind: "address", address: a })}
-                        >
-                          Edit
-                        </Button>
+                        <>
+                          <Button
+                            size="compact"
+                            variant="ghost"
+                            aria-label={`Edit ${g.label.toLowerCase()} address ${a.line1}`}
+                            onClick={() => open({ kind: "address", address: a })}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            size="compact"
+                            variant="ghost"
+                            aria-label={`Remove ${g.label.toLowerCase()} address ${a.line1}`}
+                            onClick={() =>
+                              open({
+                                kind: "remove",
+                                title: "Remove this address?",
+                                description: `${a.line1} is removed from this record. Issued documents keep the address they were issued with.`,
+                                patch: { remove_address_ids: [a.address_id] },
+                              })
+                            }
+                          >
+                            Remove
+                          </Button>
+                        </>
                       }
                     >
                       <div className="flex flex-col">
@@ -361,14 +465,35 @@ export function PartyRecordPage({
                 <Row
                   key={t.tax_identity_id}
                   actions={
-                    <Button
-                      size="compact"
-                      variant="ghost"
-                      aria-label={`Edit ${t.identity_type} ${t.identity_value}`}
-                      onClick={() => open({ kind: "tax", identity: t })}
-                    >
-                      Edit
-                    </Button>
+                    <>
+                      <Button
+                        size="compact"
+                        variant="ghost"
+                        aria-label={`Edit ${t.identity_type} ${t.identity_value}`}
+                        onClick={() => open({ kind: "tax", identity: t })}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="compact"
+                        variant="ghost"
+                        aria-label={`Remove ${t.identity_type} ${t.identity_value}`}
+                        onClick={() =>
+                          open({
+                            kind: "remove",
+                            title: "Remove this tax number?",
+                            description: `${t.identity_value} is removed from this record. Issued documents keep the number they were issued with.`,
+                            patch: {
+                              remove_tax_identities: [
+                                { jurisdiction: t.jurisdiction, identity_type: t.identity_type },
+                              ],
+                            },
+                          })
+                        }
+                      >
+                        Remove
+                      </Button>
+                    </>
                   }
                 >
                   <span className="text-sm font-medium tabular-nums text-text">
@@ -424,6 +549,25 @@ export function PartyRecordPage({
         ) : null}
       </div>
 
+      {editor?.kind === "merge" ? (
+        <MergeDialog
+          party={p}
+          other={editor.other}
+          kind={kind}
+          open
+          onOpenChange={(o) => !o && close()}
+        />
+      ) : null}
+      {editor?.kind === "remove" ? (
+        <RemoveDialog
+          party={p}
+          title={editor.title}
+          description={editor.description}
+          patch={editor.patch}
+          open
+          onOpenChange={(o) => !o && close()}
+        />
+      ) : null}
       <DetailsDialog
         key={`details-${p.row_version}`}
         party={p}

@@ -748,7 +748,10 @@ pub async fn list_open_items(
     let mut params: Vec<sea_orm::Value> = vec![entity_id.to_string().into()];
     if let Some(p) = filter.party_id {
         params.push(p.to_string().into());
-        sql.push_str(&format!(" AND party_id = ${}::uuid", params.len()));
+        sql.push_str(&format!(
+            " AND party_id IN (SELECT party_family(${}::uuid))",
+            params.len()
+        ));
     }
     if let Some(l) = filter.lifecycle {
         params.push(l.as_str().into());

@@ -37,6 +37,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "commercial",
+        "find_party_duplicates",
+        "/api/v2/finance/reads/commercial/find_party_duplicates",
+    ),
+    (
+        "commercial",
         "list_beneficiaries",
         "/api/v2/finance/reads/commercial/list_beneficiaries",
     ),
@@ -158,6 +163,14 @@ SELECT p.party_id::text AS party_id,
                    'label', t.label, 'due_days', t.due_days)
           FROM payment_terms t
          WHERE t.payment_terms_id = p.default_payment_terms_id) AS default_payment_terms,
+       (SELECT jsonb_build_object('party_id', al.target_party_id, 'display_name', tp.display_name)
+          FROM party_aliases al JOIN parties tp ON tp.party_id = al.target_party_id
+         WHERE al.alias_party_id = p.party_id) AS merged_into,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'party_id', al.alias_party_id, 'display_name', sp.display_name,
+                   'merged_at', al.merged_at) ORDER BY al.merged_at, al.alias_party_id)
+                 FROM party_aliases al JOIN parties sp ON sp.party_id = al.alias_party_id
+                WHERE al.target_party_id = p.party_id), '[]'::jsonb) AS merged_from,
        COALESCE((SELECT array_agg(pr.role ORDER BY pr.role)
                  FROM party_roles pr
                  WHERE pr.party_id = p.party_id AND pr.closed_at IS NULL), '{}') AS roles,
@@ -228,7 +241,7 @@ LEFT JOIN parties p ON p.party_id = h.party_id
 WHERE h.entity_id = $1::uuid
   AND ($2::text IS NULL OR h.document_kind = $2::text)
   AND ($3::text IS NULL OR h.status = $3::text)
-  AND ($4::text IS NULL OR h.party_id = $4::uuid)
+  AND ($4::text IS NULL OR h.party_id IN (SELECT party_family($4::uuid)))
   AND ($5::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) >= $5::date)
   AND ($6::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) <= $6::date)
   AND ($7::text IS NULL
@@ -542,7 +555,17 @@ async fn get_party(
                 vec![s(r.entity().to_string()), s(party_id.to_string())],
             )
             .await?;
-            wire::found(items.into_iter().next().map(with_derived_party_facts))
+            let mut item = items.into_iter().next().map(with_derived_party_facts);
+            if let Some(row) = item.as_mut() {
+                // A merged-away party lists no duplicates; others show who they look like.
+                let merged = row.get("merged_into").is_some_and(|m| !m.is_null());
+                row["duplicates"] = if merged {
+                    json!([])
+                } else {
+                    duplicates_json(tx, r.entity(), party_id).await?
+                };
+            }
+            wire::found(item)
         })
     })
     .await
@@ -593,6 +616,61 @@ pub fn with_derived_party_facts(mut row: Value) -> Value {
     row["warnings"] =
         crate::finance::commercial::master_data::service::warnings_json(&v::warnings(&facts));
     row
+}
+
+fn duplicate_json(m: &crate::finance::commercial::master_data::DuplicateMatch) -> Value {
+    json!({
+        "party_id": m.party_id.to_string(),
+        "display_name": m.display_name,
+        "status": m.status.as_str(),
+        "reasons": m.reasons,
+        "email": m.email,
+        "tax_id": m.tax_id,
+        "row_version": m.row_version,
+    })
+}
+
+/// Duplicate candidates of a stored party (spec party-item-data 3.3).
+async fn duplicates_json(
+    tx: &DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    party_id: uuid::Uuid,
+) -> Result<Value, ApiErr> {
+    use crate::finance::commercial::master_data::parties as pd;
+    let probe = pd::probe_of(tx, party_id).await?;
+    let found = pd::find_duplicates(tx, entity_id, &probe, Some(party_id)).await?;
+    Ok(Value::Array(found.iter().map(duplicate_json).collect()))
+}
+
+/// `commercial/find_party_duplicates` — parties that look like a draft
+/// (`name`, `email`, `tax_id`), optionally excluding one (`exclude_party_id`).
+/// Used by forms to warn before saving.
+async fn find_party_duplicates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            use crate::finance::commercial::master_data::{parties as pd, validate};
+            let probe = pd::DuplicateProbe {
+                name: r.q_string("name")?,
+                emails: r.q_string("email")?.into_iter().collect(),
+                tax_ids: r
+                    .q_string("tax_id")?
+                    .map(|t| vec![validate::normalize_identity_value(&t)])
+                    .unwrap_or_default(),
+            };
+            let exclude = r.q_uuid("exclude_party_id")?;
+            let found = pd::find_duplicates(tx, r.entity(), &probe, exclude).await?;
+            Ok(wire::paged(
+                found.iter().map(duplicate_json).collect(),
+                None,
+            ))
+        })
+    })
+    .await
 }
 
 /// `commercial/list_beneficiaries` — a party's payee bank records, masked. The
@@ -1106,6 +1184,10 @@ pub fn router() -> Router<AppState> {
             get(search_parties),
         )
         .route("/api/v2/finance/reads/commercial/get_party", get(get_party))
+        .route(
+            "/api/v2/finance/reads/commercial/find_party_duplicates",
+            get(find_party_duplicates),
+        )
         .route(
             "/api/v2/finance/reads/commercial/list_beneficiaries",
             get(list_beneficiaries),

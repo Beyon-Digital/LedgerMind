@@ -11,8 +11,8 @@ use super::digest;
 use super::error::MasterDataError;
 use super::rowutil;
 use super::types::{
-    AddressInput, ChannelInput, Party, PartyKind, PartyRole, PartyRoleKind, PartyStatus,
-    TaxIdentityInput, TaxTreatment,
+    AddressInput, ChannelInput, DuplicateMatch, Party, PartyClearField, PartyKind, PartyRole,
+    PartyRoleKind, PartyStatus, TaxIdentityInput, TaxTreatment,
 };
 use super::validate;
 use crate::finance::commands::uow::Invocation;
@@ -699,6 +699,26 @@ pub async fn update(
         }
     }
 
+    // A merged-away party is history: it can be read, not changed or reactivated.
+    if is_merged_away(tx, spec.party_id).await? {
+        return Err(MasterDataError::forbidden(
+            if spec.status == Some(PartyStatus::Active) {
+                "party_merged_cannot_reactivate"
+            } else {
+                "party_merged_read_only"
+            },
+        ));
+    }
+    let clears = |f: PartyClearField| spec.clear_fields.contains(&f);
+    // Setting and clearing one field in the same update is a caller bug.
+    if (clears(PartyClearField::CreditLimit) && spec.credit_limit.is_some())
+        || (clears(PartyClearField::DefaultCurrency) && spec.default_currency.is_some())
+        || (clears(PartyClearField::TaxTreatment) && spec.tax_treatment.is_some())
+        || (clears(PartyClearField::DefaultPaymentTerms) && spec.default_payment_terms_id.is_some())
+    {
+        return Err(MasterDataError::forbidden("clear_and_set_conflict"));
+    }
+
     require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
     let credit = check_commercial(
         spec.credit_limit.as_deref(),
@@ -707,10 +727,11 @@ pub async fn update(
     tx.execute(rowutil::stmt(
         "UPDATE parties SET display_name = COALESCE($3, display_name), \
          status = COALESCE($4, status), notes = COALESCE($5, notes), \
-         default_payment_terms_id = COALESCE($6::uuid, default_payment_terms_id), \
-         credit_limit = COALESCE($7::numeric, credit_limit), \
-         default_currency = COALESCE($8, default_currency), \
-         tax_treatment = COALESCE($9, tax_treatment), \
+         default_payment_terms_id = CASE WHEN $10 THEN NULL \
+             ELSE COALESCE($6::uuid, default_payment_terms_id) END, \
+         credit_limit = CASE WHEN $11 THEN NULL ELSE COALESCE($7::numeric, credit_limit) END, \
+         default_currency = CASE WHEN $12 THEN NULL ELSE COALESCE($8, default_currency) END, \
+         tax_treatment = CASE WHEN $13 THEN NULL ELSE COALESCE($9, tax_treatment) END, \
          updated_at = NOW(), row_version = row_version + 1 \
          WHERE party_id = $1::uuid AND entity_id = $2::uuid",
         vec![
@@ -723,9 +744,16 @@ pub async fn update(
             credit.into(),
             spec.default_currency.clone().into(),
             spec.tax_treatment.map(|t| t.as_str().to_string()).into(),
+            clears(PartyClearField::DefaultPaymentTerms).into(),
+            clears(PartyClearField::CreditLimit).into(),
+            clears(PartyClearField::DefaultCurrency).into(),
+            clears(PartyClearField::TaxTreatment).into(),
         ],
     ))
     .await?;
+
+    // Removals (requirement 3.8): by id or key, inside the party's own rows.
+    remove_rows(tx, inv, spec).await?;
 
     for role in &spec.open_roles {
         open_role(tx, inv, spec.party_id, *role).await?;
@@ -746,6 +774,285 @@ pub async fn update(
     get(tx, spec.party_id)
         .await?
         .ok_or_else(|| MasterDataError::dependency("party_update_readback"))
+}
+
+async fn is_merged_away(tx: &DatabaseTransaction, party_id: Uuid) -> Result<bool, MasterDataError> {
+    Ok(tx
+        .query_one(rowutil::stmt(
+            "SELECT 1 AS merged FROM party_aliases WHERE alias_party_id = $1::uuid",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .is_some())
+}
+
+/// Delete the named addresses, channels and tax identities of this party. An id
+/// that is not one of the party's rows is `RESOURCE_NOT_FOUND` and the whole
+/// command rolls back. The command receipt and audit event keep what was
+/// removed; issued documents keep their own snapshots.
+async fn remove_rows(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    spec: &super::types::PartyUpdateSpec,
+) -> Result<(), MasterDataError> {
+    let entity = inv.context.entity_id().to_string();
+    for id in &spec.remove_address_ids {
+        let res = tx
+            .execute(rowutil::stmt(
+                "DELETE FROM party_addresses WHERE address_id = $1::uuid \
+                 AND party_id = $2::uuid AND entity_id = $3::uuid",
+                vec![
+                    id.to_string().into(),
+                    spec.party_id.to_string().into(),
+                    entity.clone().into(),
+                ],
+            ))
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(MasterDataError::not_found("party_addresses", id));
+        }
+    }
+    for id in &spec.remove_channel_ids {
+        let res = tx
+            .execute(rowutil::stmt(
+                "DELETE FROM party_contact_channels WHERE contact_channel_id = $1::uuid \
+                 AND party_id = $2::uuid AND entity_id = $3::uuid",
+                vec![
+                    id.to_string().into(),
+                    spec.party_id.to_string().into(),
+                    entity.clone().into(),
+                ],
+            ))
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(MasterDataError::not_found("party_contact_channels", id));
+        }
+    }
+    for key in &spec.remove_tax_identities {
+        let res = tx
+            .execute(rowutil::stmt(
+                "DELETE FROM party_tax_identities WHERE party_id = $1::uuid \
+                 AND entity_id = $2::uuid AND jurisdiction = $3 AND identity_type = $4",
+                vec![
+                    spec.party_id.to_string().into(),
+                    entity.clone().into(),
+                    key.jurisdiction.clone().into(),
+                    validate::normalize_identity_type(&key.identity_type).into(),
+                ],
+            ))
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(MasterDataError::not_found(
+                "party_tax_identities",
+                format!("{}:{}", key.jurisdiction, key.identity_type),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate detection (requirements 3.1 to 3.3)
+// ---------------------------------------------------------------------------
+
+/// What to look for. `name` is compared through `party_name_key`; emails
+/// case-insensitively; tax values exactly (they are stored normalized).
+#[derive(Debug, Clone, Default)]
+pub struct DuplicateProbe {
+    pub name: Option<String>,
+    pub emails: Vec<String>,
+    pub tax_ids: Vec<String>,
+}
+
+const UNIT_SEP: &str = "\u{1f}";
+
+/// Live parties of the entity that share a tax number, an email or a
+/// normalized name with `probe`, excluding `exclude` and any merged-away party.
+pub async fn find_duplicates(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    probe: &DuplicateProbe,
+    exclude: Option<Uuid>,
+) -> Result<Vec<DuplicateMatch>, MasterDataError> {
+    let name = probe
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    if name.is_none() && probe.emails.is_empty() && probe.tax_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let emails: Vec<String> = probe
+        .emails
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .collect();
+    let rows = tx
+        .query_all(rowutil::stmt(
+            "SELECT p.party_id::text AS party_id, p.display_name, p.status, \
+                    p.row_version::text AS row_version, \
+                    ($3::text IS NOT NULL AND party_name_key(p.display_name) = party_name_key($3) \
+                     AND party_name_key($3) <> '') AS by_name, \
+                    EXISTS (SELECT 1 FROM party_contact_channels c \
+                             WHERE c.party_id = p.party_id AND c.channel = 'EMAIL' \
+                               AND lower(c.channel_value) = ANY(string_to_array($4, chr(31)))) AS by_email, \
+                    EXISTS (SELECT 1 FROM party_tax_identities t \
+                             WHERE t.party_id = p.party_id \
+                               AND t.identity_value = ANY(string_to_array($5, chr(31)))) AS by_tax, \
+                    (SELECT c.channel_value FROM party_contact_channels c \
+                      WHERE c.party_id = p.party_id AND c.channel = 'EMAIL' \
+                      ORDER BY c.is_primary DESC, c.created_at, c.contact_channel_id LIMIT 1) AS email, \
+                    (SELECT t.identity_value FROM party_tax_identities t \
+                      WHERE t.party_id = p.party_id \
+                      ORDER BY t.jurisdiction, t.identity_type LIMIT 1) AS tax_id \
+             FROM parties p \
+             WHERE p.entity_id = $1::uuid \
+               AND ($2::uuid IS NULL OR p.party_id <> $2::uuid) \
+               AND NOT EXISTS (SELECT 1 FROM party_aliases a WHERE a.alias_party_id = p.party_id) \
+               AND ( ($3::text IS NOT NULL AND party_name_key($3) <> '' \
+                      AND party_name_key(p.display_name) = party_name_key($3)) \
+                  OR EXISTS (SELECT 1 FROM party_contact_channels c \
+                              WHERE c.party_id = p.party_id AND c.channel = 'EMAIL' \
+                                AND lower(c.channel_value) = ANY(string_to_array($4, chr(31)))) \
+                  OR EXISTS (SELECT 1 FROM party_tax_identities t \
+                              WHERE t.party_id = p.party_id \
+                                AND t.identity_value = ANY(string_to_array($5, chr(31)))) ) \
+             ORDER BY lower(p.display_name), p.party_id LIMIT 20",
+            vec![
+                entity_id.to_string().into(),
+                exclude.map(|u| u.to_string()).into(),
+                name.map(str::to_string).into(),
+                emails.join(UNIT_SEP).into(),
+                probe.tax_ids.join(UNIT_SEP).into(),
+            ],
+        ))
+        .await?;
+    rows.iter()
+        .map(|r| {
+            let mut reasons = Vec::new();
+            if r.try_get::<bool>("", "by_tax").unwrap_or(false) {
+                reasons.push("tax_id");
+            }
+            if r.try_get::<bool>("", "by_email").unwrap_or(false) {
+                reasons.push("email");
+            }
+            if r.try_get::<bool>("", "by_name").unwrap_or(false) {
+                reasons.push("name");
+            }
+            Ok(DuplicateMatch {
+                party_id: rowutil::req_uuid(rowutil::opt_str(r, "party_id")?, "party_id")?,
+                display_name: rowutil::req_str(r, "display_name")?,
+                status: PartyStatus::parse(&rowutil::req_str(r, "status")?)
+                    .ok_or_else(|| MasterDataError::dependency("party_status_decode"))?,
+                reasons,
+                email: rowutil::opt_str(r, "email")?,
+                tax_id: rowutil::opt_str(r, "tax_id")?,
+                row_version: rowutil::req_i64(r, "row_version")?,
+            })
+        })
+        .collect()
+}
+
+/// The probe for a stored party: its name, every email and every tax number.
+pub async fn probe_of(
+    tx: &DatabaseTransaction,
+    party_id: Uuid,
+) -> Result<DuplicateProbe, MasterDataError> {
+    let name = get(tx, party_id).await?.map(|p| p.display_name);
+    let emails = tx
+        .query_all(rowutil::stmt(
+            "SELECT channel_value FROM party_contact_channels \
+             WHERE party_id = $1::uuid AND channel = 'EMAIL'",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(|r| rowutil::req_str(r, "channel_value"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tax_ids = tx
+        .query_all(rowutil::stmt(
+            "SELECT identity_value FROM party_tax_identities WHERE party_id = $1::uuid",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(|r| rowutil::req_str(r, "identity_value"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(DuplicateProbe {
+        name,
+        emails,
+        tax_ids,
+    })
+}
+
+/// Which parts of a write to check for duplicates. A create touches everything;
+/// an update only what it changed, so editing a note never trips on an old,
+/// already-accepted duplicate.
+#[derive(Debug, Clone, Copy)]
+pub struct Touched {
+    pub name: bool,
+    pub email: bool,
+    pub tax: bool,
+}
+
+/// After a write: refuse a duplicate tax number unless acknowledged
+/// (`duplicate_party:<ids>`), and return name and email matches as warnings.
+pub async fn check_duplicates(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    party_id: Uuid,
+    touched: Touched,
+    acknowledged: bool,
+) -> Result<Vec<validate::Warning>, MasterDataError> {
+    let mut probe = probe_of(tx, party_id).await?;
+    if !touched.name {
+        probe.name = None;
+    }
+    if !touched.email {
+        probe.emails.clear();
+    }
+    if !touched.tax {
+        probe.tax_ids.clear();
+    }
+    let matches = find_duplicates(tx, entity_id, &probe, Some(party_id)).await?;
+    let by_tax: Vec<String> = matches
+        .iter()
+        .filter(|m| m.reasons.contains(&"tax_id"))
+        .map(|m| m.party_id.to_string())
+        .collect();
+    if !by_tax.is_empty() && !acknowledged {
+        return Err(MasterDataError::forbidden(format!(
+            "duplicate_party:{}",
+            by_tax.join(",")
+        )));
+    }
+    let mut out = Vec::new();
+    for (reason, code, what) in [
+        ("name", "duplicate_name", "a similar name"),
+        ("email", "duplicate_email", "the same email address"),
+        ("tax_id", "duplicate_tax_id", "the same tax number"),
+    ] {
+        let ids: Vec<String> = matches
+            .iter()
+            .filter(|m| m.reasons.contains(&reason) && (reason != "tax_id" || acknowledged))
+            .map(|m| m.party_id.to_string())
+            .collect();
+        if !ids.is_empty() {
+            out.push(validate::Warning {
+                code,
+                message: format!(
+                    "{} other record{} {} {}.",
+                    ids.len(),
+                    if ids.len() == 1 { "" } else { "s" },
+                    if ids.len() == 1 { "has" } else { "have" },
+                    what
+                ),
+                address_id: None,
+                party_ids: ids,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The facts the record warnings read, loaded inside the caller's transaction.

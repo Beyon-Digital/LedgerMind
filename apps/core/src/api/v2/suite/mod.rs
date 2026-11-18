@@ -23,6 +23,7 @@ pub static OPS: &[&str] = &[
     crate::finance::vault::STORE_OPERATION,
     "close.period.request_reopen",
     "close.fiscal_year.open",
+    crate::finance::commercial::master_data::OP_PARTY_MERGE,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -59,6 +60,35 @@ async fn store_bank_detail(
                         .await
                         .map_err(ApiErr::from)?,
                 )
+            })
+        },
+    )
+    .await
+}
+
+/// `commercial.party.merge` — fold one party into another (spec
+/// party-item-data 3.4). Keeps both histories and rewrites no posted document.
+async fn merge_party(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_PARTY_MERGE,
+        |c| {
+            Box::pin(async move {
+                let spec = crate::finance::commercial::master_data::PartyMergeSpec {
+                    source_party_id: c.uuid("source_party_id")?,
+                    target_party_id: c.uuid("target_party_id")?,
+                    expected_source_version: c.i64("expected_source_version")?,
+                    expected_target_version: c.i64("expected_target_version")?,
+                };
+                Ok(crate::finance::commercial::master_data::merge_parties(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec,
+                )
+                .await?)
             })
         },
     )
@@ -126,5 +156,9 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/close.fiscal_year.open",
             post(open_fiscal_year),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.merge",
+            post(merge_party),
         )
 }

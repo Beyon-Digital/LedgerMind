@@ -223,6 +223,19 @@ export interface PartyTaxIdentity {
   checksum_valid?: boolean;
 }
 
+/** Why a party looks like another: `tax_id`, `name` or `email`. */
+export type DuplicateReason = "tax_id" | "name" | "email";
+
+export interface PartyDuplicate {
+  party_id: string;
+  display_name: string;
+  status: "ACTIVE" | "INACTIVE";
+  reasons: DuplicateReason[];
+  email: string | null;
+  tax_id: string | null;
+  row_version: number;
+}
+
 export type TaxTreatment = "REGISTERED" | "UNREGISTERED" | "COMPOSITION" | "SEZ" | "OVERSEAS";
 
 /** A thing to check on the record. A warning never blocks a save. */
@@ -257,6 +270,11 @@ export interface PartyRecord {
   default_currency: string | null;
   tax_treatment: TaxTreatment | null;
   warnings: PartyWarning[];
+  /** Other live parties that share a tax number, name or email with this one. */
+  duplicates: PartyDuplicate[];
+  /** Set when this party was merged into another; it is inactive and read-only. */
+  merged_into: { party_id: string; display_name: string } | null;
+  merged_from: Array<{ party_id: string; display_name: string; merged_at: string }>;
   addresses: PartyAddress[];
   channels: PartyChannel[];
   tax_identities: PartyTaxIdentity[];
@@ -316,6 +334,15 @@ export interface PartyPatch {
   credit_limit?: string;
   default_currency?: string;
   tax_treatment?: TaxTreatment;
+  /** Fields to empty. Setting and clearing the same field in one update is refused. */
+  clear_fields?: Array<
+    "credit_limit" | "default_currency" | "tax_treatment" | "default_payment_terms" | "notes"
+  >;
+  remove_address_ids?: string[];
+  remove_channel_ids?: string[];
+  remove_tax_identities?: Array<{ jurisdiction: string; identity_type: string }>;
+  /** Save even though another party holds the same tax number. */
+  acknowledge_duplicates?: boolean;
   open_roles?: PartyRole[];
   close_roles?: PartyRole[];
   addresses?: AddressChange[];
@@ -349,7 +376,46 @@ export async function updateParty(
   if (patch.credit_limit !== undefined) payload.credit_limit = patch.credit_limit;
   if (patch.default_currency !== undefined) payload.default_currency = patch.default_currency;
   if (patch.tax_treatment !== undefined) payload.tax_treatment = patch.tax_treatment;
+  if (patch.clear_fields?.length) payload.clear_fields = patch.clear_fields;
+  if (patch.remove_address_ids?.length) payload.remove_address_ids = patch.remove_address_ids;
+  if (patch.remove_channel_ids?.length) payload.remove_channel_ids = patch.remove_channel_ids;
+  if (patch.remove_tax_identities?.length)
+    payload.remove_tax_identities = patch.remove_tax_identities as unknown as JsonRecord[];
+  if (patch.acknowledge_duplicates) payload.acknowledge_duplicates = true;
   const result = await command("commercial.party.update", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  return result;
+}
+
+/** Parties that look like the one being typed (spec 3.3). Used before saving. */
+export async function findPartyDuplicates(
+  params: { name?: string; email?: string; tax_id?: string; exclude_party_id?: string },
+  options: CallOptions = {},
+): Promise<PartyDuplicate[]> {
+  const page = await read<{ items: PartyDuplicate[] }>(
+    "commercial",
+    "find_party_duplicates",
+    params,
+    options,
+  );
+  return page.items ?? [];
+}
+
+/** `commercial.party.merge`: keep `target`, fold `source` into it. History and
+ * posted documents are not rewritten; the source id resolves to the target. */
+export async function mergeParties(
+  source: Pick<PartyRecord, "party_id" | "row_version">,
+  target: Pick<PartyRecord, "party_id" | "row_version">,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<ExecutionResult> {
+  const payload: JsonRecord = {
+    source_party_id: source.party_id,
+    target_party_id: target.party_id,
+    expected_source_version: source.row_version,
+    expected_target_version: target.row_version,
+  };
+  const result = await command("commercial.party.merge", payload, attemptKey, options);
   if (!succeeded(result)) throw new Error(failureMessage(result));
   return result;
 }

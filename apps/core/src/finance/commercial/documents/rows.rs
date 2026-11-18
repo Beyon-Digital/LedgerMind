@@ -1050,3 +1050,35 @@ pub async fn update_fulfillment(
     }
     Ok(())
 }
+
+/// A party id that was merged into another resolves to the survivor, so a
+/// stale id never starts a document on a merged-away record (spec party-item-data
+/// 3.5). Nothing already stored is rewritten; only the id a NEW or edited draft
+/// is given changes. A schema without `party_aliases` (a tenant that has not
+/// applied the merge migration yet) leaves the id as it is.
+pub async fn resolve_party_alias(
+    tx: &DatabaseTransaction,
+    party_id: Uuid,
+) -> Result<Uuid, DocumentError> {
+    let has = tx
+        .query_one(ru::stmt(
+            "SELECT to_regclass('party_aliases') IS NOT NULL AS has",
+            vec![],
+        ))
+        .await?
+        .map(|r| r.try_get::<bool>("", "has").unwrap_or(false))
+        .unwrap_or(false);
+    if !has {
+        return Ok(party_id);
+    }
+    let row = tx
+        .query_one(ru::stmt(
+            "SELECT resolve_party($1::uuid)::text AS id",
+            vec![party_id.to_string().into()],
+        ))
+        .await?;
+    match row {
+        Some(r) => Ok(ru::req_uuid(&r, "id")?),
+        None => Ok(party_id),
+    }
+}

@@ -13,8 +13,9 @@ use core_lib::finance::authorization::ResolvedExecutionContext;
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{
-    AddressInput, AddressKind, ChannelInput, ChannelKind, PartyCreateSpec, PartyKind,
-    PartyRoleKind, PartyUpdateSpec, TaxIdentityInput, TaxTreatment, TermsSpec,
+    AddressInput, AddressKind, ChannelInput, ChannelKind, PartyClearField, PartyCreateSpec,
+    PartyKind, PartyMergeSpec, PartyRoleKind, PartyStatus, PartyUpdateSpec, TaxIdentityInput,
+    TaxIdentityKey, TaxTreatment, TermsSpec,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
 use serde_json::Value as Json;
@@ -148,6 +149,7 @@ pub fn spec(name: &str) -> PartyCreateSpec {
         credit_limit: None,
         default_currency: None,
         tax_treatment: None,
+        acknowledge_duplicates: false,
         roles: vec![PartyRoleKind::Customer],
         addresses: vec![],
         channels: vec![],
@@ -166,6 +168,11 @@ pub fn update(party_id: uuid::Uuid, version: i64) -> PartyUpdateSpec {
         credit_limit: None,
         default_currency: None,
         tax_treatment: None,
+        clear_fields: vec![],
+        remove_address_ids: vec![],
+        remove_channel_ids: vec![],
+        remove_tax_identities: vec![],
+        acknowledge_duplicates: false,
         open_roles: vec![],
         close_roles: vec![],
         addresses: vec![],
@@ -634,4 +641,626 @@ pub async fn p5_credit_limit_currency_and_treatment_round_trip(reg: &DbRegistry,
     let after = get_party(reg, t, &id.to_string()).await;
     assert_eq!(after["credit_limit"], "0.0001");
     assert_eq!(after["row_version"], p["row_version"]);
+}
+
+/// Run raw SQL in the tenant's schema (test fixtures: documents, open items).
+pub async fn exec(reg: &DbRegistry, t: &Tenant, sql: &str) {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    tx.execute_unprepared(sql)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    tx.commit().await.expect("commit");
+}
+
+pub async fn text_of(reg: &DbRegistry, t: &Tenant, query: &str) -> String {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let v: String = tx
+        .query_one(Statement::from_string(
+            DatabaseBackend::Postgres,
+            query.to_string(),
+        ))
+        .await
+        .expect("query")
+        .expect("row")
+        .try_get("", "v")
+        .expect("v");
+    tx.rollback().await.ok();
+    v
+}
+
+fn warning_codes(out: &Json) -> Vec<String> {
+    out["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// P7 — the normalized name key ignores case, punctuation, spacing and legal suffixes.
+// ---------------------------------------------------------------------------
+pub async fn p7_name_key_ignores_case_punctuation_spacing_and_legal_suffixes(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    let same: &[(&str, &str)] = &[
+        ("Acme Traders Pvt. Ltd.", "ACME  traders private limited"),
+        ("Smith & Sons", "smith and sons"),
+        ("Tata Consultancy Services Ltd", "tata consultancy services"),
+        ("Bright-Side Inc.", "bright side"),
+        ("  Zen   Co  ", "zen"),
+    ];
+    for (a, b) in same {
+        let n = text_of(
+            reg,
+            t,
+            &format!("SELECT (party_name_key('{a}') = party_name_key('{b}'))::text AS v"),
+        )
+        .await;
+        assert_eq!(n, "true", "{a} == {b}");
+        // Idempotent.
+        let again = text_of(
+            reg,
+            t,
+            &format!(
+                "SELECT (party_name_key(party_name_key('{a}')) = party_name_key('{a}'))::text AS v"
+            ),
+        )
+        .await;
+        assert_eq!(again, "true", "idempotent for {a}");
+    }
+    let different: &[(&str, &str)] = &[
+        ("Acme Traders", "Acme Trading"),
+        ("North Star", "South Star"),
+        ("Co", "Inc"),
+    ];
+    for (a, b) in different {
+        let n = text_of(
+            reg,
+            t,
+            &format!("SELECT (party_name_key('{a}') = party_name_key('{b}'))::text AS v"),
+        )
+        .await;
+        // A name made only of suffixes falls back to its plain folded form.
+        assert_eq!(n, "false", "{a} != {b}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P6 — duplicate detection on create and update.
+// ---------------------------------------------------------------------------
+pub async fn p6_duplicates_are_found_by_tax_number_name_and_email(reg: &DbRegistry, t: &Tenant) {
+    let mut a = spec("Acme Traders Pvt Ltd");
+    a.channels = vec![channel(ChannelKind::Email, "email", "AP@Acme.test", true)];
+    a.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZV")];
+    let (a_id, a_v) = make_party(reg, t, "p6-a", a).await;
+
+    // A different party raises nothing.
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p6-unrelated", spec("Zenith Logistics"))
+            .await
+            .unwrap(),
+        "unrelated",
+    );
+    assert!(warning_codes(&out).is_empty(), "{out}");
+
+    // Same normalized name: a warning, never a block.
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p6-name", spec("ACME traders private limited"))
+            .await
+            .unwrap(),
+        "name",
+    );
+    assert_eq!(warning_codes(&out), vec!["duplicate_name"]);
+    assert_eq!(out["warnings"][0]["party_ids"][0], a_id.to_string());
+
+    // Same email in another case: a warning.
+    let mut c = spec("Completely Different Name");
+    c.channels = vec![channel(ChannelKind::Email, "email", "ap@acme.TEST", true)];
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p6-email", c).await.unwrap(),
+        "email",
+    );
+    assert_eq!(warning_codes(&out), vec!["duplicate_email"]);
+
+    // Same tax number: refused, nothing is created.
+    let mut d = spec("Gstin Twin");
+    d.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZV")];
+    assert!(refused(
+        &md::create_party(reg, &t.ctx, "p6-tax", d.clone()).await
+    ));
+    assert_eq!(
+        count(
+            reg,
+            t,
+            "SELECT count(*) AS n FROM parties WHERE display_name = 'Gstin Twin'"
+        )
+        .await,
+        0
+    );
+    // Acknowledged: created, and the duplicate is still reported.
+    d.acknowledge_duplicates = true;
+    let out = committed(
+        md::create_party(reg, &t.ctx, "p6-tax-ack", d)
+            .await
+            .unwrap(),
+        "ack",
+    );
+    assert!(
+        warning_codes(&out).contains(&"duplicate_tax_id".to_string()),
+        "{out}"
+    );
+
+    // An update that touches nothing duplicate-relevant never trips on one that
+    // already exists.
+    let mut u = update(a_id, a_v);
+    u.notes = Some("A note".into());
+    let out = committed(
+        md::update_party(reg, &t.ctx, "p6-note", u).await.unwrap(),
+        "note",
+    );
+    assert!(
+        !warning_codes(&out)
+            .iter()
+            .any(|c| c.starts_with("duplicate_")),
+        "an unrelated edit is not noisy: {out}"
+    );
+
+    // Renaming onto an existing name warns; party never matches itself.
+    let (z, zv) = make_party(reg, t, "p6-z", spec("Quiet Co")).await;
+    let mut u = update(z, zv);
+    u.display_name = Some("Acme Traders".into());
+    let out = committed(
+        md::update_party(reg, &t.ctx, "p6-rename", u).await.unwrap(),
+        "rename",
+    );
+    assert!(warning_codes(&out).contains(&"duplicate_name".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// P8 + P9 — merge keeps history, rewrites nothing posted, and reads follow the alias.
+// ---------------------------------------------------------------------------
+pub async fn p8_merge_unions_records_and_rewrites_no_posted_document(reg: &DbRegistry, t: &Tenant) {
+    let entity = t.ctx.entity_id();
+    let mut src = spec("Old Name Traders");
+    src.roles = vec![PartyRoleKind::Customer];
+    src.credit_limit = Some("5000".into());
+    src.channels = vec![
+        channel(ChannelKind::Email, "email", "old@traders.test", true),
+        channel(ChannelKind::Phone, "phone", "+91 20 5550101", true),
+    ];
+    src.addresses = vec![address(
+        AddressKind::Billing,
+        "b",
+        "1 Old Road",
+        "Gujarat",
+        true,
+    )];
+    src.tax_identities = vec![
+        tax("IN", "PAN", "AAPFU0939F"),
+        tax("IN", "TAN", "PNEA12345B"),
+    ];
+    let (s_id, s_v) = make_party(reg, t, "p8-src", src).await;
+
+    let mut tgt = spec("New Name Traders");
+    tgt.roles = vec![PartyRoleKind::Vendor];
+    tgt.channels = vec![channel(
+        ChannelKind::Email,
+        "email",
+        "OLD@traders.test",
+        true,
+    )];
+    tgt.tax_identities = vec![tax("IN", "PAN", "AAACM5586C")];
+    let (t_id, t_v) = make_party(reg, t, "p8-tgt", tgt).await;
+
+    // A posted-looking document and line on the source, fingerprinted.
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO commercial_headers_v2(header_id, entity_id, document_kind, status, party_id, temporary_ref, currency, created_command_id, created_by_kind, created_by_id) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000a1','{entity}','INVOICE','DRAFT','{s_id}','DRAFT-P8','INR','cccccccc-0000-0000-0000-000000000002','USER','dddddddd-0000-0000-0000-000000000001'); \
+             INSERT INTO commercial_lines_v2(line_id, header_id, entity_id, ordinal, description, quantity, unit_price, extended, tax_base, net_amount, tax_amount, gross_amount) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000b1','eeeeeeee-0000-0000-0000-0000000000a1','{entity}',1,'Consulting',1,100,100,100,100,18,118);"
+        ),
+    )
+    .await;
+    let fingerprint = "SELECT md5((SELECT h::text FROM commercial_headers_v2 h WHERE header_id = 'eeeeeeee-0000-0000-0000-0000000000a1') \
+                              || (SELECT l::text FROM commercial_lines_v2 l WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000b1')) AS v";
+    let before = text_of(reg, t, fingerprint).await;
+
+    // Refusals first: self, stale version, wrong entity-less id.
+    let m = |sv, tv| PartyMergeSpec {
+        source_party_id: s_id,
+        target_party_id: t_id,
+        expected_source_version: sv,
+        expected_target_version: tv,
+    };
+    assert!(
+        refused(
+            &md::merge_parties(
+                reg,
+                &t.ctx,
+                "p8-self",
+                PartyMergeSpec {
+                    source_party_id: s_id,
+                    target_party_id: s_id,
+                    expected_source_version: s_v,
+                    expected_target_version: s_v,
+                }
+            )
+            .await
+        ),
+        "a party cannot merge into itself"
+    );
+    assert!(
+        refused(&md::merge_parties(reg, &t.ctx, "p8-stale", m(s_v + 5, t_v)).await),
+        "stale version refused"
+    );
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM party_aliases").await,
+        0,
+        "refusals leave no alias"
+    );
+
+    let out = committed(
+        md::merge_parties(reg, &t.ctx, "p8-merge", m(s_v, t_v))
+            .await
+            .expect("merge"),
+        "merge",
+    );
+    assert_eq!(out["roles_copied"], 1);
+    assert_eq!(
+        out["channels_copied"], 1,
+        "the shared email is not duplicated"
+    );
+    assert_eq!(out["addresses_copied"], 1);
+    assert_eq!(out["tax_identities_copied"], 1, "TAN is new, PAN conflicts");
+    assert_eq!(out["tax_identities_conflicting"], 1);
+
+    // The posted document and line are byte-identical.
+    assert_eq!(
+        text_of(reg, t, fingerprint).await,
+        before,
+        "no posted row was rewritten"
+    );
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM party_aliases").await,
+        1
+    );
+
+    // The source is history: inactive, annotated, readable, pointing at the survivor.
+    let src = get_party(reg, t, &s_id.to_string()).await;
+    assert_eq!(src["status"], "INACTIVE");
+    assert_eq!(src["merged_into"]["party_id"], t_id.to_string());
+    assert!(src["notes"]
+        .as_str()
+        .unwrap()
+        .contains("Merged into New Name Traders"));
+
+    // The survivor holds the union and keeps its own PAN.
+    let tgt = get_party(reg, t, &t_id.to_string()).await;
+    assert_eq!(tgt["roles"], serde_json::json!(["CUSTOMER", "VENDOR"]));
+    assert_eq!(
+        tgt["credit_limit"], "5000.0000",
+        "empty commercial field filled from the source"
+    );
+    assert_eq!(
+        tgt["channels"].as_array().unwrap().len(),
+        2,
+        "email shared, phone copied"
+    );
+    assert_eq!(tgt["addresses"].as_array().unwrap().len(), 1);
+    let pan = tgt["tax_identities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["identity_type"] == "PAN")
+        .unwrap();
+    assert_eq!(
+        pan["identity_value"], "AAACM5586C",
+        "the target's value wins"
+    );
+    assert!(tgt["tax_identities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["identity_type"] == "TAN"));
+    assert_eq!(tgt["merged_from"][0]["party_id"], s_id.to_string());
+
+    // Replay returns the original receipt; it does not merge twice.
+    let replay = md::merge_parties(reg, &t.ctx, "p8-merge", m(s_v, t_v))
+        .await
+        .expect("replay");
+    assert!(
+        matches!(replay, Execution::Replay { .. }),
+        "same key replays"
+    );
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM party_aliases").await,
+        1
+    );
+
+    // A merged-away party cannot be merged again, edited, or reactivated.
+    let (other, ov) = make_party(reg, t, "p8-other", spec("Other Traders")).await;
+    let again = PartyMergeSpec {
+        source_party_id: s_id,
+        target_party_id: other,
+        expected_source_version: s_v + 1,
+        expected_target_version: ov,
+    };
+    assert!(refused(
+        &md::merge_parties(reg, &t.ctx, "p8-again", again).await
+    ));
+    let mut u = update(s_id, s_v + 1);
+    u.status = Some(PartyStatus::Active);
+    assert!(
+        refused(&md::update_party(reg, &t.ctx, "p8-react", u).await),
+        "merged parties cannot be reactivated"
+    );
+    let mut u = update(s_id, s_v + 1);
+    u.notes = Some("edit".into());
+    assert!(
+        refused(&md::update_party(reg, &t.ctx, "p8-edit", u).await),
+        "merged parties are read-only"
+    );
+    // An inactive target is refused.
+    let (inactive, iv) = make_party(reg, t, "p8-inactive", spec("Dormant Co")).await;
+    let mut u = update(inactive, iv);
+    u.status = Some(PartyStatus::Inactive);
+    committed(
+        md::update_party(reg, &t.ctx, "p8-deact", u).await.unwrap(),
+        "deactivate",
+    );
+    let (x, xv) = make_party(reg, t, "p8-x", spec("Fresh Co")).await;
+    let into_inactive = PartyMergeSpec {
+        source_party_id: x,
+        target_party_id: inactive,
+        expected_source_version: xv,
+        expected_target_version: iv + 1,
+    };
+    assert!(refused(
+        &md::merge_parties(reg, &t.ctx, "p8-into-inactive", into_inactive).await
+    ));
+
+    // P9: party-scoped reads for the survivor include the source's documents,
+    // and a document started on the old id lands on the survivor.
+    for who in [t_id, s_id] {
+        let headers = read(
+            reg,
+            t,
+            "list_headers",
+            vec![
+                text(&entity.to_string()),
+                Value::String(None),
+                Value::String(None),
+                text(&who.to_string()),
+                Value::String(None),
+                Value::String(None),
+                Value::String(None),
+                Value::String(None),
+                Value::String(None),
+                Value::BigInt(Some(50)),
+            ],
+        )
+        .await;
+        assert!(
+            headers
+                .iter()
+                .any(|h| h["header_id"] == "eeeeeeee-0000-0000-0000-0000000000a1"),
+            "reading by {who} finds the source's document"
+        );
+    }
+    let conn = reg.dedicated_tenant_pool_connection().await.unwrap();
+    let tx = conn.begin().await.unwrap();
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .unwrap();
+    let resolved = core_lib::finance::commercial::documents::rows::resolve_party_alias(&tx, s_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved, t_id,
+        "a draft started on the merged-away id goes to the survivor"
+    );
+    assert_eq!(
+        core_lib::finance::commercial::documents::rows::resolve_party_alias(&tx, t_id)
+            .await
+            .unwrap(),
+        t_id
+    );
+    tx.rollback().await.ok();
+}
+
+// ---------------------------------------------------------------------------
+// P10 + P11 — clearing and removing really remove; reactivation restores.
+// ---------------------------------------------------------------------------
+pub async fn p10_clearing_and_removing_fields_removes_them_everywhere(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    let terms = make_terms(reg, t, "NET45", 45).await;
+    let mut s = spec("Clearable Co");
+    s.default_payment_terms_id = Some(terms.parse().unwrap());
+    s.credit_limit = Some("900".into());
+    s.default_currency = Some("INR".into());
+    s.tax_treatment = Some(TaxTreatment::Unregistered);
+    s.channels = vec![
+        channel(ChannelKind::Email, "email", "c@clear.test", true),
+        channel(ChannelKind::Phone, "phone", "+91 11 5550102", true),
+    ];
+    s.addresses = vec![address(
+        AddressKind::Billing,
+        "b",
+        "3 Clear Road",
+        "Kerala",
+        true,
+    )];
+    s.tax_identities = vec![tax("IN", "PAN", "AAPFU0939F")];
+    let (id, v) = make_party(reg, t, "p10-create", s).await;
+    let p = get_party(reg, t, &id.to_string()).await;
+    let chan = |kind: &str| -> uuid::Uuid {
+        p["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["channel"] == kind)
+            .unwrap()["channel_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let addr: uuid::Uuid = p["addresses"][0]["address_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Setting and clearing one field together is refused.
+    let mut bad = update(id, v);
+    bad.credit_limit = Some("1".into());
+    bad.clear_fields = vec![PartyClearField::CreditLimit];
+    assert!(refused(
+        &md::update_party(reg, &t.ctx, "p10-conflict", bad).await
+    ));
+
+    // A row that is not this party's is refused and nothing else is applied.
+    let (other, ov) = make_party(reg, t, "p10-other", spec("Neighbour Co")).await;
+    let mut foreign = update(other, ov);
+    foreign.remove_address_ids = vec![addr];
+    foreign.notes = Some("must not stick".into());
+    assert!(refused(
+        &md::update_party(reg, &t.ctx, "p10-foreign", foreign).await
+    ));
+    assert_eq!(get_party(reg, t, &other.to_string()).await["notes"], "");
+    assert_eq!(
+        get_party(reg, t, &id.to_string()).await["addresses"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Remove the email, the address and the tax number; clear the commercial fields.
+    let mut u = update(id, v);
+    u.remove_channel_ids = vec![chan("EMAIL")];
+    u.remove_address_ids = vec![addr];
+    u.remove_tax_identities = vec![TaxIdentityKey {
+        jurisdiction: "IN".into(),
+        identity_type: "pan".into(),
+    }];
+    u.clear_fields = vec![
+        PartyClearField::CreditLimit,
+        PartyClearField::DefaultCurrency,
+        PartyClearField::TaxTreatment,
+        PartyClearField::DefaultPaymentTerms,
+    ];
+    let out = committed(
+        md::update_party(reg, &t.ctx, "p10-clear", u).await.unwrap(),
+        "clear",
+    );
+    assert_eq!(
+        out["row_version"],
+        v + 1,
+        "one version for the whole change"
+    );
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(
+        p["channels"].as_array().unwrap().len(),
+        1,
+        "only the phone is left"
+    );
+    assert_eq!(p["channels"][0]["channel"], "PHONE");
+    assert_eq!(p["addresses"].as_array().unwrap().len(), 0);
+    assert_eq!(p["tax_identities"].as_array().unwrap().len(), 0);
+    assert!(
+        p["credit_limit"].is_null()
+            && p["default_currency"].is_null()
+            && p["tax_treatment"].is_null()
+    );
+    assert!(p["default_payment_terms_id"].is_null() && p["default_payment_terms"].is_null());
+    // Search and the contacts list read the same absence.
+    let found = read(
+        reg,
+        t,
+        "search_parties",
+        vec![
+            text(&t.ctx.entity_id().to_string()),
+            Value::String(None),
+            Value::String(None),
+            text("%Clearable%"),
+            Value::String(None),
+            Value::String(None),
+            Value::BigInt(Some(10)),
+        ],
+    )
+    .await;
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0]["email"].is_null(),
+        "the removed email is gone from search"
+    );
+    assert!(found[0]["tax_id"].is_null());
+
+    // Setting them again restores them.
+    let mut u = update(id, v + 1);
+    u.credit_limit = Some("42".into());
+    u.channels = vec![channel(
+        ChannelKind::Email,
+        "email",
+        "back@clear.test",
+        true,
+    )];
+    committed(
+        md::update_party(reg, &t.ctx, "p10-restore", u)
+            .await
+            .unwrap(),
+        "restore",
+    );
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(p["credit_limit"], "42.0000");
+    assert_eq!(p["channels"].as_array().unwrap().len(), 2);
+}
+
+pub async fn p11_reactivating_restores_the_same_party(reg: &DbRegistry, t: &Tenant) {
+    let mut s = spec("Sleepy Co");
+    s.channels = vec![channel(ChannelKind::Email, "email", "z@sleepy.test", true)];
+    let (id, v) = make_party(reg, t, "p11-create", s).await;
+    let mut u = update(id, v);
+    u.status = Some(PartyStatus::Inactive);
+    let off = committed(
+        md::update_party(reg, &t.ctx, "p11-off", u).await.unwrap(),
+        "off",
+    );
+    assert_eq!(off["status"], "INACTIVE");
+    let mut u = update(id, v + 1);
+    u.status = Some(PartyStatus::Active);
+    let on = committed(
+        md::update_party(reg, &t.ctx, "p11-on", u).await.unwrap(),
+        "on",
+    );
+    assert_eq!(on["status"], "ACTIVE");
+    assert_eq!(on["party_id"], id.to_string(), "same id");
+    let p = get_party(reg, t, &id.to_string()).await;
+    assert_eq!(p["channels"].as_array().unwrap().len(), 1, "history intact");
+    assert_eq!(p["row_version"], v + 2);
 }

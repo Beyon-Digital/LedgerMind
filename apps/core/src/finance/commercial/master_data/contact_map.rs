@@ -292,6 +292,7 @@ pub async fn import_batch(
             credit_limit: None,
             default_currency: None,
             tax_treatment: None,
+            acknowledge_duplicates: false,
             roles: vec![role],
             addresses: vec![],
             channels,

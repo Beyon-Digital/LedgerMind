@@ -3,6 +3,7 @@
 //! No React and no network, so every rule here has a plain unit test.
 
 import type {
+  DuplicateReason,
   AddressChange,
   AddressKind,
   ChannelKind,
@@ -300,6 +301,41 @@ export function identityReasonText(message: string): string | null {
     ["identity_value_empty", "Enter the number."],
     ["invalid_credit_limit", "The credit limit must be 0 or more, with at most four decimals."],
     ["invalid_default_currency", "Choose a three-letter currency code."],
+  ];
+  const hit = table.find(([key]) => message.includes(key));
+  return hit ? hit[1] : null;
+}
+
+const REASON_TEXT: Record<DuplicateReason, string> = {
+  tax_id: "same tax number",
+  name: "similar name",
+  email: "same email",
+};
+
+/** "same tax number, similar name" for a duplicate's reasons, strongest first. */
+export function duplicateReasons(reasons: readonly DuplicateReason[]): string {
+  const order: DuplicateReason[] = ["tax_id", "email", "name"];
+  return order
+    .filter((r) => reasons.includes(r))
+    .map((r) => REASON_TEXT[r])
+    .join(", ");
+}
+
+/** A sentence for the refusals this lane raises beyond tax numbers. */
+export function mergeReasonText(message: string): string | null {
+  const table: ReadonlyArray<[string, string]> = [
+    [
+      "duplicate_party",
+      "Another record already has this tax number. Review it, or save anyway if both are right.",
+    ],
+    ["merge_same_party", "Choose two different records."],
+    ["merge_target_inactive", "The record to keep must be active."],
+    ["merge_already_merged", "One of these records was already merged into another."],
+    [
+      "party_merged_cannot_reactivate",
+      "A merged record cannot be reactivated. Open the record it was merged into.",
+    ],
+    ["version_conflict", "Someone changed this record. Reload it and try again."],
   ];
   const hit = table.find(([key]) => message.includes(key));
   return hit ? hit[1] : null;

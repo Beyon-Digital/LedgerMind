@@ -1595,11 +1595,12 @@ async fn v2_allocation_reclass_tie_out() {
 
 /// Seed the legacy `contacts` table (it predates the canonical schema set —
 /// the template migration owns it, so the fixture creates it verbatim) plus
-/// one canonical party, then prove `reads/commercial/list_contacts` answers
-/// the UNION: unmapped legacy rows carry `party_id: null`, and after
-/// `commercial.contacts.import` the same rows re-list as editable parties.
+/// one canonical party, then prove `reads/commercial/list_contacts` is
+/// canonical only (roadmap phase 4): legacy rows do not list until
+/// `commercial.contacts.import` claims them as editable parties, and a party
+/// merged into another does not list at all.
 #[tokio::test]
-async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
+async fn v2_commercial_list_contacts_is_canonical_only() {
     let Some(fx) = fixture("v2contacts").await else {
         return;
     };
@@ -1651,7 +1652,7 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["state"], "SUCCEEDED", "{body}");
 
-    // Before import: the legacy CUSTOMER row lists unmapped.
+    // Before import: the legacy CUSTOMER row does not list; only parties do.
     let (status, body) = get(
         &fx,
         "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
@@ -1660,12 +1661,10 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     assert_eq!(body["ok"], true);
     let items = body["data"]["items"].as_array().expect("items array");
-    let ada = items
-        .iter()
-        .find(|c| c["name"] == "Ada Supplies")
-        .expect("legacy customer row");
-    assert!(ada["party_id"].is_null(), "unmapped pre-import: {ada}");
-    assert_eq!(ada["kind"], "CUSTOMER");
+    assert!(
+        items.iter().all(|c| c["name"] != "Ada Supplies"),
+        "the legacy table is no longer read by the list: {items:?}"
+    );
     let canon = items
         .iter()
         .find(|c| c["name"] == "Canonical Corp")
@@ -1732,6 +1731,67 @@ async fn v2_commercial_list_contacts_unions_legacy_and_parties() {
         .find(|c| c["name"] == "Ada Supplies")
         .expect("still listed");
     assert_eq!(ada["is_active"], false, "deactivated: {ada}");
+
+    // A party merged into another leaves the list; the survivor stays.
+    let (status, body) = cmd(
+        &fx,
+        "commercial.party.create",
+        "hc11c-party-2",
+        json!({
+            "display_name": "Canonical Corp Ltd",
+            "party_kind": "ORGANIZATION",
+            "notes": "",
+            "roles": ["CUSTOMER"],
+            "addresses": [], "channels": [], "tax_identities": []
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "SUCCEEDED", "{body}");
+    let (_, body) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
+    )
+    .await;
+    let items = body["data"]["items"].as_array().expect("items array");
+    let find = |name: &str| {
+        items
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("{name} listed"))
+            .clone()
+    };
+    let (survivor, twin) = (find("Canonical Corp"), find("Canonical Corp Ltd"));
+    let (status, body) = cmd(
+        &fx,
+        "commercial.party.merge",
+        "hc11c-merge-1",
+        json!({
+            "source_party_id": twin["party_id"],
+            "target_party_id": survivor["party_id"],
+            "expected_source_version": twin["row_version"],
+            "expected_target_version": survivor["row_version"],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "SUCCEEDED", "{body}");
+    let (_, body) = get(
+        &fx,
+        "/api/v2/finance/reads/commercial/list_contacts?kind=CUSTOMER",
+    )
+    .await;
+    let names: Vec<_> = body["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"Canonical Corp".to_string()));
+    assert!(
+        !names.contains(&"Canonical Corp Ltd".to_string()),
+        "the merged-away party is not listed: {names:?}"
+    );
 
     // Cursor paging: limit=1 emits a next_cursor that resumes after the
     // first row — no overlap, no drop.

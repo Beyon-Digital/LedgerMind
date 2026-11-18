@@ -21,6 +21,7 @@ caller's resolved context, returning `{ok, data}`. Lists return
 |---|---|---|
 | `commercial/search_parties` | `q`, `role` (CUSTOMER, VENDOR, PAYEE), `status` (ACTIVE default, INACTIVE, ANY), `limit`, `cursor` | `party:read`, `party:write` |
 | `commercial/get_party` | `party_id` | same |
+| `commercial/find_party_duplicates` | `name`, `email`, `tax_id`, `exclude_party_id` | `party:read`, `party:write` |
 | `commercial/list_beneficiaries` | `party_id`, `status` | same |
 | `commercial/list_payment_terms` | none | same |
 | `commercial/list_headers` | `kind`, `status` (DRAFT, ISSUED, VOID), `party_id`, `from`, `to`, `q`, `limit`, `cursor` | `party:read`, `invoice:draft`, `bill:draft`, `report:export` |
@@ -48,6 +49,18 @@ Notes:
   the same kind, and marking a channel primary demotes the other primary channel of
   the same type. `default_payment_terms_id` on create or update must name a
   `payment_terms` row of the entity.
+* `get_party` also returns `credit_limit` (four-digit decimal text), `default_currency`,
+  `tax_treatment`, `warnings` (`state_mismatch`, `missing_gstin`; never blocking), each
+  GSTIN's `state_name`, `pan` and `checksum_valid`, `duplicates` (other live parties
+  sharing a tax number, email or normalized name, with `reasons`), `merged_into`
+  (set when the party was merged away; it is inactive and read-only) and `merged_from`.
+* `find_party_duplicates` is the same lookup for a draft that is not saved yet. A
+  normalized name ignores case, punctuation, spacing and legal suffixes (`Pvt Ltd`,
+  `Private Limited`, `LLP`, `Inc`, and similar).
+* `list_contacts` is canonical only: it reads `parties` and no longer the legacy
+  `contacts` table, and it omits parties merged into another. Clients do not run
+  `commercial.contacts.import` on load. `list_headers`, AR and AP party filters
+  match the surviving party and every id merged into it.
 * `list_beneficiaries` never returns the sealed reference or detail hash.
 * `list_headers` includes DRAFT documents. A draft's header totals are zero until
   issue, so each row also carries `lines_gross_total`.
@@ -57,6 +70,30 @@ Notes:
   MALFORMED, DUPLICATE) so an import can be reviewed.
 
 ## Commands
+
+### `commercial.party.update` additions (`party:write`)
+
+`clear_fields` (`credit_limit`, `default_currency`, `tax_treatment`,
+`default_payment_terms`), `remove_address_ids`, `remove_channel_ids` and
+`remove_tax_identities` (`[{jurisdiction, identity_type}]`) empty or delete the named
+data; naming a field that is also set is refused, and an id that is not the party's is
+`RESOURCE_NOT_FOUND` for the whole command. Status `ACTIVE` reactivates an inactive
+party, except one merged away. Tax numbers are normalized and checked per type;
+a refusal is `FORBIDDEN` with reason `invalid_tax_identity:<reason>`. A tax number
+already held by another live party is refused as `FORBIDDEN` `duplicate_party:<ids>`
+unless `acknowledge_duplicates` is true (also on `commercial.party.create`); similar
+names and emails only add `duplicate_name` / `duplicate_email` entries to the result's
+`warnings`.
+
+### `commercial.party.merge` (`party:write`)
+
+`{source_party_id, target_party_id, expected_source_version, expected_target_version}`.
+Records an alias from the source to the target, sets the source inactive and read-only,
+and copies to the target whatever it lacks: open roles, contact channels, addresses,
+tax numbers (the target's own value wins) and empty commercial fields. Nothing posted
+changes. Refused when the ids are equal, a version is stale, either party is already
+merged, or the target is inactive. A draft document started on a merged-away id is
+created on the survivor.
 
 ### `commercial.bank_detail.store` (`party:write`)
 

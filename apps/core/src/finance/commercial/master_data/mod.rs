@@ -27,6 +27,7 @@ pub mod catalog;
 pub mod contact_map;
 pub mod digest;
 pub mod error;
+pub mod merge;
 pub mod parties;
 pub mod rowutil;
 pub mod service;
@@ -41,17 +42,18 @@ mod ddl;
 pub use ddl::TENANT_DDL;
 pub use error::MasterDataError;
 pub use service::{
-    create_party, import_contacts, map_account_role, map_contact, register_beneficiary,
-    revise_beneficiary, update_party, upsert_catalog_item, upsert_terms, OP_ACCOUNT_ROLE_MAP,
-    OP_BENEFICIARY_REGISTER, OP_BENEFICIARY_REVISE, OP_CATALOG_UPSERT, OP_CONTACTS_IMPORT,
-    OP_CONTACT_MAP, OP_PARTY_CREATE, OP_PARTY_UPDATE, OP_TERMS_UPSERT,
+    create_party, import_contacts, map_account_role, map_contact, merge_parties,
+    register_beneficiary, revise_beneficiary, update_party, upsert_catalog_item, upsert_terms,
+    OP_ACCOUNT_ROLE_MAP, OP_BENEFICIARY_REGISTER, OP_BENEFICIARY_REVISE, OP_CATALOG_UPSERT,
+    OP_CONTACTS_IMPORT, OP_CONTACT_MAP, OP_PARTY_CREATE, OP_PARTY_MERGE, OP_PARTY_UPDATE,
+    OP_TERMS_UPSERT,
 };
 pub use types::{
     AccountRole, AccountRoleMapping, AccountRoleSpec, AddressInput, BeneficiaryDetail,
     BeneficiaryRevision, BeneficiaryRevisionSpec, BeneficiarySpec, BeneficiaryStatus, CatalogItem,
     CatalogItemKind, CatalogItemSpec, CatalogItemStatus, ChannelInput, ChannelKind, ContactMapSpec,
-    ImportReport, ImportSpec, LegacyContactMap, MapOrigin, Party, PartyAddress,
-    PartyContactChannel, PartyCreateSpec, PartyKind, PartyRole, PartyRoleKind, PartyStatus,
-    PartyTaxIdentity, PartyUpdateSpec, PaymentTerms, Price, PriceInput, TaxIdentityInput,
-    TaxTreatment, TermsSpec, UomDimension, UomInput,
+    DuplicateMatch, ImportReport, ImportSpec, LegacyContactMap, MapOrigin, Party, PartyAddress,
+    PartyClearField, PartyContactChannel, PartyCreateSpec, PartyKind, PartyMergeSpec, PartyRole,
+    PartyRoleKind, PartyStatus, PartyTaxIdentity, PartyUpdateSpec, PaymentTerms, Price, PriceInput,
+    TaxIdentityInput, TaxIdentityKey, TaxTreatment, TermsSpec, UomDimension, UomInput,
 };
