@@ -123,6 +123,17 @@ pub trait ReachTool: Send + Sync + 'static {
         true
     }
     fn undo(&self) -> Undo;
+    /// The groups this tool belongs to; a profile's reach grant names the groups
+    /// it may use (`grants.rs`).
+    fn groups(&self) -> &'static [&'static str];
+    /// What the model reads (at most 240 characters).
+    fn description(&self) -> &'static str;
+    /// JSON Schema for the model-facing arguments (`additionalProperties: false`).
+    fn schema(&self) -> Value;
+    /// The tenant scope the approving click must hold, re-checked at execution.
+    fn required_scope(&self) -> &'static str {
+        "ledger:write"
+    }
     /// Reject unknown keys, floats and model-supplied pinned keys; apply pins;
     /// canonicalise values. Must be idempotent: `normalise(normalise(x)) ==
     /// normalise(x)`. Never rounds a decimal.

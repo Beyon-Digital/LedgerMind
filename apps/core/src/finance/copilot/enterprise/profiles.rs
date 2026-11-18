@@ -149,7 +149,12 @@ pub const PROFILES: &[AgentProfile] = &[
             "sme.preview_record_payment",
         ],
         ALL_MODES,
-        &[capability::PARTY_READ, capability::PAYMENT_RECORD],
+        &[
+            capability::PARTY_READ,
+            capability::PAYMENT_RECORD,
+            // Phase 2b slice 1: the draft-bill reach tool (ceilings only subtract).
+            capability::BILL_DRAFT,
+        ],
         EffectClass::Preview,
         50,
         200

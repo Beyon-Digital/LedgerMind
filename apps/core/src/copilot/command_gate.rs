@@ -270,6 +270,81 @@ pub async fn submit(
     })
 }
 
+/// What `submit_reach` produced: the perimeter's gate result plus the typed gate
+/// outcome (business ids, policy decision) for per-tool summaries. `act` is
+/// `None` when the scope check refused before anything was audited.
+pub struct ReachSubmit {
+    pub gate: GateResult,
+    pub act: Option<act_gate::ActGateResult>,
+}
+
+/// Scope-check, audit, then submit one staged reach command through the
+/// governed gate (`act_gate::submit_command`). Mirrors [`submit`]: deny by
+/// default BEFORE any audit, audit BEFORE forwarding, and a failed audit write
+/// blocks the call.
+pub async fn submit_reach(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    staged: &crate::finance::copilot::reach::StagedWrite,
+    binding: &crate::finance::copilot::reach::ReachBinding,
+    execution_id: Option<Uuid>,
+    origin: Origin,
+) -> Result<ReachSubmit, CopilotStoreError> {
+    let required = staged.tool().required_scope();
+    if !ctx.scopes.iter().any(|s| s == required) {
+        return Ok(ReachSubmit {
+            gate: GateResult::denied(),
+            act: None,
+        });
+    }
+    let audit = store::append_audit(
+        registry,
+        ctx,
+        AIActionAuditRecord {
+            id: None,
+            tenant_id: None,
+            user_id: None,
+            capability: crate::copilot::tools::CAPABILITY_TOOL.to_string(),
+            action_kind: ACTION_KIND_COMMAND_SUBMITTED.to_string(),
+            operation_ref: Some(staged.tool().name().to_string()),
+            lm_invocation_ref: execution_id.map(|id| format!("execution:{id}")),
+            created_at: None,
+        },
+    )
+    .await
+    .map_err(|_| AuditUnavailableError::new(&ctx.tenant_id))
+    .map_err(|e| {
+        CopilotStoreError::Persistence(crate::errors::PersistenceError::Storage(e.to_string()))
+    })?;
+    let act = act_gate::submit_command(registry, ctx, staged, binding, execution_id, origin)
+        .await
+        .map_err(CopilotStoreError::Persistence)?;
+    let gate = gate_result_from_act(&act, audit.id);
+    Ok(ReachSubmit {
+        gate,
+        act: Some(act),
+    })
+}
+
+/// Fold a typed gate outcome into the perimeter's gate shape. A policy DENY or
+/// any other refusal INSIDE the gate is carried in `status` (success=false and
+/// the reason), not as a missing scope: `authorization_denied` stays false so a
+/// caller never reads it as "scope revoked".
+pub fn gate_result_from_act(act: &act_gate::ActGateResult, audit_id: Option<Uuid>) -> GateResult {
+    let outcome = ForwardOutcome::from_act(act.clone_for_gate());
+    GateResult {
+        submitted: true,
+        authorization_denied: false,
+        status: if outcome.ambiguous {
+            None
+        } else {
+            Some(GateOutcome::from_commit(outcome.commit))
+        },
+        audit_id,
+        held: outcome.held,
+    }
+}
+
 async fn forward(
     registry: &DbRegistry,
     ctx: &TenantContext,

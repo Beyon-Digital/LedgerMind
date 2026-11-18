@@ -125,6 +125,7 @@ fn req(message: &str) -> StartRunRequest {
         step_budget: None,
         tool_call_budget: None,
         token_budget: None,
+        profile: None,
     }
 }
 
