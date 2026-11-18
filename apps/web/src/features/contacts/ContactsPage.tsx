@@ -15,36 +15,35 @@ import {
 import { activeTenantId } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { accountingApi, type Contact } from "../../lib/accounting-api";
+import { navigate } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 
-interface EditorState {
-  contact: Contact | null;
-  open: boolean;
+/** The record page a party opens on: details, addresses, tax numbers, terms. */
+function recordHref(kind: "CUSTOMER" | "VENDOR", partyId: string): string {
+  return `/app/tools/${kind === "CUSTOMER" ? "customers" : "vendors"}/${encodeURIComponent(partyId)}`;
 }
 
+/** Creates the party with the basics, then opens its record so the rest
+ * (addresses, tax numbers, terms, bank details) is added where it is shown. */
 function ContactEditor({
-  state,
+  open,
   kind,
   singular,
   onClose,
 }: {
-  state: EditorState;
+  open: boolean;
   kind: "CUSTOMER" | "VENDOR";
   singular: string;
   onClose: () => void;
 }): React.JSX.Element {
-  const editing = state.contact;
-  const [name, setName] = useState(editing?.name ?? "");
-  const [email, setEmail] = useState(editing?.email ?? "");
-  const [phone, setPhone] = useState(editing?.phone ?? "");
-  const [notes, setNotes] = useState(editing?.notes ?? "");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
   const queryClient = useQueryClient();
   const save = useMutation({
-    mutationFn: () =>
-      editing
-        ? accountingApi.updateContact(editing, { name, email, phone, notes })
-        : accountingApi.createContact({ kind, name, email, phone, notes }),
+    mutationFn: () => accountingApi.createContact({ kind, name, email, phone, notes }),
     onSuccess: () =>
       queryClient.invalidateQueries({
         queryKey: workspaceKeys.contacts(activeTenantId() ?? "default"),
@@ -54,21 +53,20 @@ function ContactEditor({
     event.preventDefault();
     setError("");
     try {
-      await save.mutateAsync();
+      const result = await save.mutateAsync();
+      const created = (result.receipt?.result as { party_id?: string } | null | undefined)
+        ?.party_id;
       onClose();
+      if (created) navigate(recordHref(kind, created));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `${singular} could not be saved.`);
     }
   };
   return (
     <Modal
-      open={state.open}
-      title={editing ? `Edit ${singular.toLowerCase()}` : `New ${singular.toLowerCase()}`}
-      description={
-        editing
-          ? `Updates ${editing.name}'s ${singular.toLowerCase()} record.`
-          : `Adds a ${singular.toLowerCase()} record to this workspace.`
-      }
+      open={open}
+      title={`New ${singular.toLowerCase()}`}
+      description={`Adds a ${singular.toLowerCase()} to this workspace. You can add addresses, tax numbers and terms next.`}
       onClose={onClose}
       footer={
         <>
@@ -76,7 +74,7 @@ function ContactEditor({
             Cancel
           </Button>
           <Button type="submit" form="contact-editor-form" loading={save.isPending}>
-            {editing ? "Save changes" : `Create ${singular.toLowerCase()}`}
+            {`Create ${singular.toLowerCase()}`}
           </Button>
         </>
       }
@@ -142,7 +140,7 @@ export function ContactsPage({
   description: string;
   singular: string;
 }): React.JSX.Element {
-  const [editor, setEditor] = useState<EditorState>({ open: false, contact: null });
+  const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState("");
   const queryClient = useQueryClient();
   const contactsQuery = useQuery({
@@ -167,7 +165,7 @@ export function ContactsPage({
         title={title}
         subtitle={description}
         actions={
-          <Button icon="plus" onClick={() => setEditor({ open: true, contact: null })}>
+          <Button icon="plus" onClick={() => setCreating(true)}>
             New {singular.toLowerCase()}
           </Button>
         }
@@ -187,7 +185,7 @@ export function ContactsPage({
           title: `No ${title.toLowerCase()} yet`,
           body: `Create your first ${singular.toLowerCase()} to start building the book.`,
           action: (
-            <Button variant="secondary" onClick={() => setEditor({ open: true, contact: null })}>
+            <Button variant="secondary" onClick={() => setCreating(true)}>
               New {singular.toLowerCase()}
             </Button>
           ),
@@ -217,17 +215,16 @@ export function ContactsPage({
                 </button>
               ) : undefined
             }
-            onClick={() => setEditor({ open: true, contact })}
+            onClick={
+              contact.party_id != null
+                ? () => navigate(recordHref(kind, contact.party_id as string))
+                : undefined
+            }
           />
         ))}
       </DataCard>
-      {editor.open ? (
-        <ContactEditor
-          state={editor}
-          kind={kind}
-          singular={singular}
-          onClose={() => setEditor({ open: false, contact: null })}
-        />
+      {creating ? (
+        <ContactEditor open kind={kind} singular={singular} onClose={() => setCreating(false)} />
       ) : null}
     </div>
   );

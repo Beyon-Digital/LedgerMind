@@ -23,6 +23,8 @@ pub struct Party {
     pub external_ref: Option<String>,
     pub status: PartyStatus,
     pub notes: String,
+    /// Default terms for new documents (`payment_terms` of the same entity).
+    pub default_payment_terms_id: Option<Uuid>,
     pub created_command_id: Uuid,
     pub created_by_kind: String,
     pub created_by_id: Uuid,
@@ -540,6 +542,9 @@ impl MapOrigin {
 /// duplicate (e.g. the caller's own address id or kind tag).
 #[derive(Debug, Clone)]
 pub struct AddressInput {
+    /// When set, the address with this id (of this party) is updated in
+    /// place instead of a new row being written.
+    pub address_id: Option<Uuid>,
     pub address_key: String,
     pub address_kind: AddressKind,
     pub line1: String,
@@ -554,6 +559,8 @@ pub struct AddressInput {
 /// A contact channel upserted alongside a party create/update.
 #[derive(Debug, Clone)]
 pub struct ChannelInput {
+    /// When set, the channel with this id (of this party) is updated in place.
+    pub channel_id: Option<Uuid>,
     pub channel_key: String,
     pub channel: ChannelKind,
     pub channel_value: String,
@@ -580,6 +587,7 @@ pub struct PartyCreateSpec {
     /// makes repeat creates with the same ref an idempotent adopt.
     pub external_ref: Option<String>,
     pub notes: String,
+    pub default_payment_terms_id: Option<Uuid>,
     /// Roles opened at creation — at least one required (a role-less
     /// party is a caller bug, not domain data).
     pub roles: Vec<PartyRoleKind>,
@@ -598,6 +606,7 @@ pub struct PartyUpdateSpec {
     pub display_name: Option<String>,
     pub status: Option<PartyStatus>,
     pub notes: Option<String>,
+    pub default_payment_terms_id: Option<Uuid>,
     /// Roles to open (closed or never-opened → new `party_roles` row;
     /// already-live → no-op).
     pub open_roles: Vec<PartyRoleKind>,

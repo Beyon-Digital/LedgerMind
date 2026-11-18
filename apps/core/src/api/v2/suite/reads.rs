@@ -151,6 +151,12 @@ pub const Q_GET_PARTY: ReadSql = ReadSql {
 SELECT p.party_id::text AS party_id,
        p.display_name, p.party_kind, p.status, p.external_ref, p.notes,
        p.row_version, p.created_at, p.updated_at,
+       p.default_payment_terms_id::text AS default_payment_terms_id,
+       (SELECT jsonb_build_object(
+                   'payment_terms_id', t.payment_terms_id, 'code', t.code,
+                   'label', t.label, 'due_days', t.due_days)
+          FROM payment_terms t
+         WHERE t.payment_terms_id = p.default_payment_terms_id) AS default_payment_terms,
        COALESCE((SELECT array_agg(pr.role ORDER BY pr.role)
                  FROM party_roles pr
                  WHERE pr.party_id = p.party_id AND pr.closed_at IS NULL), '{}') AS roles,
@@ -169,6 +175,7 @@ SELECT p.party_id::text AS party_id,
                  ORDER BY c.created_at DESC, c.contact_channel_id)
                  FROM party_contact_channels c WHERE c.party_id = p.party_id), '[]'::jsonb) AS channels,
        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'tax_identity_id', t.tax_identity_id,
                    'jurisdiction', t.jurisdiction, 'identity_type', t.identity_type,
                    'identity_value', t.identity_value,
                    'valid_from', t.valid_from::text, 'valid_to', t.valid_to::text)

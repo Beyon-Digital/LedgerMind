@@ -38,9 +38,16 @@ Notes:
 
 * `search_parties` finds employees: `role=PAYEE` (PAYEE-only parties appear in no
   other read). It matches name, external reference and tax-identity value.
-* `get_party` returns `addresses` and `channels` newest first. A party update
-  appends new address and channel rows (it does not edit in place), so the newest
-  of a kind is the current one.
+* `get_party` returns `addresses` and `channels` newest first, each with its id
+  (`address_id`, `channel_id`; tax identities carry `tax_identity_id`), plus
+  `default_payment_terms_id` and `default_payment_terms` (`code`, `label`,
+  `due_days`). A party update changes an address or channel in place when the
+  input names its `address_id` / `channel_id` (the row keeps its id and gains a
+  version; an id of another party is `RESOURCE_NOT_FOUND`); an input without an id
+  adds a new row. Marking an address primary demotes the other primary address of
+  the same kind, and marking a channel primary demotes the other primary channel of
+  the same type. `default_payment_terms_id` on create or update must name a
+  `payment_terms` row of the entity.
 * `list_beneficiaries` never returns the sealed reference or detail hash.
 * `list_headers` includes DRAFT documents. A draft's header totals are zero until
   issue, so each row also carries `lines_gross_total`.
