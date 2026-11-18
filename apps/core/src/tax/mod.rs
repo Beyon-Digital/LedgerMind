@@ -10,6 +10,7 @@
 //! * `tax_codes` is tenant configuration — the only table the engine writes
 //!   directly.
 
+pub mod commands;
 pub mod compute;
 pub mod gst;
 pub mod pack;
@@ -17,6 +18,7 @@ pub mod profile;
 pub mod provider;
 pub mod registrations;
 pub mod service;
+pub mod store;
 pub mod types;
 
 pub use compute::{compute_tax, compute_tax_str, TaxComputeError};
@@ -25,12 +27,13 @@ pub use pack::{
     ComponentTemplate, JurisdictionSpec, PackDescriptor, PackError,
 };
 pub use provider::{
-    provider, providers, PackProvider, ResolveContext, ResolvedCode, Supply, TaxProvider,
+    provider, provider_for, providers, rule_applies, PackProvider, ResolveContext, ResolvedCode,
+    RuleFacts, Supply, TaxProvider,
 };
 pub use registrations::{
     disable_registration, enable_registration, list_packs, list_registrations, resolve_tax,
-    upgrade_registration, EnableRequest, JurisdictionView, PackView, ResolveRequest, ResolveRow,
-    TaxRegistration,
+    upgrade_registration, EnableMode, EnableRequest, JurisdictionView, PackView,
+    RegistrationChange, ResolveRequest, ResolveRow, TaxRegistration,
 };
 pub use service::{
     compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,

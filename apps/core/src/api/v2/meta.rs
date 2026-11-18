@@ -119,6 +119,20 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "route": "/api/v2/finance/commands/tax.profile.save",
         "unavailable_reason": Value::Null,
     }));
+    for op in [
+        crate::tax::commands::ENABLE_OPERATION,
+        crate::tax::commands::DISABLE_OPERATION,
+        crate::tax::commands::UPGRADE_OPERATION,
+    ] {
+        inventory.push(json!({
+            "operation": op,
+            "domain": "tax",
+            "state": "implemented",
+            "mounted": true,
+            "route": format!("/api/v2/finance/commands/{op}"),
+            "unavailable_reason": Value::Null,
+        }));
+    }
     inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
     for op in suite::OPS {
         let domain = op.split('.').next().unwrap_or("suite");

@@ -70,8 +70,10 @@ export const DialogContent = React.forwardRef<
         </div>
         {children}
         {footer ? (
-          // Sticky so the actions stay reachable when a long form scrolls on a phone.
-          <div className="sticky bottom-0 -mb-6 flex flex-wrap justify-end gap-2 bg-surface pb-6 pt-2">
+          // Sticky so the actions stay reachable when a long form scrolls on a
+          // phone. No negative margin: sticky insets by the dialog's padding, so
+          // a negative bottom margin pulled the footer up over the content.
+          <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 bg-surface pt-2">
             {footer}
           </div>
         ) : null}

@@ -367,31 +367,42 @@ pub async fn list_accounts_by_numbers(
         return Ok(std::collections::HashMap::new());
     }
     scoped(registry, ctx, move |tx| {
-        Box::pin(async move {
-            let rows = crate::db::observe::query_all(
-                tx,
-                Statement::from_sql_and_values(
-                    DbBackend::Postgres,
-                    account_select(
-                        &super::canonical::scope(tx)
-                            .await
-                            .map_err(AccountingError::storage)?,
-                        " WHERE account_number = ANY($1::varchar[])",
-                    ),
-                    [unique.into()],
-                ),
-            )
-            .await
-            .map_err(AccountingError::storage)?;
-            let mut map = std::collections::HashMap::with_capacity(rows.len());
-            for row in &rows {
-                let account = map_account_row(row)?;
-                map.insert(account.account_number.clone(), account);
-            }
-            Ok(map)
-        })
+        Box::pin(async move { accounts_by_numbers_in(tx, unique).await })
     })
     .await
+}
+
+/// [`list_accounts_by_numbers`] inside the caller's transaction, for
+/// callers that must see (and write) accounts atomically with other rows.
+/// `numbers` must already be trimmed and unique.
+pub async fn accounts_by_numbers_in(
+    tx: &sea_orm::DatabaseTransaction,
+    numbers: Vec<String>,
+) -> Result<std::collections::HashMap<String, Account>, AccountingError> {
+    if numbers.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows = crate::db::observe::query_all(
+        tx,
+        Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            account_select(
+                &super::canonical::scope(tx)
+                    .await
+                    .map_err(AccountingError::storage)?,
+                " WHERE account_number = ANY($1::varchar[])",
+            ),
+            [numbers.into()],
+        ),
+    )
+    .await
+    .map_err(AccountingError::storage)?;
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let account = map_account_row(row)?;
+        map.insert(account.account_number.clone(), account);
+    }
+    Ok(map)
 }
 
 /// The event payload for a validated journal spec — the wire shape the
