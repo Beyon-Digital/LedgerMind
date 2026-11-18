@@ -215,6 +215,21 @@ export interface PartyTaxIdentity {
   identity_value: string;
   valid_from: string | null;
   valid_to: string | null;
+  /** Only for a valid Indian GSTIN: the state and PAN it carries. */
+  state_code?: string;
+  state_name?: string | null;
+  pan?: string;
+  /** Present for GSTINs; false when the stored value fails the checksum. */
+  checksum_valid?: boolean;
+}
+
+export type TaxTreatment = "REGISTERED" | "UNREGISTERED" | "COMPOSITION" | "SEZ" | "OVERSEAS";
+
+/** A thing to check on the record. A warning never blocks a save. */
+export interface PartyWarning {
+  code: "state_mismatch" | "missing_gstin" | string;
+  message: string;
+  address_id: string | null;
 }
 
 export interface PaymentTerms {
@@ -237,6 +252,11 @@ export interface PartyRecord {
   roles: PartyRole[];
   default_payment_terms_id: string | null;
   default_payment_terms: PaymentTerms | null;
+  /** Exact decimal text with four fractional digits, or null. */
+  credit_limit: string | null;
+  default_currency: string | null;
+  tax_treatment: TaxTreatment | null;
+  warnings: PartyWarning[];
   addresses: PartyAddress[];
   channels: PartyChannel[];
   tax_identities: PartyTaxIdentity[];
@@ -292,6 +312,10 @@ export interface PartyPatch {
   notes?: string;
   status?: "ACTIVE" | "INACTIVE";
   default_payment_terms_id?: string;
+  /** Exact decimal text, 0 or more, at most four fractional digits. */
+  credit_limit?: string;
+  default_currency?: string;
+  tax_treatment?: TaxTreatment;
   open_roles?: PartyRole[];
   close_roles?: PartyRole[];
   addresses?: AddressChange[];
@@ -322,6 +346,9 @@ export async function updateParty(
   if (patch.status !== undefined) payload.status = patch.status;
   if (patch.default_payment_terms_id !== undefined)
     payload.default_payment_terms_id = patch.default_payment_terms_id;
+  if (patch.credit_limit !== undefined) payload.credit_limit = patch.credit_limit;
+  if (patch.default_currency !== undefined) payload.default_currency = patch.default_currency;
+  if (patch.tax_treatment !== undefined) payload.tax_treatment = patch.tax_treatment;
   const result = await command("commercial.party.update", payload, attemptKey, options);
   if (!succeeded(result)) throw new Error(failureMessage(result));
   return result;

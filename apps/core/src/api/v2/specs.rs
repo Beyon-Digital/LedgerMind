@@ -161,6 +161,12 @@ impl ParseEnum for crate::finance::commercial::master_data::types::PartyStatus {
     }
 }
 
+impl ParseEnum for crate::finance::commercial::master_data::types::TaxTreatment {
+    fn parse_wire(s: &str) -> Option<Self> {
+        crate::finance::commercial::master_data::types::TaxTreatment::parse(s)
+    }
+}
+
 impl ParseEnum for crate::finance::commercial::master_data::types::UomDimension {
     fn parse_wire(s: &str) -> Option<Self> {
         crate::finance::commercial::master_data::types::UomDimension::parse(s)
@@ -1781,6 +1787,11 @@ pub fn decode_partycreatespec_v(
             external_ref: opt_string_field(v, "external_ref")?,
             notes: string_field(v, "notes")?,
             default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
+            credit_limit: opt_string_field(v, "credit_limit")?,
+            default_currency: opt_string_field(v, "default_currency")?,
+            tax_treatment: opt_enum_field::<
+                crate::finance::commercial::master_data::types::TaxTreatment,
+            >(v, "tax_treatment")?,
             roles: list_field(
                 v,
                 "roles",
@@ -1886,6 +1897,11 @@ pub fn decode_partyupdatespec_v(
             )?,
             notes: opt_string_field(v, "notes")?,
             default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
+            credit_limit: opt_string_field(v, "credit_limit")?,
+            default_currency: opt_string_field(v, "default_currency")?,
+            tax_treatment: opt_enum_field::<
+                crate::finance::commercial::master_data::types::TaxTreatment,
+            >(v, "tax_treatment")?,
             open_roles: list_field(
                 v,
                 "open_roles",

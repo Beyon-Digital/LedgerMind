@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { PartyAddress } from "../suite/api";
 import {
   addressChange,
+  creditLimitError,
+  formatCreditLimit,
+  identityReasonText,
+  taxTreatmentLabel,
   addressErrors,
   addressLines,
   emailError,
@@ -100,5 +104,34 @@ describe("roleDiff", () => {
       open: ["VENDOR"],
       close: ["CUSTOMER", "PAYEE"],
     });
+  });
+});
+
+describe("credit limit", () => {
+  it("accepts empty and exact decimals, rejects the rest", () => {
+    expect(creditLimitError("")).toBeNull();
+    expect(creditLimitError("250000")).toBeNull();
+    expect(creditLimitError("250000.5")).toBeNull();
+    expect(creditLimitError("1.00001")).toBeTruthy();
+    expect(creditLimitError("-5")).toBeTruthy();
+    expect(creditLimitError("1e3")).toBeTruthy();
+  });
+
+  it("regroups digits without converting to a number", () => {
+    expect(formatCreditLimit("125000.5000", "INR")).toBe("INR 1,25,000.50");
+    expect(formatCreditLimit("1250000.0000", "USD")).toBe("USD 1,250,000.00");
+    expect(formatCreditLimit("999999999999999999999999.1234", null)).toBe(
+      "999,999,999,999,999,999,999,999.1234",
+    );
+    expect(formatCreditLimit("0.0001", "INR")).toBe("INR 0.0001");
+  });
+});
+
+describe("server reasons", () => {
+  it("turns a refusal into a sentence", () => {
+    expect(identityReasonText("invalid_tax_identity:gstin_invalid")).toMatch(/not a valid GSTIN/);
+    expect(identityReasonText("something_else")).toBeNull();
+    expect(taxTreatmentLabel("SEZ")).toBe("Special economic zone");
+    expect(taxTreatmentLabel(null)).toBe("Not set");
   });
 });

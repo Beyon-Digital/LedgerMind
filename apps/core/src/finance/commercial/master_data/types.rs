@@ -25,6 +25,11 @@ pub struct Party {
     pub notes: String,
     /// Default terms for new documents (`payment_terms` of the same entity).
     pub default_payment_terms_id: Option<Uuid>,
+    /// Credit limit as exact decimal text (`NUMERIC(28,4)::text`).
+    pub credit_limit: Option<String>,
+    /// Default document currency, three upper-case letters.
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
     pub created_command_id: Uuid,
     pub created_by_kind: String,
     pub created_by_id: Uuid,
@@ -52,6 +57,40 @@ impl PartyKind {
         match s {
             "ORGANIZATION" => Some(PartyKind::Organization),
             "PERSON" => Some(PartyKind::Person),
+            _ => None,
+        }
+    }
+}
+
+/// `parties.tax_treatment`: how the counterparty is registered for tax. The
+/// fact tax determination (Phase 5c) reads; this lane only stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxTreatment {
+    Registered,
+    Unregistered,
+    Composition,
+    Sez,
+    Overseas,
+}
+
+impl TaxTreatment {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxTreatment::Registered => "REGISTERED",
+            TaxTreatment::Unregistered => "UNREGISTERED",
+            TaxTreatment::Composition => "COMPOSITION",
+            TaxTreatment::Sez => "SEZ",
+            TaxTreatment::Overseas => "OVERSEAS",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "REGISTERED" => Some(TaxTreatment::Registered),
+            "UNREGISTERED" => Some(TaxTreatment::Unregistered),
+            "COMPOSITION" => Some(TaxTreatment::Composition),
+            "SEZ" => Some(TaxTreatment::Sez),
+            "OVERSEAS" => Some(TaxTreatment::Overseas),
             _ => None,
         }
     }
@@ -588,6 +627,10 @@ pub struct PartyCreateSpec {
     pub external_ref: Option<String>,
     pub notes: String,
     pub default_payment_terms_id: Option<Uuid>,
+    /// Exact decimal text, non-negative, at most four fractional digits.
+    pub credit_limit: Option<String>,
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
     /// Roles opened at creation — at least one required (a role-less
     /// party is a caller bug, not domain data).
     pub roles: Vec<PartyRoleKind>,
@@ -607,6 +650,9 @@ pub struct PartyUpdateSpec {
     pub status: Option<PartyStatus>,
     pub notes: Option<String>,
     pub default_payment_terms_id: Option<Uuid>,
+    pub credit_limit: Option<String>,
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
     /// Roles to open (closed or never-opened → new `party_roles` row;
     /// already-live → no-op).
     pub open_roles: Vec<PartyRoleKind>,

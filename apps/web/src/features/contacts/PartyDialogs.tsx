@@ -30,19 +30,24 @@ import {
   type PartyRole,
   type PartyTaxIdentity,
   type PaymentTerms,
+  type TaxTreatment,
 } from "../suite/api";
 import { workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import {
   ADDRESS_KINDS,
   COUNTRIES,
+  CURRENCIES,
   ROLES,
   ROLE_LABEL,
   TAX_IDENTITY_TYPES,
+  TAX_TREATMENTS,
   addressChange,
   addressErrors,
   addressToForm,
+  creditLimitError,
   emailError,
+  identityReasonText,
   emptyAddressForm,
   phoneError,
   roleDiff,
@@ -133,7 +138,9 @@ function FormDialog({
 }
 
 const message = (reason: unknown) =>
-  reason instanceof Error ? reason.message : "The change could not be saved. Try again.";
+  reason instanceof Error
+    ? (identityReasonText(reason.message) ?? reason.message)
+    : "The change could not be saved. Try again.";
 
 // ---------------------------------------------------------------------------
 // Details: name, notes, roles, default payment terms
@@ -156,6 +163,9 @@ export function DetailsDialog({
   const [notes, setNotes] = useState(party.notes);
   const [roles, setRoles] = useState<PartyRole[]>(party.roles);
   const [termsId, setTermsId] = useState(party.default_payment_terms_id ?? "");
+  const [treatment, setTreatment] = useState<string>(party.tax_treatment ?? "");
+  const [currency, setCurrency] = useState(party.default_currency ?? "");
+  const [limit, setLimit] = useState(party.credit_limit ? trimLimit(party.credit_limit) : "");
   const [creating, setCreating] = useState(false);
   const [newCode, setNewCode] = useState("");
   const [newLabel, setNewLabel] = useState("");
@@ -177,7 +187,10 @@ export function DetailsDialog({
     creating && !(Number.isInteger(daysNumber) && daysNumber >= 0 && daysNumber <= 999)
       ? "Enter a whole number of days, 0 or more."
       : null;
-  const invalid = Boolean(nameError || rolesError || codeError || labelError || daysError);
+  const limitError = creditLimitError(limit);
+  const invalid = Boolean(
+    nameError || rolesError || codeError || labelError || daysError || limitError,
+  );
 
   const submit = async () => {
     setSubmitted(true);
@@ -201,6 +214,13 @@ export function DetailsDialog({
         ...(notes !== party.notes ? { notes } : {}),
         ...(chosenTerms && chosenTerms !== (party.default_payment_terms_id ?? "")
           ? { default_payment_terms_id: chosenTerms }
+          : {}),
+        ...(treatment && treatment !== party.tax_treatment
+          ? { tax_treatment: treatment as TaxTreatment }
+          : {}),
+        ...(currency && currency !== party.default_currency ? { default_currency: currency } : {}),
+        ...(limit.trim() && limit.trim() !== trimLimit(party.credit_limit ?? "")
+          ? { credit_limit: limit.trim() }
           : {}),
       };
       await update.mutateAsync(patch);
@@ -316,11 +336,66 @@ export function DetailsDialog({
           </div>
         </div>
       )}
+      <Field
+        label="Tax treatment"
+        help={
+          TAX_TREATMENTS.find((t) => t.value === treatment)?.help ??
+          "How this party is registered for tax."
+        }
+      >
+        {(c) => (
+          <Select
+            id={c.id}
+            aria-describedby={c["aria-describedby"]}
+            value={treatment || null}
+            onValueChange={setTreatment}
+            placeholder="Not set"
+            options={TAX_TREATMENTS.map((t) => ({ value: t.value, label: t.label }))}
+          />
+        )}
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Default currency">
+          {(c) => (
+            <Select
+              id={c.id}
+              aria-describedby={c["aria-describedby"]}
+              value={currency || null}
+              onValueChange={setCurrency}
+              placeholder="Workspace currency"
+              options={(currency && !CURRENCIES.includes(currency)
+                ? [currency, ...CURRENCIES]
+                : CURRENCIES
+              ).map((code) => ({ value: code, label: code }))}
+            />
+          )}
+        </Field>
+        <Field
+          label="Credit limit"
+          help="Leave empty for no limit."
+          error={submitted ? limitError : null}
+        >
+          {(c) => (
+            <Input
+              {...c}
+              inputMode="decimal"
+              className="tabular-nums"
+              value={limit}
+              onChange={(e) => setLimit(e.target.value)}
+            />
+          )}
+        </Field>
+      </div>
       <Field label="Notes">
         {(c) => <Textarea {...c} value={notes} onChange={(e) => setNotes(e.target.value)} />}
       </Field>
     </FormDialog>
   );
+}
+
+/** "125000.5000" shows as "125000.5": trailing zeros dropped, digits untouched. */
+function trimLimit(text: string): string {
+  return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
 }
 
 // ---------------------------------------------------------------------------
