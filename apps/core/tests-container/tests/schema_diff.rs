@@ -309,6 +309,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "outbox_events",
             "parties",
             "party_addresses",
+            "party_aliases",
             "party_contact_channels",
             "party_roles",
             "party_tax_identities",
