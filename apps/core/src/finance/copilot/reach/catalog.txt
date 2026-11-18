@@ -12,6 +12,7 @@ agent.controller_reviewer	NOT_FOR_MODEL
 agent.eval.dataset.register	EXCLUDE
 agent.eval.run	NOT_FOR_MODEL
 agent.eval.run.queue	EXCLUDE
+agent.memory.forget	EXCLUDE
 agent.memory.record	PLANNED
 app.simulation_run	NOT_FOR_MODEL
 assets.asset.capitalize	ALWAYS

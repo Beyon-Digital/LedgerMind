@@ -108,6 +108,8 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
         Some("an approval can only be decided by a person or by a policy decision")
     } else if operation.starts_with("agent.automation.") {
         Some("registering or activating an automation needs a person")
+    } else if operation == "agent.memory.forget" {
+        Some("forgetting memory needs a person")
     } else {
         None
     }
@@ -1711,6 +1713,8 @@ mod tests {
     #[test]
     fn decide_and_posting_exclusions() {
         assert!(excluded_reason("workflow.approval.decide").is_some());
+        assert!(excluded_reason("agent.memory.forget").is_some());
+        assert!(excluded_reason("agent.memory.record").is_none());
         assert!(excluded_reason("journal.post").is_none());
         assert!(excluded_reason("workflow.approval.request").is_none());
     }

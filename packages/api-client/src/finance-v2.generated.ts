@@ -145,6 +145,10 @@ export interface CopilotAgentEvalRunQueueInput {
 export interface CopilotAgentMemoryRecordInput {
   input: NewMemoryNote;
 }
+export interface CopilotAgentMemoryForgetInput {
+  evidence_id: string;
+  expected_version: number;
+}
 export interface AssetsAssetsAssetCapitalizeInput {
   spec: CapitalizeSpec;
 }
@@ -1965,6 +1969,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/agent.eval.run.queue */
     copilotAgentEvalRunQueue: (input: CopilotAgentEvalRunQueueInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/agent.eval.run.queue",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/agent.memory.forget */
+    copilotAgentMemoryForget: (input: CopilotAgentMemoryForgetInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/agent.memory.forget",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/agent.memory.record */
     copilotAgentMemoryRecord: (input: CopilotAgentMemoryRecordInput, idempotencyKey: string, options: CallOptions = {}) =>

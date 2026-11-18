@@ -212,6 +212,27 @@ async fn c_agent_memory_record(
     .await
 }
 
+async fn c_agent_memory_forget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "agent.memory.forget", |c| {
+        Box::pin(async move {
+            let (evidence_id, expected_version) = specs::decode_memory_forget(c)?;
+            Ok(crate::finance::copilot::grounding::memory::forget_note(
+                c.registry,
+                c.ctx,
+                c.key(),
+                evidence_id,
+                expected_version,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
 async fn r_copilot_get_automation(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -445,6 +466,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/agent.memory.record",
             post(c_agent_memory_record),
+        )
+        .route(
+            "/api/v2/finance/commands/agent.memory.forget",
+            post(c_agent_memory_forget),
         )
         .route(
             "/api/v2/finance/reads/copilot/get_automation",
