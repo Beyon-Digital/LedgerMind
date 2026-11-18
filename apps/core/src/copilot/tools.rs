@@ -449,6 +449,173 @@ pub fn effect(name: &str) -> Option<crate::copilot::conversations::types::ToolEf
         .map(|t| t.effect)
 }
 
+/// What a staged reach write was bound to when it was parked for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkedBinding {
+    pub bound_digest: String,
+    pub facts_hash: String,
+}
+
+impl ParkedBinding {
+    /// Read the binding out of a parked proposal's `target`. Missing fields mean
+    /// the proposal was not staged by the reach gate: fail closed.
+    pub fn from_target(target: Option<&Value>) -> Option<ParkedBinding> {
+        let t = target?;
+        Some(ParkedBinding {
+            bound_digest: t.get("bound_digest")?.as_str()?.to_string(),
+            facts_hash: t.get("facts_hash")?.as_str()?.to_string(),
+        })
+    }
+}
+
+/// Execute an approved reach write (a chat proposal a person approved).
+///
+/// The parked payload is the NORMALISED payload the person saw. It is staged
+/// again from scratch, and the digest and facts hash must equal what was parked:
+/// a click authorises exactly what was shown or nothing (`preview_stale`). Then
+/// the write runs through the governed gate with the person's decision.
+pub async fn invoke_reach(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    tool: &'static dyn crate::finance::copilot::reach::ReachTool,
+    binding: &crate::finance::copilot::reach::ReachBinding,
+    parked_payload: Value,
+    parked: Option<&ParkedBinding>,
+    execution_id: Uuid,
+) -> Result<ToolInvocation, ToolError> {
+    let name = tool.name();
+    let scope = tool.required_scope();
+    if !ctx.scopes.iter().any(|s| s == scope) {
+        return Ok(ToolInvocation {
+            tool: name.to_string(),
+            invoked: false,
+            denied_scope: Some(scope.to_string()),
+            audit_id: None,
+            result: None,
+            deduplicated: false,
+        });
+    }
+    command_gate::assert_no_float(&parked_payload).map_err(ToolError::Arguments)?;
+    let audit = store::append_audit(
+        registry,
+        ctx,
+        AIActionAuditRecord {
+            id: None,
+            tenant_id: None,
+            user_id: None,
+            capability: CAPABILITY_TOOL.to_string(),
+            action_kind: ACTION_KIND_TOOL_INVOKED.to_string(),
+            operation_ref: Some(name.to_string()),
+            lm_invocation_ref: None,
+            created_at: None,
+        },
+    )
+    .await
+    .map_err(|e| ToolError::AuditUnavailable(e.to_string()))?;
+    let stale = |why: &str| ToolInvocation {
+        tool: name.to_string(),
+        invoked: true,
+        denied_scope: None,
+        audit_id: audit.id,
+        result: Some(serde_json::json!({
+            "submitted": false,
+            "authorization_denied": false,
+            "audit_id": audit.id,
+            "status": {"success": false, "error_details": why},
+        })),
+        deduplicated: false,
+    };
+    let Some(parked) = parked else {
+        return Ok(stale("preview_stale:not_staged_by_the_reach_gate"));
+    };
+    // Receipt-first: a redispatch of an execution that already recorded its
+    // outcome answers from the receipt, never from facts the write changed.
+    if let Some(replayed) = crate::finance::copilot::act_gate::replay_for(
+        registry,
+        ctx,
+        tool.op(),
+        execution_id,
+        &parked.bound_digest,
+    )
+    .await
+    .map_err(|e| ToolError::Service(e.to_string()))?
+    {
+        let gate = command_gate::gate_result_from_act(&replayed, audit.id);
+        return Ok(ToolInvocation {
+            tool: name.to_string(),
+            invoked: true,
+            denied_scope: None,
+            audit_id: audit.id,
+            result: Some(serde_json::json!({
+                "submitted": gate.submitted,
+                "authorization_denied": false,
+                "audit_id": gate.audit_id,
+                "status": gate.status,
+                "held": gate.held,
+                "business_ids": replayed.business_ids,
+            })),
+            deduplicated: replayed.deduplicated,
+        });
+    }
+    let staged = match crate::finance::copilot::reach::stage::stage(
+        registry,
+        ctx,
+        binding,
+        tool,
+        &parked_payload,
+    )
+    .await
+    {
+        Ok(staged) => staged,
+        Err(crate::finance::copilot::reach::ReachError::Invalid(m)) => {
+            return Ok(stale(&format!("preview_stale:{m}")))
+        }
+        Err(_) => return Ok(stale("preview_stale:restage_failed")),
+    };
+    if staged.payload() != &parked_payload {
+        return Ok(stale("preview_stale:payload_not_canonical"));
+    }
+    if staged.bound_digest() != parked.bound_digest {
+        return Ok(stale("preview_stale:digest_changed"));
+    }
+    if staged.facts_hash() != parked.facts_hash {
+        return Ok(stale("preview_stale:facts_changed"));
+    }
+    let submit = command_gate::submit_reach(
+        registry,
+        ctx,
+        &staged,
+        binding,
+        Some(execution_id),
+        Origin::Human,
+    )
+    .await
+    .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
+    let deduplicated = submit.act.as_ref().map(|a| a.deduplicated).unwrap_or(false);
+    let business_ids = submit
+        .act
+        .as_ref()
+        .map(|a| a.business_ids.clone())
+        .unwrap_or_default();
+    Ok(ToolInvocation {
+        tool: name.to_string(),
+        invoked: true,
+        denied_scope: None,
+        audit_id: audit.id,
+        result: Some(serde_json::json!({
+            "submitted": submit.gate.submitted,
+            // Only a scope refusal (no gate outcome at all) is an authorization
+            // denial; a refusal inside the gate rides in `status`.
+            "authorization_denied": submit.act.is_none(),
+            "audit_id": submit.gate.audit_id,
+            "status": submit.gate.status,
+            "held": submit.gate.held,
+            "business_ids": business_ids,
+        })),
+        deduplicated,
+    })
+}
+
 /// The outcome of one tool invocation.
 #[derive(Debug, Serialize)]
 pub struct ToolInvocation {

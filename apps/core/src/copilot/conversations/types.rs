@@ -249,6 +249,11 @@ pub struct Run {
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
     pub proposed_by_user_id: Uuid,
+    /// The agent profile this run executes under (Phase 2b). Chosen when the
+    /// run starts, persisted, and the only source reach tools are offered,
+    /// staged, approved and executed against. `None` = no reach tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// Set when a cancel arrived while an approved write was dispatching —
     /// the run stays `executing` until the write settles, then honours it.
     pub cancellation_requested_at: Option<DateTime<Utc>>,

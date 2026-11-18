@@ -148,14 +148,21 @@ pub async fn stage(
     raw_args: &Value,
 ) -> Result<StagedWrite, ReachError> {
     check(binding, tool)?;
+    if !ctx.scopes.iter().any(|s| s == tool.required_scope()) {
+        return Err(ReachError::Refused("not permitted for this user".into()));
+    }
     let fctx = match act_gate::resolve_lane(registry, ctx).await {
         Ok(Ok(fctx)) => fctx,
-        Ok(Err(refused)) => {
+        Ok(Err(_)) => {
             return Err(ReachError::Refused(
-                refused.error.unwrap_or_else(|| "refused".into()),
+                "not permitted in this workspace".into(),
             ))
         }
-        Err(e) => return Err(ReachError::Dependency(e.to_string())),
+        Err(e) => {
+            // Infrastructure detail stays server-side; the model sees a class.
+            tracing::warn!(error = %e, "reach staging could not resolve the lane");
+            return Err(ReachError::Dependency("temporarily unavailable".into()));
+        }
     };
     stage_in(registry, &fctx, binding, tool, raw_args).await
 }
@@ -172,7 +179,7 @@ pub async fn stage_in(
     assert_no_float(raw_args).map_err(ReachError::Invalid)?;
     for cap in tool.caps_all() {
         if !fctx.has_capability(cap) {
-            return Err(ReachError::Refused(format!("missing capability {cap}")));
+            return Err(ReachError::Refused("not permitted for this user".into()));
         }
     }
     let payload = tool.normalise(raw_args)?;
