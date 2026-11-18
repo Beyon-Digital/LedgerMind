@@ -361,6 +361,36 @@ pub async fn evaluate_policy(
     .await
 }
 
+/// Evaluate an AI-originated write against the workspace's default policy set
+/// and record the decision (ADR-0011). Unlike the explicit
+/// `workflow.policy.evaluate` command (which needs `policy:manage` because it
+/// answers "what would policy say about this?" for arbitrary input), this is
+/// the gate judging the caller's own write, so it needs no capability: the
+/// decision row is itself the durable audit artifact and dedupes on the input
+/// hash. A workspace that has never had a set gets the "review everything"
+/// default first, so the gate works in a brand-new workspace and a missing set
+/// is never read as permission.
+pub async fn evaluate_agent_write(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    input: PolicyInput,
+) -> Result<(PolicyDecisionRow, PolicyVerdict), WorkflowError> {
+    let owned = ctx.clone();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            policy::evaluate_and_record_defaulting(
+                tx,
+                &owned,
+                policy::DEFAULT_SET_NAME,
+                &input,
+                None,
+            )
+            .await
+        })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Approval commands
 // ---------------------------------------------------------------------------
@@ -509,6 +539,66 @@ pub async fn decide_approval(
                     ))
                 }
             }
+        })
+    })
+    .await
+}
+
+/// Approve a request as the policy engine (ADR-0011 ALLOW). Runs under
+/// `workflow.approval.decide` so the receipt, audit and effects match a person's
+/// decision; the actor of record is the policy decision.
+pub async fn decide_approval_by_policy(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    approval_id: Uuid,
+    decision_id: Uuid,
+) -> Result<Execution, CommandError> {
+    let echo = serde_json::json!({
+        "approval_id": approval_id.to_string(),
+        "decision": "APPROVE",
+        "policy_decision_id": decision_id.to_string(),
+    });
+    let env = envelope(
+        ctx,
+        OP_APPROVAL_DECIDE,
+        idempotency_key,
+        echo,
+        Some(CommandTarget {
+            resource_kind: "approvals".to_string(),
+            resource_id: approval_id.to_string(),
+            expected_version: None,
+        }),
+        None,
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let decision = policy::get_decision(tx, &decision_id)
+                .await
+                .map_err(CommandError::from)?
+                .ok_or_else(|| {
+                    CommandError::from(WorkflowError::not_found("policy_decisions", decision_id))
+                })?;
+            let row = approval::decide_by_policy(tx, &inv.context, &inv, &approval_id, &decision)
+                .await
+                .map_err(CommandError::from)?;
+            let result = serde_json::json!({
+                "approval_id": row.approval_id.to_string(),
+                "state": row.state.as_str(),
+                "decision": "APPROVE",
+                "decided_by": "POLICY",
+            });
+            Ok(uow::succeeded(
+                result,
+                vec![bid("approvals", row.approval_id)],
+                vec![effect(
+                    EFFECT_APPROVAL_STEP,
+                    format!("approval-step:{}:{}", row.approval_id, inv.command_id),
+                    row.book_id,
+                    Some(row.approval_id.to_string()),
+                )],
+            ))
         })
     })
     .await

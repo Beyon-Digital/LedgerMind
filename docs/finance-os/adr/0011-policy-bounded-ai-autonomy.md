@@ -1,7 +1,7 @@
 # ADR-0011: Policy-bounded AI autonomy
 
 Date: 18 November 2026.
-Status: accepted by owner direction (planning session of 18 November 2026); implementation pending.
+Status: accepted by owner direction (planning session of 18 November 2026). Slice 2a (the gate, verdicts, floor and exclusion rules, presets as data) is implemented on branch `feat/ai-operator-2a`; tool reach, triggers and accountability follow in `.kiro/specs/ai-operator/`.
 Supersedes: the consequence in [ADR-0005](0005-deterministic-finance-constrained-ai.md) (status LOCKED) that "AI money-affecting writes require explicit human approval", and the "advisory-only" invariant in the root `AGENTS.md`. Every other part of ADR-0005 stands, including deterministic financial logic, approvals bound to the exact payload digest, constrained agent profiles and evidence-as-data.
 Roadmap: [Phase 2 and 3](../../roadmap/2026-11-ai-run-suite.md).
 

@@ -1,0 +1,69 @@
+# AI operator design
+
+## Approaches considered (2a)
+
+1. **Generalise `act_gate` into the single gate over the existing policy engine (chosen).** The engine already evaluates channel, amount and payload facts, records decisions, keeps unknowns from granting, and has DENY > REQUIRE_APPROVAL > ALLOW precedence. The gate adds fact collection, two code-level floors and the verdict-to-approval mapping.
+2. An autonomy-level flag checked inside the copilot. Rejected: duplicates the engine and leaves REST and MCP open.
+3. Always propose, never auto-execute. Rejected: an assistant with a long queue, not the service asked for.
+
+## Gate chain (`finance/copilot/act_gate.rs`, name kept to limit churn)
+
+```
+submit(registry, ctx, WriteRequest{ tool, payload, execution_id, channel, human_decision })
+  lane probe -> resolve_mcp                          (unchanged)
+  refuse_excluded(operation)                         (1.7, before evaluation)
+  intent = grounding::*_intent_for(...)              (validated before any staging)
+  facts  = collect_facts(intent, ctx, channel)       (1.8)
+  (decision, verdict) = policy::evaluate_and_record_defaulting(...)
+  verdict = apply_floor(verdict, operation)          (1.6: ALLOW -> REQUIRE_APPROVAL for floor ops)
+  match verdict:
+    DENY             -> Denied{rule_keys}
+    REQUIRE_APPROVAL -> request approval (verdict's spec) + work item
+                        if human_decision holds the capability -> decide (existing SoD + waiver) -> execute
+                        else Held{approval_id}
+    ALLOW            -> request approval (kind "policy") -> approval::decide_by_policy -> execute
+```
+
+`WriteRequest` carries an enum of write kinds. Today only the journal kinds exist; 2b adds kinds by registering them, so the chain is written once. `ActVerdict` gains `Held`, which surfaces as pending with an approval id (never as failure). `EffectOutcome` maps it to the existing pending vocabulary.
+
+### Policy decider (1.2)
+
+`approval::decide_by_policy(tx, ctx, approval_id, decision_row)` writes the approval step with `actor = {kind:"POLICY", decision_id, policy_revision}` and `actor_membership_id` = a UUIDv5 of the decision id (the column has no foreign key), so the unique (approval, actor) key and the quorum count work unchanged. It can only be called from the gate with an ALLOW decision row recorded in the same transaction, and it checks the decision's payload digest equals the approval's bound digest. The approval's binding, expiry and single-use consumption are untouched, so authority is still re-checked at the execution fence.
+
+### Facts and conditions (1.8, 1.9)
+
+`collect_facts` is the only place facts are built. `amount`/`currency` come from the intent (journal: total debit); `party_known` from a lookup of the intent's party id; `period_open` from the period of the value date; `extraction_confidence` from the trigger that carries it. New condition ops `fact_gte`, `fact_lte` (decimal) and `fact_in` follow the existing three-valued contract: unparseable or absent is UNKNOWN, and unknown on a safety rule caps the outcome at REQUIRE_APPROVAL. Currency mismatch on amount caps stays UNKNOWN (ADR open item resolved for now: caps apply per base currency only; multi-currency conversion is deferred).
+
+### Presets (1.10)
+
+`finance/workflow/presets.rs` defines two policy sets as data, applied through the existing `upsert_set` and `activate`:
+
+* `review_everything`: default effect REQUIRE_APPROVAL, no rules (what the Phase 1 seed creates).
+* `routine_on_its_own`: ALLOW for a short allowlist of operations when `amount_lte` the cap, `fact_eq party_known true`, `fact_eq period_open true` and (for triggers) `fact_gte extraction_confidence 0.95`; DENY for any write into a closed period; everything else falls to REQUIRE_APPROVAL. The cap is a parameter chosen by the owner at activation, stored in the rule.
+
+Activation needs `policy:manage` and a human principal (1.7 covers the AI).
+
+### Excluded operations (1.7)
+
+A single constant list in `act_gate.rs` (`workflow.policy.*`, `workflow.approval.decide`, `automation.*` register/activate, autonomy settings, `agent.memory.forget` on others' scope). `refuse_excluded` runs first and returns a distinct `AI_FORBIDDEN_OPERATION` error. 2b's tool generator imports the same list so these are never offered.
+
+### Side doors (1.1)
+
+`tools::invoke` and the MCP binary call `act_gate::submit` with `channel = REST | MCP` and no human decision. On the default preset a manual invoke therefore returns Held with an approval id; a person releases it from the review queue, then the existing bound execution runs it. The golden fixtures and evals that assert an immediate post are updated deliberately, and each change is called out in the pull request.
+
+## Deleted
+
+`copilot/automation.rs` (unreferenced), the `sod:"none"` self-decision block in `act_gate.rs`, and the "advisory-only" line in `AGENTS.md`, replaced by the ADR-0011 invariant.
+
+## Testing (2a)
+
+* Property tests (one per numbered property, 100+ cases): evaluator precedence with the new ops; unknown never grants; floor rules cannot be relaxed by any generated rule set; `collect_facts` is total.
+* Container tests: ALLOW executes with a POLICY actor step and the decision id on the receipt; REQUIRE_APPROVAL holds, then a person's decision releases exactly once; DENY mints no approval; a same-digest replay is idempotent; the excluded operations are refused on every channel; `tools/invoke` and MCP cannot bypass the gate (assert no `journal.post` receipt without a policy decision); tenant isolation; a failed audit write blocks the call.
+* Copilot eval matrix gains a case per outcome.
+
+## Later slices (summary)
+
+* 2b: a generator over `api/v2/ops.rs` emits tool contracts (name, scope, payload schema, preview template); groups live in `copilot/capabilities.rs`; profiles in `finance/copilot/enterprise/` take groups.
+* 2d: business profile builder feeds the system prompt; attachment text is wrapped as data; `agent.memory.record` and a forget command; the `message.delta` event is emitted from the streaming LM call.
+* 2c: a model-backed `agent.run` job in `finance/jobs/compose.rs`, enqueued by document registration, bank-import commit and a schedule; fanout moves to Redis; OCR on in the hosted image; email-in as a document source.
+* 2e: provider, model and token columns on runs; per-workspace rollup read for the admin console; live eval adapter bound.

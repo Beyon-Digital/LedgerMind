@@ -133,14 +133,20 @@ toolchain:
   through `render::format_utc_isoformat` (Python isoformat style, `+00:00`).
   Never binary float anywhere.
 - AI writes are gated, never direct: every ledger mutation flows through the
-  single Command_Gate (`copilot::command_gate`), which scope-checks, audits
-  BEFORE forwarding, and delegates to `ledger::commit`. Copilot code never
-  writes ledger tables directly. ADR-0011
+  single Command_Gate (`copilot::command_gate`) and the governed write gate
+  behind it (`finance/copilot/act_gate.rs`), which scope-checks, audits BEFORE
+  forwarding, and delegates to `ledger::commit`. Copilot code never writes
+  ledger tables directly. ADR-0011
   (`docs/finance-os/adr/0011-policy-bounded-ai-autonomy.md`) replaces the old
-  "advisory-only" wording: the target is that every AI write also passes the
-  workflow policy gate (preview, then policy verdict), with payment release and
-  marking a return filed always needing a person. Until that lands (roadmap
-  Phase 2) a person approves each AI write; do not add any AI write path that
+  "advisory-only" wording. The invariant is: every AI write, from chat, REST
+  `tools/invoke`, MCP or a triggered run, is judged by the workspace's active
+  policy set and recorded before anything is forwarded. ALLOW executes under an
+  approval decided by the policy decision (never the requesting principal),
+  REQUIRE_APPROVAL waits for a person, DENY is refused. Payment release and
+  marking a return filed always need a person (`act_gate::is_floor_operation`),
+  and an AI call can never edit a policy set, decide an approval or register an
+  automation (`act_gate::excluded_reason`). A new workspace starts on "Review
+  everything" (a person approves each write). Do not add any AI write path that
   bypasses the gate.
 - Auth failures inside GraphQL become GraphQL errors (context yields no tenant;
   guards raise UNAUTHENTICATED/FORBIDDEN) — never an HTTP 401 short-circuit on
