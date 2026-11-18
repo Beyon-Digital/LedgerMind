@@ -31,7 +31,7 @@ use crate::copilot::errors::{AuditUnavailableError, CopilotStoreError};
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::{self, DbRegistry};
-use crate::finance::copilot::act_gate::{self, ActVerdict};
+use crate::finance::copilot::act_gate::{self, ActVerdict, Origin};
 use crate::ledger;
 
 /// The required operation scope per copilot-initiated command action; deny by
@@ -104,6 +104,21 @@ pub struct GateResult {
     pub status: Option<GateOutcome>,
     /// Id of the COMMAND_SUBMITTED audit record written before forwarding.
     pub audit_id: Option<Uuid>,
+    /// Set when the policy requires a person: nothing was written and the
+    /// write waits as an approval (ADR-0011).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<GateHeld>,
+}
+
+/// A write the policy held for a person's decision.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct GateHeld {
+    /// The approval a person decides to release (or reject) the write.
+    pub approval_id: Option<Uuid>,
+    /// The review-queue item for it.
+    pub work_item_id: Option<Uuid>,
+    /// `held_for_review:<why>`.
+    pub reason: String,
 }
 
 /// What `forward` produced — a legacy/canonical commit outcome plus the two
@@ -114,6 +129,7 @@ struct ForwardOutcome {
     commit: ledger::CommitOutcome,
     denied: bool,
     ambiguous: bool,
+    held: Option<GateHeld>,
 }
 
 impl ForwardOutcome {
@@ -122,13 +138,21 @@ impl ForwardOutcome {
             commit,
             denied: false,
             ambiguous: false,
+            held: None,
         }
     }
 
     fn from_act(result: act_gate::ActGateResult) -> Self {
+        let held = (result.verdict == ActVerdict::Held).then(|| GateHeld {
+            approval_id: result.approval_id,
+            work_item_id: result.work_item_id,
+            reason: result.error.clone().unwrap_or_default(),
+        });
         Self {
             denied: result.verdict == ActVerdict::Denied,
-            ambiguous: result.verdict == ActVerdict::Ambiguous,
+            // A held write is pending, never a failure and never a success.
+            ambiguous: matches!(result.verdict, ActVerdict::Ambiguous | ActVerdict::Held),
+            held,
             commit: result.to_commit_outcome(),
         }
     }
@@ -141,6 +165,7 @@ impl GateResult {
             authorization_denied: true,
             status: None,
             audit_id: None,
+            held: None,
         }
     }
 }
@@ -179,6 +204,7 @@ pub async fn submit(
     capability: &str,
     lm_invocation_ref: Option<String>,
     execution_id: Option<Uuid>,
+    origin: Origin,
 ) -> Result<GateResult, CopilotStoreError> {
     let Some(required) = required_scope(&action.name) else {
         return Err(CopilotStoreError::Persistence(
@@ -225,7 +251,7 @@ pub async fn submit(
         CopilotStoreError::Persistence(crate::errors::PersistenceError::Storage(e.to_string()))
     })?;
 
-    let outcome = forward(registry, ctx, action, execution_id).await?;
+    let outcome = forward(registry, ctx, action, execution_id, origin).await?;
     Ok(GateResult {
         submitted: true,
         // A canonical-fence refusal is still `authorization_denied` to the
@@ -240,6 +266,7 @@ pub async fn submit(
             Some(GateOutcome::from_commit(outcome.commit))
         },
         audit_id: audit.id,
+        held: outcome.held,
     })
 }
 
@@ -248,6 +275,7 @@ async fn forward(
     ctx: &TenantContext,
     action: ScopeGatedAction,
     execution_id: Option<Uuid>,
+    origin: Origin,
 ) -> Result<ForwardOutcome, CopilotStoreError> {
     // HC11/RM-07: journal actions ALWAYS dispatch through the shared Act
     // gate — the TRUE copilot channel (`resolve_mcp`, MCP-class claims)
@@ -266,10 +294,17 @@ async fn forward(
         _ => None,
     };
     if let Some(tool) = tool {
-        return act_gate::submit_journal(registry, ctx, tool, &action.payload, execution_id)
-            .await
-            .map(ForwardOutcome::from_act)
-            .map_err(CopilotStoreError::Persistence);
+        return act_gate::submit_journal(
+            registry,
+            ctx,
+            tool,
+            &action.payload,
+            execution_id,
+            origin,
+        )
+        .await
+        .map(ForwardOutcome::from_act)
+        .map_err(CopilotStoreError::Persistence);
     }
     let Some(command_type) = marker_command_type(&action.name) else {
         return Err(CopilotStoreError::Persistence(

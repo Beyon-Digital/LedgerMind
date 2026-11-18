@@ -25,6 +25,7 @@ use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::models::*;
 use crate::copilot::store;
 use crate::db::DbRegistry;
+use crate::finance::copilot::act_gate::Origin;
 use crate::finance::copilot::sme;
 use crate::media::{self, MediaBackend};
 use crate::tax;
@@ -639,6 +640,37 @@ pub async fn invoke(
     media_backend: Option<&MediaBackend>,
     execution_id: Option<Uuid>,
 ) -> Result<ToolInvocation, ToolError> {
+    // A durable execution only exists for a chat proposal a person approved, so
+    // its writes carry that person's decision. Anything else is a direct call.
+    let origin = if execution_id.is_some() {
+        Origin::Human
+    } else {
+        Origin::Rest
+    };
+    invoke_with_origin(
+        registry,
+        ctx,
+        name,
+        arguments,
+        media_backend,
+        execution_id,
+        origin,
+    )
+    .await
+}
+
+/// [`invoke`] with an explicit write origin (REST, MCP, a trigger or a person's
+/// approval). Writes are judged by the workspace policy in every case
+/// (ADR-0011); the origin only says whether a person already decided.
+pub async fn invoke_with_origin(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    name: &str,
+    arguments: Value,
+    media_backend: Option<&MediaBackend>,
+    execution_id: Option<Uuid>,
+    origin: Origin,
+) -> Result<ToolInvocation, ToolError> {
     let Some(scope) = required_scope(name) else {
         return Err(ToolError::Unknown(name.to_string()));
     };
@@ -674,7 +706,16 @@ pub async fn invoke(
     .await
     .map_err(|e| ToolError::AuditUnavailable(e.to_string()))?;
 
-    let result = dispatch(registry, ctx, name, &arguments, media_backend, execution_id).await?;
+    let result = dispatch(
+        registry,
+        ctx,
+        name,
+        &arguments,
+        media_backend,
+        execution_id,
+        origin,
+    )
+    .await?;
     let deduplicated = result
         .pointer("/status/deduplicated")
         .and_then(|v| v.as_bool())
@@ -696,6 +737,7 @@ async fn dispatch(
     args: &Value,
     media_backend: Option<&MediaBackend>,
     execution_id: Option<Uuid>,
+    origin: Origin,
 ) -> Result<Value, ToolError> {
     let result = match name {
         "list_accounts" => accounting::list_accounts(registry, ctx)
@@ -721,6 +763,7 @@ async fn dispatch(
                 "bookManualJournalEntry",
                 payload,
                 execution_id,
+                origin,
             )
             .await
         }
@@ -754,7 +797,15 @@ async fn dispatch(
             let journal = accounting::validate_journal_entry(&journal)
                 .map_err(|e| ToolError::Arguments(e.to_string()))?;
             let payload = accounting::journal_payload(&journal);
-            gate_forward(registry, ctx, "postTaxedEntry", payload, execution_id).await
+            gate_forward(
+                registry,
+                ctx,
+                "postTaxedEntry",
+                payload,
+                execution_id,
+                origin,
+            )
+            .await
         }
 
         "trial_balance" => {
@@ -1180,6 +1231,7 @@ async fn gate_forward(
     action_name: &str,
     payload: Value,
     execution_id: Option<Uuid>,
+    origin: Origin,
 ) -> Result<Value, ToolError> {
     let action = ScopeGatedAction {
         name: action_name.to_string(),
@@ -1189,14 +1241,23 @@ async fn gate_forward(
         aggregate_id: String::new(),
         expected_version: 0,
     };
-    let result = command_gate::submit(registry, ctx, action, CAPABILITY_TOOL, None, execution_id)
-        .await
-        .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
+    let result = command_gate::submit(
+        registry,
+        ctx,
+        action,
+        CAPABILITY_TOOL,
+        None,
+        execution_id,
+        origin,
+    )
+    .await
+    .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
     Ok(serde_json::json!({
         "submitted": result.submitted,
         "authorization_denied": result.authorization_denied,
         "audit_id": result.audit_id,
         "status": result.status,
+        "held": result.held,
     }))
 }
 

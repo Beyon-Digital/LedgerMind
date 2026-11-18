@@ -632,6 +632,50 @@ fn eval_condition(
                 None => Cond::Unknown(format!("fact_missing:{path}")),
             }
         }
+        // Exact-decimal comparison of a named fact against a rule value
+        // (e.g. extraction confidence). Unlike the amount ops it is
+        // currency-free; an absent or unparseable fact or value is UNKNOWN,
+        // never a grant.
+        "fact_gte" | "fact_lte" => {
+            let Some(path) = cond.get("path").and_then(|v| v.as_str()) else {
+                return Cond::Unknown("fact_path_missing".to_string());
+            };
+            let Some(value) = cond.get("value").and_then(|v| v.as_str()) else {
+                return Cond::Unknown("condition_value_missing".to_string());
+            };
+            let Some(raw) = fact_str(input, path) else {
+                return Cond::Unknown(format!("fact_missing:{path}"));
+            };
+            let (Ok(fact_dec), Ok(value_dec)) =
+                (Decimal::from_str_exact(raw), Decimal::from_str_exact(value))
+            else {
+                return Cond::Unknown(format!("fact_unparseable:{path}"));
+            };
+            let hit = if op == "fact_gte" {
+                fact_dec >= value_dec
+            } else {
+                fact_dec <= value_dec
+            };
+            if hit {
+                Cond::Hit
+            } else {
+                Cond::Miss
+            }
+        }
+        // Named fact is one of `values` (strings).
+        "fact_in" => {
+            let Some(path) = cond.get("path").and_then(|v| v.as_str()) else {
+                return Cond::Unknown("fact_path_missing".to_string());
+            };
+            let Some(values) = cond.get("values").and_then(|v| v.as_array()) else {
+                return Cond::Unknown("fact_in_values_missing".to_string());
+            };
+            match fact_str(input, path) {
+                Some(f) if values.iter().any(|v| v.as_str() == Some(f)) => Cond::Hit,
+                Some(_) => Cond::Miss,
+                None => Cond::Unknown(format!("fact_missing:{path}")),
+            }
+        }
         _ => Cond::Unknown(format!("condition_op_unknown:{op}")),
     }
 }

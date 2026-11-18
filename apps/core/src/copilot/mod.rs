@@ -1,12 +1,13 @@
-//! Copilot subsystem — advisory-only AI capabilities on dsir (Phase 8).
+//! Copilot subsystem — policy-governed AI capabilities on dsir (Phase 8).
 //!
 //! 1:1 Rust port of `finops_api.copilot.*`. Every capability may produce
 //! advisory records freely, but a *ledger* effect is reachable ONLY through
-//! [`command_gate`] (the single mutation seam), and every module reaches the
+//! [`command_gate`] (the single mutation seam) and the governed write gate
+//! behind it (ADR-0011: every AI write is judged by the workspace's policy
+//! and audited before it is forwarded), and every module reaches the
 //! LM only through the dsir abstraction ([`lm`]) so swapping providers changes
 //! no signature/module/capability definition.
 
-pub mod automation;
 pub mod capabilities;
 pub mod command_gate;
 pub mod conversations;
@@ -21,7 +22,7 @@ pub mod prompts;
 pub mod store;
 pub mod tools;
 
-pub use command_gate::{GateOutcome, GateResult, ACTION_SCOPES};
+pub use command_gate::{GateHeld, GateOutcome, GateResult, ACTION_SCOPES};
 pub use engine::{CopilotEngine, CopilotFailure, ProposeReconciliationRequest, SuggestionRequest};
 pub use errors::{
     AuditUnavailableError, AuthorizationDeniedError, CopilotConfigError, CopilotStoreError,

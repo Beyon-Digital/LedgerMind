@@ -32,7 +32,7 @@ use super::error::WorkflowError;
 use super::rowutil::{opt_json, opt_str, opt_uuid, req_str, req_uuid, stmt, truncate, ts};
 use super::types::{
     ApprovalRow, ApprovalState, ApprovalStepDecision, ApprovalStepRow, NewApproval, NewWorkItem,
-    ObservedFacts, MAX_JSON_BYTES, MAX_NAME_LEN, MAX_REASON_LEN,
+    ObservedFacts, PolicyDecisionRow, PolicyEffect, MAX_JSON_BYTES, MAX_NAME_LEN, MAX_REASON_LEN,
 };
 
 const COLUMNS: &str = "approval_id::text AS approval_id, entity_id::text AS entity_id, \
@@ -690,6 +690,99 @@ pub async fn decide(
     };
 
     Ok(DecideOutcome::Applied(final_row))
+}
+
+/// Approve a request on behalf of the policy engine (ADR-0011 verdict ALLOW).
+///
+/// The decider of record is the recorded policy decision, never the principal
+/// that requested the write. Refuses unless the decision is an ALLOW for this
+/// exact operation and payload digest in this entity, so a decision for one
+/// write can never release another. Everything downstream (binding, expiry,
+/// single-use consumption, the execution fence) is unchanged.
+pub async fn decide_by_policy(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    inv: &Invocation,
+    approval_id: &Uuid,
+    decision: &PolicyDecisionRow,
+) -> Result<ApprovalRow, WorkflowError> {
+    let approval = get_for_update(tx, approval_id)
+        .await?
+        .ok_or_else(|| WorkflowError::not_found("approvals", approval_id))?;
+    if approval.entity_id != ctx.entity_id() || decision.entity_id != ctx.entity_id() {
+        return Err(WorkflowError::not_found("approvals", approval_id));
+    }
+    if decision.outcome != PolicyEffect::Allow
+        || decision.command_type != approval.operation
+        || decision.payload_digest != approval.bound_digest
+    {
+        return Err(WorkflowError::forbidden("policy_decision_mismatch"));
+    }
+    if approval.state != ApprovalState::Requested {
+        return Err(WorkflowError::forbidden(format!(
+            "approval_terminal:{}",
+            approval.state.as_str()
+        )));
+    }
+    if approval
+        .expires_at
+        .map(|e| e <= chrono::Utc::now())
+        .unwrap_or(false)
+    {
+        return Err(WorkflowError::forbidden("approval_expired"));
+    }
+
+    let actor_membership = digest::policy_actor_identity(&decision.decision_id);
+    let step_id = digest::approval_step_identity(approval_id, &actor_membership);
+    let actor = serde_json::json!({
+        "kind": "POLICY",
+        "decision_id": decision.decision_id.to_string(),
+        "policy_set_id": decision.policy_set_id.map(|s| s.to_string()),
+        "policy_revision": decision.policy_revision,
+        "requested_by": principal_json(ctx),
+    });
+    tx.execute(stmt(
+        "INSERT INTO approval_steps (step_id, approval_id, seq, actor, actor_membership_id, \
+         authorization_version, decision, reason) \
+         VALUES ($1::uuid,$2::uuid,1,$3::jsonb,$4::uuid,$5,'APPROVE'::approval_step_decision,$6)",
+        vec![
+            step_id.to_string().into(),
+            approval_id.to_string().into(),
+            json_bound(&actor, "actor")?.into(),
+            actor_membership.to_string().into(),
+            ctx.authorization_version().into(),
+            truncate(
+                &format!("policy {} allowed", decision.policy_revision),
+                MAX_REASON_LEN,
+            )
+            .into(),
+        ],
+    ))
+    .await?;
+
+    let row = tx
+        .query_one(stmt(
+            &format!(
+                "UPDATE approvals SET state = 'APPROVED'::approval_state, decided_at = NOW(), \
+                 decision_reason = 'policy_allow', updated_at = NOW(), \
+                 row_version = row_version + 1 \
+                 WHERE approval_id = $1::uuid AND state = 'REQUESTED' \
+                 RETURNING {COLUMNS}"
+            ),
+            vec![approval_id.to_string().into()],
+        ))
+        .await?
+        .ok_or_else(|| WorkflowError::version_conflict("approvals", approval_id))?;
+    let updated = decode(&row)?;
+    super::workitem::resolve_source_items(
+        tx,
+        "approvals",
+        &approval_id.to_string(),
+        "approval_approved",
+        inv.command_id,
+    )
+    .await?;
+    Ok(updated)
 }
 
 /// The `sod` value that forbids a requester from deciding their own request.

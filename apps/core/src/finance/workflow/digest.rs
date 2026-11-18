@@ -105,6 +105,17 @@ pub fn approval_step_identity(approval_id: &Uuid, actor_membership_id: &Uuid) ->
     )
 }
 
+/// Stand-in `actor_membership_id` for a decision made by the policy engine
+/// rather than a person: H(policy decision). The column has no foreign key, so
+/// the (approval, actor) uniqueness and quorum counting work unchanged, and a
+/// policy decision can never collide with a real membership id.
+pub fn policy_actor_identity(decision_id: &Uuid) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/workflow/policy-actor/v1",
+        &hash_key(&[decision_id.to_string()]),
+    )
+}
+
 /// `work_item_id` := H(entity, dedupe_key) — one open item per dedupe key.
 pub fn work_item_identity(entity_id: &Uuid, dedupe_key: &str) -> Uuid {
     derive_uuid(

@@ -22,6 +22,7 @@ use crate::copilot::models::*;
 use crate::copilot::modules::{self, ChatModule, ReconciliationModule, SuggestionModule};
 use crate::copilot::store;
 use crate::db::DbRegistry;
+use crate::finance::copilot::act_gate::Origin;
 
 /// The advisory suggestion kinds the engine can produce.
 pub const SUGGESTION_TYPE_CATEGORIZATION: &str = "CATEGORIZATION";
@@ -196,6 +197,7 @@ impl CopilotEngine {
             CAPABILITY_SUGGESTION,
             None,
             None,
+            Origin::Human,
         )
         .await
         .map_err(CopilotFailure::from_gate_error)
@@ -319,6 +321,7 @@ impl CopilotEngine {
             CAPABILITY_RECONCILIATION,
             None,
             None,
+            Origin::Human,
         )
         .await
         .map_err(CopilotFailure::from_gate_error)?;
