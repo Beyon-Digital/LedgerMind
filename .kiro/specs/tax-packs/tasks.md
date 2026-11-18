@@ -58,3 +58,7 @@ the canonical v2 runtime after the hard cutover.
   recovery; targeted ESLint passed. Mounted API and durable Copilot tests were
   added but cannot execute here because the required Docker/PostgreSQL runtime
   is absent. The mandatory fail-closed harness gate remains intact.
+
+## Continuation — 18 November 2026
+
+The compiled registry described above is replaced by runtime packs read from the extension registry. See [`tax-runtime-packs`](../tax-runtime-packs/requirements.md) (roadmap Phase 5a and 5b).

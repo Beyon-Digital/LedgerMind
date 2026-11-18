@@ -10,6 +10,6 @@ pub mod copilot;
 pub mod service;
 pub mod types;
 
-pub use catalog::{catalog, snapshot};
+pub use catalog::{catalog, catalog_tx, snapshot, snapshot_tx};
 pub use service::{get_profile, preview, save_profile};
 pub use types::{EntityKind, SaveTaxProfile, TaxProfile, TaxProfileSnapshot};

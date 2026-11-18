@@ -308,6 +308,9 @@ simulation.scenario.post	PLANNED
 simulation.scenario.run	PLANNED
 tax.gst.draft.save	ALWAYS
 tax.profile.save	EXCLUDE
+tax.registration.disable	EXCLUDE
+tax.registration.enable	EXCLUDE
+tax.registration.upgrade	EXCLUDE
 temporal.snapshot.capture	PLANNED
 treasury.assumptions.register	ALWAYS
 treasury.assumptions.withdraw	ALWAYS

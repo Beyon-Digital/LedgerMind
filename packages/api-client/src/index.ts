@@ -62,6 +62,9 @@ export type {
   TaxProfile,
   TaxPreviewQuery,
   TaxPreviewResult,
+  TaxPack,
+  TaxRegistration,
+  EnableTaxRegistrationInput,
 } from "./tax-v2";
 export type {
   CommandReceipt,

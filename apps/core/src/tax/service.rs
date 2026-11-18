@@ -61,6 +61,26 @@ impl std::fmt::Display for TaxError {
 }
 impl std::error::Error for TaxError {}
 
+impl From<TaxError> for crate::finance::commands::CommandError {
+    fn from(e: TaxError) -> Self {
+        use crate::finance::commands::CommandError;
+        match e {
+            TaxError::Validation { field, message } => CommandError::new(
+                "INVALID_REQUEST",
+                format!("{field}:{message}"),
+                "correct the fields and retry",
+            ),
+            TaxError::Conflict(m) => CommandError::new(
+                "INVALID_REQUEST",
+                format!("tax_conflict:{m}"),
+                "choose different accounts or codes, or review the existing setup, and retry",
+            ),
+            TaxError::NotFound(m) => CommandError::not_found("tax", m),
+            other => CommandError::dependency(other.message()),
+        }
+    }
+}
+
 impl From<PersistenceError> for TaxError {
     fn from(e: PersistenceError) -> Self {
         TaxError::Persistence(e)

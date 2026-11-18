@@ -13,6 +13,7 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError } from "../../lib/ui-hooks";
 import { CustomRuleEditor } from "./CustomRuleEditor";
+import { TaxRegistrations } from "./TaxRegistrations";
 import {
   COMMON_COUNTRIES,
   ENTITY_KINDS,
@@ -100,6 +101,9 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
           setEditing(false);
           setSaved(true);
           void client.invalidateQueries({ queryKey: [...workspaceKeys.tax(tenant), "catalog"] });
+          void client.invalidateQueries({
+            queryKey: [...workspaceKeys.tax(tenant), "registrations"],
+          });
         }}
       />
     );
@@ -109,7 +113,9 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
         <div role="status" className="lm-tax-notice">
           {current.readiness === "NEEDS_RULES"
             ? "Tax profile saved. Choose your rules when you are ready."
-            : "Tax profile saved. You can now review the rules and preview a calculation."}
+            : current.plugin_id === "custom-rules"
+              ? "Tax profile saved. You can now review the rules and preview a calculation."
+              : "Tax profile saved and its registration is on. Review the rules and preview a calculation."}
         </div>
       )}
       <div className="lm-tax-card">
@@ -193,6 +199,11 @@ export function TaxSetupPanel({ tenant }: { tenant: string }): React.JSX.Element
         profile={current}
         currency={preferences.data?.base_currency}
       />
+      <TaxRegistrations
+        key={tenant + ":registrations:" + current.version}
+        tenant={tenant}
+        country={current.country}
+      />
       <p className="lm-tax-muted">
         This workspace prepares tax rules and draft calculations. Income-tax filing is not
         available.
@@ -242,6 +253,7 @@ function TaxProfileEditor({
   const [customJurisdiction, setCustomJurisdiction] = useState(
     profile?.plugin_id === "custom-rules" ? profile.jurisdiction : "",
   );
+  const [registrationNumber, setRegistrationNumber] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const alive = useRef(true);
@@ -321,6 +333,9 @@ function TaxProfileEditor({
         entity_kind: kind as TaxEntityKind,
         expected_version: profile?.version ?? 0,
         source_refs: sourcesList,
+        ...(engine && !custom && registrationNumber.trim()
+          ? { registration_number: registrationNumber.trim() }
+          : {}),
       },
       engine,
       rules,
@@ -619,6 +634,21 @@ function TaxProfileEditor({
                   {sourcesList.length} source{" "}
                   {sourcesList.length === 1 ? "reference" : "references"}.
                 </p>
+              )}
+              {engine && !custom && (
+                <FormField
+                  label={engine.registration_label || "Registration number"}
+                  htmlFor={id + "-registration"}
+                  hint="Optional. Saving turns on this registration and creates its tax codes."
+                >
+                  <TextField
+                    id={id + "-registration"}
+                    size="md"
+                    maxLength={63}
+                    value={registrationNumber}
+                    onChange={(event) => setRegistrationNumber(event.target.value)}
+                  />
+                </FormField>
               )}
               <p className="lm-tax-notice">
                 Save this setup as a draft. Review rules and eligibility before using a calculation.

@@ -9,6 +9,7 @@ import {
   selectWorkspace,
 } from "../../lib/active-workspace";
 import { TaxPage } from "./TaxPage";
+import { taxTabs } from "./tax-model";
 import {
   blankRule,
   customRuleProblem,
@@ -69,6 +70,8 @@ beforeEach(() => {
     version: 1,
     updated_at: "2026-10-18T00:00:00+00:00",
   });
+  vi.spyOn(taxV2Api, "registrations").mockResolvedValue({ registrations: [], can_configure: true });
+  vi.spyOn(taxV2Api, "packs").mockResolvedValue({ packs: [], can_configure: true });
   vi.spyOn(taxV2Api, "profile").mockResolvedValue(null);
   vi.spyOn(taxV2Api, "profileRevision").mockResolvedValue(PROFILE);
   vi.spyOn(taxV2Api, "catalog").mockImplementation(async (params) => ({
@@ -240,5 +243,51 @@ describe("tax input boundaries", () => {
         ["fixture:source"],
       ),
     ).toMatch(/31/);
+  });
+});
+
+describe("India-only tabs", () => {
+  const tabNames = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
+
+  it("lists GST preparation only for India, and never while the country is loading", () => {
+    expect(taxTabs("IN", false).map((t) => t.key)).toEqual(["gst", "setup", "packs"]);
+    expect(taxTabs("in", false)[0]!.key).toBe("gst");
+    for (const country of ["GB", "US", "DE", "", null, undefined])
+      expect(taxTabs(country, false).map((t) => t.key)).toEqual(["setup", "packs"]);
+    expect(taxTabs("IN", true).map((t) => t.key)).toEqual(["setup", "packs"]);
+  });
+
+  it("shows the GST tab for an Indian workspace and not for a British one", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    clients.push(client);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <TaxPage />
+      </QueryClientProvider>,
+    );
+    // Country not known yet: no GST tab.
+    expect(tabNames().some((name) => name?.includes("Prepare GST"))).toBe(false);
+    await waitFor(() => expect(tabNames()[0]).toContain("Prepare GST"));
+    view.unmount();
+
+    vi.spyOn(preferences, "getPreferences").mockResolvedValue({
+      country: "GB",
+      base_currency: "GBP",
+      business_type: "company",
+      fiscal_year_start_month: 4,
+      version: 1,
+      updated_at: "2026-10-18T00:00:00+00:00",
+    });
+    const other = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    clients.push(other);
+    render(
+      <QueryClientProvider client={other}>
+        <TaxPage />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("Your tax setup")).toBeInTheDocument());
+    await act(async () => {});
+    expect(tabNames().some((name) => name?.includes("Prepare GST"))).toBe(false);
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Your tax setup");
   });
 });

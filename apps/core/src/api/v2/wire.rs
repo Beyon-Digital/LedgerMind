@@ -831,19 +831,55 @@ where
         + 'static,
     T: Into<Value> + 'static + Send,
 {
-    match read_tx_inner(state, headers, query, f).await {
+    read_tx_prepared(state, headers, query, |_, _| Box::pin(async { Ok(()) }), f).await
+}
+
+/// [`read_tx`] with a `prepare` step that runs after authentication and
+/// before the read-only transaction opens — for reads whose data must exist
+/// first (an idempotent install the read transaction itself cannot write,
+/// and whose snapshot would otherwise predate it).
+pub async fn read_tx_prepared<F, T, P>(
+    state: AppState,
+    headers: HeaderMap,
+    query: Map<String, Value>,
+    prepare: P,
+    f: F,
+) -> Response
+where
+    P: for<'c> FnOnce(
+            &'c DbRegistry,
+            &'c ResolvedExecutionContext,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ApiErr>> + Send + 'c>>
+        + Send
+        + 'static,
+    F: for<'c> FnOnce(
+            &'c ReadCtx<'c>,
+            &'c DatabaseTransaction,
+        ) -> Pin<Box<dyn Future<Output = Result<T, ApiErr>> + Send + 'c>>
+        + Send
+        + 'static,
+    T: Into<Value> + 'static + Send,
+{
+    match read_tx_inner(state, headers, query, prepare, f).await {
         Ok(v) => Json(wrap_read(v)).into_response(),
         Err(e) => e.into_response(),
     }
 }
 
-async fn read_tx_inner<F, T>(
+async fn read_tx_inner<F, T, P>(
     state: AppState,
     headers: HeaderMap,
     query: Map<String, Value>,
+    prepare: P,
     f: F,
 ) -> Result<T, ApiErr>
 where
+    P: for<'c> FnOnce(
+            &'c DbRegistry,
+            &'c ResolvedExecutionContext,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ApiErr>> + Send + 'c>>
+        + Send
+        + 'static,
     F: for<'c> FnOnce(
             &'c ReadCtx<'c>,
             &'c DatabaseTransaction,
@@ -853,6 +889,7 @@ where
     T: Into<Value> + 'static + Send,
 {
     let (registry, ctx) = resolve(&state, &headers).await?;
+    prepare(&registry, &ctx).await?;
     let target: Target = authorization::open_routing_target(&registry, ctx.route())
         .await
         .map_err(ApiErr::from)?;

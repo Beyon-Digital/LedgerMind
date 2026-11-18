@@ -9,7 +9,7 @@ use crate::finance::commands::types::{BusinessId, HandlerOutcome, NewEffect, Out
 use crate::finance::commands::{uow, CommandError, Execution};
 use crate::tax::{compute_tax_str, TaxMode};
 
-use super::catalog::snapshot;
+use super::catalog::snapshot_tx;
 use super::types::{date, invalid, snapshot_digest, SaveTaxProfile, TaxPreview, TaxProfile};
 
 pub const SAVE_OPERATION: &str = "tax.profile.save";
@@ -83,8 +83,24 @@ pub async fn save_profile(
     if !ctx.has_scope("tax:write") {
         return Err(CommandError::forbidden("scope:tax:write"));
     }
+    // A bundled or runtime plugin enables a registration, its accounts and
+    // codes, so it needs the same capability as the registration commands.
+    if spec
+        .plugin_id
+        .as_deref()
+        .is_some_and(|p| p != super::types::CUSTOM_PLUGIN_ID)
+    {
+        crate::tax::commands::require_configure(ctx)?;
+    }
     let payload = serde_json::to_value(&spec)
         .map_err(|_| CommandError::dependency("tax_profile_payload_invalid"))?;
+    // Install any missing bundled pack in its own short transaction, so the
+    // command's snapshot and registration see the same catalog every
+    // tenant sees (the save itself runs inside the unit of work).
+    let target = crate::finance::authorization::open_routing_target(registry, ctx.route())
+        .await
+        .map_err(|e| CommandError::dependency(e.to_string()))?;
+    crate::tax::store::ensure_bundled(registry, target).await?;
     let env = CommandEnvelope {
         command_type: SAVE_OPERATION.into(),
         contract_version: 1,
@@ -109,8 +125,8 @@ pub async fn save_profile(
         Box::pin(async move {
             // Build after the UoW replay check: a retry must return the
             // recorded receipt even if a newer binary bundles newer rules.
-            let captured = snapshot(&spec)?;
             let entity_id = inv.context.entity_id();
+            let captured = snapshot_tx(tx, entity_id, &spec).await?;
             let anchor = tx
                 .query_one(Statement::from_sql_and_values(
                     DbBackend::Postgres,
@@ -151,10 +167,34 @@ pub async fn save_profile(
             let after = load_profile(tx, entity_id, Some(version))
                 .await?
                 .ok_or_else(|| CommandError::dependency("tax_profile_insert_missing"))?;
+            // One setup path: a bundled or runtime plugin also enables its
+            // registration and codes, in this same transaction. Custom rules
+            // stay a captured draft calculation.
+            let registration = match (&captured.plugin_id, spec.plugin_id.as_deref()) {
+                (Some(pack_id), Some(plugin)) if plugin != super::types::CUSTOM_PLUGIN_ID => Some(
+                    crate::tax::registrations::enable_tx(
+                        tx,
+                        &inv.context.tenant_id().to_string(),
+                        Some(entity_id),
+                        &crate::tax::EnableRequest {
+                            pack_id: pack_id.clone(),
+                            jurisdiction: captured.jurisdiction.clone(),
+                            registration_number: spec
+                                .registration_number
+                                .clone()
+                                .unwrap_or_default(),
+                            account_map: spec.account_map.clone(),
+                        },
+                        crate::tax::EnableMode::Ensure,
+                    )
+                    .await?,
+                ),
+                _ => None,
+            };
             let result_ref = format!("tax-profile:{entity_id}@{version}");
             Ok(HandlerOutcome {
                 outcome: OutcomeKind::Succeeded,
-                result: json!({"profile": after}),
+                result: json!({"profile": after, "registration": registration}),
                 error_code: None,
                 error_reason: None,
                 business_ids: vec![BusinessId {
@@ -172,7 +212,19 @@ pub async fn save_profile(
                 }],
                 state_before_digest: before.map(|p| p.snapshot_digest),
                 state_after_digest: Some(digest),
-                audit_detail: Some(json!({"profile_version": version, "status":"DRAFT"})),
+                audit_detail: Some(json!({
+                    "profile_version": version,
+                    "status":"DRAFT",
+                    "registration": registration.as_ref().map(|r| json!({
+                        "id": r.registration.id,
+                        "pack_id": r.registration.pack_id,
+                        "pack_version": r.registration.pack_version,
+                        "jurisdiction": r.registration.jurisdiction,
+                        "action": r.action,
+                        "codes": r.codes,
+                        "accounts_created": r.accounts_created,
+                    })),
+                })),
             })
         })
     })
@@ -258,6 +310,7 @@ pub async fn preview(
 
 #[cfg(test)]
 mod tests {
+    use super::super::catalog::snapshot;
     use super::*;
 
     fn fixture() -> TaxProfile {

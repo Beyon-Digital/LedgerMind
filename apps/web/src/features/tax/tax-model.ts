@@ -211,3 +211,23 @@ export function rulesInput(
       engine?.plugin_id === "custom-rules" ? normalizeRules(customRules, jurisdiction) : [],
   };
 }
+
+export type TaxTabKey = "gst" | "setup" | "packs";
+
+/**
+ * Tabs for the Taxes page. GST preparation is India-only, so it renders only
+ * once the country is known to be India — never while it is still loading,
+ * and never for a workspace whose country is something else.
+ */
+export function taxTabs(
+  country: string | null | undefined,
+  loading: boolean,
+): Array<{ key: TaxTabKey; label: string; icon: "tax" | "settings" | "book" }> {
+  const tabs: Array<{ key: TaxTabKey; label: string; icon: "tax" | "settings" | "book" }> = [
+    { key: "setup", label: "Your tax setup", icon: "settings" },
+    { key: "packs", label: "Installed rule packs", icon: "book" },
+  ];
+  if (!loading && country?.toUpperCase() === "IN")
+    tabs.unshift({ key: "gst", label: "Prepare GST", icon: "tax" });
+  return tabs;
+}
