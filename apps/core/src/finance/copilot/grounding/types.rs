@@ -216,6 +216,8 @@ pub struct MemoryNote {
     /// Who wrote it: `person`, `model`, or `unknown` for notes recorded before
     /// provenance was kept.
     pub origin: String,
+    /// The row's version, so a person can forget it with `expected_version`.
+    pub row_version: i32,
 }
 
 // ---------------------------------------------------------------------------

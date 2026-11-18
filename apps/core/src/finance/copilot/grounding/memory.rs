@@ -69,7 +69,7 @@ pub async fn notes_for_scope(
     let limit = limit.clamp(1, MAX_PAGE);
     let mut sql = String::from(
         "SELECT evidence_id::text AS evidence_id, received_at, detail, created_at, \
-                redacted_at \
+                redacted_at, row_version \
          FROM evidence_objects o \
          WHERE o.entity_id = $1::uuid AND o.document_type = $2 \
            AND o.detail->>'memory_scope' = $3 \
@@ -166,6 +166,7 @@ pub async fn notes_for_scope(
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown")
                 .to_string(),
+            row_version: row.try_get("", "row_version")?,
         });
     }
     let next_cursor = if rows.len() > limit {
