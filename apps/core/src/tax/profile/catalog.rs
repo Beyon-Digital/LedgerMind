@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::finance::commands::CommandError;
-use crate::tax::{materialize, provider, providers, validate_tax_code};
+use crate::tax::store::PackCatalog;
+use crate::tax::{materialize, validate_tax_code};
 
 use super::types::{
     country, date, invalid, validate_period, EntityKind, SaveTaxProfile, TaxProfileSnapshot,
@@ -38,11 +39,38 @@ pub struct TaxCatalog {
     pub income_tax_available: bool,
 }
 
-fn descriptor_ref(id: &str, version: &str) -> String {
-    format!("bundled:tax/packs/{id}.json@{version}")
+/// Source reference recorded for a runtime pack version.
+fn descriptor_ref(id: &str, jurisdiction: &str, version: &str) -> String {
+    format!(
+        "extension-pack:{}@{version}",
+        crate::tax::store::ext_pack_id(id, jurisdiction)
+    )
 }
 
+/// The catalog served from the compiled-in packs (no database) — what a
+/// fresh workspace is seeded with. Production reads use [`catalog_tx`].
 pub fn catalog(
+    country_code: &str,
+    entity_kind: EntityKind,
+    as_of: &str,
+) -> Result<TaxCatalog, CommandError> {
+    catalog_from(&PackCatalog::bundled(), country_code, entity_kind, as_of)
+}
+
+/// The catalog for an entity: its active runtime packs for the country.
+pub async fn catalog_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    country_code: &str,
+    entity_kind: EntityKind,
+    as_of: &str,
+) -> Result<TaxCatalog, CommandError> {
+    let packs = crate::tax::store::load_catalog_tx(tx, entity_id).await?;
+    catalog_from(&packs, country_code, entity_kind, as_of)
+}
+
+pub fn catalog_from(
+    packs: &PackCatalog,
     country_code: &str,
     entity_kind: EntityKind,
     as_of: &str,
@@ -50,8 +78,7 @@ pub fn catalog(
     let country = country(country_code)?;
     date("as_of", as_of)?;
     let mut engines = Vec::new();
-    for provider in providers() {
-        let pack = provider.descriptor();
+    for pack in packs.descriptors() {
         for jurisdiction in &pack.jurisdictions {
             if jurisdiction.id != country && !jurisdiction.id.starts_with(&format!("{country}-")) {
                 continue;
@@ -84,7 +111,7 @@ pub fn catalog(
                 reason,
                 approximate: pack.approximate,
                 code_count,
-                source_refs: vec![descriptor_ref(&pack.pack_id, &pack.version)],
+                source_refs: vec![descriptor_ref(&pack.pack_id, &jurisdiction.id, &pack.version)],
             });
         }
     }
@@ -112,7 +139,25 @@ pub fn catalog(
     })
 }
 
+/// Snapshot against the compiled-in packs (no database).
 pub fn snapshot(spec: &SaveTaxProfile) -> Result<TaxProfileSnapshot, CommandError> {
+    snapshot_from(&PackCatalog::bundled(), spec)
+}
+
+/// Snapshot against the entity's active runtime packs.
+pub async fn snapshot_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    spec: &SaveTaxProfile,
+) -> Result<TaxProfileSnapshot, CommandError> {
+    let packs = crate::tax::store::load_catalog_tx(tx, entity_id).await?;
+    snapshot_from(&packs, spec)
+}
+
+pub fn snapshot_from(
+    packs: &PackCatalog,
+    spec: &SaveTaxProfile,
+) -> Result<TaxProfileSnapshot, CommandError> {
     let country = country(&spec.country)?;
     validate_period(&spec.period_start, &spec.period_end)?;
     if !(0..i32::MAX).contains(&spec.expected_version) {
@@ -185,9 +230,12 @@ pub fn snapshot(spec: &SaveTaxProfile) -> Result<TaxProfileSnapshot, CommandErro
                     "bundled rules cannot be overridden",
                 ));
             }
-            let provider = provider(id)
-                .ok_or_else(|| CommandError::feature_unavailable("tax_plugin_unavailable"))?;
-            let pack = provider.descriptor();
+            if !packs.descriptors().iter().any(|d| d.pack_id == id) {
+                return Err(CommandError::feature_unavailable("tax_plugin_unavailable"));
+            }
+            let pack = packs.descriptor(id, &jurisdiction).ok_or_else(|| {
+                invalid("jurisdiction", "the plugin has no rules for this jurisdiction")
+            })?;
             if version != pack.version {
                 return Err(CommandError::version_conflict("tax_plugin", id));
             }
@@ -198,7 +246,7 @@ pub fn snapshot(spec: &SaveTaxProfile) -> Result<TaxProfileSnapshot, CommandErro
             }
             let specs = materialize(pack, &jurisdiction, &HashMap::new(), None)
                 .map_err(|e| invalid("jurisdiction", &e.to_string()))?;
-            source_refs.push(descriptor_ref(id, version));
+            source_refs.push(descriptor_ref(id, &jurisdiction, version));
             specs
                 .into_iter()
                 .map(|code| crate::tax::pack::into_code_with_provenance(code, id, version, None))
@@ -289,6 +337,8 @@ mod tests {
             expected_version: 0,
             source_refs: vec![],
             custom_codes: vec![],
+            registration_number: None,
+            account_map: Default::default(),
         }
     }
 

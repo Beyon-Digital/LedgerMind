@@ -151,6 +151,10 @@ pub async fn invoke(
     let target = open_routing_target(registry, fctx.route())
         .await
         .map_err(|e| ToolError::Service(e.to_string()))?;
+    // Read-only below: install any missing bundled pack first.
+    crate::tax::store::ensure_bundled(registry, target.clone())
+        .await
+        .map_err(|e| ToolError::Service(e.to_string()))?;
     let name = name.to_string();
     let args = args.clone();
     let result: Result<Value, CommandError> = db::with_tenant_connection(registry, target, move |tx| {
@@ -178,7 +182,7 @@ pub async fn invoke(
                 }
                 "list_profile_tax_engines" => {
                     let req: CatalogArgs = decode(args)?;
-                    serde_json::to_value(catalog::catalog(&req.country, req.entity_kind, &req.as_of)?)
+                    serde_json::to_value(catalog::catalog_tx(tx, fctx.entity_id(), &req.country, req.entity_kind, &req.as_of).await?)
                         .map_err(|_| CommandError::dependency("tax_catalog_serialization"))
                 }
                 "preview_profile_tax" => {

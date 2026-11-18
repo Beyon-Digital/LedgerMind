@@ -865,7 +865,10 @@ async fn dispatch(
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
         }
 
-        "list_tax_packs" => Ok(serde_json::json!({"packs": tax::list_packs()})),
+        "list_tax_packs" => tax::list_packs(registry, ctx)
+            .await
+            .map_err(|e| ToolError::Service(e.to_string()))
+            .map(|packs| serde_json::json!({"packs": packs})),
 
         "list_tax_registrations" => {
             let include_inactive = arg_bool(args, "include_inactive", false)?;
@@ -915,6 +918,7 @@ async fn dispatch(
                 home_region: arg_str_opt(args, "home_region")?.map(str::to_string),
                 document_date: arg_str_opt(args, "document_date")?.map(str::to_string),
                 direction: arg_str_opt(args, "direction")?.map(str::to_string),
+                ..Default::default()
             };
             tax::resolve_tax(registry, ctx, &req)
                 .await

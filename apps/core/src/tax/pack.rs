@@ -10,7 +10,7 @@
 //! (e.g. `VAT-{j}-STD` → `VAT-DE-STD`).
 
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::tax::types::{TaxCode, TaxCodeSpec, TaxComponentSpec};
@@ -28,18 +28,52 @@ impl std::error::Error for PackError {}
 
 /// Declarative applicability rule — every present key must match the resolved
 /// supply context for the code to be suggested. `None`/absent = matches all.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+///
+/// A key constrains the result only when the caller supplied the matching
+/// fact: an unknown fact never removes a template, a known fact that fails
+/// the rule does (see [`crate::tax::provider::rule_applies`]).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppliesWhen {
-    /// `domestic` | `intra_state` | `inter_state` | `export`.
+    /// `domestic` | `intra_state` | `inter_state` | `export` — the place of
+    /// supply, classified from the two parties' country and region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supply: Option<String>,
     /// `OUTPUT` | `INPUT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// Item categories (lowercase slugs) the template is limited to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_category: Option<Vec<String>>,
+    /// Item categories the template never applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_item_category: Option<Vec<String>>,
+    /// Counterparty treatments the template is limited to
+    /// (`registered`, `unregistered`, `composition`, `sez`, `overseas`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party_treatment: Option<Vec<String>>,
+    /// `true`: the template is the reverse-charge treatment; `false`: it is
+    /// the ordinary treatment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_charge: Option<bool>,
+}
+
+/// Counterparty treatments a determination rule may name.
+pub const PARTY_TREATMENTS: &[&str] =
+    &["registered", "unregistered", "composition", "sez", "overseas"];
+/// Supply classifications a determination rule may name.
+pub const SUPPLIES: &[&str] = &["domestic", "intra_state", "inter_state", "export"];
+
+fn is_category_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 48
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// One component inside a code template — `account_role` resolves to a chart
 /// account through the registration's `account_map` at enable time.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentTemplate {
     pub name: String,
@@ -53,7 +87,7 @@ pub struct ComponentTemplate {
 
 /// A code template inside a jurisdiction. `code` may embed `{j}` which is
 /// replaced by the jurisdiction id at materialization.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodeTemplate {
     pub code: String,
@@ -61,10 +95,12 @@ pub struct CodeTemplate {
     #[serde(default)]
     pub inclusive: bool,
     /// First date (YYYY-MM-DD) this code is valid for; `None` = unbounded.
+    #[serde(default)]
     pub effective_from: Option<String>,
     /// Last date this code is valid for; `None` = unbounded.
-    pub effective_to: Option<String>,
     #[serde(default)]
+    pub effective_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applies_when: Option<AppliesWhen>,
     pub components: Vec<ComponentTemplate>,
 }
@@ -136,6 +172,38 @@ fn validate_date(field: &str, value: &str) -> Result<(), PackError> {
         .is_ok_and(|d| d.format("%Y-%m-%d").to_string() == value);
     if !ok {
         return Err(PackError(format!("{field} '{value}' is not YYYY-MM-DD")));
+    }
+    Ok(())
+}
+
+fn validate_applies_when(pack: &str, code: &str, a: &AppliesWhen) -> Result<(), PackError> {
+    let bad = |what: String| PackError(format!("pack {pack}: code '{code}': {what}"));
+    if let Some(s) = &a.supply {
+        if !SUPPLIES.contains(&s.as_str()) {
+            return Err(bad(format!("supply '{s}' is not one of {SUPPLIES:?}")));
+        }
+    }
+    if let Some(d) = &a.direction {
+        if d != "OUTPUT" && d != "INPUT" {
+            return Err(bad(format!("direction '{d}' is not OUTPUT|INPUT")));
+        }
+    }
+    for (field, list) in [
+        ("item_category", &a.item_category),
+        ("not_item_category", &a.not_item_category),
+    ] {
+        if let Some(list) = list {
+            if list.is_empty() || list.iter().any(|c| !is_category_slug(c)) {
+                return Err(bad(format!("{field} must list lowercase category slugs")));
+            }
+        }
+    }
+    if let Some(list) = &a.party_treatment {
+        if list.is_empty() || list.iter().any(|p| !PARTY_TREATMENTS.contains(&p.as_str())) {
+            return Err(bad(format!(
+                "party_treatment must list values of {PARTY_TREATMENTS:?}"
+            )));
+        }
     }
     Ok(())
 }
@@ -230,6 +298,9 @@ pub fn validate_pack(pack: &PackDescriptor) -> Result<(), PackError> {
                         pack.pack_id
                     )));
                 }
+            }
+            if let Some(a) = &t.applies_when {
+                validate_applies_when(&pack.pack_id, &code, a)?;
             }
             if t.components.is_empty() {
                 return Err(PackError(format!(

@@ -22,3 +22,14 @@ pub fn activation_identity(command_id: &Uuid, event: &str) -> Uuid {
         &format!("{command_id}:{event}"),
     )
 }
+
+/// Deterministic command identity for a system-installed (bundled) pack
+/// step — `step` is `register`, `activate`, or `suspend:<version>`. The
+/// same (entity, pack, version, step) always derives the same id, which
+/// makes the append-only activation log idempotent across installs.
+pub fn install_command_id(entity_id: &Uuid, pack_id: &str, pack_version: &str, step: &str) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/extensions/install/v1",
+        &format!("{entity_id}:{pack_id}:{pack_version}:{step}"),
+    )
+}

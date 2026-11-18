@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::tax::pack::{builtin_packs, materialize, PackDescriptor};
+use crate::tax::pack::{builtin_packs, materialize, AppliesWhen, PackDescriptor};
 use crate::tax::types::{TaxCodeSpec, TaxDirection};
 
 /// The classified supply relationship between the workspace and the
@@ -63,6 +63,64 @@ pub struct ResolveContext {
     /// `YYYY-MM-DD` the supply is dated — filters code templates by their
     /// `effective_from`/`effective_to` window.
     pub document_date: Option<String>,
+    /// Item category slug (`food`, `books`…) — unknown means "do not narrow".
+    pub item_category: Option<String>,
+    /// Counterparty treatment (`registered`, `unregistered`, `composition`,
+    /// `sez`, `overseas`) — unknown means "do not narrow".
+    pub party_treatment: Option<String>,
+    /// Whether reverse charge applies to this supply, when known.
+    pub reverse_charge: Option<bool>,
+}
+
+/// The facts a determination rule is evaluated against, besides the
+/// classified supply.
+#[derive(Debug, Clone, Default)]
+pub struct RuleFacts<'a> {
+    pub direction: Option<&'a str>,
+    pub item_category: Option<&'a str>,
+    pub party_treatment: Option<&'a str>,
+    pub reverse_charge: Option<bool>,
+}
+
+/// Whether a template's determination rule admits the situation. A rule key
+/// constrains the result only when the caller supplied the corresponding
+/// fact: an unknown fact never removes a template, a known fact that fails
+/// the rule does — so adding a known fact can only shrink the result.
+pub fn rule_applies(rule: Option<&AppliesWhen>, supply: Supply, facts: &RuleFacts<'_>) -> bool {
+    let Some(a) = rule else {
+        return true;
+    };
+    let supply_ok = match &a.supply {
+        None => true,
+        Some(want) if want == "domestic" => matches!(
+            supply,
+            Supply::Domestic | Supply::IntraState | Supply::Unknown
+        ),
+        Some(want) => {
+            want == supply.as_str()
+                || (supply == Supply::Unknown
+                    && matches!(want.as_str(), "intra_state" | "inter_state"))
+        }
+    };
+    let direction_ok = match (&a.direction, facts.direction) {
+        (Some(w), Some(d)) if !d.is_empty() => w == d,
+        _ => true,
+    };
+    let in_list = |list: &Option<Vec<String>>, fact: Option<&str>| match (list, fact) {
+        (Some(list), Some(f)) => list.iter().any(|v| v == f),
+        _ => true,
+    };
+    let category_ok = in_list(&a.item_category, facts.item_category)
+        && match (&a.not_item_category, facts.item_category) {
+            (Some(list), Some(f)) => !list.iter().any(|v| v == f),
+            _ => true,
+        };
+    let party_ok = in_list(&a.party_treatment, facts.party_treatment);
+    let reverse_ok = match (a.reverse_charge, facts.reverse_charge) {
+        (Some(want), Some(have)) => want == have,
+        _ => true,
+    };
+    supply_ok && direction_ok && category_ok && party_ok && reverse_ok
 }
 
 /// One suggested tax code from a provider's `resolve`.
@@ -151,10 +209,13 @@ pub trait TaxProvider: Send + Sync {
             return Vec::new();
         };
         let supply = self.classify(jurisdiction, ctx);
-        let direction = ctx
-            .direction
-            .map(|d| d.as_str().to_string())
-            .unwrap_or_default();
+        let direction = ctx.direction.map(|d| d.as_str());
+        let facts = RuleFacts {
+            direction,
+            item_category: ctx.item_category.as_deref(),
+            party_treatment: ctx.party_treatment.as_deref(),
+            reverse_charge: ctx.reverse_charge,
+        };
         let mut out = Vec::new();
         // Undated resolution defaults to today — matching the posting-time
         // window enforcement in `expand_taxed_entry`.
@@ -167,30 +228,7 @@ pub trait TaxProvider: Send + Sync {
             if !crate::tax::pack::template_effective_on(t, &doc_date) {
                 continue;
             }
-            let applies = match &t.applies_when {
-                Some(a) => {
-                    let supply_ok = match &a.supply {
-                        None => true,
-                        Some(want) if want == "domestic" => {
-                            matches!(
-                                supply,
-                                Supply::Domestic | Supply::IntraState | Supply::Unknown
-                            )
-                        }
-                        Some(want) => {
-                            want == supply.as_str()
-                                || (supply == Supply::Unknown
-                                    && matches!(want.as_str(), "intra_state" | "inter_state"))
-                        }
-                    };
-                    let dir_ok = match &a.direction {
-                        None => true,
-                        Some(w) => direction.is_empty() || w == &direction,
-                    };
-                    supply_ok && dir_ok
-                }
-                None => true,
-            };
+            let applies = rule_applies(t.applies_when.as_ref(), supply, &facts);
             if !applies {
                 continue;
             }
@@ -295,17 +333,22 @@ fn gstin_state(gstin: &str) -> Option<&'static str> {
     GSTIN_STATES.get(code.checked_sub(1)?).copied()
 }
 
+/// The provider that serves a descriptor: a coded provider where the pack
+/// names one the binary has (India GST), else the data-driven default.
+pub fn provider_for(pack: PackDescriptor) -> Arc<dyn TaxProvider> {
+    match pack.provider.as_deref() {
+        Some("in-gst") => Arc::new(IndiaGstProvider::new(pack)),
+        _ => Arc::new(PackProvider::new(pack)),
+    }
+}
+
 /// Build the provider registry: every bundled pack gets a provider — a code
 /// provider where the descriptor names one, else the default [`PackProvider`].
 fn build_registry() -> HashMap<String, Arc<dyn TaxProvider>> {
     let mut out: HashMap<String, Arc<dyn TaxProvider>> = HashMap::new();
     for pack in builtin_packs() {
         let pack_id = pack.pack_id.clone();
-        let provider: Arc<dyn TaxProvider> = match pack.provider.as_deref() {
-            Some("in-gst") => Arc::new(IndiaGstProvider::new(pack)),
-            _ => Arc::new(PackProvider::new(pack)),
-        };
-        out.insert(pack_id, provider);
+        out.insert(pack_id, provider_for(pack));
     }
     out
 }
@@ -371,8 +414,7 @@ mod tests {
             home_region: home_region.map(str::to_string),
             counterparty_country: counter_country.map(str::to_string),
             counterparty_region: counter_region.map(str::to_string),
-            direction: None,
-            document_date: None,
+            ..Default::default()
         }
     }
 
@@ -512,5 +554,158 @@ mod tests {
         dated.document_date = Some("2024-06-01".to_string());
         let out = gst().resolve("IN", &dated);
         assert!(out.iter().any(|r| r.code == "GST28"));
+    }
+
+    fn rule(f: impl FnOnce(&mut AppliesWhen)) -> AppliesWhen {
+        let mut a = AppliesWhen::default();
+        f(&mut a);
+        a
+    }
+
+    #[test]
+    fn determination_rules_use_known_facts_and_ignore_unknown_ones() {
+        let food_only = rule(|a| a.item_category = Some(vec!["food".into()]));
+        let not_food = rule(|a| a.not_item_category = Some(vec!["food".into()]));
+        let unknown = RuleFacts::default();
+        let food = RuleFacts {
+            item_category: Some("food"),
+            ..Default::default()
+        };
+        let books = RuleFacts {
+            item_category: Some("books"),
+            ..Default::default()
+        };
+        // Unknown fact never removes a template.
+        assert!(rule_applies(Some(&food_only), Supply::Domestic, &unknown));
+        assert!(rule_applies(Some(&not_food), Supply::Domestic, &unknown));
+        // Known facts narrow.
+        assert!(rule_applies(Some(&food_only), Supply::Domestic, &food));
+        assert!(!rule_applies(Some(&food_only), Supply::Domestic, &books));
+        assert!(!rule_applies(Some(&not_food), Supply::Domestic, &food));
+        assert!(rule_applies(Some(&not_food), Supply::Domestic, &books));
+
+        let sez = rule(|a| a.party_treatment = Some(vec!["sez".into(), "overseas".into()]));
+        let registered = RuleFacts {
+            party_treatment: Some("registered"),
+            ..Default::default()
+        };
+        assert!(rule_applies(Some(&sez), Supply::Domestic, &unknown));
+        assert!(!rule_applies(Some(&sez), Supply::Domestic, &registered));
+
+        let rc = rule(|a| a.reverse_charge = Some(true));
+        let ordinary = rule(|a| a.reverse_charge = Some(false));
+        let rc_yes = RuleFacts {
+            reverse_charge: Some(true),
+            ..Default::default()
+        };
+        let rc_no = RuleFacts {
+            reverse_charge: Some(false),
+            ..Default::default()
+        };
+        assert!(rule_applies(Some(&rc), Supply::Domestic, &unknown));
+        assert!(rule_applies(Some(&ordinary), Supply::Domestic, &unknown));
+        assert!(rule_applies(Some(&rc), Supply::Domestic, &rc_yes));
+        assert!(!rule_applies(Some(&rc), Supply::Domestic, &rc_no));
+        assert!(!rule_applies(Some(&ordinary), Supply::Domestic, &rc_yes));
+        assert!(rule_applies(None, Supply::Export, &rc_yes));
+    }
+
+    #[test]
+    fn data_driven_resolution_narrows_by_item_category() {
+        let pack = crate::tax::pack::parse_pack(
+            r#"{"pack_id":"xx-vat","version":"1","display_name":"X","registration_label":"ID",
+            "account_roles":[{"role":"OUT","suggested_number":"2200","suggested_name":"VAT","account_type":"LIABILITY"}],
+            "jurisdictions":[{"id":"XX","name":"X","codes":[
+              {"code":"STD","name":"Standard","applies_when":{"not_item_category":["food"]},
+               "components":[{"name":"VAT","rate":"20","account_role":"OUT"}]},
+              {"code":"RED","name":"Reduced","applies_when":{"item_category":["food"]},
+               "components":[{"name":"VAT","rate":"5","account_role":"OUT"}]},
+              {"code":"ZERO","name":"Zero","applies_when":{"supply":"export"},
+               "components":[{"name":"VAT","rate":"0","account_role":"OUT"}]}]}]}"#,
+        )
+        .unwrap();
+        let p = provider_for(pack);
+        let codes = |ctx: &ResolveContext| -> Vec<String> {
+            p.resolve("XX", ctx).into_iter().map(|r| r.code).collect()
+        };
+        let mut ctx = ResolveContext {
+            home_country: Some("XX".into()),
+            counterparty_country: Some("XX".into()),
+            ..Default::default()
+        };
+        assert_eq!(codes(&ctx), ["STD", "RED"], "unknown category offers both");
+        ctx.item_category = Some("food".into());
+        assert_eq!(codes(&ctx), ["RED"]);
+        ctx.item_category = Some("books".into());
+        assert_eq!(codes(&ctx), ["STD"]);
+    }
+
+    use proptest::prelude::*;
+
+    fn arb_rule() -> impl Strategy<Value = AppliesWhen> {
+        let cats = prop::option::of(prop::collection::vec(
+            prop::sample::select(vec!["food", "books", "fuel"]),
+            1..3,
+        ));
+        (
+            prop::option::of(prop::sample::select(vec![
+                "domestic",
+                "intra_state",
+                "inter_state",
+                "export",
+            ])),
+            prop::option::of(prop::sample::select(vec!["OUTPUT", "INPUT"])),
+            cats.clone(),
+            cats,
+            prop::option::of(prop::collection::vec(
+                prop::sample::select(vec!["registered", "unregistered", "sez"]),
+                1..3,
+            )),
+            prop::option::of(any::<bool>()),
+        )
+            .prop_map(|(s, d, ic, nic, pt, rc)| AppliesWhen {
+                supply: s.map(str::to_string),
+                direction: d.map(str::to_string),
+                item_category: ic.map(|v| v.into_iter().map(str::to_string).collect()),
+                not_item_category: nic.map(|v| v.into_iter().map(str::to_string).collect()),
+                party_treatment: pt.map(|v| v.into_iter().map(str::to_string).collect()),
+                reverse_charge: rc,
+            })
+    }
+
+    proptest! {
+        // P6: learning a fact can only narrow the result — if a rule admits
+        // the situation once more facts are known, it admitted it before.
+        #[test]
+        fn p6_known_facts_only_narrow(
+            rule in arb_rule(),
+            supply in prop::sample::select(vec![
+                Supply::Domestic, Supply::IntraState, Supply::InterState, Supply::Export, Supply::Unknown,
+            ]),
+            dir in prop::option::of(prop::sample::select(vec!["OUTPUT", "INPUT"])),
+            cat in prop::option::of(prop::sample::select(vec!["food", "books", "fuel"])),
+            party in prop::option::of(prop::sample::select(vec!["registered", "unregistered", "sez"])),
+            rc in prop::option::of(any::<bool>()),
+            mask in 0u8..16,
+        ) {
+            let full = RuleFacts { direction: dir, item_category: cat, party_treatment: party, reverse_charge: rc };
+            // `less` forgets the facts selected by the mask.
+            let less = RuleFacts {
+                direction: if mask & 1 == 0 { full.direction } else { None },
+                item_category: if mask & 2 == 0 { full.item_category } else { None },
+                party_treatment: if mask & 4 == 0 { full.party_treatment } else { None },
+                reverse_charge: if mask & 8 == 0 { full.reverse_charge } else { None },
+            };
+            if rule_applies(Some(&rule), supply, &full) {
+                prop_assert!(rule_applies(Some(&rule), supply, &less));
+            }
+            // And with nothing known, only supply can remove a template.
+            let none = RuleFacts::default();
+            let supply_only = AppliesWhen { supply: rule.supply.clone(), ..Default::default() };
+            prop_assert_eq!(
+                rule_applies(Some(&rule), supply, &none),
+                rule_applies(Some(&supply_only), supply, &none)
+            );
+        }
     }
 }

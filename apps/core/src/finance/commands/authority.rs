@@ -891,6 +891,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "tax.profile.save",
         p(&["entity:manage"], false, &["TAX_PROFILE_DRAFT"]),
     ),
+    (
+        "tax.registration.disable",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.enable",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
+    (
+        "tax.registration.upgrade",
+        p(&["entity:manage"], false, &["TAX_REGISTRATION"]),
+    ),
     ("temporal.account_activity", p(&["audit:read"], false, &[])),
     ("temporal.journal_lines", p(&["audit:read"], false, &[])),
     (

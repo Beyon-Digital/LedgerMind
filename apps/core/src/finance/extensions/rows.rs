@@ -256,6 +256,29 @@ pub async fn config_rows_for(
     rows.iter().map(config_row).collect()
 }
 
+/// Config rows of every ACTIVATED pack whose id starts with `prefix`, in one
+/// query — the bulk read behind tax's pack catalog.
+pub async fn active_config_rows_with_prefix(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    prefix: &str,
+) -> Result<Vec<ConfigRow>, ExtensionError> {
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {CONFIG_COLS} FROM extension_pack_config_rows \
+                 WHERE entity_id = $1::uuid AND (pack_id, pack_version) IN ( \
+                     SELECT pack_id, pack_version FROM extension_packs \
+                     WHERE entity_id = $1::uuid AND state = 'ACTIVATED' \
+                       AND left(pack_id, char_length($2)) = $2) \
+                 ORDER BY pack_id, pack_version, row_kind, row_key, effective_from"
+            ),
+            vec![entity_id.to_string().into(), prefix.into()],
+        ))
+        .await?;
+    rows.iter().map(config_row).collect()
+}
+
 /// Insert one config row. `reviewed_by: Some(_)` stamps the writer as
 /// the row's reviewer (manifest declared `reviewed_version`).
 pub async fn insert_config_row(

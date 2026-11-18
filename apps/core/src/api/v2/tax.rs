@@ -10,15 +10,26 @@ use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr};
 use crate::finance::authorization::ResolvedExecutionContext;
+use crate::tax::commands::{self as reg_cmd, RegistrationRef};
 use crate::tax::profile::{self, service, EntityKind, SaveTaxProfile};
+use crate::tax::registrations::{self, EnableRequest, ResolveRequest};
 use crate::AppState;
 
-pub static OPS: &[&str] = &[service::SAVE_OPERATION, crate::tax::gst::SAVE_OPERATION];
+pub static OPS: &[&str] = &[
+    service::SAVE_OPERATION,
+    crate::tax::gst::SAVE_OPERATION,
+    reg_cmd::ENABLE_OPERATION,
+    reg_cmd::DISABLE_OPERATION,
+    reg_cmd::UPGRADE_OPERATION,
+];
 pub static READS: &[(&str, &str, &str)] = &[
     ("tax", "gst-draft", "/api/v2/finance/reads/tax/gst-draft"),
     ("tax", "catalog", "/api/v2/finance/reads/tax/catalog"),
     ("tax", "profile", "/api/v2/finance/reads/tax/profile"),
     ("tax", "preview", "/api/v2/finance/reads/tax/preview"),
+    ("tax", "packs", "/api/v2/finance/reads/tax/packs"),
+    ("tax", "registrations", "/api/v2/finance/reads/tax/registrations"),
+    ("tax", "resolve", "/api/v2/finance/reads/tax/resolve"),
 ];
 
 pub fn can_configure(ctx: &ResolvedExecutionContext) -> bool {
@@ -36,12 +47,32 @@ fn version(r: &wire::ReadCtx<'_>, field: &str) -> Result<Option<i32>, ApiErr> {
         .transpose()
 }
 
+fn cmd_err(e: crate::tax::TaxError) -> ApiErr {
+    ApiErr::from(crate::finance::commands::CommandError::from(e))
+}
+
+/// Install any missing bundled pack before a read-only transaction opens.
+fn seed<'c>(
+    registry: &'c crate::db::DbRegistry,
+    ctx: &'c ResolvedExecutionContext,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ApiErr>> + Send + 'c>> {
+    Box::pin(async move {
+        let target = crate::finance::authorization::open_routing_target(registry, ctx.route())
+            .await
+            .map_err(ApiErr::from)?;
+        crate::tax::store::ensure_bundled(registry, target)
+            .await
+            .map_err(cmd_err)?;
+        Ok(())
+    })
+}
+
 async fn catalog(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<Map<String, Value>>,
 ) -> Response {
-    wire::read_tx(state, headers, query, |r, _tx| {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
         Box::pin(async move {
             service::require_read(r.ctx)?;
             let country = r.q_string_req("country")?;
@@ -49,11 +80,121 @@ async fn catalog(
             let kind: EntityKind = serde_json::from_value(Value::String(kind))
                 .map_err(|_| ApiErr::invalid_field("entity_kind", "unknown taxpayer kind"))?;
             let as_of = r.q_string_req("as_of")?;
-            let result = profile::catalog(&country, kind, &as_of)?;
+            let result = profile::catalog_tx(tx, r.ctx.entity_id(), &country, kind, &as_of).await?;
             let mut result = serde_json::to_value(result)
                 .map_err(|_| ApiErr::dependency("tax_catalog_serialization"))?;
             result["can_configure"] = json!(can_configure(r.ctx));
             Ok(result)
+        })
+    })
+    .await
+}
+
+async fn packs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let packs = registrations::list_packs_tx(tx, r.ctx.entity_id())
+                .await
+                .map_err(cmd_err)?;
+            Ok(json!({"packs": packs, "can_configure": can_configure(r.ctx)}))
+        })
+    })
+    .await
+}
+
+async fn list_registrations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let include_inactive = r.q_bool("include_inactive")?.unwrap_or(false);
+            let list =
+                registrations::list_registrations_tx(tx, r.ctx.entity_id(), include_inactive)
+                    .await
+                    .map_err(cmd_err)?;
+            Ok(json!({"registrations": list, "can_configure": can_configure(r.ctx)}))
+        })
+    })
+    .await
+}
+
+async fn resolve(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx_prepared(state, headers, query, seed, |r, tx| {
+        Box::pin(async move {
+            reg_cmd::require_read(r.ctx)?;
+            let req = ResolveRequest {
+                registration_id: r.q_string("registration_id")?,
+                jurisdiction: r.q_string("jurisdiction")?,
+                counterparty_country: r.q_string("counterparty_country")?,
+                counterparty_region: r.q_string("counterparty_region")?,
+                home_region: r.q_string("home_region")?,
+                document_date: r.q_string("document_date")?,
+                direction: r.q_string("direction")?,
+                item_category: r.q_string("item_category")?,
+                party_treatment: r.q_string("party_treatment")?,
+                reverse_charge: r.q_bool("reverse_charge")?,
+            };
+            let rows = registrations::resolve_tx(tx, r.ctx.entity_id(), &req)
+                .await
+                .map_err(cmd_err)?;
+            Ok(json!({"suggestions": rows}))
+        })
+    })
+    .await
+}
+
+async fn enable_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, reg_cmd::ENABLE_OPERATION, |c| {
+        Box::pin(async move {
+            let input: EnableRequest = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid registration: {e}")))?;
+            Ok(reg_cmd::enable(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+async fn disable_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, reg_cmd::DISABLE_OPERATION, |c| {
+        Box::pin(async move {
+            let input: RegistrationRef = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid registration: {e}")))?;
+            Ok(reg_cmd::disable(c.registry, c.ctx, c.key(), input).await?)
+        })
+    })
+    .await
+}
+
+async fn upgrade_registration(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, reg_cmd::UPGRADE_OPERATION, |c| {
+        Box::pin(async move {
+            let input: RegistrationRef = serde_json::from_value(c.payload.clone())
+                .map_err(|e| ApiErr::invalid(format!("invalid registration: {e}")))?;
+            Ok(reg_cmd::upgrade(c.registry, c.ctx, c.key(), input).await?)
         })
     })
     .await
@@ -146,6 +287,24 @@ pub fn router() -> Router<AppState> {
         .route("/api/v2/finance/reads/tax/catalog", get(catalog))
         .route("/api/v2/finance/reads/tax/profile", get(get_profile))
         .route("/api/v2/finance/reads/tax/preview", get(preview))
+        .route("/api/v2/finance/reads/tax/packs", get(packs))
+        .route(
+            "/api/v2/finance/reads/tax/registrations",
+            get(list_registrations),
+        )
+        .route("/api/v2/finance/reads/tax/resolve", get(resolve))
+        .route(
+            "/api/v2/finance/commands/tax.registration.enable",
+            post(enable_registration),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.disable",
+            post(disable_registration),
+        )
+        .route(
+            "/api/v2/finance/commands/tax.registration.upgrade",
+            post(upgrade_registration),
+        )
         .route(
             "/api/v2/finance/commands/tax.profile.save",
             post(save_profile),

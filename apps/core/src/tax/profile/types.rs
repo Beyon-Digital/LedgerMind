@@ -53,6 +53,14 @@ pub struct SaveTaxProfile {
     /// No executable module, arbitrary expression, or SQL can be supplied.
     #[serde(default)]
     pub custom_codes: Vec<TaxCodeSpec>,
+    /// Filing identity of the business under a bundled or runtime plugin
+    /// (GSTIN, VAT ID…), recorded on the registration that saving enables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_number: Option<String>,
+    /// Optional role → account number overrides for the registration's
+    /// accounts; unmapped roles use the pack's suggested accounts.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub account_map: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
