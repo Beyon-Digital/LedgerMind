@@ -1840,7 +1840,7 @@ async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    let configured = copilot::lm::load_lm_settings().ok();
+    let configured = copilot::lm::effective_lm_settings().ok();
     let mut models = Vec::new();
     if let Some(settings) = &configured {
         match settings.provider.as_str() {

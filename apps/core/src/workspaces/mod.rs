@@ -1,6 +1,7 @@
 //! Self-service provisioning. Catalog row locks serialize retries across processes;
 //! activation follows committed schema migrations and tenant seeds.
 mod http;
+pub mod members;
 pub use http::router;
 
 use crate::{
@@ -179,9 +180,11 @@ async fn member_status(
     let row = registry
         .catalog
         .query_one(sql(
-            "SELECT t.id,t.name,t.status,t.failure_code\
-             FROM global_catalog.tenants t\
-             JOIN global_catalog.tenant_assignments ta ON ta.tenant_id=t.id\
+            // A `\` line continuation drops the newline AND the next line's
+            // indentation, so each line needs its own trailing space.
+            "SELECT t.id,t.name,t.status,t.failure_code \
+             FROM global_catalog.tenants t \
+             JOIN global_catalog.tenant_assignments ta ON ta.tenant_id=t.id \
              WHERE t.id=$1 AND ta.user_id=$2",
             vec![id.into(), identity.into()],
         ))
@@ -366,6 +369,11 @@ pub async fn accept_invitation(
 ) -> Result<Workspace, WorkspaceError> {
     if raw_token.trim().is_empty() || raw_token.len() > 512 {
         return Err(WorkspaceError::Invalid("invitation token is invalid"));
+    }
+    // Copy-link invitations: a token that is a link is handled there; anything
+    // else falls through to the identity-bound invitation table below.
+    if let Some(workspace) = members::accept_link(registry, identity, issuer, raw_token).await? {
+        return Ok(workspace);
     }
     let hash = token_hash(raw_token);
     let tx = registry.catalog.begin().await?;

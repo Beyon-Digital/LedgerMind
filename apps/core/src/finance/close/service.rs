@@ -780,6 +780,138 @@ pub async fn period_commit(
 }
 
 // ---------------------------------------------------------------------------
+// close.fiscal_year.open
+// ---------------------------------------------------------------------------
+
+/// How far past today the calendar may already extend before another year is
+/// refused (a stuck client must not open years without bound).
+const MAX_MONTHS_AHEAD: u32 = 24;
+
+/// `close.fiscal_year.open` — `period:close`. Opens the NEXT fiscal year for the
+/// bound book: it starts where the latest year ends, runs twelve months, and
+/// gets twelve monthly periods named and numbered exactly as provisioning does
+/// (`seq = year * 12 + month`, so a period's number never depends on the year it
+/// sits in). The caller states the start date it expects; if the calendar has
+/// moved (someone else opened a year) the command conflicts instead of opening
+/// a second one. Nothing is posted and no existing period changes.
+pub async fn fiscal_year_open(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    expected_start_date: String,
+) -> Result<Execution, CloseError> {
+    use chrono::{Datelike, Months, NaiveDate, Utc};
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    require(ctx, capability::PERIOD_CLOSE)?;
+    let expected = NaiveDate::parse_from_str(expected_start_date.trim(), "%Y-%m-%d")
+        .map_err(|_| CloseError::forbidden("expected_start_date_invalid"))?;
+    let env = envelope(
+        ctx,
+        command::FISCAL_YEAR_OPEN,
+        idempotency_key,
+        json!({ "expected_start_date": expected.to_string() }),
+        None,
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let book_id = inv
+                .context
+                .book_id()
+                .ok_or_else(|| CloseError::forbidden("book_unbound").into_command())?;
+            // Serialise with every other calendar writer before reading.
+            context::lock_calendar_guard(tx, book_id)
+                .await
+                .map_err(|e| CloseError::from(e).into_command())?;
+            let latest = tx
+                .query_one(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT end_date::text AS end_date FROM fiscal_years \
+                     WHERE book_id = $1::uuid ORDER BY end_date DESC LIMIT 1",
+                    [book_id.to_string().into()],
+                ))
+                .await
+                .map_err(|e| CloseError::from(e).into_command())?
+                .ok_or_else(|| CloseError::forbidden("calendar_empty").into_command())?;
+            let latest_end: String = latest
+                .try_get("", "end_date")
+                .map_err(|e| CloseError::from(e).into_command())?;
+            let start = NaiveDate::parse_from_str(&latest_end, "%Y-%m-%d")
+                .map_err(|_| CloseError::forbidden("calendar_date_invalid").into_command())?;
+            if start != expected {
+                return Err(CloseError::forbidden(format!("calendar_moved:{start}")).into_command());
+            }
+            let horizon = Utc::now()
+                .date_naive()
+                .checked_add_months(Months::new(MAX_MONTHS_AHEAD))
+                .ok_or_else(|| CloseError::forbidden("calendar_date_invalid").into_command())?;
+            if start > horizon {
+                return Err(CloseError::forbidden("calendar_already_far_ahead").into_command());
+            }
+            let end = start
+                .checked_add_months(Months::new(12))
+                .ok_or_else(|| CloseError::forbidden("calendar_date_invalid").into_command())?;
+            let adate = |d: NaiveDate| {
+                context::AccountingDate::parse(&d.to_string())
+                    .map_err(|e| CloseError::from(e).into_command())
+            };
+            let code = format!("FY{}", start.year());
+            let year = context::create_fiscal_year(
+                tx,
+                &context::NewFiscalYear {
+                    book_id,
+                    code: code.clone(),
+                    start_date: adate(start)?,
+                    end_date: adate(end)?,
+                },
+            )
+            .await
+            .map_err(|e| CloseError::from(e).into_command())?;
+            for offset in 0..12 {
+                let period_start = start
+                    .checked_add_months(Months::new(offset))
+                    .ok_or_else(|| CloseError::forbidden("calendar_date_invalid").into_command())?;
+                let period_end = start
+                    .checked_add_months(Months::new(offset + 1))
+                    .ok_or_else(|| CloseError::forbidden("calendar_date_invalid").into_command())?;
+                context::create_fiscal_period(
+                    tx,
+                    &context::NewFiscalPeriod {
+                        fiscal_year_id: year.id,
+                        book_id,
+                        seq: period_start.year() * 12 + period_start.month() as i32,
+                        name: period_start.format("%Y-%m").to_string(),
+                        start_date: adate(period_start)?,
+                        end_date: adate(period_end)?,
+                    },
+                )
+                .await
+                .map_err(|e| CloseError::from(e).into_command())?;
+            }
+            Ok(uow::succeeded(
+                json!({
+                    "fiscal_year_id": year.id.to_string(),
+                    "code": code,
+                    "start_date": start.to_string(),
+                    "end_date": end.to_string(),
+                    "period_count": 12,
+                }),
+                vec![bid("fiscal_years", year.id)],
+                vec![effect(
+                    "FISCAL_YEAR",
+                    format!("fiscal-year:{}", year.id),
+                    Some(book_id),
+                    Some(year.id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+    .map_err(CloseError::from)
+}
+
+// ---------------------------------------------------------------------------
 // close.period.reopen
 // ---------------------------------------------------------------------------
 
@@ -806,6 +938,159 @@ pub fn reopen_bound_digest(
         None,
     );
     env.payload_digest()
+}
+
+/// Longest reopen reason, matching `reopen::reopen`.
+const MAX_REOPEN_REASON_BYTES: usize = 512;
+/// How long a requested reopen approval stays decidable.
+const REOPEN_APPROVAL_TTL_SECS: i64 = 24 * 3600;
+
+/// `close.period.request_reopen` — `period:reopen`. Opens the approval that
+/// `close.period.reopen` later verifies. A client cannot compute the bound
+/// digest (it covers server-side envelope fields), so the server does, in one
+/// unit of work: lock the period, read its version, derive the digest through
+/// [`reopen_bound_digest`] (identical bytes on both sides), and request a
+/// PENDING approval bound to it.
+///
+/// Approval is by anyone holding `period:reopen`, one decision, with the
+/// requester-not-approver rule. In a workspace with a single eligible person
+/// the sole-approver waiver lets that person decide their own request; with
+/// several people someone else must decide. The result carries the
+/// `expected_version` and the verbatim `reason`, which the later reopen must
+/// repeat unchanged (both are inside the digest). A period whose version moves
+/// before reopening invalidates the approval; request again with a higher
+/// `request_nonce`.
+pub async fn period_request_reopen(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    fiscal_period_id: Uuid,
+    reason: String,
+    request_nonce: i64,
+) -> Result<Execution, CloseError> {
+    require(ctx, capability::PERIOD_REOPEN)?;
+    if reason.trim().is_empty() {
+        return Err(CloseError::forbidden("reason_required"));
+    }
+    if reason.len() > MAX_REOPEN_REASON_BYTES {
+        return Err(CloseError::forbidden("reason_too_long"));
+    }
+    if request_nonce < 1 {
+        return Err(CloseError::forbidden("request_nonce_invalid"));
+    }
+    let env = envelope(
+        ctx,
+        command::PERIOD_REQUEST_REOPEN,
+        idempotency_key,
+        json!({
+            "fiscal_period_id": fiscal_period_id.to_string(),
+            "reason": reason,
+            "request_nonce": request_nonce,
+        }),
+        Some(period_target(&fiscal_period_id)),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            if rows::lock_period_row(tx, &fiscal_period_id)
+                .await
+                .map_err(CloseError::into_command)?
+                .is_none()
+            {
+                return Err(
+                    CloseError::not_found("fiscal_periods", fiscal_period_id).into_command()
+                );
+            }
+            let period = context::get_fiscal_period(tx, fiscal_period_id)
+                .await
+                .map_err(CloseError::from)
+                .map_err(CloseError::into_command)?
+                .ok_or_else(|| {
+                    CloseError::not_found("fiscal_periods", fiscal_period_id).into_command()
+                })?;
+            let book_id = inv
+                .context
+                .book_id()
+                .ok_or_else(|| CloseError::forbidden("book_unbound").into_command())?;
+            if book_id != period.book_id {
+                return Err(CloseError::forbidden("period_scope").into_command());
+            }
+            // Only a CLOSED period can be reopened (LOCKED is final), so say
+            // so now instead of after an approver has spent their decision.
+            if period.state.as_str() != "CLOSED" {
+                return Err(CloseError::forbidden(format!(
+                    "period_not_closed:{}",
+                    period.state.as_str()
+                ))
+                .into_command());
+            }
+            let expected_version = i64::from(period.version);
+            let bound =
+                reopen_bound_digest(&inv.context, &fiscal_period_id, &reason, expected_version);
+            let requested = crate::finance::workflow::approval::request(
+                tx,
+                &inv.context,
+                &crate::finance::workflow::types::NewApproval {
+                    operation: command::PERIOD_REOPEN.to_string(),
+                    contract_version: 1,
+                    bound_digest: bound.clone(),
+                    source_kind: Some("fiscal_periods".to_string()),
+                    source_id: Some(fiscal_period_id.to_string()),
+                    source_version: Some(expected_version),
+                    amount: None,
+                    currency: None,
+                    beneficiary_id: None,
+                    beneficiary_revision: None,
+                    policy_versions: json!({}),
+                    approver_spec: json!({
+                        "kind": "capability",
+                        "capability": capability::PERIOD_REOPEN,
+                        "quorum": 1,
+                        "sod": "requester_neq_approver",
+                    }),
+                    ttl_secs: Some(REOPEN_APPROVAL_TTL_SECS),
+                    impact_preview: json!({
+                        "action": "reopen_period",
+                        "period_id": fiscal_period_id.to_string(),
+                        "period_name": period.name,
+                        "start_date": period.start_date.to_string(),
+                        "end_date": period.end_date.to_string(),
+                        "reason": reason,
+                        "effect": "Postings into this period become possible again. \
+                                   Close sign-offs and readiness snapshots for it are invalidated.",
+                    }),
+                    proposal_ref: None,
+                    request_nonce,
+                    create_work_item: false,
+                    book_id: Some(book_id),
+                },
+            )
+            .await
+            .map_err(|e| CloseError::from(e).into_command())?;
+            let approval_id = requested.approval.approval_id;
+            Ok(uow::succeeded(
+                json!({
+                    "approval_id": approval_id.to_string(),
+                    "approval_state": requested.approval.state.as_str(),
+                    "deduplicated": requested.deduplicated,
+                    "fiscal_period_id": fiscal_period_id.to_string(),
+                    "expected_version": expected_version,
+                    "reason": reason,
+                    "bound_digest": bound,
+                    "expires_at": requested.approval.expires_at.map(|t| t.to_rfc3339()),
+                }),
+                vec![bid("approvals", approval_id)],
+                vec![effect(
+                    crate::finance::workflow::service::EFFECT_APPROVAL,
+                    format!("approval:{approval_id}"),
+                    Some(book_id),
+                    Some(approval_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+    .map_err(CloseError::from)
 }
 
 /// `close.period.reopen` — `period:reopen` + bound P10 approval.

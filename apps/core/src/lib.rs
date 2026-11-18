@@ -4,6 +4,7 @@
 //! tests exercise it through [`app_router`].
 
 pub mod accounting;
+pub mod admin;
 pub mod api;
 pub mod auth;
 pub mod config;
@@ -274,6 +275,19 @@ async fn canonical_tenants_handler(
             return (axum::http::StatusCode::UNAUTHORIZED, "invalid bearer token").into_response()
         }
     };
+    match auth::ensure_not_revoked(registry, &user).await {
+        Ok(()) => {}
+        Err(errors::AuthError::Unauthorized(detail)) => {
+            return (axum::http::StatusCode::UNAUTHORIZED, detail).into_response()
+        }
+        Err(_) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "token revocation check unavailable",
+            )
+                .into_response()
+        }
+    }
     let identity_id = match uuid::Uuid::parse_str(user.central_identity_id()) {
         Ok(id) => id,
         Err(_) => {
@@ -398,7 +412,8 @@ fn app_router_inner(
         .merge(workspaces::router())
         .route("/graphql", get(graphql_handler).post(graphql_handler))
         .merge(api::api_router(media_max_bytes))
-        .merge(api::v2::v2_router());
+        .merge(api::v2::v2_router())
+        .merge(admin::router());
     if local.is_some() {
         router = router
             .merge(local::http::router())

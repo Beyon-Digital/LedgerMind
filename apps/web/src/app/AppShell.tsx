@@ -452,7 +452,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
             </p>
           ) : null}
           {!tenants.isLoading && !tenants.error && !tenants.data?.tenant_mappings.length ? (
-            <p>No workspaces are available for this account.</p>
+            <p>No workspaces yet. Add one to get started.</p>
           ) : null}
           {(tenants.data?.tenant_mappings ?? []).map((mapping) => {
             const label = mapping.label ?? mapping.name ?? mapping.tenant_id;
@@ -471,10 +471,28 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               >
                 <Avatar initials={label.slice(0, 2).toUpperCase()} size="sm" />
                 <strong>{label}</strong>
-                {mapping.tenant_id === tenant ? <Badge tone="neutral">Current</Badge> : null}
+                {mapping.tenant_id === tenant ? (
+                  <Badge tone="neutral" className="lm-workspace-current">
+                    Current
+                  </Badge>
+                ) : null}
               </button>
             );
           })}
+          {isLocalRuntime() ? null : (
+            <Button
+              variant="secondary"
+              icon="plus"
+              block
+              className="lm-workspace-add"
+              onClick={() => {
+                setWorkspaceOpen(false);
+                navigate("/app/onboarding");
+              }}
+            >
+              Add workspace
+            </Button>
+          )}
         </Modal>
       </div>
       <div onKeyDown={containDialogFocus}>

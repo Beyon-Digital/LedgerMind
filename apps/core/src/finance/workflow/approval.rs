@@ -22,7 +22,7 @@
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
-use crate::finance::authorization::{roles::capability, ResolvedExecutionContext};
+use crate::finance::authorization::{roles::capability, Principal, ResolvedExecutionContext};
 use crate::finance::commands::Invocation;
 use crate::finance::evidence::types as ev;
 use crate::finance::evidence::{links, objects};
@@ -535,7 +535,7 @@ pub async fn decide(
         )));
     }
 
-    check_eligibility(ctx, &approval)?;
+    let sod_waiver = check_eligibility(ctx, &approval).await?;
 
     // Double-decision is denied at the row level (UNIQUE backstop) AND
     // reads predictably — the actor already recorded a step.
@@ -571,11 +571,22 @@ pub async fn decide(
             + 1
     };
 
-    let actor = serde_json::json!({
+    let mut actor = serde_json::json!({
         "kind": ctx.principal().kind_str(),
         "id": ctx.principal().id().to_string(),
         "membership_id": ctx.membership_id().to_string(),
     });
+    if let Some(marker) = &sod_waiver {
+        // Append-only evidence: the waiver rides on the immutable step row
+        // and on the command's audit event (`audit_detail.sod_waiver`).
+        actor["sod_waiver"] = marker.clone();
+        crate::finance::commands::uow::record_audit_note("sod_waiver", marker.clone());
+        tracing::info!(
+            approval_id = %approval_id,
+            requester_and_decider = %ctx.principal().id(),
+            "approval SoD waived: sole eligible approver"
+        );
+    }
     tx.execute(stmt(
         "INSERT INTO approval_steps (step_id, approval_id, seq, actor, actor_membership_id, \
          authorization_version, decision, reason) \
@@ -681,14 +692,159 @@ pub async fn decide(
     Ok(DecideOutcome::Applied(final_row))
 }
 
+/// The `sod` value that forbids a requester from deciding their own request.
+pub const SOD_REQUESTER_NEQ_APPROVER: &str = "requester_neq_approver";
+
+/// Verdict of the self-approval (separation-of-duties) gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SodVerdict {
+    /// The rule does not bar this decider.
+    Allowed,
+    /// The requester decides their own request because they are the only
+    /// eligible approver in the workspace (see the contract note
+    /// "Sole-approver waiver"); the decision carries an audit marker.
+    Waived { eligible_count: usize },
+    /// Denied: another eligible approver must decide.
+    SelfApproval,
+}
+
+/// Pure self-approval decision.
+///
+/// - `eligible_user_ids`: the ACTIVE *user* principals eligible to decide
+///   this approval (service principals are never passed and never counted).
+/// - The waiver applies only when the decider is the requester, the rule
+///   is `requester_neq_approver`, the waiver is enabled, the decider is a
+///   user, quorum is at most 1, and the decider is the one and only
+///   distinct eligible approver.
+pub fn sod_verdict(
+    sod: &str,
+    requester_id: Option<Uuid>,
+    decider_id: Uuid,
+    decider_is_user: bool,
+    eligible_user_ids: &[Uuid],
+    quorum: i64,
+    waiver_enabled: bool,
+) -> SodVerdict {
+    if sod != SOD_REQUESTER_NEQ_APPROVER || requester_id != Some(decider_id) {
+        return SodVerdict::Allowed;
+    }
+    if !waiver_enabled || !decider_is_user || quorum > 1 {
+        return SodVerdict::SelfApproval;
+    }
+    let mut distinct: Vec<Uuid> = eligible_user_ids.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if distinct.len() == 1 && distinct[0] == decider_id {
+        SodVerdict::Waived { eligible_count: 1 }
+    } else {
+        SodVerdict::SelfApproval
+    }
+}
+
+/// The machine-readable audit marker recorded with a waived decision.
+pub fn sod_waiver_marker(eligible_count: usize) -> serde_json::Value {
+    serde_json::json!({
+        "rule": SOD_REQUESTER_NEQ_APPROVER,
+        "reason": "sole_eligible_approver",
+        "eligible_count": eligible_count,
+    })
+}
+
+/// One ACTIVE membership of the entity, as read from the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityMember {
+    pub membership_id: Uuid,
+    /// `None` for service-principal memberships.
+    pub user_id: Option<Uuid>,
+    pub role: String,
+    pub granted_scopes: Vec<String>,
+}
+
+/// The distinct ACTIVE user principals eligible to decide an approval with
+/// this `approver_spec`, applying the same rules as the eligibility switch
+/// in [`check_eligibility`]. Service-principal memberships never count.
+pub fn eligible_user_ids(spec: &serde_json::Value, members: &[EntityMember]) -> Vec<Uuid> {
+    let kind = spec
+        .get("kind")
+        .and_then(|k| k.as_str())
+        .unwrap_or("any_member");
+    let mut out: Vec<Uuid> = members
+        .iter()
+        .filter(|m| match kind {
+            "memberships" => spec
+                .get("membership_ids")
+                .and_then(|v| v.as_array())
+                .map(|ids| {
+                    let mine = m.membership_id.to_string();
+                    ids.iter().any(|v| v.as_str() == Some(mine.as_str()))
+                })
+                .unwrap_or(false),
+            "capability" => spec
+                .get("capability")
+                .and_then(|c| c.as_str())
+                .map(|cap| {
+                    crate::finance::authorization::roles::capabilities_for(
+                        &m.role,
+                        &m.granted_scopes,
+                    )
+                    .iter()
+                    .any(|c| c == cap)
+                })
+                .unwrap_or(false),
+            "any_member" => true,
+            _ => false,
+        })
+        .filter_map(|m| m.user_id)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Read the entity's ACTIVE memberships from the catalog in ONE statement
+/// (a single consistent snapshot). Platform-deactivated users hold no
+/// authority, mirroring the context resolver's gate.
+async fn load_entity_members(
+    catalog: &sea_orm::DatabaseConnection,
+    entity_id: Uuid,
+) -> Result<Vec<EntityMember>, WorkflowError> {
+    let rows = catalog
+        .query_all(stmt(
+            "SELECT m.id::text AS membership_id, m.user_id::text AS user_id, \
+                    m.role::text AS role, m.granted_scopes AS granted_scopes \
+             FROM global_catalog.entity_memberships m \
+             WHERE m.entity_id = $1::uuid AND m.status = 'ACTIVE' \
+               AND (m.user_id IS NULL OR COALESCE( \
+                    (SELECT u.is_active FROM global_catalog.users u WHERE u.id = m.user_id), \
+                    TRUE))",
+            vec![entity_id.to_string().into()],
+        ))
+        .await
+        .map_err(WorkflowError::storage)?;
+    rows.iter()
+        .map(|row| {
+            Ok(EntityMember {
+                membership_id: req_uuid(opt_str(row, "membership_id")?, "membership_id")?,
+                user_id: opt_uuid(opt_str(row, "user_id")?, "user_id")?,
+                role: req_str(row, "role")?,
+                granted_scopes: row
+                    .try_get::<Vec<String>>("", "granted_scopes")
+                    .map_err(WorkflowError::storage)?,
+            })
+        })
+        .collect()
+}
+
 /// Eligibility + separation of duties. `kind`: "memberships" (explicit
 /// membership set), "capability" (a capability token any holder satisfies),
 /// or "any_member" (any ACTIVE membership). SoD `requester_neq_approver`
-/// rejects a requester deciding their own request.
-fn check_eligibility(
+/// rejects a requester deciding their own request, except for the narrow
+/// sole-approver waiver (see [`sod_verdict`]); a waived decision returns
+/// the audit marker the caller records.
+async fn check_eligibility(
     ctx: &ResolvedExecutionContext,
     approval: &ApprovalRow,
-) -> Result<(), WorkflowError> {
+) -> Result<Option<serde_json::Value>, WorkflowError> {
     let spec = &approval.approver_spec;
     let kind = spec
         .get("kind")
@@ -717,17 +873,54 @@ fn check_eligibility(
     }
 
     let sod = spec.get("sod").and_then(|s| s.as_str()).unwrap_or("none");
-    if sod == "requester_neq_approver" {
-        let requester_id = approval
-            .requester
-            .get("id")
-            .and_then(|v| v.as_str())
-            .and_then(|s| Uuid::parse_str(s).ok());
-        if requester_id == Some(ctx.principal().id()) {
-            return Err(WorkflowError::forbidden("self_approval"));
+    let requester_id = approval
+        .requester
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let decider_id = ctx.principal().id();
+    let decider_is_user = matches!(ctx.principal(), Principal::User(_));
+    let quorum = spec
+        .get("quorum")
+        .and_then(|q| q.as_i64())
+        .unwrap_or(1)
+        .max(1);
+    let waiver_enabled = crate::config::solo_sod_waiver_enabled();
+
+    // The membership snapshot is only read when a waiver is actually
+    // possible; every other decision never touches the catalog.
+    let waiver_possible = sod == SOD_REQUESTER_NEQ_APPROVER
+        && requester_id == Some(decider_id)
+        && waiver_enabled
+        && decider_is_user
+        && quorum <= 1;
+    let eligible_users = if waiver_possible {
+        match crate::finance::commands::uow::ambient_catalog() {
+            Some(catalog) => {
+                let members = load_entity_members(&catalog, ctx.entity_id()).await?;
+                eligible_user_ids(spec, &members)
+            }
+            // No catalog handle (called outside a unit of work): the waiver
+            // cannot be proven, so the strict rule applies.
+            None => Vec::new(),
         }
+    } else {
+        Vec::new()
+    };
+
+    match sod_verdict(
+        sod,
+        requester_id,
+        decider_id,
+        decider_is_user,
+        &eligible_users,
+        quorum,
+        waiver_enabled,
+    ) {
+        SodVerdict::Allowed => Ok(None),
+        SodVerdict::Waived { eligible_count } => Ok(Some(sod_waiver_marker(eligible_count))),
+        SodVerdict::SelfApproval => Err(WorkflowError::self_approval()),
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -955,4 +1148,191 @@ pub async fn expire_overdue(tx: &DatabaseTransaction) -> Result<i64, WorkflowErr
         ))
         .await?;
     Ok(result.rows_affected() as i64)
+}
+
+#[cfg(test)]
+mod sod_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    const RULE: &str = SOD_REQUESTER_NEQ_APPROVER;
+
+    fn verdict(
+        sod: &str,
+        requester: Option<Uuid>,
+        decider: Uuid,
+        is_user: bool,
+        eligible: &[Uuid],
+        quorum: i64,
+        enabled: bool,
+    ) -> SodVerdict {
+        sod_verdict(sod, requester, decider, is_user, eligible, quorum, enabled)
+    }
+
+    #[test]
+    fn multi_person_self_approval_is_denied() {
+        let a = id(1);
+        let b = id(2);
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[a, b], 1, true),
+            SodVerdict::SelfApproval
+        );
+    }
+
+    #[test]
+    fn sole_eligible_approver_is_waived_with_count_one() {
+        let a = id(1);
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[a], 1, true),
+            SodVerdict::Waived { eligible_count: 1 }
+        );
+        // Duplicates collapse: still one distinct principal.
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[a, a], 1, true),
+            SodVerdict::Waived { eligible_count: 1 }
+        );
+    }
+
+    #[test]
+    fn quorum_above_one_is_never_waived() {
+        let a = id(1);
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[a], 2, true),
+            SodVerdict::SelfApproval
+        );
+    }
+
+    #[test]
+    fn requester_other_than_decider_is_unaffected() {
+        let a = id(1);
+        let b = id(2);
+        assert_eq!(
+            verdict(RULE, Some(a), b, true, &[a, b], 1, true),
+            SodVerdict::Allowed
+        );
+        assert_eq!(
+            verdict(RULE, None, b, true, &[b], 1, true),
+            SodVerdict::Allowed
+        );
+        // The other rule values never block.
+        assert_eq!(
+            verdict("none", Some(a), a, true, &[a, b], 1, true),
+            SodVerdict::Allowed
+        );
+    }
+
+    #[test]
+    fn kill_switch_off_restores_strict_denial() {
+        let a = id(1);
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[a], 1, false),
+            SodVerdict::SelfApproval
+        );
+    }
+
+    #[test]
+    fn service_principal_is_never_waived() {
+        let sp = id(9);
+        assert_eq!(
+            verdict(RULE, Some(sp), sp, false, &[sp], 1, true),
+            SodVerdict::SelfApproval
+        );
+    }
+
+    #[test]
+    fn empty_or_foreign_eligible_sets_are_not_waived() {
+        let a = id(1);
+        let b = id(2);
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[], 1, true),
+            SodVerdict::SelfApproval
+        );
+        assert_eq!(
+            verdict(RULE, Some(a), a, true, &[b], 1, true),
+            SodVerdict::SelfApproval
+        );
+    }
+
+    #[test]
+    fn marker_is_machine_readable() {
+        assert_eq!(
+            sod_waiver_marker(1),
+            json!({
+                "rule": "requester_neq_approver",
+                "reason": "sole_eligible_approver",
+                "eligible_count": 1
+            })
+        );
+    }
+
+    fn member(n: u128, user: Option<u128>, role: &str, scopes: &[&str]) -> EntityMember {
+        EntityMember {
+            membership_id: id(n),
+            user_id: user.map(id),
+            role: role.to_string(),
+            granted_scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    const ALL_SCOPES: &[&str] = &["ledger:read", "ledger:write", "invoice:approve"];
+
+    #[test]
+    fn memberships_kind_counts_only_listed_active_user_members() {
+        let members = vec![
+            member(10, Some(1), "COMPANY_OWNER", ALL_SCOPES),
+            member(11, Some(2), "DATA_ENTRY", &[]),
+            member(12, None, "COMPANY_OWNER", ALL_SCOPES), // service principal
+        ];
+        let spec = json!({"kind": "memberships", "membership_ids": [id(10).to_string(), id(12).to_string()]});
+        // The service principal's membership is listed but never counts.
+        assert_eq!(eligible_user_ids(&spec, &members), vec![id(1)]);
+        // A listed id that is not an ACTIVE entity membership is ignored.
+        let spec = json!({"kind": "memberships", "membership_ids": [id(99).to_string()]});
+        assert!(eligible_user_ids(&spec, &members).is_empty());
+    }
+
+    #[test]
+    fn capability_kind_uses_role_and_granted_scopes() {
+        let members = vec![
+            member(10, Some(1), "COMPANY_OWNER", ALL_SCOPES),
+            // Right role, but scope not granted: capability is gated off.
+            member(11, Some(2), "FINANCE_MANAGER", &["ledger:read"]),
+            member(12, Some(3), "FINANCE_MANAGER", ALL_SCOPES),
+            member(13, Some(4), "EXTERNAL_AUDITOR", ALL_SCOPES),
+        ];
+        let spec = json!({"kind": "capability", "capability": "bill:approve"});
+        assert_eq!(eligible_user_ids(&spec, &members), vec![id(1), id(3)]);
+        let solo = vec![member(10, Some(1), "COMPANY_OWNER", ALL_SCOPES)];
+        assert_eq!(eligible_user_ids(&spec, &solo), vec![id(1)]);
+    }
+
+    #[test]
+    fn any_member_and_unknown_kinds() {
+        let members = vec![
+            member(10, Some(1), "DATA_ENTRY", &[]),
+            member(11, Some(1), "COMPANY_OWNER", ALL_SCOPES), // same user twice
+            member(12, None, "COMPANY_OWNER", ALL_SCOPES),
+        ];
+        assert_eq!(
+            eligible_user_ids(&json!({"kind": "any_member"}), &members),
+            vec![id(1)]
+        );
+        assert_eq!(eligible_user_ids(&json!({}), &members), vec![id(1)]);
+        assert!(eligible_user_ids(&json!({"kind": "bogus"}), &members).is_empty());
+    }
+
+    #[test]
+    fn self_approval_error_keeps_stable_code_and_reason() {
+        let e = WorkflowError::self_approval();
+        assert_eq!(e.code(), "FORBIDDEN");
+        assert_eq!(e.reason(), "self_approval");
+        assert_eq!(
+            e.next_action(),
+            "another eligible approver must decide this request"
+        );
+    }
 }

@@ -168,13 +168,24 @@ async fn active_membership(
         Principal::User(u) => ("user_id", *u),
         Principal::ServicePrincipal(p) => ("service_principal_id", *p),
     };
+    // A platform-deactivated user (`users.is_active = false`) holds no
+    // authority even with an ACTIVE membership row; a missing users row is
+    // treated as active so service principals and legacy rows are unaffected.
+    let user_active_gate = match principal {
+        Principal::User(_) => {
+            " AND COALESCE((SELECT u.is_active FROM global_catalog.users u \
+              WHERE u.id=$2::uuid), TRUE)"
+        }
+        Principal::ServicePrincipal(_) => "",
+    };
     let row = registry
         .catalog
         .query_one(stmt(
             &format!(
                 "SELECT id, role::text AS role, granted_scopes, authorization_version \
                  FROM global_catalog.entity_memberships \
-                 WHERE entity_id=$1::uuid AND {col}=$2::uuid AND status='ACTIVE'"
+                 WHERE entity_id=$1::uuid AND {col}=$2::uuid AND status='ACTIVE'\
+                 {user_active_gate}"
             ),
             [entity_id, id],
         ))

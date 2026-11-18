@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -8,10 +8,10 @@ import {
   FormField,
   PageHeader,
   Select,
-  Surface,
   Text,
   TextField,
 } from "@finops/ui";
+import { Button as PrimitiveButton, Field, InlineError } from "@finops/ui/primitives";
 import { accountingApi } from "../../lib/accounting-api";
 import { usePrimaryBook } from "../../lib/finance";
 import { navigate } from "../../lib/router";
@@ -25,6 +25,8 @@ import {
   type ClaimLineInput,
   type ClaimReceiptInput,
 } from "../money-out/api";
+import { outcomeOf, type EmployeeOption } from "./api";
+import { EmployeePicker } from "./EmployeePicker";
 
 const CATEGORIES = [
   { value: "TRAVEL", label: "Travel" },
@@ -57,16 +59,10 @@ export function ExpensePage(): React.JSX.Element {
     queryFn: () => moneyOutReads.entityProfile(),
     staleTime: stale.accounts,
   });
-  const policy = useQuery({
-    queryKey: [...workspaceKeys.tenant(tenant), "money-out", "expense-policy"],
-    queryFn: () => moneyOutReads.activePolicyProfile(),
-    staleTime: stale.accounts,
-    retry: false,
-  });
-  // Contract gap: no v2 read lists PAYEE-role parties (the employee
-  // directory). Until one ships, the claimant field is a free-text party id —
-  // the backend validates the PAYEE role on register.
-  const [employeePartyId, setEmployeePartyId] = useState("");
+  const [employee, setEmployee] = useState<EmployeeOption | null>(null);
+  // A claim that registered but did not submit stays a draft: retrying only
+  // submits it, so the claim is never registered twice.
+  const registeredClaim = useRef<string | null>(null);
   const [claimReference, setClaimReference] = useState(
     `EXP-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000)}`,
   );
@@ -78,14 +74,14 @@ export function ExpensePage(): React.JSX.Element {
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [draftSaved, setDraftSaved] = useState(false);
 
   const currency = entity.data?.functional_currency ?? "INR";
   const lineComplete = (line: DraftLine) =>
     line.description.trim().length > 0 && line.amount.trim().length > 0;
-  const canSubmit =
-    !!book.data && employeePartyId.trim().length > 0 && lines.every(lineComplete) && !busy;
+  const canSubmit = !!book.data && employee !== null && lines.every(lineComplete) && !busy;
   const missing: string[] = [];
-  if (!employeePartyId.trim()) missing.push("claimant party id");
+  if (!employee) missing.push("claimant");
   lines.forEach((line, i) => {
     if (!lineComplete(line)) {
       const parts = [
@@ -115,35 +111,52 @@ export function ExpensePage(): React.JSX.Element {
           },
         ];
       }
-      const claimLines: ClaimLineInput[] = lines.map((line) => ({
-        description: line.description,
-        expense_date: line.expense_date,
-        category: line.category,
-        paid_by: line.paid_by,
-        amount: line.amount,
-      }));
-      const registered = await registerClaim(
-        {
-          employee_party_id: employeePartyId.trim(),
-          book_id: book.data,
-          claim_reference: claimReference.trim(),
-          report_date: reportDate,
-          currency,
-          memo: memo || null,
-          lines: claimLines,
-          receipts,
-        },
-        submissionKey("expenses.claim.register", { ref: claimReference }),
-      );
-      const claim = (registered.receipt.result as { claim?: { claim_id?: string } })?.claim ?? {};
-      const claimId = claim.claim_id ?? "";
-      if (!claimId) throw new Error("Claim registered without an id");
-      await submitClaim(
+      let claimId = registeredClaim.current;
+      if (!claimId) {
+        const claimLines: ClaimLineInput[] = lines.map((line) => ({
+          description: line.description,
+          expense_date: line.expense_date,
+          category: line.category,
+          paid_by: line.paid_by,
+          amount: line.amount,
+        }));
+        const registered = await registerClaim(
+          {
+            employee_party_id: employee!.id,
+            book_id: book.data,
+            claim_reference: claimReference.trim(),
+            report_date: reportDate,
+            currency,
+            memo: memo || null,
+            lines: claimLines,
+            receipts,
+          },
+          submissionKey("expenses.claim.register", { ref: claimReference }),
+        );
+        if (registered.receipt.state !== "SUCCEEDED") {
+          throw new Error(
+            registered.receipt.error_reason ??
+              "The claim wasn't saved. Nothing was recorded, so it is safe to try again.",
+          );
+        }
+        const claim = (registered.receipt.result as { claim?: { claim_id?: string } })?.claim ?? {};
+        claimId = claim.claim_id ?? "";
+        if (!claimId) throw new Error("The claim was saved without a reference. Reload and check.");
+        registeredClaim.current = claimId;
+      }
+      const submitted = await submitClaim(
         claimId,
-        policy.data?.name ?? "DEFAULT",
+        // The default policy set is created on first use.
+        "default",
         reportDate,
         submissionKey("expenses.claim.submit", { claimId }),
       );
+      const outcome = outcomeOf("submit", submitted);
+      if (outcome.kind !== "ok") {
+        setDraftSaved(true);
+        setNotice(outcome.message);
+        return;
+      }
       navigate(`/app/tools/expense/${claimId}/submitted`);
     } catch (reason) {
       setNotice(queryError(reason));
@@ -158,14 +171,24 @@ export function ExpensePage(): React.JSX.Element {
     <div className="lm-page">
       <PageHeader
         title="Submit an expense"
-        subtitle="One claim, checked by policy before it posts — approval is not settlement."
+        subtitle="One claim, checked by your approval rules before it posts. Approval is not payment."
+        actions={
+          <Button variant="secondary" onClick={() => navigate("/app/tools/expenses")}>
+            View claims
+          </Button>
+        }
       />
       {notice ? (
-        <Surface tone="secondary" radius="md" style={{ padding: 12 }} role="alert">
-          <Text variant="small" color="primary">
-            {notice}
-          </Text>
-        </Surface>
+        <InlineError
+          message={draftSaved ? `${notice} The claim was saved as a draft.` : notice}
+          action={
+            draftSaved ? (
+              <PrimitiveButton size="compact" onClick={() => navigate("/app/tools/expenses")}>
+                View claims
+              </PrimitiveButton>
+            ) : undefined
+          }
+        />
       ) : null}
       {!book.data ? (
         <ErrorState
@@ -177,17 +200,17 @@ export function ExpensePage(): React.JSX.Element {
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <CardShell title="The claim" subtitle={currencyLabel}>
               <div className="lm-form-grid">
-                <FormField
-                  label="Claimant"
-                  hint="The employee's party id — the directory read is a pending contract gap"
-                  required
-                >
-                  <TextField
-                    value={employeePartyId}
-                    placeholder="Party id of the employee (PAYEE role)"
-                    onChange={(event) => setEmployeePartyId(event.target.value)}
-                  />
-                </FormField>
+                <Field label="Claimant" required>
+                  {(control) => (
+                    <EmployeePicker
+                      id={control.id}
+                      value={employee}
+                      onChange={setEmployee}
+                      invalid={control.invalid}
+                      aria-describedby={control["aria-describedby"]}
+                    />
+                  )}
+                </Field>
                 <FormField label="Claim reference" required>
                   <TextField
                     value={claimReference}
@@ -304,11 +327,11 @@ export function ExpensePage(): React.JSX.Element {
                 </Text>
               ) : null}
             </CardShell>
-            <CardShell title="Review" subtitle={`Recording to book ${book.data.slice(0, 8)}…`}>
+            <CardShell title="Review" subtitle="Nothing posts to the books here">
               <div className="lm-form">
                 <Text variant="small" color="secondary">
-                  The claim registers as a draft, then submits for policy check — nothing posts to
-                  the books here.
+                  The claim is saved as a draft, then submitted for review against your approval
+                  rules.
                 </Text>
                 <div className="lm-sticky-cta">
                   <Button onClick={() => void submit()} loading={busy} disabled={!canSubmit}>
@@ -319,10 +342,6 @@ export function ExpensePage(): React.JSX.Element {
                       Still needed: {missing.join("; ")}
                     </Text>
                   ) : null}
-                  <Text variant="caption" color="tertiary">
-                    Entity {entity.data?.display_name ?? "…"} · policy{" "}
-                    {policy.data?.name ?? "DEFAULT"} checks the claim on submit
-                  </Text>
                 </div>
               </div>
             </CardShell>

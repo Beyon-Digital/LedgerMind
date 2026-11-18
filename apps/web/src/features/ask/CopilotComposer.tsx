@@ -16,6 +16,8 @@ export interface CopilotComposerProps {
   disabled?: boolean;
   /** Keep drafting available while a model connection is being repaired. */
   sendDisabled?: boolean;
+  /** Id of the element that says why sending is blocked; wired to aria-describedby. */
+  sendDisabledReasonId?: string;
   uploading: boolean;
   stopPending: boolean;
   attachments: { id: string; name: string }[];
@@ -45,6 +47,7 @@ export function CopilotComposer({
   running,
   disabled = false,
   sendDisabled = false,
+  sendDisabledReasonId,
   uploading,
   stopPending,
   attachments,
@@ -116,7 +119,11 @@ export function CopilotComposer({
               ? "What would you like to understand in your records?"
               : "Ask about your money, or add a document for context…"
         }
-        aria-describedby="copilot-mode-hint"
+        aria-describedby={
+          sendDisabled && sendDisabledReasonId
+            ? `copilot-mode-hint ${sendDisabledReasonId}`
+            : "copilot-mode-hint"
+        }
         aria-keyshortcuts="Enter Control+Enter Meta+Enter"
         rows={2}
         value={text}
@@ -191,9 +198,7 @@ export function CopilotComposer({
             </select>
             <Icon name="down" size={12} />
           </label>
-        ) : (
-          <span className="lm-composer-auto">Workspace default</span>
-        )}
+        ) : null}
         <span className="lm-composer-spacer" />
         {running ? (
           <button
@@ -211,6 +216,7 @@ export function CopilotComposer({
             className="lm-send-button"
             aria-label="Send message"
             title="Send message (Enter or ⌘/Ctrl+Enter)"
+            aria-describedby={sendDisabled ? sendDisabledReasonId : undefined}
             disabled={!canSubmit}
           >
             {busy ? (

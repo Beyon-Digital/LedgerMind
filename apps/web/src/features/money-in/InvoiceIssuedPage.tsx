@@ -17,6 +17,7 @@ import {
   listDocumentLines,
 } from "./api";
 import { documentRef } from "./model";
+import { PrintInvoiceButton } from "./PrintInvoiceButton";
 import { LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
 
 export function InvoiceIssuedPage({
@@ -75,7 +76,7 @@ export function InvoiceIssuedPage({
   const issued = header.status === "ISSUED";
 
   return (
-    <div className="lm-page">
+    <div className="lm-page lm-print-area">
       <PageHeader
         title={issued ? `Invoice ${documentRef(header)} issued` : "Invoice"}
         subtitle={
@@ -153,10 +154,15 @@ export function InvoiceIssuedPage({
         </table>
       </DataCard>
 
-      <Surface tone="secondary" radius="md" style={{ padding: "12px 14px" }}>
+      <Surface
+        tone="secondary"
+        radius="md"
+        className="lm-no-print"
+        style={{ padding: "12px 14px" }}
+      >
         <Text variant="small" color="secondary">
-          Delivery is queued separately — issuing does not email or collect from the customer. When
-          money lands, record the receipt from this invoice.
+          Issuing does not email the customer. Print or save it as a PDF to send it yourself, and
+          record the receipt from this invoice when the money arrives.
         </Text>
       </Surface>
       {item == null && issued ? (
@@ -165,7 +171,7 @@ export function InvoiceIssuedPage({
         </LaneNotice>
       ) : null}
 
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+      <div className="lm-no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <Button icon="check" onClick={() => navigate(`/app/money/invoices/${headerId}`)}>
           View invoice
         </Button>
@@ -178,6 +184,7 @@ export function InvoiceIssuedPage({
             Record payment
           </Button>
         ) : null}
+        {issued ? <PrintInvoiceButton /> : null}
         <Button variant="ghost" onClick={() => navigate("/app/money/incoming")}>
           Back to money in
         </Button>

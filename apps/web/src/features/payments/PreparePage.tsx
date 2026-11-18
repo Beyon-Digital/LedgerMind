@@ -266,7 +266,7 @@ export function PreparePaymentPage(): React.JSX.Element {
                     Due {item.due_date} · open{" "}
                     <MoneyText amount={item.open_amount} currency={item.currency} variant="small" />
                     {item.hold_state.toUpperCase() === "ON_HOLD" ? " · on hold" : ""}
-                    {!item.beneficiary_id ? " · no beneficiary on file" : ""}
+                    {!item.beneficiary_id ? " · no bank account on file" : ""}
                   </Text>
                 </div>
                 {sel?.picked ? (
@@ -293,13 +293,28 @@ export function PreparePaymentPage(): React.JSX.Element {
           })}
           {beneficiaryMixed ? (
             <Notice tone="warning" style={{ marginTop: 10 }}>
-              These bills pay different beneficiaries — split them into separate payments.
+              These bills pay into different bank accounts. Split them into separate payments.
             </Notice>
           ) : null}
           {missingBeneficiary ? (
-            <Notice tone="warning" style={{ marginTop: 10 }}>
-              A picked bill has no beneficiary on file. Register one under Money going out first —
-              the payment can&apos;t be prepared without it.
+            <Notice
+              tone="warning"
+              title="This bill can't be paid yet"
+              style={{ marginTop: 10 }}
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate("/app/money/documents/new")}
+                >
+                  Add a bill
+                </Button>
+              }
+            >
+              It was registered without the vendor&apos;s bank account, so there is nowhere to send
+              the money, and a registered bill&apos;s payee can&apos;t be changed. Bills you
+              register from now on can include one: add the bank details in the bill form under
+              Payee bank account.
             </Notice>
           ) : null}
         </Card>

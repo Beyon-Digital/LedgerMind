@@ -1,0 +1,361 @@
+//! Bank accounts on the Banking page: the registered accounts and the dialog
+//! that opens one. The server wants a MASKED reference, so the person gives the
+//! last four digits and we send `****` plus those digits, never a full number.
+
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  EmptyState,
+  EntityPicker,
+  Field,
+  InlineError,
+  Input,
+  Select,
+  Skeleton,
+  type PickerItem,
+} from "@finops/ui/primitives";
+
+import { usePrimaryBook } from "../../lib/finance";
+import { getPreferences } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
+import {
+  openBankAccount,
+  searchAccounts,
+  suiteKeys,
+  type AccountOption,
+  type BankAccount,
+} from "../suite/api";
+
+type Connector = "CSV" | "OFX" | "QFX" | "MANUAL";
+
+const CONNECTOR_OPTIONS: readonly { value: Connector; label: string }[] = [
+  { value: "CSV", label: "CSV file" },
+  { value: "OFX", label: "OFX file" },
+  { value: "QFX", label: "QFX file" },
+  { value: "MANUAL", label: "Manual" },
+];
+
+const CURRENCY_OPTIONS = ["INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD"].map((code) => ({
+  value: code,
+  label: code,
+}));
+
+const CONNECTOR_LABEL: Record<string, string> = {
+  CSV: "CSV import",
+  OFX: "OFX import",
+  QFX: "QFX import",
+  MANUAL: "Manual entry",
+};
+
+/** `****` + the four digits: the only reference we ever send. */
+export function maskedReference(lastFour: string): string {
+  return `****${lastFour.trim()}`;
+}
+
+export function isLastFour(value: string): boolean {
+  return /^\d{4}$/.test(value.trim());
+}
+
+interface AccountItem extends PickerItem {
+  account: AccountOption;
+}
+
+export function OpenAccountDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}): React.JSX.Element {
+  const tenant = useActiveTenant();
+  const queryClient = useQueryClient();
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  const preferences = useQuery({
+    queryKey: workspaceKeys.preferences(tenant),
+    queryFn: ({ signal }) => getPreferences({ signal }),
+    staleTime: stale.accounts,
+    enabled: open,
+  });
+
+  const [displayName, setDisplayName] = useState("");
+  const [institution, setInstitution] = useState("");
+  const [currency, setCurrency] = useState("");
+  const [lastFour, setLastFour] = useState("");
+  const [connector, setConnector] = useState<Connector>("CSV");
+  const [ledger, setLedger] = useState<AccountItem | null>(null);
+  const [submitted, setSubmitted] = useState(false);
+
+  // Start on the workspace's own currency when the person has not chosen one.
+  const baseCurrency = preferences.data?.base_currency;
+  useEffect(() => {
+    if (!currency && baseCurrency && CURRENCY_OPTIONS.some((o) => o.value === baseCurrency)) {
+      setCurrency(baseCurrency);
+    }
+  }, [baseCurrency, currency]);
+
+  const reset = () => {
+    setDisplayName("");
+    setInstitution("");
+    setCurrency("");
+    setLastFour("");
+    setConnector("CSV");
+    setLedger(null);
+    setSubmitted(false);
+    mutation.reset();
+  };
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      openBankAccount({
+        display_name: displayName.trim(),
+        institution: institution.trim() || undefined,
+        currency,
+        external_ref_masked: maskedReference(lastFour),
+        connector,
+        ledger_account_id: ledger?.id ?? null,
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: suiteKeys.bankAccounts() }),
+        queryClient.invalidateQueries({ queryKey: workspaceKeys.banking() }),
+        queryClient.invalidateQueries({ queryKey: workspaceKeys.cashAccounts() }),
+      ]);
+      reset();
+      onOpenChange(false);
+    },
+  });
+
+  const errors = {
+    name: displayName.trim() ? null : "Enter a name for this account.",
+    currency: currency ? null : "Choose a currency.",
+    lastFour: isLastFour(lastFour) ? null : "Enter the last four digits of the account.",
+    ledger: ledger ? null : "Choose the ledger account this bank account posts to.",
+  };
+  const valid = !errors.name && !errors.currency && !errors.lastFour && !errors.ledger;
+
+  const searchLedger = async (q: string, signal: AbortSignal): Promise<AccountItem[]> => {
+    const page = await searchAccounts({ q, account_type: "ASSET", limit: 20 }, { signal }, bookId);
+    return page.items.map((account) => ({
+      id: account.id,
+      label: `${account.account_number} ${account.account_name}`,
+      account,
+    }));
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !mutation.isPending) reset();
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        title="Open a bank account"
+        description="Register an account so you can import its statements and match activity."
+        footer={
+          <>
+            <DialogClose asChild>
+              <Button disabled={mutation.isPending}>Cancel</Button>
+            </DialogClose>
+            <Button
+              type="submit"
+              form="open-bank-account-form"
+              variant="primary"
+              disabled={mutation.isPending}
+            >
+              {mutation.isPending ? "Opening…" : "Open account"}
+            </Button>
+          </>
+        }
+      >
+        <form
+          id="open-bank-account-form"
+          noValidate
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setSubmitted(true);
+            if (valid && !mutation.isPending) mutation.mutate();
+          }}
+        >
+          <Field label="Display name" required error={submitted ? errors.name : null}>
+            {(c) => (
+              <Input
+                {...c}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <Field label="Institution" help="Optional. The bank or card issuer.">
+            {(c) => (
+              <Input
+                {...c}
+                value={institution}
+                onChange={(e) => setInstitution(e.target.value)}
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Currency" required error={submitted ? errors.currency : null}>
+              {(c) => (
+                <Select
+                  {...c}
+                  value={currency}
+                  onValueChange={setCurrency}
+                  options={CURRENCY_OPTIONS}
+                  placeholder="Choose a currency"
+                />
+              )}
+            </Field>
+            <Field
+              label="Last four digits of the account"
+              required
+              error={submitted ? errors.lastFour : null}
+            >
+              {(c) => (
+                <Input
+                  {...c}
+                  value={lastFour}
+                  onChange={(e) => setLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  inputMode="numeric"
+                  maxLength={4}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Import format">
+            {(c) => (
+              <Select
+                {...c}
+                value={connector}
+                onValueChange={(v) => setConnector(v as Connector)}
+                options={CONNECTOR_OPTIONS}
+              />
+            )}
+          </Field>
+          <Field
+            label="Ledger account"
+            required
+            help="Asset account in your chart of accounts that this bank account posts to."
+            error={submitted ? errors.ledger : null}
+          >
+            {(c) => (
+              <EntityPicker<AccountItem>
+                {...c}
+                value={ledger}
+                onChange={setLedger}
+                search={searchLedger}
+                placeholder="Choose an account"
+                searchPlaceholder="Search by number or name"
+                emptyText="No asset accounts match."
+              />
+            )}
+          </Field>
+          {mutation.isError ? (
+            <InlineError
+              message={
+                mutation.error instanceof Error
+                  ? mutation.error.message
+                  : "The account was not opened. Check the details and try again."
+              }
+            />
+          ) : null}
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function statusLabel(status: string): string {
+  const lower = status.toLowerCase().replace(/_/g, " ");
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function AccountRow({ account }: { account: BankAccount }) {
+  const meta = [
+    account.institution,
+    account.external_ref_masked,
+    account.currency,
+    CONNECTOR_LABEL[account.connector] ?? account.connector,
+  ].filter(Boolean);
+  return (
+    <li className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-2 last:border-b-0">
+      <div className="flex min-w-0 flex-col">
+        <span className="truncate text-sm font-medium text-text">{account.display_name}</span>
+        <span className="truncate text-xs text-text-3">{meta.join(" · ")}</span>
+      </div>
+      <Badge tone={account.status === "ACTIVE" ? "success" : "neutral"}>
+        {statusLabel(account.status)}
+      </Badge>
+    </li>
+  );
+}
+
+/** The registered accounts, with the one action that opens another. */
+export function BankAccountsSection({
+  accounts,
+  loading,
+  error,
+  onRetry,
+  onOpen,
+}: {
+  accounts: readonly BankAccount[];
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onOpen: () => void;
+}): React.JSX.Element {
+  const hasAccounts = accounts.length > 0;
+  return (
+    <section aria-labelledby="bank-accounts-heading" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="bank-accounts-heading" className="text-xl font-semibold text-text">
+          Bank accounts
+        </h2>
+        {hasAccounts ? <Button onClick={onOpen}>Open account</Button> : null}
+      </div>
+      {loading ? (
+        <div className="flex flex-col gap-2" role="status" aria-label="Loading bank accounts">
+          <Skeleton className="h-11" />
+          <Skeleton className="h-11" />
+        </div>
+      ) : error ? (
+        <InlineError
+          message={error}
+          action={
+            <Button size="compact" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : hasAccounts ? (
+        <ul className="flex flex-col">
+          {accounts.map((a) => (
+            <AccountRow key={a.bank_account_id} account={a} />
+          ))}
+        </ul>
+      ) : (
+        <EmptyState
+          message="You have not opened a bank account yet."
+          action={
+            <Button variant="primary" onClick={onOpen}>
+              Open account
+            </Button>
+          }
+        />
+      )}
+    </section>
+  );
+}

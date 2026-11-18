@@ -1,0 +1,54 @@
+/* Print layout for the Reports page: only the report prints. Every rule is
+ * scoped to a shell that contains .reports-page, so printing any other screen
+ * is unchanged. Plain black on white, no shadows, no app chrome. */
+
+@media print {
+  .lm-shell:has(.reports-page) {
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: white;
+  }
+
+  .lm-shell:has(.reports-page) .lm-sidebar,
+  .lm-shell:has(.reports-page) .lm-contextbar,
+  .lm-shell:has(.reports-page) .lm-mobile-nav,
+  .lm-shell:has(.reports-page) .lm-skiplink,
+  .lm-shell:has(.reports-page) .lm-navigation-dialog,
+  .reports-page .reports-no-print {
+    display: none;
+  }
+
+  .lm-shell:has(.reports-page) .lm-frame,
+  .lm-shell:has(.reports-page) .lm-main {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+
+  .lm-shell:has(.reports-page) .lm-content {
+    max-width: none;
+    padding: 0;
+  }
+
+  .reports-page,
+  .reports-page * {
+    color: black;
+    background: transparent;
+    border-color: black;
+    box-shadow: none;
+    text-shadow: none;
+  }
+
+  .reports-page .reports-table-wrap {
+    overflow: visible;
+  }
+
+  .reports-page thead {
+    display: table-header-group;
+  }
+
+  .reports-page tr {
+    break-inside: avoid;
+  }
+}

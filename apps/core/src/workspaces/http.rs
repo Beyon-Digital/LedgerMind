@@ -110,6 +110,9 @@ async fn external_identity(
         .verify(&token)
         .await
         .map_err(|_| auth_error(AuthError::Unauthorized("invalid or expired token")))?;
+    auth::ensure_not_revoked_opt(state.registry.as_ref(), &user)
+        .await
+        .map_err(auth_error)?;
     let id = Uuid::parse_str(user.central_identity_id())
         .map_err(|_| auth_error(AuthError::Unauthorized("malformed bearer subject")))?;
     Ok((

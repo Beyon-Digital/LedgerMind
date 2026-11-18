@@ -25,6 +25,12 @@ import {
   useCopilotAiuxSession,
 } from "./aiux";
 import { CopilotComposer } from "./CopilotComposer";
+import {
+  CONNECTION_NOTICE_ID,
+  CopilotConnectionNotice,
+  copilotConnection,
+  sendBlockedByConnection,
+} from "./CopilotConnectionNotice";
 import "./ask-studio.css";
 
 const PROMPTS = [
@@ -94,6 +100,8 @@ function CopilotChat({
     () => models.data?.models.filter((model) => model.available) ?? [],
     [models.data],
   );
+  const connection = copilotConnection(models);
+  const sendBlocked = sendBlockedByConnection(connection);
   const [draft, setDraft] = useState(initialPrompt);
   const [mode, setMode] = useState<RunMode>("ask");
   const [modelId, setModelId] = useState("");
@@ -149,8 +157,7 @@ function CopilotChat({
       running ||
       conversation.isLoading ||
       conversation.error ||
-      !models.isSuccess ||
-      availableModels.length === 0
+      sendBlocked
     )
       return;
     inFlight.current = true;
@@ -312,7 +319,6 @@ function CopilotChat({
     }
   };
 
-  const noModels = models.isSuccess && availableModels.length === 0;
   const noMessages = messages.length === 0 && !running && !submitting;
   const choosePrompt = (prompt: string, selectedMode: RunMode) => {
     setDraft(prompt);
@@ -430,7 +436,7 @@ function CopilotChat({
               <Button
                 variant="ghost"
                 size="sm"
-                disabled={submitting || running || !models.isSuccess || noModels}
+                disabled={submitting || running || sendBlocked}
                 onClick={() => void sendNow()}
               >
                 Try sending again
@@ -439,29 +445,11 @@ function CopilotChat({
           ) : null}
         </div>
       ) : null}
-      {models.isPending ? (
-        <div className="lm-chat-notice" role="status">
-          Checking available AI models…
-        </div>
-      ) : null}
-      {models.isError ? (
-        <div className="lm-chat-notice lm-chat-notice--connection" role="alert">
-          <Icon name="link" size={17} />
-          <div>
-            <strong>AI connection unavailable</strong>
-            <span>Check the model connection, then try again. Your draft stays here.</span>
-          </div>
-          <Button variant="ghost" size="sm" onClick={() => void models.refetch()}>
-            Retry connection
-          </Button>
-        </div>
-      ) : null}
-      {noModels ? (
-        <div className="lm-chat-notice" role="status">
-          No AI model is available for this workspace. Keep drafting while you check AI settings.{" "}
-          <Link href="/app/ask/settings">Open AI settings</Link>
-        </div>
-      ) : null}
+      <CopilotConnectionNotice
+        connection={connection}
+        retrying={models.isFetching}
+        onRetry={() => void models.refetch()}
+      />
       {uploading ? (
         <div className="lm-chat-notice" role="status">
           Uploading files…
@@ -488,7 +476,8 @@ function CopilotChat({
         busy={submitting}
         running={running}
         disabled={!!conversation.error || conversation.isLoading}
-        sendDisabled={!models.isSuccess || noModels}
+        sendDisabled={sendBlocked}
+        sendDisabledReasonId={CONNECTION_NOTICE_ID}
         uploading={uploading}
         stopPending={cancelRun.isPending}
         attachments={attachments}

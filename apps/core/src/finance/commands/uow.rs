@@ -128,6 +128,65 @@ pub struct ResolvedOutcome {
     pub effects: Vec<CommandEffect>,
 }
 
+/// Per-execution ambient state for kernel helpers that run inside a handler
+/// but must reach the global catalog (a different database from the tenant
+/// transaction) or hand a structured note back to the command audit row.
+/// Scoped by [`execute`] with a task-local, so handlers and their tests keep
+/// their existing signatures.
+struct Ambient {
+    catalog: sea_orm::DatabaseConnection,
+    /// Machine-readable audit notes recorded by kernel helpers while the
+    /// handler runs (merged into the command audit `detail`).
+    notes: std::sync::Mutex<serde_json::Map<String, serde_json::Value>>,
+}
+
+tokio::task_local! {
+    static AMBIENT: std::sync::Arc<Ambient>;
+}
+
+/// The catalog connection of the command currently executing, when called
+/// from inside [`execute`]; `None` outside a unit of work.
+pub(crate) fn ambient_catalog() -> Option<sea_orm::DatabaseConnection> {
+    AMBIENT.try_with(|a| a.catalog.clone()).ok()
+}
+
+/// Attach a machine-readable note (e.g. `sod_waiver`) to the executing
+/// command's audit row. A no-op outside [`execute`].
+pub(crate) fn record_audit_note(key: &str, value: serde_json::Value) {
+    let _ = AMBIENT.try_with(|a| {
+        if let Ok(mut notes) = a.notes.lock() {
+            notes.insert(key.to_string(), value);
+        }
+    });
+}
+
+/// Merge the recorded audit notes into the handler's `audit_detail`.
+fn merge_audit_notes(outcome: &mut HandlerOutcome) {
+    let notes = AMBIENT
+        .try_with(|a| {
+            a.notes
+                .lock()
+                .map(|mut n| std::mem::take(&mut *n))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    if notes.is_empty() {
+        return;
+    }
+    match outcome.audit_detail.take() {
+        Some(serde_json::Value::Object(mut existing)) => {
+            existing.extend(notes);
+            outcome.audit_detail = Some(serde_json::Value::Object(existing));
+        }
+        Some(other) => {
+            let mut map = notes;
+            map.insert("handler_detail".to_string(), other);
+            outcome.audit_detail = Some(serde_json::Value::Object(map));
+        }
+        None => outcome.audit_detail = Some(serde_json::Value::Object(notes)),
+    }
+}
+
 /// Execute one command inside a single tenant transaction.
 ///
 /// `handler` receives the in-flight `DatabaseTransaction` — all business
@@ -199,7 +258,7 @@ where
     let inner_catalog = registry.catalog.clone();
     let inner_envelope = envelope.clone();
     let inner_digest = payload_digest.clone();
-    let execution =
+    let tenant_run =
         crate::db::routing::with_tenant_connection(registry, target.clone(), move |tx| {
             Box::pin(async move {
                 // §6.4 step 3 — authorization fence, tenant side.
@@ -293,7 +352,7 @@ where
                 }
 
                 // §6.4 steps 6–9 — the domain handler on this transaction.
-                let outcome = handler(
+                let mut outcome = handler(
                     tx,
                     Invocation {
                         context: inner_ctx.clone(),
@@ -304,6 +363,7 @@ where
                     },
                 )
                 .await?;
+                merge_audit_notes(&mut outcome);
 
                 // §6.4 step 10 — effects + receipt + audit, same tx.
                 let recorded =
@@ -337,8 +397,14 @@ where
                     effects: recorded,
                 })
             })
-        })
-        .await;
+        });
+    // The ambient scope lets kernel helpers reached from the handler read
+    // the catalog and attach notes to the audit row (see `Ambient`).
+    let ambient = std::sync::Arc::new(Ambient {
+        catalog: registry.catalog.clone(),
+        notes: std::sync::Mutex::new(serde_json::Map::new()),
+    });
+    let execution = AMBIENT.scope(ambient, tenant_run).await;
 
     // §6.3 — denials persist an independent audit row (never masquerading
     // as a success).

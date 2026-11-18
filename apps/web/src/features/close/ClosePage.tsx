@@ -25,6 +25,7 @@ import {
   Text,
 } from "@finops/ui";
 import { ApiError, type FiscalPeriodRead } from "@finops/api-client";
+import { EmptyState as ActionEmptyState } from "@finops/ui/primitives";
 
 import { routeCommandError } from "../common/RecoveryPages";
 import { usePrimaryBook } from "../../lib/finance";
@@ -54,6 +55,10 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate, usePathname } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
+import { ClosedPeriodsSection } from "./ClosedPeriodsSection";
+import { FiscalYearsSection } from "./FiscalYearsSection";
+import { ReopenPeriodDialog } from "./ReopenPeriodDialog";
+import { SetupChecklistDialog } from "./SetupChecklistDialog";
 
 // ---------------------------------------------------------------------------
 // Scope resolution
@@ -249,6 +254,7 @@ export function ClosePage(): React.JSX.Element {
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState<"evaluate" | "commit" | null>(null);
   const [commitStep, setCommitStep] = useState(0);
+  const [reopenedNotice, setReopenedNotice] = useState<string | null>(null);
   const autoRan = useRef<string | null>(null);
 
   const resetRun = useCallback(() => {
@@ -301,7 +307,11 @@ export function ClosePage(): React.JSX.Element {
   // The designed screen.close already shows the blocker set — evaluate on
   // entry so the first render is the real state, then let the user re-run.
   useEffect(() => {
-    const key = period && definition ? `${period.id}:${definition.definition_id}` : null;
+    // Only a period that can still close is evaluated (a just-reopened one
+    // may still read CLOSED until the periods refetch lands).
+    const closable = period ? commitStages(period.state).length > 0 : false;
+    const key =
+      period && definition && closable ? `${period.id}:${definition.definition_id}` : null;
     if (!key || autoRan.current === key || busy || evaluation) return;
     if (definitions.data && periods.data && checks.data !== undefined) {
       autoRan.current = key;
@@ -321,6 +331,7 @@ export function ClosePage(): React.JSX.Element {
   const commitPeriod = useCallback(async () => {
     if (!bookId || !run || !period) return;
     setBusy("commit");
+    setReopenedNotice(null);
     setError(null);
     setDenial(null);
     setCommitStep(0);
@@ -334,6 +345,9 @@ export function ClosePage(): React.JSX.Element {
         if (!fresh) throw new Error("The close run no longer exists in this workspace.");
         await commitClosePeriod(bookId, run.run_id, stages[i]!, fresh.row_version);
       }
+      // Keep the period that just closed selected: once the periods refetch
+      // lands, the earliest-open default would point at the next month.
+      setPeriodId(period.id);
       setView("closed");
       void queryClient.invalidateQueries({ queryKey: workspaceKeys.closePeriods(bookId) });
     } catch (e) {
@@ -360,6 +374,18 @@ export function ClosePage(): React.JSX.Element {
       setBusy(null);
     }
   }, [bookId, run, period, pathname, queryClient, runEvaluation]);
+
+  const handleReopened = useCallback(
+    (reopenedId: string) => {
+      const name = periods.data?.find((p) => p.id === reopenedId)?.name ?? "The period";
+      setReopenedNotice(`${name} is open again. Postings into it are possible.`);
+      setPeriodId(reopenedId);
+      setView("overview");
+      setError(null);
+      resetRun();
+    },
+    [periods.data, resetRun],
+  );
 
   // -------------------------------------------------------------------------
   // Resolve-phase render
@@ -408,10 +434,11 @@ export function ClosePage(): React.JSX.Element {
     return (
       <div className="fu-reset" style={{ maxWidth: 920 }}>
         <PageHeader title="Close the month" subtitle="Month-end close for the primary book" />
-        <Notice tone="warning" title="No close checklist is configured">
-          This book has no active close definition — the checklist that a close run evaluates has to
-          be authored before the month can close.
-        </Notice>
+        <ActionEmptyState
+          message="This book has no close checklist yet. Set one up and the month can close."
+          action={<SetupChecklistDialog bookId={bookId} />}
+        />
+        <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
     );
   }
@@ -479,10 +506,19 @@ export function ClosePage(): React.JSX.Element {
             </Button>
           </div>
         </Surface>
-        <Notice tone="neutral" title="Need to reopen the period?" style={{ marginTop: 12 }}>
-          Reopening a closed period requires a bound approval — ask an approver to authorize the
-          reopen, then the controller can run it. There is no self-serve reopen in this build.
-        </Notice>
+        {shown && shown.state === "CLOSED" ? (
+          <div className="mt-4 flex flex-col items-start gap-2">
+            <p className="text-sm text-text-2">
+              Reopening needs an approval from someone with permission.
+            </p>
+            <ReopenPeriodDialog bookId={bookId} period={shown} onReopened={handleReopened} />
+          </div>
+        ) : shown && shown.state === "LOCKED" ? (
+          <p className="mt-4 text-sm text-text-2">
+            {shown.name} is locked. Locked periods are final and cannot be reopened.
+          </p>
+        ) : null}
+        <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
     );
   }
@@ -494,8 +530,9 @@ export function ClosePage(): React.JSX.Element {
         <EmptyState
           icon="check"
           title="Nothing waiting to close"
-          body="No open or soft-closed period exists on the primary book."
+          body="No open or soft-closed period exists on the primary book. Open the next fiscal year to add more."
         />
+        <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
       </div>
     );
   }
@@ -632,6 +669,12 @@ export function ClosePage(): React.JSX.Element {
         }
       />
 
+      {reopenedNotice ? (
+        <Notice tone="positive" title="Period reopened" style={{ marginBottom: 12 }}>
+          {reopenedNotice}
+        </Notice>
+      ) : null}
+
       {denial ? (
         <Notice tone="danger" title="The close was denied" style={{ marginBottom: 12 }}>
           {denial} — the period stays open; resolve the exceptions and run the checks again.
@@ -743,6 +786,13 @@ export function ClosePage(): React.JSX.Element {
           surface it lives on.
         </Text>
       ) : null}
+
+      <ClosedPeriodsSection
+        bookId={bookId}
+        periods={periods.data ?? []}
+        onReopened={handleReopened}
+      />
+      <FiscalYearsSection bookId={bookId} periods={periods.data ?? []} />
     </div>
   );
 }

@@ -1,0 +1,160 @@
+/* Tailwind theme for the shared design specification (ADR-0012).
+ *
+ * The default palette, radii, type sizes, weights, spacing, breakpoints and
+ * shadows are removed, so a class outside the specification cannot compile.
+ * Only the web app imports this file (through apps/web/src/tailwind.css);
+ * native does not use Tailwind. */
+
+@import "@finops/design-tokens/spec.css";
+
+/* Scan this package's own sources for class names. */
+@source "./";
+
+/* Dark mode follows the one existing switch (html[data-theme="dark"]) and also
+ * accepts the specification's .dark class. */
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  /* Modal scrim from the specification (rgb(0 0 0 / 0.4)). */
+  --color-scrim: rgb(0 0 0 / 0.4);
+
+  /* Radius: 8 (controls, cards), 12 (modals, composer), full (avatars, badges). */
+  --radius-*: initial;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Type scale. Weights are 400, 500 and 600 only. */
+  --text-*: initial;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 32px;
+  --text-3xl--line-height: 40px;
+  --font-weight-*: initial;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* Spacing scale 4, 8, 12, 16, 24, 32, 48, 64, plus the control and icon
+   * sizes the specification names (16 and 20 icons; 32 compact, 36 row, 40
+   * control and 44 touch heights). */
+  --spacing-*: initial;
+  --spacing-0: 0px;
+  --spacing-px: 1px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-9: 36px;
+  --spacing-10: 40px;
+  --spacing-11: 44px;
+  --spacing-12: 48px;
+  --spacing-16: 64px;
+
+  --breakpoint-*: initial;
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+  --breakpoint-xl: 1280px;
+
+  --shadow-*: initial;
+
+  /* Container widths for max-w-* (dialogs, popovers). */
+  --container-*: initial;
+  --container-sm: 384px;
+  --container-md: 448px;
+  --container-lg: 512px;
+  --container-xl: 576px;
+  --container-2xl: 672px;
+}
+
+/* Elevation: borders, not shadows. Only overlays (menu, popover, modal) lift. */
+@utility shadow-overlay {
+  box-shadow: var(--shadow-overlay);
+}
+
+/* Lucide icons use a 1.5 stroke. Tailwind's stroke-<number> accepts whole
+ * numbers only and silently emits nothing for 1.5, so name it. */
+@utility stroke-icon {
+  stroke-width: 1.5;
+}
+
+/* Prose and reading widths from the specification. */
+@utility max-w-prose-spec {
+  max-width: 68ch;
+}
+@utility max-w-reading {
+  max-width: 720px;
+}
+@utility max-w-app {
+  max-width: 1120px;
+}
+
+/* Dialog box: keeps the specification's 16px gutter on phones. */
+@utility w-dialog {
+  width: calc(100% - 32px);
+}
+@utility max-h-dialog {
+  max-height: calc(100dvh - 32px);
+}
+
+/* Motion: 120 to 200ms, ease-out, opacity and transform only; none when the
+ * user prefers reduced motion. */
+@keyframes spec-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes spec-pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+@utility motion-fade-in {
+  animation: spec-fade-in 150ms ease-out;
+}
+@utility motion-pop-in {
+  animation: spec-pop-in 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .motion-fade-in,
+  .motion-pop-in {
+    animation: none;
+  }
+}

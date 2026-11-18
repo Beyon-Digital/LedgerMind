@@ -30,6 +30,7 @@ import {
   type OpenItem,
 } from "./api";
 import { isPartPaid, isZeroMoney, openItemBadge, currencySymbol } from "./model";
+import { DraftInvoices } from "./DraftInvoices";
 import { Money, partyName } from "./shared";
 
 type Segment = "open" | "part" | "settled";
@@ -153,6 +154,8 @@ export function IncomingPage({ tenant }: { tenant: string }): React.JSX.Element 
           ))}
         </KPIGrid>
       )}
+
+      <DraftInvoices />
 
       <DataCard
         title="Receivables"

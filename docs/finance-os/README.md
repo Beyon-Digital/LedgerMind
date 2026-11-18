@@ -1,5 +1,11 @@
 # Finance OS — current implementation direction
 
+## Current status (18 November 2026)
+
+The hard cutover below is complete: all 14 tasks (HC00 to HC13) in [tasks.json](hard-cutover/tasks.json) are `merged_verified`. The text under "Active directive" and "Stage checks" is the original program description and is kept as history; where it says only HC00 is ready or that tasks "remain planned", it is out of date.
+
+Next program: [AI-run tax and business suite roadmap](../roadmap/2026-11-ai-run-suite.md), with [ADR-0011](adr/0011-policy-bounded-ai-autonomy.md) (policy-bounded AI autonomy) and [ADR-0012](adr/0012-shared-design-system-migration.md) (shared design system).
+
 ## Active directive: one canonical finance runtime
 
 The owner requested a hard migration to the new Finance OS architecture, fixes for the code-parity review, and removal of obsolete implementation. The migration changes compatibility strategy, not financial-history or safety guarantees.
@@ -12,7 +18,7 @@ The owner requested a hard migration to the new Finance OS architecture, fixes f
 | [Code review](hard-cutover/REVIEW.md) | All ten findings, pinned source evidence, confidence and reproduction requirements |
 | [Implementation handoff](hard-cutover/HANDOFF.md) | Fixes, canonical storage/runtime, every supported client, operator migration, retirement and release gates |
 | [Acceptance matrix](hard-cutover/ACCEPTANCE.md) | HC-T01..HC-T27 final checks, plus original accepted-domain coverage |
-| [Task ledger](hard-cutover/tasks.json) | One mutable state source; 13 tasks, dependencies, stage checks and evidence |
+| [Task ledger](hard-cutover/tasks.json) | One mutable state source; 14 tasks, dependencies, stage checks and evidence |
 | [Kickoff prompt](hard-cutover/KICKOFF.md) | Instructions to execute the work in the correct order |
 
 The review is pinned to `d0452d80c174571f6f34dd6354b1741764e8f8f9` (source build `397fd1d21f439b16817657b840f99cdddc5a5ccf`). An implementing agent must rebaseline current main before editing code. **This PR is review/handoff material plus a planning validator; it does not implement or deploy the runtime migration.**

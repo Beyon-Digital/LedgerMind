@@ -37,6 +37,10 @@ rust_decimal = "1.37.2"
 dsir = "0.1.1"
 rig-core = "0.31.0"
 
+# Same dsir patch as apps/core/Cargo.toml (this manifest resolves on its own).
+[patch.crates-io]
+dsir = { path = "../vendor/dsir" }
+
 # Slim profiles (mirror apps/core/Cargo.toml): the container suite links
 # 60+ test binaries against the whole dep tree — full debuginfo pushes each
 # binary to ~600MB+ and blows past a dev box's disk. Dependencies ship zero

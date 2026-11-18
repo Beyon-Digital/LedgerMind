@@ -1,0 +1,14 @@
+/* Shared design specification foundation (ADR-0012).
+ *
+ * Tailwind lives in cascade layers; the legacy stylesheets (styles.css,
+ * studio.css, feature CSS) stay unlayered and therefore unchanged. New
+ * primitives from @finops/ui/primitives use utilities; spec-guard.css restores
+ * the specification baseline where a legacy element rule would otherwise win.
+ *
+ * Preflight is deliberately NOT imported: it would restyle every legacy
+ * heading, list, table and image. */
+
+@layer theme, base, components, utilities;
+
+@import "@finops/ui/tailwind.css";
+@import "tailwindcss/utilities.css" layer(utilities);

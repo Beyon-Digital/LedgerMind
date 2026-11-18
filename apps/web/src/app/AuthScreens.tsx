@@ -34,7 +34,7 @@ import {
 } from "../lib/email-auth";
 import { Link, navigate } from "../lib/router";
 import { isLocalRuntime } from "../lib/runtime-config";
-import { selectWorkspace } from "../lib/active-workspace";
+import { activeWorkspace, onWorkspaceChange, selectWorkspace } from "../lib/active-workspace";
 import "./AuthScreens.css";
 
 function AuthFrame({
@@ -68,13 +68,7 @@ function AuthFrame({
             <span>You review. You decide. LedgerMind keeps the trail.</span>
           </div>
         </aside>
-        <Surface
-          tone="primary"
-          radius="3xl"
-          bordered
-          elevation="none"
-          className="lm-gate-card lm-auth-card"
-        >
+        <Surface tone="primary" radius="3xl" elevation="none" className="lm-gate-card lm-auth-card">
           <div className="lm-auth-brand">
             <LogoMark size={30} />
             <Text variant="smallMedium" color="primary">
@@ -519,6 +513,9 @@ export function Onboarding(): React.JSX.Element {
   const [phase, setPhase] = useState<ProvisionPhase>("idle");
   const [error, setError] = useState<string | null>(null);
   const [operationId, setOperationId] = useState<string | null>(null);
+  // A user who already has a workspace reached this screen from "Add workspace"
+  // and needs a way back; a first-time user has nowhere to return to.
+  const hasWorkspace = useSyncExternalStore(onWorkspaceChange, activeWorkspace) !== null;
 
   // Poll the provisioning operation until it settles; a FAILED operation
   // carries failure_code/failure_detail — show them, never a fake success.
@@ -743,8 +740,18 @@ export function Onboarding(): React.JSX.Element {
             <Button type="submit" loading={busy} disabled={busy || name.trim().length === 0}>
               {busy ? "Creating workspace…" : "Create workspace"}
             </Button>
+            {hasWorkspace ? (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => navigate("/app/ask")}
+              >
+                Cancel
+              </Button>
+            ) : null}
             <Text variant="caption" color="tertiary">
-              You can invite your team after setup.
+              You can invite your team from Settings after setup.
             </Text>
           </form>
         )}

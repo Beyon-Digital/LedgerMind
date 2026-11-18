@@ -11,11 +11,11 @@ import { GroupPage } from "../features/group/GroupPage";
 import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
 import { ChatHistoryPage } from "../features/ask/ChatHistoryPage";
-import { MemoryClearedPage } from "../features/ask/MemoryClearedPage";
 import { AskCancelledPage, AskProposalPage, AskResultPage } from "../features/ask/AskProposalPages";
 import { BankMatchPage } from "../features/banking/BankMatchPage";
 import { BankMatchedPage } from "../features/banking/BankMatchedPage";
 import { ClosePage } from "../features/close/ClosePage";
+import { NotFoundPage } from "../features/common/NotFoundPage";
 import { OutcomeRecoveryPage, PeriodBlockedPage } from "../features/common/RecoveryPages";
 import { ApprovePaymentPage } from "../features/payments/ApprovePage";
 import { PaymentsPage } from "../features/payments/PaymentsPage";
@@ -32,9 +32,11 @@ import { ReceiptPage } from "../features/money-in/ReceiptPage";
 import { ReceiptRecordedPage } from "../features/money-in/ReceiptRecordedPage";
 
 import { ExpensePage } from "../features/expenses/ExpensePage";
+import { ClaimsListPage } from "../features/expenses/ClaimsListPage";
 import { ExpenseSubmittedPage } from "../features/expenses/ExpenseSubmittedPage";
 import { BillApprovedPage } from "../features/money-out/BillApprovedPage";
 import { BillReviewPage } from "../features/money-out/BillReviewPage";
+import { BillNewPage } from "../features/money-out/BillNewPage";
 import { BillsPage } from "../features/money-out/BillsPage";
 import { DocumentReviewPage } from "../features/money-out/DocumentReviewPage";
 import { DuplicatePage } from "../features/money-out/DuplicatePage";
@@ -56,6 +58,7 @@ import { TasksPage } from "../features/tasks/TasksPage";
 import { TaxPage } from "../features/tax/TaxPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { TreasuryPage } from "../features/treasury/TreasuryPage";
+import { JoinPage } from "../features/workspace/JoinPage";
 import { WorkspacePage } from "../features/workspace/WorkspacePage";
 import { useActiveTenant } from "../lib/ui-hooks";
 import { navigate } from "../lib/router";
@@ -71,8 +74,7 @@ function Redirect({ to }: { to: string }): null {
 /** Route dispatch — v2 information architecture: four destinations
  * (Home, Tasks, Money, Ask) plus the More-tools expert hub. Legacy v1
  * paths redirect through LEGACY_REDIRECTS so old deep links keep working.
- * Expert surfaces landing in later phases render an honest placeholder
- * rather than a dead link. */
+ * A path that matches nothing renders a not-found page. */
 export function RoutePage({ path }: { path: string }): React.JSX.Element {
   const tenant = useActiveTenant();
   const legacy = LEGACY_REDIRECTS[path];
@@ -109,7 +111,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
   if (billDuplicate) return <DuplicatePage billId={decodeURIComponent(billDuplicate[1] ?? "")} />;
   const billApproved = path.match(/^\/app\/money\/bills\/([^/]+)\/approved$/);
   if (billApproved) return <BillApprovedPage billId={decodeURIComponent(billApproved[1] ?? "")} />;
-  const billDetail = path.match(/^\/app\/money\/bills\/([^/]+)$/);
+  const billDetail = path.match(/^\/app\/money\/bills\/(?!new$)([^/]+)$/);
   if (billDetail) return <BillReviewPage billId={decodeURIComponent(billDetail[1] ?? "")} />;
   const documentDetail = path.match(/^\/app\/money\/documents\/(?!new(?:\/|$))([^/]+)$/);
   if (documentDetail) {
@@ -139,8 +141,6 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ChatHistoryPage />;
     case "/app/ask/settings":
       return <AiSettingsPage />;
-    case "/app/ask/memory-cleared":
-      return <MemoryClearedPage />;
     // ── Ask proposals — staged writes waiting on a decision ──
     case "/app/ask/proposal":
       return <AskProposalPage />;
@@ -157,6 +157,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ToolsPage />;
     case "/app/workspace":
       return <WorkspacePage />;
+    case "/app/join":
+      return <JoinPage />;
     case "/app/settings":
       return <SettingsPage />;
     // ── Money sub-surfaces (Phase 3 lanes build the journeys) ──
@@ -167,6 +169,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/money/outgoing":
     case "/app/money/bills":
       return <BillsPage />;
+    case "/app/money/bills/new":
+      return <BillNewPage />;
     case "/app/money/documents/new":
       return <UploadPage />;
     case "/app/money/evidence":
@@ -226,7 +230,7 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/tools/payments":
       return <PaymentsPage />;
     case "/app/tools/expenses":
-      return <ExpensePage />;
+      return <ClaimsListPage />;
     case "/app/tools/close":
       return <ClosePage />;
     case "/app/tools/procurement":
@@ -246,6 +250,6 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
     case "/app/tools/audit":
       return <AuditPage />;
     default:
-      return <HomePage />;
+      return <NotFoundPage path={path} />;
   }
 }

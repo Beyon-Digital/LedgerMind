@@ -61,9 +61,14 @@ export function BillsPage(): React.JSX.Element {
         title="Bills"
         subtitle="Vendor bills from document to posting — approval is not settlement."
         actions={
-          <Button icon="plus" onClick={() => navigate("/app/money/documents/new")}>
-            Add a bill document
-          </Button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <Button variant="secondary" onClick={() => navigate("/app/money/bills/new")}>
+              Enter a bill
+            </Button>
+            <Button icon="plus" onClick={() => navigate("/app/money/documents/new")}>
+              Add a bill document
+            </Button>
+          </div>
         }
       />
       <Segmented
@@ -80,7 +85,7 @@ export function BillsPage(): React.JSX.Element {
         onRetry={() => void bills.refetch()}
         empty={{
           title: "No bills here yet",
-          body: "Upload a supplier bill document — the bill registers as a draft after you check the details.",
+          body: "Upload a supplier bill document, or enter a bill by hand. Either way you review it before it goes for approval.",
           action: (
             <Button icon="upload" onClick={() => navigate("/app/money/documents/new")}>
               Add a document

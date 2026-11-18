@@ -14,6 +14,7 @@ import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { moneyOutReads } from "../money-out/api";
+import { LIFECYCLE_LABELS, type ClaimLifecycle } from "./api";
 
 const LIFECYCLE_TONES: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
   SUBMITTED: "accent",
@@ -76,9 +77,11 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
     <div className="lm-page">
       <PageHeader
         title="Expense submitted"
-        subtitle="The claim is in the policy queue — submitting is not reimbursement."
+        subtitle="The claim is waiting for review. Submitting is not reimbursement."
         actions={
-          <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>{record.lifecycle}</Badge>
+          <Badge tone={LIFECYCLE_TONES[record.lifecycle] ?? "neutral"}>
+            {LIFECYCLE_LABELS[record.lifecycle as ClaimLifecycle] ?? record.lifecycle}
+          </Badge>
         }
       />
       <div className="lm-grid-2">
@@ -187,14 +190,14 @@ export function ExpenseSubmittedPage({ claimId }: { claimId: string }): React.JS
               ))
             )}
           </CardShell>
-          <CardShell title="What's next" subtitle="Approval happens in the task queue">
+          <CardShell title="What's next" subtitle="Review happens on the Expenses page">
             <div className="lm-form">
               <Text variant="small" color="secondary">
-                An approver picks this up in their task queue — you'll see the outcome here and in
-                Tasks.
+                An approver approves or rejects this claim from the claims list, where you can also
+                follow what happens next.
               </Text>
               <div className="lm-sticky-cta">
-                <Button onClick={() => navigate("/app/tasks")}>Go to tasks</Button>
+                <Button onClick={() => navigate("/app/tools/expenses")}>View claims</Button>
               </div>
             </div>
           </CardShell>

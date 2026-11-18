@@ -1,9 +1,7 @@
 //! `screen.invoice-review` — the decision checkpoint: render the stored
-//! draft (header + server-computed line columns), then
-//! `commercial.document.issue` → `invoice-issued`. Contract gap: no
-//! `commercial/preview` read exists, so a draft's aggregate totals render
-//! only when the stored columns carry them; otherwise the lines' stored
-//! per-line amounts stand in and a note says totals land at issue.
+//! draft, show exactly what issuing will freeze (net, tax by component and
+//! gross from `commercial/preview_totals`, the server calculator), then
+//! `commercial.document.issue` → `invoice-issued`. Nothing is added up here.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -23,6 +21,7 @@ import {
   receiptSucceeded,
 } from "./api";
 import { documentRef, todayIsoDate } from "./model";
+import { InvoiceTotalsPreview, useTotalsPreview } from "./InvoiceTotalsPreview";
 import { DecisionBar, LaneLoading, LaneNotice, Money, partyName, StatusPill } from "./shared";
 
 export function InvoiceReviewPage({
@@ -55,6 +54,13 @@ export function InvoiceReviewPage({
 
   const header = headerQuery.data;
   const lines = linesQuery.data ?? [];
+  const previewQuery = useTotalsPreview(
+    tenant,
+    headerId,
+    header?.row_version ?? 0,
+    header?.status === "DRAFT",
+  );
+  const previewLines = new Map((previewQuery.data?.lines ?? []).map((l) => [l.line_key, l]));
 
   const issue = useMutation({
     mutationFn: () =>
@@ -136,10 +142,6 @@ export function InvoiceReviewPage({
     return <div className="lm-page" />;
   }
 
-  const hasTotals = !(
-    header.gross_total === "0.0000" && lines.every((l) => l.gross_amount === "0.0000")
-  );
-
   return (
     <div className="lm-page">
       <PageHeader
@@ -178,13 +180,7 @@ export function InvoiceReviewPage({
 
       <DataCard
         title="Lines"
-        subtitle={
-          linesQuery.isLoading
-            ? "Loading…"
-            : hasTotals
-              ? "Stored amounts"
-              : "Amounts are calculated and stored when the draft saves"
-        }
+        subtitle={linesQuery.isLoading ? "Loading…" : undefined}
         loading={linesQuery.isLoading}
         error={linesQuery.error ? { message: queryError(linesQuery.error) } : null}
         onRetry={() => void linesQuery.refetch()}
@@ -212,7 +208,7 @@ export function InvoiceReviewPage({
                 </td>
                 <td className="lm-lines-num">
                   <Money
-                    amount={line.gross_amount || line.extended}
+                    amount={previewLines.get(line.line_id)?.gross}
                     currency={header.currency}
                     variant="body"
                   />
@@ -223,35 +219,7 @@ export function InvoiceReviewPage({
         </table>
       </DataCard>
 
-      {hasTotals ? (
-        <DataCard title="Totals">
-          <div className="lm-facts">
-            <div>
-              <div className="lm-fact-label">Net</div>
-              <div className="lm-fact-value">
-                <Money amount={header.net_total} currency={header.currency} />
-              </div>
-            </div>
-            <div>
-              <div className="lm-fact-label">Tax</div>
-              <div className="lm-fact-value">
-                <Money amount={header.tax_total} currency={header.currency} />
-              </div>
-            </div>
-            <div>
-              <div className="lm-fact-label">Total due</div>
-              <div className="lm-fact-value">
-                <Money amount={header.gross_total} currency={header.currency} variant="heading" />
-              </div>
-            </div>
-          </div>
-        </DataCard>
-      ) : (
-        <LaneNotice tone="accent">
-          Totals are computed when the invoice is issued — the review shows the stored line inputs
-          exactly as saved.
-        </LaneNotice>
-      )}
+      <InvoiceTotalsPreview query={previewQuery} currency={header.currency} lines={lines} />
 
       {error ? <LaneNotice>{error}</LaneNotice> : null}
 
@@ -285,7 +253,12 @@ export function InvoiceReviewPage({
         >
           Discard
         </Button>
-        <Button icon="check" onClick={() => void onIssue()} loading={issue.isPending}>
+        <Button
+          icon="check"
+          onClick={() => void onIssue()}
+          loading={issue.isPending}
+          disabled={!previewQuery.isSuccess}
+        >
           Issue invoice
         </Button>
       </DecisionBar>

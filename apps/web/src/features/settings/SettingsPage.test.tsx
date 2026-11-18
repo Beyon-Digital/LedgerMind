@@ -11,6 +11,9 @@ import {
 } from "../../lib/active-workspace";
 import { SettingsPage } from "./SettingsPage";
 
+vi.mock("./TeamPanel", () => ({
+  TeamPanel: () => <p>Team panel stub</p>,
+}));
 vi.mock("../../design-system/theme", () => ({
   useTheme: () => ({ mode: "light", setMode: () => undefined }),
 }));
@@ -138,5 +141,28 @@ describe("preference draft concurrency", () => {
     await waitFor(() => expect(screen.getByLabelText("Country")).toHaveValue("SG"));
     expect(screen.queryByRole("button", { name: "Save preferences" })).not.toBeInTheDocument();
     expect(preferences.putPreferences).not.toHaveBeenCalled();
+  });
+});
+
+describe("access and team", () => {
+  it("names the role in words and points owners to the Team section", async () => {
+    vi.mocked(preferences.getCapabilityScope).mockResolvedValue({
+      role: "FINANCE_MANAGER",
+      granted_capabilities: ["ledger:read"],
+    } as never);
+    mount();
+    expect(await screen.findByText("Finance manager")).toBeVisible();
+    expect(screen.queryByText("FINANCE_MANAGER")).not.toBeInTheDocument();
+    expect(screen.queryByText(/identity provider/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Workspace owners change roles and invite people in Team below."),
+    ).toBeVisible();
+  });
+
+  it("renders the Team section with its navigation link", () => {
+    mount();
+    expect(screen.getByRole("link", { name: /Team/ })).toHaveAttribute("href", "#workspace-team");
+    expect(screen.getByRole("heading", { name: "Team" })).toBeVisible();
+    expect(screen.getByText("Team panel stub")).toBeVisible();
   });
 });

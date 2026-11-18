@@ -1,16 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { rollupJournalLines } from "@finops/api-client";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Icon,
-  IconButton,
-  Illustration,
-  MoneyText,
-  Notice,
-  Skeleton,
-} from "@finops/ui";
+import { Badge, Button, EmptyState, Icon, IconButton, MoneyText, Skeleton } from "@finops/ui";
+import { Button as PrimitiveButton } from "@finops/ui/primitives";
 import type { IconName } from "@finops/icons";
 import { ErrorState } from "../common/States";
 import { ExactAmount } from "../common/ExactAmount";
@@ -20,6 +11,8 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { displayMoney } from "../../lib/finance";
 import { shortDate, todayLabel } from "../../lib/ui-hooks";
+import { DecisionList } from "../tasks/DecisionList";
+import { useDecisions } from "../tasks/useDecisions";
 
 const ACTIONS: Array<{ title: string; detail: string; icon: IconName; href: string }> = [
   {
@@ -49,11 +42,7 @@ export function HomePage(): React.JSX.Element {
     staleTime: stale.overview,
     queryFn: ({ signal }) => accountingApi.overview({ signal }),
   });
-  const suggestions = useQuery({
-    queryKey: workspaceKeys.suggestions(),
-    staleTime: stale.feed,
-    queryFn: ({ signal }) => accountingApi.pendingSuggestions(8, { signal }),
-  });
+  const decisions = useDecisions();
   const profile = useQuery({
     queryKey: workspaceKeys.entityProfile(),
     staleTime: stale.tenants,
@@ -61,7 +50,7 @@ export function HomePage(): React.JSX.Element {
   });
   const currency = profile.data?.functional_currency || "Book currency";
   const data = overview.data;
-  const attention = suggestions.data ?? [];
+  const attention = decisions.decisions;
   const activity = rollupJournalLines(data?.activity ?? []);
 
   return (
@@ -184,71 +173,20 @@ export function HomePage(): React.JSX.Element {
             <h2 id="decisions-title">Your next decisions</h2>
             {attention.length ? <Badge tone="accent">{attention.length}</Badge> : null}
             <button type="button" className="lm-inline-link" onClick={() => navigate("/app/tasks")}>
-              All tasks
+              See all
               <Icon name="chevron" size={14} />
             </button>
           </div>
-          {suggestions.isError ? (
-            <Notice
-              tone="warning"
-              action={
-                <Button variant="secondary" size="sm" onClick={() => void suggestions.refetch()}>
-                  Retry tasks
-                </Button>
-              }
-            >
-              Your tasks couldn’t load. Refresh this list to check for decisions.
-            </Notice>
-          ) : suggestions.isLoading ? (
-            <div className="lm-home-loading" role="status" aria-label="Loading decisions">
-              <Skeleton height={64} />
-              <Skeleton height={64} />
-            </div>
-          ) : attention.length === 0 ? (
-            <div className="lm-decisions-empty">
-              <Illustration name="tasks" width={144} />
-              <div>
-                <h3>Room to breathe.</h3>
-                <p>Reviews and approvals appear here when they need you.</p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => navigate("/app/money/documents/new")}
-                >
-                  Add your first document
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="lm-decision-list">
-              {attention.slice(0, 4).map((s, i) => (
-                <button
-                  key={s.id ?? i}
-                  type="button"
-                  className="lm-decision-row"
-                  onClick={() => navigate("/app/tasks")}
-                >
-                  <span className="lm-decision-icon">
-                    <Icon
-                      name={s.suggestion_type === "document" ? "document" : "check"}
-                      size={20}
-                    />
-                  </span>
-                  <span>
-                    <strong>{suggestionTitle(s.suggestion_type)}</strong>
-                    <small>
-                      {s.proposed_amount
-                        ? displayMoney(s.proposed_amount)
-                        : "Ready for your review"}
-                      {s.created_at ? ` • ${shortDate(s.created_at)}` : ""}
-                    </small>
-                  </span>
-                  <Badge tone="info">{s.status}</Badge>
-                  <Icon name="chevron" size={14} />
-                </button>
-              ))}
-            </div>
-          )}
+          <DecisionList
+            state={decisions}
+            limit={3}
+            emptyMessage="Nothing is waiting on you right now. Reviews and approvals will show up here."
+            emptyAction={
+              <PrimitiveButton size="compact" onClick={() => navigate("/app/money/documents/new")}>
+                Add a document
+              </PrimitiveButton>
+            }
+          />
           <p className="lm-approval-note">
             <Icon name="shield" size={15} />
             You stay in control. Changes wait for your approval.
@@ -346,18 +284,5 @@ export function HomePage(): React.JSX.Element {
         </span>
       </button>
     </div>
-  );
-}
-
-function suggestionTitle(kind: string): string {
-  return (
-    (
-      {
-        journal_draft: "Review a draft entry",
-        reconciliation: "Match a bank transaction",
-        automation: "Review an automation run",
-        document: "Check a document",
-      } as Record<string, string>
-    )[kind] ?? "Review a suggestion"
   );
 }

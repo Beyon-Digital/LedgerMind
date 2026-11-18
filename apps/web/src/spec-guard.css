@@ -1,0 +1,66 @@
+/* Baseline for shared-specification primitives, which carry a data-slot
+ * attribute. Unlayered on purpose: it must beat the legacy element-level rules
+ * (a, button, :focus-visible in styles.css and studio.css), which are also
+ * unlayered and would otherwise win over layered Tailwind utilities. Keep this
+ * file small; styling belongs in the primitives. */
+
+[data-slot]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button[data-slot],
+input[data-slot],
+textarea[data-slot] {
+  font-family: inherit;
+  margin: 0;
+}
+
+button[data-slot] {
+  cursor: pointer;
+}
+
+button[data-slot]:disabled,
+[data-slot][aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+a[data-slot] {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* Tailwind preflight is deliberately not loaded (it would restyle every legacy
+ * list, table and heading), so the new screens would show browser-default
+ * bullets, fieldset borders and margins. Reset ONLY elements that opt in by
+ * using a layout utility (flex or grid); :where() keeps specificity at zero so
+ * any utility class still wins, and legacy prose lists are untouched. */
+ul:where(.flex, .grid),
+ol:where(.flex, .grid) {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+fieldset:where(.flex, .grid) {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+dl:where(.flex, .grid) {
+  margin: 0;
+}
+
+dl:where(.flex, .grid) > dd {
+  margin-inline-start: 0;
+}
+
+/* The legacy `a` rule is unlayered, so it beats layered utilities and would
+ * recolour (violet) any link the new screens lay out with flex or grid. Links
+ * that opt in to a layout utility take their colour from their parent. */
+a:where(.flex, .grid, .inline-flex) {
+  color: inherit;
+  text-decoration: none;
+}

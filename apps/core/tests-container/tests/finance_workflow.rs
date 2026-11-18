@@ -1126,6 +1126,75 @@ async fn approval_sod_self_approval_denied() {
     assert_eq!(committed(&ok)["state"], "APPROVED");
 }
 
+/// Sole-approver waiver (kernel level): when the only eligible approver is
+/// the requester, `requester_neq_approver` is waived and the step carries
+/// the audit marker; quorum 2 can never be met by one person, so it stays
+/// denied.
+#[tokio::test]
+async fn approval_sod_sole_approver_waived_and_quorum_two_denied() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("p10-sod-solo").await.expect("fixture");
+
+    // One listed approver (the requester), quorum 1 -> waived.
+    let requested = service::request_approval(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "p10-solo-request",
+        NewApproval {
+            approver_spec: membership_spec(&[fx.owner_membership_id], 1, "requester_neq_approver"),
+            book_id: Some(fx.book_id),
+            ..new_approval(&"s".repeat(64))
+        },
+    )
+    .await;
+    let approval_id: Uuid = committed(&requested)["approval_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let decided = service::decide_approval(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "p10-solo-decide",
+        approval_id,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await;
+    assert_eq!(committed(&decided)["state"], "APPROVED");
+
+    // Quorum 2 with a single listed approver: never waived.
+    let requested = service::request_approval(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "p10-solo-q2-request",
+        NewApproval {
+            approver_spec: membership_spec(&[fx.owner_membership_id], 2, "requester_neq_approver"),
+            book_id: Some(fx.book_id),
+            ..new_approval(&"t".repeat(64))
+        },
+    )
+    .await;
+    let approval_q2: Uuid = committed(&requested)["approval_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let err = service::decide_approval(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "p10-solo-q2-decide",
+        approval_q2,
+        ApprovalStepDecision::Approve,
+        None,
+    )
+    .await
+    .expect_err("quorum 2 solo must stay denied");
+    assert_eq!(err.reason(), "self_approval");
+}
+
 /// Expiry is lazy-consistent: an overdue REQUESTED approval marks EXPIRED
 /// inside the deciding UoW and records a DENIED outcome — the transition
 /// and the denial are durable together.

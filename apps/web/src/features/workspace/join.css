@@ -1,0 +1,15 @@
+/* Join page: layout only; colour and type come from the shared spec tokens. */
+.lm-join {
+  max-width: 560px;
+}
+.lm-join h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.lm-join p {
+  margin: 0;
+}

@@ -1,8 +1,8 @@
 //! UX v2.0.1 lifecycle lane — `screen.settings` ("Settings and access"):
 //! company profile (entity read), workspace preferences (GET/PUT
 //! /api/v1/preferences with optimistic-concurrency versioning), and the
-//! access/role summary (membership + granted capabilities — read-only; there
-//! is no membership-write API, see the lane's contract gaps).
+//! access/role summary (membership + granted capabilities, read-only) and the
+//! Team panel where owners manage people and single-use invite links.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,6 +34,8 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { isLocalRuntime } from "../../lib/runtime-config";
 import { useTheme, type ThemeMode } from "../../design-system/theme";
 import { useActiveTenant, queryError } from "../../lib/ui-hooks";
+import { TeamPanel } from "./TeamPanel";
+import { roleLabel } from "./team-roles";
 import "./settings-studio.css";
 
 const MONTHS = [
@@ -405,9 +407,8 @@ function PreferencesCard(): React.JSX.Element {
   );
 }
 
-/** Access — the caller's resolved role + granted capabilities. Read-only:
- * there is no membership-write endpoint in the v2 surface (contract gap —
- * changes happen in the identity provider). */
+/** Access — the caller's resolved role + granted capabilities. Read-only;
+ * owners change roles and invite people in the Team section below. */
 function AccessCard(): React.JSX.Element {
   const tenant = useActiveTenant();
   const scope = useQuery({
@@ -437,7 +438,7 @@ function AccessCard(): React.JSX.Element {
         </Notice>
       ) : scope.data ? (
         <div>
-          <Kv label="Your role" value={scope.data.role || "Member"} />
+          <Kv label="Your role" value={roleLabel(scope.data.role)} />
           <div style={{ marginTop: 10 }}>
             <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
               Granted capabilities
@@ -457,7 +458,7 @@ function AccessCard(): React.JSX.Element {
             </div>
           </div>
           <Text variant="caption" color="tertiary" style={{ display: "block", marginTop: 14 }}>
-            Roles and memberships are managed in the identity provider — this view is read-only.
+            Workspace owners change roles and invite people in Team below.
           </Text>
         </div>
       ) : null}
@@ -487,6 +488,9 @@ export function SettingsPage(): React.JSX.Element {
           </a>
           <a href="#workspace-access">
             <Icon name="shield" size={18} /> Access
+          </a>
+          <a href="#workspace-team">
+            <Icon name="users" size={18} /> Team
           </a>
           {isLocalRuntime() ? (
             <a href="#workspace-connections">
@@ -536,6 +540,15 @@ export function SettingsPage(): React.JSX.Element {
           </section>
           <section id="workspace-access" aria-label="Workspace access">
             <AccessCard />
+          </section>
+          <section id="workspace-team" aria-label="Team">
+            <CardShell
+              className="lm-settings-card"
+              title="Team"
+              subtitle="Who can open this workspace and what they can do."
+            >
+              <TeamPanel key={tenant} />
+            </CardShell>
           </section>
           {isLocalRuntime() ? (
             <section id="workspace-connections" aria-label="Cloud connections">

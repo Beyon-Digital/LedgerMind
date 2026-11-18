@@ -6,6 +6,11 @@ mod m20260824_000001_create_global_catalog;
 mod m20260921_000002_workspaces;
 mod m20261002_000003_identity_directory;
 mod m20261002_000004_create_authorization_claims;
+mod m20261114_000005_admin_platform;
+mod m20261114_000006_platform_admins;
+mod m20261114_000007_revoked_access_tokens;
+mod m20261114_000008_ai_provider_v2;
+mod m20261118_000009_workspace_invite_links;
 
 use m20260824_000001_create_global_catalog::Migration as M20260824_000001;
 
@@ -19,6 +24,11 @@ impl MigratorTrait for Migrator {
             Box::new(m20260921_000002_workspaces::Migration),
             Box::new(m20261002_000003_identity_directory::Migration),
             Box::new(m20261002_000004_create_authorization_claims::Migration),
+            Box::new(m20261114_000005_admin_platform::Migration),
+            Box::new(m20261114_000006_platform_admins::Migration),
+            Box::new(m20261114_000007_revoked_access_tokens::Migration),
+            Box::new(m20261114_000008_ai_provider_v2::Migration),
+            Box::new(m20261118_000009_workspace_invite_links::Migration),
         ]
     }
 }

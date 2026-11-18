@@ -1,12 +1,14 @@
-//! `screen.inventory` (expert-workbench) — "Stock and costs": stock
-//! balances with the item-level movement journal, reservations, transfers,
-//! and the active costing policy for the scoped book. Movements are
-//! item-scoped on the wire (`item_id` required) so the tab asks for one.
+//! `screen.inventory` (expert-workbench) — "Stock and costs": the item list,
+//! stock balances with the item-level movement journal, reservations,
+//! transfers, and the active costing policy for the scoped book. Movements
+//! are item-scoped on the wire (`item_id` required), so a person picks the
+//! item by name; no screen here asks for or shows an id.
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, Select } from "@finops/ui";
+import { EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -18,7 +20,6 @@ import {
   Workbench,
   displayMoney,
   fmtDate,
-  shortId,
   statusTone,
   titleCase,
   useBookScope,
@@ -36,17 +37,24 @@ import {
   type TransferRow,
 } from "../../lib/workbench";
 
-type InvTab = "balances" | "movements" | "reservations" | "transfers";
+import { ItemsList, itemPath } from "./ItemsList";
+import {
+  WAREHOUSE_LABEL,
+  itemName,
+  searchItemChoices,
+  useItemNames,
+  type ItemChoice,
+} from "./items";
 
-const isUuid = (v: string) =>
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v.trim());
+type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
 
 export function InventoryPage(): React.JSX.Element {
   const tenant = useActiveTenant();
   const scope = useBookScope();
-  const [tab, setTab] = useState<InvTab>("balances");
-  const [itemFilter, setItemFilter] = useState("");
-  const itemId = isUuid(itemFilter) ? itemFilter.trim() : null;
+  const [tab, setTab] = useState<InvTab>("items");
+  const [item, setItem] = useState<ItemChoice | null>(null);
+  const itemId = item?.id ?? null;
+  const names = useItemNames();
   const [reservationState, setReservationState] = useState("");
   const [transferState, setTransferState] = useState("");
 
@@ -103,6 +111,7 @@ export function InventoryPage(): React.JSX.Element {
             value={tab}
             onChange={setTab}
             options={[
+              { value: "items", label: "Items" },
               { value: "balances", label: "Balances" },
               { value: "movements", label: "Movements" },
               { value: "reservations", label: "Reservations" },
@@ -117,31 +126,43 @@ export function InventoryPage(): React.JSX.Element {
           facts={[
             { label: "Costing method", value: titleCase(policy.method) },
             { label: "Effective from", value: fmtDate(policy.effective_from) },
-            { label: "Policy", value: shortId(policy.policy_id) },
             { label: "Version", value: String(policy.version) },
           ]}
         />
       ) : null}
-      <TableCard
-        title="Item scope"
-        subtitle="Movements are item-scoped on the wire — filter all tables by an item id, or pick one from the balances table."
-        columns={[{ label: "", render: () => "" }]}
-        rows={[]}
-        getKey={(_, i) => i}
-        emptyTitle=""
-        filter={{
-          search: itemFilter,
-          onSearchChange: setItemFilter,
-          searchPlaceholder: "Item id (UUID)…",
-        }}
-      />
+      {tab === "items" ? <ItemsList /> : null}
+      {tab !== "items" ? (
+        <div className="max-w-sm">
+          <Field
+            label="Item"
+            help={
+              tab === "movements"
+                ? "Movements are listed one item at a time."
+                : "Leave empty to include every item."
+            }
+          >
+            {(control) => (
+              <EntityPicker<ItemChoice>
+                {...control}
+                value={item}
+                onChange={setItem}
+                search={searchItemChoices}
+                placeholder="All items"
+                searchPlaceholder="Search by name or SKU"
+                emptyText="No items match"
+                clearable
+              />
+            )}
+          </Field>
+        </div>
+      ) : null}
       {tab === "balances" ? (
         <TableCard<StockBalanceRow>
           title="On hand"
           subtitle="Physical and reserved quantities per item/warehouse."
           columns={[
-            { label: "Item", width: "110px", render: (b) => shortId(b.item_id) },
-            { label: "Warehouse", width: "110px", render: (b) => shortId(b.warehouse_id) },
+            { label: "Item", width: "2fr", render: (b) => itemName(names, b.item_id) },
+            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
             { label: "Physical", width: "110px", align: "right", render: (b) => b.qty_physical },
             { label: "Reserved", width: "110px", align: "right", render: (b) => b.qty_reserved },
             {
@@ -156,16 +177,10 @@ export function InventoryPage(): React.JSX.Element {
               align: "right",
               render: (b) => displayMoney(b.value),
             },
-            {
-              label: "Last seq",
-              width: "80px",
-              align: "right",
-              render: (b) => String(b.last_movement_seq),
-            },
           ]}
           rows={balances.data?.items ?? []}
           getKey={(b) => `${b.item_id}-${b.warehouse_id}-${b.location_id ?? "x"}`}
-          onRowClick={(b) => navigate(`/app/tools/inventory/items/${b.item_id}`)}
+          onRowClick={(b) => navigate(itemPath(b.item_id))}
           loading={balances.isLoading}
           error={balances.error ? queryError(balances.error) : null}
           onRetry={() => void balances.refetch()}
@@ -173,39 +188,33 @@ export function InventoryPage(): React.JSX.Element {
           emptyBody="Nothing on hand for this scope."
         />
       ) : null}
-      {tab === "movements" ? (
+      {tab === "movements" && itemId == null ? (
+        <EmptyState message="Choose an item above to see its movements." />
+      ) : null}
+      {tab === "movements" && itemId != null ? (
         <TableCard<StockMovementRow>
           title="Movements"
-          subtitle={
-            itemId
-              ? `Movement journal for item ${shortId(itemId)}`
-              : "Pick an item (id above or a balances row) to see its movement journal."
-          }
+          subtitle={item ? `Movement journal for ${item.label}` : "Choose an item above."}
           columns={[
-            { label: "Seq", width: "60px", align: "right", render: (m) => String(m.seq) },
+            { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
             { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
-            { label: "Qty Δ", width: "100px", align: "right", render: (m) => m.qty_delta },
+            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+            { label: "Qty change", width: "100px", align: "right", render: (m) => m.qty_delta },
             { label: "Qty after", width: "100px", align: "right", render: (m) => m.qty_after },
             {
-              label: "Value Δ",
-              width: "120px",
+              label: "Value change",
+              width: "130px",
               align: "right",
               render: (m) => displayMoney(m.value_delta),
             },
-            { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
-            { label: "Journal", width: "90px", render: (m) => shortId(m.journal_id) },
           ]}
           rows={movements.data?.items ?? []}
           getKey={(m) => m.movement_id}
           loading={itemId != null && movements.isLoading}
           error={movements.error ? queryError(movements.error) : null}
           onRetry={() => void movements.refetch()}
-          emptyTitle={itemId ? "No movements" : "Item id needed"}
-          emptyBody={
-            itemId
-              ? "No stock movements for this item."
-              : "The movements read is item-scoped — supply an item id above."
-          }
+          emptyTitle="No movements"
+          emptyBody="No stock movements for this item."
         />
       ) : null}
       {tab === "reservations" ? (
@@ -213,7 +222,7 @@ export function InventoryPage(): React.JSX.Element {
           title="Reservations"
           subtitle="Stock held against source documents."
           columns={[
-            { label: "Item", width: "110px", render: (r) => shortId(r.item_id) },
+            { label: "Item", width: "2fr", render: (r) => itemName(names, r.item_id) },
             { label: "Initial", width: "100px", align: "right", render: (r) => r.qty_initial },
             {
               label: "Outstanding",
@@ -226,7 +235,6 @@ export function InventoryPage(): React.JSX.Element {
               width: "100px",
               render: (r) => <Badge tone={statusTone(r.state)}>{titleCase(r.state)}</Badge>,
             },
-            { label: "Source", width: "110px", render: (r) => shortId(r.source_document_id) },
             { label: "Expires", width: "110px", render: (r) => fmtDate(r.expires_on) },
           ]}
           rows={reservations.data?.items ?? []}
@@ -258,9 +266,9 @@ export function InventoryPage(): React.JSX.Element {
           title="Transfers"
           subtitle="Warehouse-to-warehouse stock movements."
           columns={[
-            { label: "Item", width: "110px", render: (t) => shortId(t.item_id) },
-            { label: "From", width: "100px", render: (t) => shortId(t.from_warehouse_id) },
-            { label: "To", width: "100px", render: (t) => shortId(t.to_warehouse_id) },
+            { label: "Item", width: "2fr", render: (t) => itemName(names, t.item_id) },
+            { label: "From", width: "100px", render: () => WAREHOUSE_LABEL },
+            { label: "To", width: "100px", render: () => WAREHOUSE_LABEL },
             { label: "Shipped", width: "90px", align: "right", render: (t) => t.qty_shipped },
             { label: "Received", width: "90px", align: "right", render: (t) => t.qty_received },
             {

@@ -179,7 +179,7 @@ impl RunnerEngine {
             .map(str::trim)
             .filter(|m| !m.is_empty())
         {
-            let settings = lm::load_lm_settings().map_err(|_| {
+            let settings = lm::effective_lm_settings().map_err(|_| {
                 StartError::Invalid("model_id requires a configured LM provider".into())
             })?;
             if !lm::catalog_model_ids(&settings)
@@ -1706,7 +1706,7 @@ impl Spawned {
         // advertise.
         let lm = match self.lm_override.clone() {
             Some(lm) => Some(lm),
-            None => match lm::load_lm_settings() {
+            None => match lm::effective_lm_settings() {
                 Ok(settings)
                     if model_id
                         .as_deref()

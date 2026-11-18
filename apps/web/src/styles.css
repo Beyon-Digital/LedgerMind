@@ -670,6 +670,12 @@ button {
 .lm-navlink:hover,
 .lm-chatlink:hover,
 .lm-actionrow:hover,
+.lm-workspace-add {
+  margin-top: 12px;
+}
+.lm-workspace-button > .lm-workspace-current {
+  flex: none;
+}
 .lm-workspace-button:hover {
   background: var(--lm-surface-selected);
 }

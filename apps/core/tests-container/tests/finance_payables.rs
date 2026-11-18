@@ -974,6 +974,104 @@ async fn sod_blocks_requester_self_approval() {
     teardown(&fx).await;
 }
 
+/// Sole-approver waiver: when the requester is the ONLY ACTIVE eligible
+/// approver in the workspace, `requester_neq_approver` would deadlock the
+/// action, so the decision is allowed and carries an audit marker on both
+/// the immutable approval step and the command audit event. A second ACTIVE
+/// approver (sod_blocks_requester_self_approval above) restores the denial.
+#[tokio::test]
+async fn sole_approver_self_approval_is_waived_and_audited() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c04_sod_solo").await else {
+        return;
+    };
+
+    let (bill_id, _hv, approval_id) = submitted_bill(&fx, "solo").await;
+    // Make the owner the only ACTIVE eligible approver.
+    let approver = fx.approver_ctx.principal().id();
+    fx.harness
+        .catalog_exec(&format!(
+            "UPDATE global_catalog.entity_memberships SET status = 'SUSPENDED' \
+             WHERE user_id = '{approver}'"
+        ))
+        .await;
+
+    let exec = service::decide_bill(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "a-solo",
+        DecideSpec {
+            bill_id,
+            decision: "APPROVE".into(),
+            reason: None,
+        },
+    )
+    .await;
+    let r = committed(&exec);
+    assert_eq!(r["approval_state"].as_str().unwrap(), "APPROVED");
+
+    // The waiver marker is on the append-only approval step ...
+    let marker = query_value(
+        &fx,
+        &format!(
+            "SELECT (actor -> 'sod_waiver')::text AS v FROM {} WHERE approval_id = '{approval_id}'",
+            fx.tenant.table("approval_steps")
+        ),
+    )
+    .await
+    .expect("step has sod_waiver");
+    let marker: serde_json::Value = serde_json::from_str(&marker).unwrap();
+    assert_eq!(
+        marker,
+        serde_json::json!({
+            "rule": "requester_neq_approver",
+            "reason": "sole_eligible_approver",
+            "eligible_count": 1
+        })
+    );
+    // ... and on the command audit event for the deciding command.
+    let audited = query_value(
+        &fx,
+        &format!(
+            "SELECT COUNT(*)::text AS v FROM {} \
+             WHERE operation LIKE '%decide%' AND detail -> 'sod_waiver' ->> 'reason' = 'sole_eligible_approver'",
+            fx.tenant.table("command_audit_events")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(audited, "1");
+
+    teardown(&fx).await;
+}
+
+/// The waiver never applies to a decision by someone else, and a normal
+/// two-person decision carries no marker.
+#[tokio::test]
+async fn two_person_decision_has_no_waiver_marker() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("c04_sod_two").await else {
+        return;
+    };
+    let (_bill_id, _hv, approval_id) = approved_bill(&fx, "two").await;
+    let n = query_value(
+        &fx,
+        &format!(
+            "SELECT COUNT(*)::text AS v FROM {} WHERE approval_id = '{approval_id}' \
+             AND actor ? 'sod_waiver'",
+            fx.tenant.table("approval_steps")
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, "0");
+    teardown(&fx).await;
+}
+
 /// Cancelling a submitted bill revokes the live approval; the bill is
 /// terminal for every later transition.
 #[tokio::test]

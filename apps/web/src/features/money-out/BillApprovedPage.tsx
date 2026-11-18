@@ -18,7 +18,7 @@ import { moneyOutReads } from "./api";
 
 /** screen.bill-approved — "Bill approved, not paid" (workspace layout).
  * Approve ≠ payment: the payment CTA hands off to the payments lane at
- * `/app/money/payments` (placeholder until that lane ships). */
+ * `/app/money/payments`. */
 export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Element {
   const tenant = useActiveTenant();
   const detail = useQuery({
@@ -160,10 +160,6 @@ export function BillApprovedPage({ billId }: { billId: string }): React.JSX.Elem
                 <Button icon="wallet" onClick={() => navigate("/app/money/payments")}>
                   Go to payments
                 </Button>
-                <Text variant="caption" color="tertiary">
-                  The payments lane ships with the money-out payments phase — this route is its
-                  entry placeholder.
-                </Text>
               </div>
             </div>
           </CardShell>

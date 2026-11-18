@@ -177,8 +177,8 @@ export function EvidenceDetailPage({ evidenceId }: { evidenceId: string }): Reac
                 the verify action land when the read ships. */}
             <EmptyState
               icon="file"
-              title="Link traversal is a pending contract"
-              body="The links that bind this object to bills, claims, and invoices aren't readable over the API yet — the read model is on the platform backlog."
+              title="Linked records aren't shown here yet"
+              body="This page doesn't list the bills, claims and invoices this document is attached to. Open those records to find the document."
             />
           </CardShell>
           <CardShell title="Custody" subtitle="Holds and redaction stay explicit">
