@@ -6,13 +6,15 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
-            .execute_unprepared(include_str!("m20261119_000158_party_commercial_fields.sql"))
+            .execute_unprepared(include_str!(
+                "m20261119_000160_party_merge_and_duplicate_keys.sql"
+            ))
             .await?;
         Ok(())
     }
     async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
         Err(DbErr::Custom(
-            "party commercial fields requires a reviewed forward migration".into(),
+            "party merge history requires a reviewed forward migration".into(),
         ))
     }
 }
