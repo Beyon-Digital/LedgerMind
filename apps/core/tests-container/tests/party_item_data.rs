@@ -121,5 +121,8 @@ macro_rules! container_case {
 }
 
 container_case!(p1_party_record_round_trips, "party-p1");
-container_case!(p2_editing_an_address_or_channel_by_id_never_adds_a_row, "party-p2");
+container_case!(
+    p2_editing_an_address_or_channel_by_id_never_adds_a_row,
+    "party-p2"
+);
 container_case!(p1b_default_terms_must_exist_in_the_entity, "party-p1b");

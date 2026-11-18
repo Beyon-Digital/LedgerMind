@@ -7,7 +7,9 @@
 //! resume); `fanout` is the in-process event fanout the SSE endpoint
 //! subscribes to after replaying durable events from SQL.
 
+pub mod context;
 pub mod fanout;
+pub mod prompt;
 pub mod runner;
 pub mod store;
 pub mod types;
