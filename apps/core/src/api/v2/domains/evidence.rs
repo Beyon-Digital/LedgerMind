@@ -127,6 +127,90 @@ async fn c_evidence_verify_link(
     .await
 }
 
+async fn c_evidence_inbound_sender_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "evidence.inbound.sender.add", |c| {
+        Box::pin(async move {
+            let address = wire::string_field(c.payload, "address")?;
+            Ok(crate::finance::evidence::inbound_email::add_sender(
+                c.registry,
+                c.ctx,
+                c.key(),
+                &address,
+            )
+            .await?)
+        })
+    })
+    .await
+}
+
+async fn c_evidence_inbound_sender_remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        "evidence.inbound.sender.remove",
+        |c| {
+            Box::pin(async move {
+                let address = wire::string_field(c.payload, "address")?;
+                Ok(crate::finance::evidence::inbound_email::remove_sender(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    &address,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
+async fn c_evidence_inbound_route_rotate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "evidence.inbound.route.rotate", |c| {
+        Box::pin(async move {
+            Ok(
+                crate::finance::evidence::inbound_email::rotate_route(c.registry, c.ctx, c.key())
+                    .await?,
+            )
+        })
+    })
+    .await
+}
+
+async fn r_evidence_inbound_email(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read(state, headers, query, |r| {
+        Box::pin(async move {
+            let mailbox = crate::config::inbound_email_address_from_env().map_err(|_| {
+                crate::finance::evidence::EvidenceError::dependency("inbound_email_address_invalid")
+            })?;
+            let v = crate::finance::evidence::inbound_email::settings(
+                r.registry,
+                r.ctx,
+                mailbox.as_ref(),
+            )
+            .await?;
+            Ok(v)
+        })
+    })
+    .await
+}
+
 async fn c_extraction_record(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -337,6 +421,22 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/evidence.verify_link",
             post(c_evidence_verify_link),
+        )
+        .route(
+            "/api/v2/finance/commands/evidence.inbound.sender.add",
+            post(c_evidence_inbound_sender_add),
+        )
+        .route(
+            "/api/v2/finance/commands/evidence.inbound.sender.remove",
+            post(c_evidence_inbound_sender_remove),
+        )
+        .route(
+            "/api/v2/finance/commands/evidence.inbound.route.rotate",
+            post(c_evidence_inbound_route_rotate),
+        )
+        .route(
+            "/api/v2/finance/reads/evidence/inbound_email",
+            get(r_evidence_inbound_email),
         )
         .route(
             "/api/v2/finance/commands/extraction.record",

@@ -295,6 +295,132 @@ impl WorkerSettings {
     }
 }
 
+/// Email-in (2c-9): the deployment's mailbox address. The API shows each
+/// workspace's sub-address from it; unset, email-in is off.
+pub const INBOUND_EMAIL_ADDRESS_ENV: &str = "INBOUND_EMAIL_ADDRESS";
+/// The IMAP host the worker pulls; unset, the worker runs no email-in.
+pub const INBOUND_EMAIL_IMAP_HOST_ENV: &str = "INBOUND_EMAIL_IMAP_HOST";
+/// IMAP port with implicit TLS (default 993).
+pub const INBOUND_EMAIL_IMAP_PORT_ENV: &str = "INBOUND_EMAIL_IMAP_PORT";
+pub const INBOUND_EMAIL_IMAP_USER_ENV: &str = "INBOUND_EMAIL_IMAP_USER";
+pub const INBOUND_EMAIL_IMAP_PASSWORD_ENV: &str = "INBOUND_EMAIL_IMAP_PASSWORD";
+/// The folder to read (default `INBOX`).
+pub const INBOUND_EMAIL_IMAP_MAILBOX_ENV: &str = "INBOUND_EMAIL_IMAP_MAILBOX";
+/// The receiving provider's authserv-id: the only `Authentication-Results`
+/// writer email-in trusts.
+pub const INBOUND_EMAIL_AUTHSERV_ID_ENV: &str = "INBOUND_EMAIL_AUTHSERV_ID";
+/// Seconds between two pulls (10 to 3600, default 60).
+pub const INBOUND_EMAIL_POLL_SECS_ENV: &str = "INBOUND_EMAIL_POLL_SECS";
+
+/// The validated email-in mailbox address, or `None` when email-in is off.
+pub fn inbound_email_address_from_env(
+) -> Result<Option<crate::finance::evidence::inbound_email::InboundAddress>, PersistenceConfigError>
+{
+    parse_inbound_address(std::env::var(INBOUND_EMAIL_ADDRESS_ENV).ok().as_deref())
+}
+
+fn parse_inbound_address(
+    raw: Option<&str>,
+) -> Result<Option<crate::finance::evidence::inbound_email::InboundAddress>, PersistenceConfigError>
+{
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(v) => crate::finance::evidence::inbound_email::InboundAddress::parse(v)
+            .map(Some)
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_ADDRESS_ENV)),
+    }
+}
+
+/// The worker's email-in connector settings. Off (`None`) unless
+/// `INBOUND_EMAIL_IMAP_HOST` is set; once it is, every other required
+/// variable must be valid or the worker refuses to start.
+#[derive(Clone)]
+pub struct InboundEmailSettings {
+    pub address: crate::finance::evidence::inbound_email::InboundAddress,
+    pub imap: crate::finance::evidence::inbound_email::imap::ImapConfig,
+    pub authserv_id: String,
+    pub poll_secs: u64,
+}
+
+impl fmt::Debug for InboundEmailSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundEmailSettings")
+            .field("address", &self.address)
+            .field("imap", &self.imap)
+            .field("authserv_id", &self.authserv_id)
+            .field("poll_secs", &self.poll_secs)
+            .finish()
+    }
+}
+
+impl InboundEmailSettings {
+    pub fn from_env() -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        Self::parse(|name| std::env::var(name).ok())
+    }
+
+    /// Validate from a variable reader (`None` or blank is unset).
+    pub fn parse(
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        let get = |name: &str| {
+            read(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let Some(host) = get(INBOUND_EMAIL_IMAP_HOST_ENV) else {
+            return Ok(None);
+        };
+        let need = |name: &str| get(name).ok_or_else(|| PersistenceConfigError::new(name));
+        let address = parse_inbound_address(Some(&need(INBOUND_EMAIL_ADDRESS_ENV)?))?
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_ADDRESS_ENV))?;
+        if host.len() > 253 || host.contains(|c: char| c.is_whitespace() || c == '/') {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_IMAP_HOST_ENV));
+        }
+        let port = match get(INBOUND_EMAIL_IMAP_PORT_ENV) {
+            None => 993,
+            Some(v) => v
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_IMAP_PORT_ENV))?,
+        };
+        let user = need(INBOUND_EMAIL_IMAP_USER_ENV)?;
+        // The password is used as given (only blank counts as unset).
+        let password = read(INBOUND_EMAIL_IMAP_PASSWORD_ENV)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_IMAP_PASSWORD_ENV))?;
+        let mailbox = get(INBOUND_EMAIL_IMAP_MAILBOX_ENV).unwrap_or_else(|| "INBOX".to_string());
+        if mailbox.len() > 100 || mailbox.contains(['"', '\r', '\n', '\\']) {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_IMAP_MAILBOX_ENV));
+        }
+        let authserv_id = need(INBOUND_EMAIL_AUTHSERV_ID_ENV)?;
+        if authserv_id.len() > 255 || authserv_id.contains(|c: char| c.is_whitespace() || c == ';')
+        {
+            return Err(PersistenceConfigError::new(INBOUND_EMAIL_AUTHSERV_ID_ENV));
+        }
+        let poll_secs = match get(INBOUND_EMAIL_POLL_SECS_ENV) {
+            None => 60,
+            Some(v) => v
+                .parse::<u64>()
+                .ok()
+                .filter(|s| (10..=3600).contains(s))
+                .ok_or_else(|| PersistenceConfigError::new(INBOUND_EMAIL_POLL_SECS_ENV))?,
+        };
+        Ok(Some(InboundEmailSettings {
+            address,
+            imap: crate::finance::evidence::inbound_email::imap::ImapConfig {
+                host,
+                port,
+                user,
+                password,
+                mailbox,
+            },
+            authserv_id,
+            poll_secs,
+        }))
+    }
+}
+
 /// The worker lane for triggered agent runs: how many it drives at once and
 /// how long a stopping process waits for them. Validated like the rest of the
 /// worker's env block, so a bad value stops the process at boot.
@@ -629,5 +755,79 @@ mod tests {
         let rendered = format!("{target:?}");
         assert!(!rendered.contains("super-secret-value"));
         assert!(rendered.contains("<redacted>"));
+    }
+
+    fn inbound(
+        vars: &[(&str, &str)],
+    ) -> Result<Option<InboundEmailSettings>, PersistenceConfigError> {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        InboundEmailSettings::parse(|name| {
+            vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+        })
+    }
+
+    const INBOUND_OK: [(&str, &str); 5] = [
+        (INBOUND_EMAIL_IMAP_HOST_ENV, "imap.example.net"),
+        (INBOUND_EMAIL_ADDRESS_ENV, "Bills@In.Example.com"),
+        (INBOUND_EMAIL_IMAP_USER_ENV, "bills@in.example.com"),
+        (INBOUND_EMAIL_IMAP_PASSWORD_ENV, " pass word "),
+        (INBOUND_EMAIL_AUTHSERV_ID_ENV, "mx.example.net"),
+    ];
+
+    #[test]
+    fn email_in_is_off_without_a_host_and_complete_with_one() {
+        assert!(
+            inbound(&[(INBOUND_EMAIL_ADDRESS_ENV, "bills@in.example.com")])
+                .unwrap()
+                .is_none()
+        );
+        let s = inbound(&INBOUND_OK).unwrap().expect("on");
+        assert_eq!(s.imap.port, 993);
+        assert_eq!(s.imap.mailbox, "INBOX");
+        assert_eq!(s.imap.password, " pass word ");
+        assert_eq!(s.poll_secs, 60);
+        assert_eq!(
+            s.address.route_address("0123456789abcdef0123456789abcdef"),
+            "bills+0123456789abcdef0123456789abcdef@in.example.com"
+        );
+        assert!(!format!("{s:?}").contains("pass word"));
+    }
+
+    #[test]
+    fn email_in_names_the_first_missing_or_bad_variable() {
+        for (drop, name) in [
+            (INBOUND_EMAIL_ADDRESS_ENV, INBOUND_EMAIL_ADDRESS_ENV),
+            (INBOUND_EMAIL_IMAP_USER_ENV, INBOUND_EMAIL_IMAP_USER_ENV),
+            (
+                INBOUND_EMAIL_IMAP_PASSWORD_ENV,
+                INBOUND_EMAIL_IMAP_PASSWORD_ENV,
+            ),
+            (INBOUND_EMAIL_AUTHSERV_ID_ENV, INBOUND_EMAIL_AUTHSERV_ID_ENV),
+        ] {
+            let vars: Vec<(&str, &str)> = INBOUND_OK
+                .iter()
+                .copied()
+                .filter(|(k, _)| *k != drop)
+                .collect();
+            assert_eq!(inbound(&vars).unwrap_err().variable_name, name);
+        }
+        for (k, v) in [
+            (INBOUND_EMAIL_ADDRESS_ENV, "bills+x@in.example.com"),
+            (INBOUND_EMAIL_IMAP_PORT_ENV, "0"),
+            (INBOUND_EMAIL_IMAP_MAILBOX_ENV, "In\"box"),
+            (INBOUND_EMAIL_AUTHSERV_ID_ENV, "mx; evil"),
+            (INBOUND_EMAIL_POLL_SECS_ENV, "5"),
+        ] {
+            let mut vars: Vec<(&str, &str)> = INBOUND_OK
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != k)
+                .collect();
+            vars.push((k, v));
+            assert_eq!(inbound(&vars).unwrap_err().variable_name, k);
+        }
     }
 }

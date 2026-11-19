@@ -105,6 +105,9 @@ document_delivery.dispatch	ALWAYS
 document_delivery.requeue	ALWAYS
 evidence.append_version	ALWAYS
 evidence.extract	PLANNED
+evidence.inbound.route.rotate	EXCLUDE
+evidence.inbound.sender.add	EXCLUDE
+evidence.inbound.sender.remove	EXCLUDE
 evidence.link	ALWAYS
 evidence.redact	EXCLUDE
 evidence.register	ALWAYS

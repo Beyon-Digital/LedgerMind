@@ -14,6 +14,9 @@ import { SettingsPage } from "./SettingsPage";
 vi.mock("./TeamPanel", () => ({
   TeamPanel: () => <p>Team panel stub</p>,
 }));
+vi.mock("./InboundEmailPanel", () => ({
+  InboundEmailPanel: () => <p>Email-in panel stub</p>,
+}));
 vi.mock("../../design-system/theme", () => ({
   useTheme: () => ({ mode: "light", setMode: () => undefined }),
 }));

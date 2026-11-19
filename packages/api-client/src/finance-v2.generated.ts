@@ -396,6 +396,13 @@ export interface IntegrationsDocumentDeliveryRequeueInput {
 export interface EvidenceEvidenceAppendVersionInput {
   input: AppendVersionInput;
 }
+export interface EvidenceEvidenceInboundSenderAddInput {
+  address: string;
+}
+export interface EvidenceEvidenceInboundSenderRemoveInput {
+  address: string;
+}
+export type EvidenceEvidenceInboundRouteRotateInput = Record<string, never>;
 export interface EvidenceEvidenceLinkInput {
   input: LinkInput;
 }
@@ -1127,6 +1134,7 @@ export interface EvidenceListExtractionRunsParams {
 export interface EvidenceGetExtractionRunParams {
   run_id?: UuidString;
 }
+export type EvidenceInboundEmailParams = Record<string, never>;
 export interface ExtensionsListPacksParams {
   // no query fields
 }
@@ -2285,6 +2293,18 @@ export const financeV2 = {
     evidenceEvidenceAppendVersion: (input: EvidenceEvidenceAppendVersionInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/evidence.append_version",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/evidence.inbound.route.rotate */
+    evidenceEvidenceInboundRouteRotate: (input: EvidenceEvidenceInboundRouteRotateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/evidence.inbound.route.rotate",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/evidence.inbound.sender.add */
+    evidenceEvidenceInboundSenderAdd: (input: EvidenceEvidenceInboundSenderAddInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/evidence.inbound.sender.add",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/evidence.inbound.sender.remove */
+    evidenceEvidenceInboundSenderRemove: (input: EvidenceEvidenceInboundSenderRemoveInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/evidence.inbound.sender.remove",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/evidence.link */
     evidenceEvidenceLink: (input: EvidenceEvidenceLinkInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/evidence.link",
@@ -3189,6 +3209,9 @@ export const financeV2 = {
     /** GET /api/v2/finance/reads/evidence/get_extraction_run */
     readEvidenceGetExtractionRun: (params: EvidenceGetExtractionRunParams = {}, options: CallOptions = {}) =>
       requestJson<JsonRecord>("/api/v2/finance/reads/evidence/get_extraction_run" + qs(params as unknown as JsonRecord), {}, options),
+    /** GET /api/v2/finance/reads/evidence/inbound_email */
+    readEvidenceInboundEmail: (params: EvidenceInboundEmailParams = {}, options: CallOptions = {}) =>
+      requestJson<JsonRecord>("/api/v2/finance/reads/evidence/inbound_email" + qs(params as unknown as JsonRecord), {}, options),
     /** GET /api/v2/finance/reads/extensions/list_packs */
     readExtensionsListPacks: (params: ExtensionsListPacksParams = {}, options: CallOptions = {}) =>
       requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/extensions/list_packs" + qs(params as unknown as JsonRecord), {}, options),

@@ -79,6 +79,8 @@ export const workspaceKeys = {
   taxRegistrations: (t: string = tenant()) => [...workspaceKeys.tax(t), "registrations"] as const,
   suggestions: (t: string = tenant()) => [...workspaceKeys.tenant(t), "suggestions"] as const,
   automations: (t: string = tenant()) => [...workspaceKeys.tenant(t), "automations"] as const,
+  /** Email-in: the workspace's address and verified senders. */
+  inboundEmail: (t: string = tenant()) => [...workspaceKeys.tenant(t), "inbound-email"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>

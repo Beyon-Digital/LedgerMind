@@ -73,8 +73,8 @@ describe("finance-v2 typed client", () => {
   });
 
   it("covers the mounted command surface mechanically (one method per op)", () => {
-    // 295 mounted generated ops + the journal.post claim-mint handler.
-    expect(Object.keys(financeV2.commands).length).toBe(295);
+    // 298 mounted generated ops + the journal.post claim-mint handler.
+    expect(Object.keys(financeV2.commands).length).toBe(298);
     expect(typeof financeV2Api.journalPost).toBe("function");
     expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
   });

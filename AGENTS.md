@@ -76,8 +76,18 @@ toolchain:
   `MEDIA_STORAGE_ROOT`, `MEDIA_CONTAINER` (default `media`),
   `MEDIA_MAX_UPLOAD_BYTES` (default 25MiB).
   Optional: `FINANCE_SECRETS_KEY` (32-byte base64) enables the bank-detail
-  vault (`commercial.bank_detail.store`); unset, storing fails closed. Importing
-  `core_lib` needs none of these; starting the binary does.
+  vault (`commercial.bank_detail.store`); unset, storing fails closed.
+  Optional email-in (2c-9, worker IMAP pull, off unless
+  `INBOUND_EMAIL_IMAP_HOST` is set): `INBOUND_EMAIL_ADDRESS` (the mailbox;
+  each workspace's address is `<local>+<token>@<domain>`, also read by the
+  API to show it), `INBOUND_EMAIL_IMAP_{HOST,PORT,USER,PASSWORD,MAILBOX}`
+  (implicit TLS, port default 993, mailbox default `INBOX`),
+  `INBOUND_EMAIL_AUTHSERV_ID` (the receiving provider's authserv-id, the only
+  `Authentication-Results` writer trusted), `INBOUND_EMAIL_POLL_SECS`
+  (10-3600, default 60). With the host set, a missing or bad variable stops
+  `core-worker` at boot, as does combining it with `FINANCE_WORKER_TENANTS`;
+  it also needs the media backend. Importing `core_lib` needs none of these;
+  starting the binary does.
 
 - REST perimeter post-HC11: financial routes are the canonical
   `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads

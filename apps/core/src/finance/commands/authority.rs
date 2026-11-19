@@ -327,6 +327,18 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["evidence:manage"], false, &["EXTRACTION_JOB"]),
     ),
     (
+        "evidence.inbound.route.rotate",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_ROUTE"]),
+    ),
+    (
+        "evidence.inbound.sender.add",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_SENDER"]),
+    ),
+    (
+        "evidence.inbound.sender.remove",
+        p(&["evidence:manage"], false, &["INBOUND_EMAIL_SENDER"]),
+    ),
+    (
         "evidence.link",
         p(&["evidence:manage"], false, &["EVIDENCE_LINK"]),
     ),

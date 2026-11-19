@@ -115,6 +115,8 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
         Some("registering or activating an automation needs a person")
     } else if operation == "agent.memory.forget" {
         Some("forgetting memory needs a person")
+    } else if operation.starts_with("evidence.inbound.") {
+        Some("email-in senders and addresses are set by a person")
     } else {
         None
     }
@@ -1719,6 +1721,8 @@ mod tests {
     fn decide_and_posting_exclusions() {
         assert!(excluded_reason("workflow.approval.decide").is_some());
         assert!(excluded_reason("agent.memory.forget").is_some());
+        assert!(excluded_reason("evidence.inbound.sender.add").is_some());
+        assert!(excluded_reason("evidence.inbound.route.rotate").is_some());
         assert!(excluded_reason("agent.memory.record").is_none());
         assert!(excluded_reason("journal.post").is_none());
         assert!(excluded_reason("workflow.approval.request").is_none());
