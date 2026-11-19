@@ -645,6 +645,14 @@ pub fn decode_newmemorynote(
     decode_newmemorynote_v(c.payload)
 }
 
+/// `agent.memory.forget` payload: the note and the version the caller saw.
+pub fn decode_memory_forget(c: &wire::Cmd<'_>) -> Result<(Uuid, i32), ApiErr> {
+    let v = c.payload;
+    let expected = opt_i32_field(v, "expected_version")?
+        .ok_or_else(|| ApiErr::invalid("expected_version is required"))?;
+    Ok((uuid_field(v, "evidence_id")?, expected))
+}
+
 pub fn decode_memorysource_v(
     v: &Value,
 ) -> Result<crate::finance::copilot::grounding::types::MemorySource, ApiErr> {

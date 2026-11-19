@@ -22,6 +22,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "agent.eval.dataset.register", decision: Decision::Exclude, reason: "approved_by_kind and approved_by_id are free strings the caller types, so a model could self-attest the approval that..." },
     Row { op: "agent.eval.run", decision: Decision::NotForModel, reason: "internal worker or event op" },
     Row { op: "agent.eval.run.queue", decision: Decision::Exclude, reason: "It spends model budget. Every cap is mandatory and bounded (types.rs:69-71), but starting paid runs is not a model de..." },
+    Row { op: "agent.memory.forget", decision: Decision::Exclude, reason: "Forgetting is the person's control; a model never removes memory." },
     Row { op: "agent.memory.record", decision: Decision::Planned, reason: "A non-financial note flagged authoritative:false (memory.rs:9-12), with bounded scope and summary and scope-checked s..." },
     Row { op: "app.simulation_run", decision: Decision::NotForModel, reason: "internal worker or event op" },
     Row { op: "assets.asset.capitalize", decision: Decision::Always, reason: "Posts the full asset cost to the ledger across books. No uncapitalize command; the only unwind is dispose. The journa..." },

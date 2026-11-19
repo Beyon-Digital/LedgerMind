@@ -92,6 +92,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
     ),
     ("agent.eval.run", p(&[], false, &[])),
     ("agent.eval.run.queue", p(&["policy:manage"], false, &[])),
+    ("agent.memory.forget", p(&[], false, &[])),
     ("agent.memory.record", p(&[], false, &[])),
     ("app.simulation_run", p(&[], false, &[])),
     ("assets.asset.capitalize", p(&["journal:post"], false, &[])),
