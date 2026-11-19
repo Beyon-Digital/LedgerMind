@@ -59,8 +59,9 @@ describe("automatic run words", () => {
     ]) {
       const words = triggerFailureWords(code);
       expect(words).toBe(
-        "Something went wrong, and nothing was changed in your books.",
+        "Something went wrong. Open the conversation to see what finished before you try again.",
       );
+      expect(words).not.toMatch(/nothing was changed/i);
     }
   });
 });

@@ -196,7 +196,7 @@ describe("triggerRunDecision", () => {
       openHref: "/app/ask?conversation=c1",
     });
     expect(triggerRunDecision(run({ status: "failed", error_code: "internal" }), NOW)?.detail).toBe(
-      "Something went wrong, and nothing was changed in your books.",
+      "Something went wrong. Open the conversation to see what finished before you try again.",
     );
     expect(JSON.stringify(decision)).not.toContain("budget_exceeded");
   });

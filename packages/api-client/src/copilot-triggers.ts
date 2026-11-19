@@ -54,13 +54,15 @@ const FAILURE_WORDS: Record<string, string> = {
 };
 
 /** A failed run's error code in plain words. Anything unrecognised reads as a
- * general fault, never as the raw code. */
+ * general fault, never as the raw code. The general words make no claim about
+ * the books: a run can fail on a later turn, after an approved change was
+ * already applied, so only the conversation can say what finished. */
 export function triggerFailureWords(code: string | null | undefined): string {
   return (
     (code && Object.prototype.hasOwnProperty.call(FAILURE_WORDS, code)
       ? FAILURE_WORDS[code]
       : undefined) ??
-    "Something went wrong, and nothing was changed in your books."
+    "Something went wrong. Open the conversation to see what finished before you try again."
   );
 }
 
