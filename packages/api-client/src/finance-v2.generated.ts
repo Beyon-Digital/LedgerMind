@@ -4124,6 +4124,8 @@ export interface TypesAdjustmentSpec {
   book_id: UuidString;
   source_document_id: UuidString | null;
   source_movement_id: UuidString | null;
+  expected_balance_version: number | null;
+  reason: string | null;
 }
 export interface TypesSourceLine {
   account_number: string;

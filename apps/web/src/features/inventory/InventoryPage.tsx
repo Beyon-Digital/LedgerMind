@@ -7,8 +7,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, Button, Select } from "@finops/ui";
-import { EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
+import { Badge, Select } from "@finops/ui";
+import { Button, EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
@@ -39,6 +39,10 @@ import {
 
 import { ItemsList, itemPath } from "./ItemsList";
 import { itemName, searchItemChoices, useItemNames, type ItemChoice } from "./items";
+import { MoveStockDialog } from "./MoveStockDialog";
+import { MovementNotice } from "./MovementParts";
+import { ReceiveStockDialog } from "./ReceiveStockDialog";
+import { TransfersInTransit } from "./TransfersInTransit";
 import { WAREHOUSES_PATH, useWarehouseNames, warehouseName } from "./warehouses";
 
 type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
@@ -53,6 +57,8 @@ export function InventoryPage(): React.JSX.Element {
   const warehouses = useWarehouseNames();
   const [reservationState, setReservationState] = useState("");
   const [transferState, setTransferState] = useState("");
+  const [dialog, setDialog] = useState<"receive" | "move" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const balances = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "inv-balances", itemId],
@@ -101,9 +107,17 @@ export function InventoryPage(): React.JSX.Element {
       title="Stock and costs"
       subtitle="On-hand quantities, movements, and valuation — by item and warehouse."
       actions={
-        <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
-          Warehouses
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
+            Warehouses
+          </Button>
+          <Button variant="secondary" onClick={() => setDialog("move")}>
+            Move stock
+          </Button>
+          <Button variant="primary" onClick={() => setDialog("receive")}>
+            Receive stock
+          </Button>
+        </div>
       }
       scope={
         <>
@@ -122,6 +136,7 @@ export function InventoryPage(): React.JSX.Element {
         </>
       }
     >
+      {notice ? <MovementNotice message={notice} onDismiss={() => setNotice(null)} /> : null}
       {policy ? (
         <FactGrid
           facts={[
@@ -271,6 +286,9 @@ export function InventoryPage(): React.JSX.Element {
         />
       ) : null}
       {tab === "transfers" ? (
+        <TransfersInTransit itemId={itemId ?? undefined} onDone={setNotice} />
+      ) : null}
+      {tab === "transfers" ? (
         <TableCard<TransferRow>
           title="Transfers"
           subtitle="Warehouse-to-warehouse stock movements."
@@ -317,6 +335,20 @@ export function InventoryPage(): React.JSX.Element {
           }}
           emptyTitle="No transfers"
           emptyBody="No stock transfers in this scope."
+        />
+      ) : null}
+      {dialog === "receive" ? (
+        <ReceiveStockDialog
+          item={null}
+          onOpenChange={(open) => !open && setDialog(null)}
+          onDone={setNotice}
+        />
+      ) : null}
+      {dialog === "move" ? (
+        <MoveStockDialog
+          item={null}
+          onOpenChange={(open) => !open && setDialog(null)}
+          onDone={setNotice}
         />
       ) : null}
     </Workbench>

@@ -3126,6 +3126,8 @@ pub fn decode_inventory_types_adjustmentspec_v(
         book_id: uuid_field(v, "book_id")?,
         source_document_id: opt_uuid_field(v, "source_document_id")?,
         source_movement_id: opt_uuid_field(v, "source_movement_id")?,
+        expected_balance_version: opt_i64_field(v, "expected_balance_version")?,
+        reason: opt_string_field(v, "reason")?,
     })
 }
 

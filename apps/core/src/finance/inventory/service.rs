@@ -744,23 +744,35 @@ pub async fn adjust(
     spec: AdjustmentSpec,
 ) -> Result<Execution, InventoryError> {
     require(ctx, capability::JOURNAL_POST)?;
+    let mut payload = serde_json::json!({
+        "item_id": spec.item_id.to_string(),
+        "warehouse_id": spec.warehouse_id.to_string(),
+        "location_id": opt_u(spec.location_id),
+        "kind": spec.kind.as_str(),
+        "qty_delta": spec.qty_delta.map(|d| d.to_string()),
+        "value_delta": spec.value_delta.map(|d| d.to_string()),
+        "offset_account_number": spec.offset_account_number,
+        "accounting_date": spec.accounting_date.to_db_string(),
+        "book_id": spec.book_id.to_string(),
+        "source_document_id": opt_u(spec.source_document_id),
+        "source_movement_id": opt_u(spec.source_movement_id),
+    });
+    // Only a count carries the version it saw. The key is left out when
+    // absent so an adjustment recorded before it existed still replays under
+    // the same request digest.
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(version) = spec.expected_balance_version {
+            map.insert("expected_balance_version".to_string(), version.into());
+        }
+        if let Some(reason) = &spec.reason {
+            map.insert("reason".to_string(), reason.clone().into());
+        }
+    }
     let env = envelope(
         ctx,
         OP_ADJUST,
         idempotency_key,
-        serde_json::json!({
-            "item_id": spec.item_id.to_string(),
-            "warehouse_id": spec.warehouse_id.to_string(),
-            "location_id": opt_u(spec.location_id),
-            "kind": spec.kind.as_str(),
-            "qty_delta": spec.qty_delta.map(|d| d.to_string()),
-            "value_delta": spec.value_delta.map(|d| d.to_string()),
-            "offset_account_number": spec.offset_account_number,
-            "accounting_date": spec.accounting_date.to_db_string(),
-            "book_id": spec.book_id.to_string(),
-            "source_document_id": opt_u(spec.source_document_id),
-            "source_movement_id": opt_u(spec.source_movement_id),
-        }),
+        payload,
         Some(CommandTarget {
             resource_kind: "stock_balance".to_string(),
             resource_id: format!("{}:{}", spec.item_id, spec.warehouse_id),

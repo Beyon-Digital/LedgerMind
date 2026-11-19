@@ -683,6 +683,16 @@ pub struct AdjustmentSpec {
     /// The inbound movement this correction attaches to (landed-cost
     /// lineage); validated same item — never reprices it.
     pub source_movement_id: Option<Uuid>,
+    /// The `row_version` of the stock balance the caller read before it
+    /// computed this adjustment (a count). When present and the locked
+    /// balance has moved on, the command is refused `stale_count`, so a
+    /// count never applies to stock it did not see. `None` keeps the
+    /// unconditional behaviour (landed-cost and write-off callers).
+    pub expected_balance_version: Option<i64>,
+    /// Why the stock was counted, written off or revalued: 1 to 200
+    /// characters, recorded in the journal's description so the entry
+    /// explains itself. `None` leaves the standard description.
+    pub reason: Option<String>,
 }
 
 /// `inventory.reserve` — earmark available stock for a demand.

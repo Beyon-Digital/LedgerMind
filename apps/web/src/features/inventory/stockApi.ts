@@ -66,6 +66,10 @@ export const stockKeys = {
   warehouses: (lifecycle?: string) =>
     [...suiteKeys.root(), "warehouses", lifecycle ?? "any"] as const,
   locations: () => [...suiteKeys.root(), "locations"] as const,
+  locationsOf: (warehouseId: string | null) =>
+    [...suiteKeys.root(), "locations", warehouseId ?? "none"] as const,
+  balance: (itemId: string | null, warehouseId: string | null) =>
+    [...suiteKeys.root(), "stock-balance", itemId ?? "none", warehouseId ?? "none"] as const,
   defaults: (bookId: string | null) => [...suiteKeys.root(), "stock-defaults", bookId] as const,
 };
 
@@ -150,4 +154,144 @@ export async function chooseCostingMethod(
   attemptKey: string,
 ): Promise<void> {
   await run("inventory.costing_policy.set", { ...input }, attemptKey, input.book_id);
+}
+
+// ---------------------------------------------------------------------------
+// Stock movements (inventory spec S2): receive, count, write off or revalue,
+// and move stock between warehouses. Quantities and money are decimal text.
+// ---------------------------------------------------------------------------
+
+/** What the server records for the stock after a movement: its own result,
+ * shown to the person once the command has succeeded. */
+export interface MovementResult {
+  /** On-hand quantity after the movement, plain decimal text. */
+  quantity: string;
+  /** Stock value after the movement, four decimals. */
+  value: string;
+  /** Quantity added (positive) or removed (negative) by this movement. */
+  quantityChange: string;
+  /** Value added or removed by this movement. */
+  valueChange: string;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function movementResult(out: Record<string, unknown>): MovementResult {
+  const movement = (out.movement ?? {}) as Record<string, unknown>;
+  const balance = (out.balance ?? {}) as Record<string, unknown>;
+  return {
+    quantity: textOf(balance.qty_physical),
+    value: textOf(balance.value),
+    quantityChange: textOf(movement.qty_delta),
+    valueChange: textOf(movement.value_delta),
+  };
+}
+
+export interface ReceiveStockInput {
+  item_id: string;
+  warehouse_id: string;
+  /** `null` is the warehouse's default location. */
+  location_id: string | null;
+  qty: string;
+  unit_cost: string;
+  offset_account_number: string;
+  accounting_date: string;
+  book_id: string;
+}
+
+/** `inventory.receipt`: stock in with no purchase order (opening stock or a
+ * manual receipt), debiting inventory and crediting the chosen account. */
+export async function receiveStock(
+  input: ReceiveStockInput,
+  attemptKey: string,
+): Promise<MovementResult> {
+  const out = await run(
+    "inventory.receipt",
+    { ...input, uom: null, source_document_id: null, source_line_id: null, is_return: false },
+    attemptKey,
+    input.book_id,
+  );
+  return movementResult(out);
+}
+
+export interface AdjustStockInput {
+  item_id: string;
+  warehouse_id: string;
+  location_id: string | null;
+  /** `QTY` moves quantity at the current unit cost; `VALUE` moves value only. */
+  kind: "QTY" | "VALUE";
+  /** Signed quantity change, for `QTY`. */
+  qty_delta: string | null;
+  /** Signed value change with four decimals, for `VALUE`. */
+  value_delta: string | null;
+  offset_account_number: string;
+  accounting_date: string;
+  book_id: string;
+  reason: string;
+  /** A count carries the balance version it was computed from; the server
+   * refuses it if the balance has changed since. */
+  expected_balance_version: number | null;
+}
+
+/** `inventory.adjust`: a count, a write-off or a revaluation. */
+export async function adjustStock(
+  input: AdjustStockInput,
+  attemptKey: string,
+): Promise<MovementResult> {
+  const out = await run(
+    "inventory.adjust",
+    { ...input, source_document_id: null, source_movement_id: null },
+    attemptKey,
+    input.book_id,
+  );
+  return movementResult(out);
+}
+
+export interface DispatchTransferInput {
+  item_id: string;
+  from_warehouse_id: string;
+  from_location_id: string | null;
+  to_warehouse_id: string;
+  to_location_id: string | null;
+  qty: string;
+  dispatch_date: string;
+  book_id: string;
+}
+
+/** `inventory.transfer.dispatch`: stock leaves the origin and waits in transit
+ * until it is received at the destination or cancelled back. */
+export async function dispatchTransfer(
+  input: DispatchTransferInput,
+  attemptKey: string,
+): Promise<{ transfer_id: string }> {
+  const out = await run(
+    "inventory.transfer.dispatch",
+    { ...input, uom: null, source_document_id: null },
+    attemptKey,
+    input.book_id,
+  );
+  const transfer = (out.transfer ?? {}) as Record<string, unknown>;
+  return { transfer_id: textOf(transfer.transfer_id) };
+}
+
+/** `inventory.transfer.receive`: all that is still in transit when `qty` is
+ * `null`, otherwise that part of it. */
+export async function receiveTransfer(
+  input: { transfer_id: string; qty: string | null; receive_date: string },
+  attemptKey: string,
+  bookId?: string | null,
+): Promise<void> {
+  await run("inventory.transfer.receive", { ...input }, attemptKey, bookId);
+}
+
+/** `inventory.transfer.cancel`: whatever is still in transit goes back to the
+ * origin; anything already received stays received. */
+export async function cancelTransfer(
+  input: { transfer_id: string; cancel_date: string },
+  attemptKey: string,
+  bookId?: string | null,
+): Promise<void> {
+  await run("inventory.transfer.cancel", { ...input }, attemptKey, bookId);
 }

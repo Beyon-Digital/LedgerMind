@@ -25,10 +25,18 @@ export function useDebouncedValue<T>(value: T, delayMs = 250): T {
 
 export interface ItemChoice extends PickerItem {
   sku: string;
+  /** The unit the item's stock is counted in. */
+  baseUom: string;
 }
 
 export function toChoice(item: StockItem): ItemChoice {
-  return { id: item.item_id, label: item.name, detail: item.sku, sku: item.sku };
+  return {
+    id: item.item_id,
+    label: item.name,
+    detail: item.sku,
+    sku: item.sku,
+    baseUom: item.base_uom,
+  };
 }
 
 /** The EntityPicker `search` for items: by name or SKU, never by id. */

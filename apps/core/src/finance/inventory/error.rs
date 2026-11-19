@@ -78,6 +78,21 @@ impl InventoryError {
         )
     }
 
+    /// A count was computed from a balance that has since changed. The
+    /// reason leads with `stale_count`, which the clients match on.
+    pub fn stale_count(
+        item_id: impl fmt::Display,
+        warehouse_id: impl fmt::Display,
+        expected: i64,
+        actual: i64,
+    ) -> Self {
+        Self::new(
+            vocab::VERSION_CONFLICT,
+            format!("stale_count:{item_id}:{warehouse_id}:expected={expected}:actual={actual}"),
+            "re-read the balance, count again and resubmit with its current version",
+        )
+    }
+
     /// The accounting period covering the posting date is not open.
     pub fn period_closed(reason: impl Into<String>) -> Self {
         Self::new(

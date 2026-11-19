@@ -341,6 +341,28 @@ pub async fn issue(
     })
 }
 
+/// The longest reason an adjustment carries.
+const REASON_MAX_CHARS: usize = 200;
+
+/// An adjustment's reason as it is recorded: trimmed, non-empty, at most
+/// [`REASON_MAX_CHARS`] characters, with no control characters.
+fn clean_reason(reason: Option<&str>) -> Result<Option<String>, InventoryError> {
+    let Some(raw) = reason else {
+        return Ok(None);
+    };
+    let reason = raw.trim();
+    if reason.is_empty() {
+        return Err(InventoryError::forbidden("reason_empty"));
+    }
+    if reason.chars().count() > REASON_MAX_CHARS {
+        return Err(InventoryError::forbidden("reason_too_long"));
+    }
+    if reason.chars().any(char::is_control) {
+        return Err(InventoryError::forbidden("reason_invalid"));
+    }
+    Ok(Some(reason.to_string()))
+}
+
 /// `inventory.adjust` — the landed-cost / stock-take correction. The
 /// fold is deterministic per kind:
 /// - `QTY`: `qty_delta` at the current layer average (the layer's unit
@@ -359,6 +381,7 @@ pub async fn adjust(
     spec: &AdjustmentSpec,
 ) -> Result<MovementOutcome, InventoryError> {
     let entity_id = ctx.entity_id();
+    let reason = clean_reason(spec.reason.as_deref())?;
     let item = stock::resolve_item(tx, &entity_id, &spec.item_id).await?;
     let (_warehouse, location) = stock::resolve_stock_site(
         tx,
@@ -377,6 +400,16 @@ pub async fn adjust(
         &location.location_id,
     )
     .await?;
+    if let Some(expected) = spec.expected_balance_version {
+        if expected != balance.row_version {
+            return Err(InventoryError::stale_count(
+                item.item_id,
+                spec.warehouse_id,
+                expected,
+                balance.row_version,
+            ));
+        }
+    }
     stock::check_backdate(tx, &balance, &spec.accounting_date).await?;
 
     // Landed-cost lineage: the attached source movement must exist, be
@@ -468,6 +501,18 @@ pub async fn adjust(
             (q, v)
         }
     };
+    // Reserved stock is earmarked for a demand and cannot be written off or
+    // counted away: the same ceiling an unreserved issue has, refused in
+    // words instead of by the balance CHECK.
+    if qty_delta.is_sign_negative() && -qty_delta > balance.available() {
+        return Err(InventoryError::insufficient_residual(format!(
+            "insufficient_available:{}:{}:have={}:need={}",
+            item.item_id,
+            spec.warehouse_id,
+            balance.available(),
+            -qty_delta
+        )));
+    }
 
     let inventory_account = rows::account_number_of(tx, &item.inventory_account_id)
         .await?
@@ -486,12 +531,20 @@ pub async fn adjust(
         inv,
         spec.book_id,
         &spec.accounting_date,
-        &format!(
-            "inventory ADJUST:{} {} @ {}",
-            spec.kind.as_str(),
-            item.sku,
-            spec.warehouse_id
-        ),
+        &match &reason {
+            Some(why) => format!(
+                "inventory ADJUST:{} {} @ {}: {why}",
+                spec.kind.as_str(),
+                item.sku,
+                spec.warehouse_id
+            ),
+            None => format!(
+                "inventory ADJUST:{} {} @ {}",
+                spec.kind.as_str(),
+                item.sku,
+                spec.warehouse_id
+            ),
+        },
         debit,
         credit,
         &value_delta,

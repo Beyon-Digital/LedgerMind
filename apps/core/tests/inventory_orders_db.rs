@@ -338,3 +338,58 @@ async fn property_25_deactivate_refuses_another_entitys_warehouse() {
     });
     db.finish().await;
 }
+
+/// Property 3: Count adjustments apply only to the stock they saw.
+///
+/// Validates: Requirement 2.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_3_count_adjustments_apply_only_to_the_stock_they_saw() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(
+        (0u8..=3, -3i8..=3, 0u8..5),
+        &handle,
+        |(seen, delta, change)| async move {
+            let scenario = cases::P3Scenario {
+                seen,
+                delta,
+                change: cases::P3Change::from_index(change),
+            };
+            cases::p3_case(reg, t, w, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// Property 3, the other side: a version is only checked when one is given.
+///
+/// Validates: Requirement 2.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_3_a_version_is_only_checked_when_given() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::p3_a_version_is_only_checked_when_given(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}
+
+/// A write-off or revaluation carries a reason, recorded on its journal.
+///
+/// Validates: Requirement 2.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adjustment_reason_is_written_to_the_journal() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::s2_adjustment_reason_is_written_to_the_journal(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}

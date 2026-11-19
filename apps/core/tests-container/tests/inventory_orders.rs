@@ -193,3 +193,38 @@ async fn property_25_deactivate_refuses_another_entitys_warehouse() {
     }
     h.shutdown().await;
 }
+
+/// Property 3: every normalised count against every kind of change.
+#[tokio::test]
+async fn property_3_count_adjustments_apply_only_to_the_stock_they_saw() {
+    let Some((h, t)) = boot("inv-p3").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    for scenario in cases::P3Scenario::all() {
+        cases::p3_case(&h.registry, &t, &world, &scenario).await;
+    }
+    h.shutdown().await;
+}
+
+/// Property 3, the other side: a version is only checked when one is given.
+#[tokio::test]
+async fn property_3_a_version_is_only_checked_when_given() {
+    let Some((h, t)) = boot("inv-p3-opt").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::p3_a_version_is_only_checked_when_given(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}
+
+/// A write-off or revaluation carries a reason, recorded on its journal.
+#[tokio::test]
+async fn adjustment_reason_is_written_to_the_journal() {
+    let Some((h, t)) = boot("inv-s2-reason").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::s2_adjustment_reason_is_written_to_the_journal(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}

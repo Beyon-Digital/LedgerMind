@@ -23,8 +23,9 @@ use core_lib::finance::context::{self, AccountingDate};
 use core_lib::finance::inventory::error::InventoryError;
 use core_lib::finance::inventory::service;
 use core_lib::finance::inventory::types::{
-    CostingPolicySetSpec, ItemCreateSpec, LocationCreateSpec, ReceiptSpec, TransferCancelSpec,
-    TransferDispatchSpec, TransferReceiveSpec, WarehouseCreateSpec, WarehouseDeactivateSpec,
+    AdjustmentKind, AdjustmentSpec, CostingPolicySetSpec, ItemCreateSpec, LocationCreateSpec,
+    ReceiptSpec, ReserveSpec, TransferCancelSpec, TransferDispatchSpec, TransferReceiveSpec,
+    WarehouseCreateSpec, WarehouseDeactivateSpec,
 };
 use rust_decimal::Decimal;
 use sea_orm::{
@@ -1337,4 +1338,513 @@ pub async fn p25_case(reg: &DbRegistry, t: &Tenant, w: &World, random: Uuid) {
         warehouse_state(reg, t, w.foreign_warehouse).await,
         ("ACTIVE".to_string(), 0)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Property 3 — a count applies only to the stock it saw (requirement 2.2)
+// ---------------------------------------------------------------------------
+
+/// What happens to the balance between the moment a person reads it and the
+/// moment their count is submitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P3Change {
+    /// Nothing: the count was computed from the current balance.
+    Nothing,
+    /// Another receipt lands.
+    Receipt,
+    /// Some stock is earmarked for a demand.
+    Reserve,
+    /// A value-only correction is posted.
+    Revalue,
+    /// One unit is written off.
+    WriteOff,
+}
+
+impl P3Change {
+    pub const ALL: [P3Change; 5] = [
+        P3Change::Nothing,
+        P3Change::Receipt,
+        P3Change::Reserve,
+        P3Change::Revalue,
+        P3Change::WriteOff,
+    ];
+
+    pub fn from_index(i: u8) -> P3Change {
+        Self::ALL[(i as usize) % Self::ALL.len()]
+    }
+}
+
+/// One generated count: the quantity on hand when it was read, the signed
+/// difference the person counted, and what changed before it was submitted.
+#[derive(Clone, Debug)]
+pub struct P3Scenario {
+    pub seen: u8,
+    pub delta: i8,
+    pub change: P3Change,
+}
+
+impl P3Scenario {
+    /// Keep only counts that can happen: the counted quantity is never
+    /// negative, a count that agrees with the balance posts nothing so it is
+    /// not a count, and a change needs stock to act on.
+    pub fn normalised(&self) -> P3Scenario {
+        let seen = self.seen.min(3);
+        let mut delta = self.delta.clamp(-3, 3);
+        if i16::from(seen) + i16::from(delta) < 0 {
+            delta = -(seen as i8);
+        }
+        if delta == 0 {
+            delta = 1;
+        }
+        let change = match self.change {
+            P3Change::Reserve | P3Change::Revalue | P3Change::WriteOff if seen == 0 => {
+                P3Change::Receipt
+            }
+            other => other,
+        };
+        P3Scenario {
+            seen,
+            delta,
+            change,
+        }
+    }
+
+    /// Every distinct normalised scenario, for suites that cannot generate.
+    pub fn all() -> Vec<P3Scenario> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for on_hand in 0..=3u8 {
+            for delta in -3..=3i8 {
+                for change in P3Change::ALL {
+                    let s = P3Scenario {
+                        seen: on_hand,
+                        delta,
+                        change,
+                    }
+                    .normalised();
+                    if seen.insert(format!("{s:?}")) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+async fn new_warehouse(reg: &DbRegistry, t: &Tenant, w: &World, label: &str) -> Uuid {
+    let n = w.next();
+    committed(
+        &service::create_warehouse(
+            reg,
+            &t.ctx,
+            &format!("{label}-wh-{n}"),
+            WarehouseCreateSpec {
+                code: format!("{label}{n}").to_uppercase(),
+                name: format!("Warehouse {label}{n}"),
+            },
+        )
+        .await,
+        "create warehouse",
+    )["warehouse_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// (quantity, value, row_version) of the item's balance in a warehouse, as
+/// text; a balance that does not exist yet reads as `0:0:0`, which is the
+/// version a count of an empty shelf carries.
+async fn balance_state(reg: &DbRegistry, t: &Tenant, item: Uuid, warehouse: Uuid) -> String {
+    scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT COALESCE((SELECT qty_physical::text || ':' || value::text || ':' || row_version::text \
+               FROM inv_stock_balances WHERE item_id = '{item}' AND warehouse_id = '{warehouse}'), '0:0:0')"
+        ),
+    )
+    .await
+}
+
+fn version_of(state: &str) -> i64 {
+    state.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+async fn movement_count(reg: &DbRegistry, t: &Tenant, warehouse: Uuid) -> i64 {
+    scalar(
+        reg,
+        t,
+        &format!("SELECT count(*) FROM inv_stock_movements WHERE warehouse_id = '{warehouse}'"),
+    )
+    .await
+    .parse()
+    .unwrap()
+}
+
+async fn journal_count(reg: &DbRegistry, t: &Tenant) -> i64 {
+    scalar(reg, t, "SELECT count(*) FROM book_journals")
+        .await
+        .parse()
+        .unwrap()
+}
+
+fn count_spec(
+    w: &World,
+    warehouse: Uuid,
+    kind: AdjustmentKind,
+    qty: Option<i64>,
+    value: Option<&str>,
+    expected: Option<i64>,
+) -> AdjustmentSpec {
+    AdjustmentSpec {
+        item_id: w.item,
+        warehouse_id: warehouse,
+        location_id: None,
+        kind,
+        qty_delta: qty.map(dec),
+        value_delta: value.map(|v| v.parse().unwrap()),
+        offset_account_number: "5999".into(),
+        accounting_date: day(),
+        book_id: w.book,
+        source_document_id: None,
+        source_movement_id: None,
+        expected_balance_version: expected,
+        reason: None,
+    }
+}
+
+/// Property 3: a count carries the version of the balance it was computed
+/// from. It is applied when the balance has not moved, and refused
+/// `stale_count` (writing no movement and no journal) when anything changed
+/// the balance first, whatever that change was; recounting against the
+/// current version then applies.
+///
+/// Validates: Requirement 2.2.
+pub async fn p3_case(reg: &DbRegistry, t: &Tenant, w: &World, sc: &P3Scenario) {
+    let sc = sc.normalised();
+    let n = w.next();
+    let wh = new_warehouse(reg, t, w, "p3").await;
+    if sc.seen > 0 {
+        committed(
+            &receive(
+                reg,
+                t,
+                w.item,
+                wh,
+                sc.seen as i64,
+                w.book,
+                &format!("p3-rcv-{n}"),
+            )
+            .await,
+            "opening stock",
+        );
+    }
+    let read = balance_state(reg, t, w.item, wh).await;
+    let seen_version = version_of(&read);
+    let target = sc.seen as i64 + sc.delta as i64;
+
+    match sc.change {
+        P3Change::Nothing => {}
+        P3Change::Receipt => {
+            committed(
+                &receive(reg, t, w.item, wh, 1, w.book, &format!("p3-chg-{n}")).await,
+                "another receipt",
+            );
+        }
+        P3Change::Reserve => {
+            committed(
+                &service::reserve(
+                    reg,
+                    &t.ctx,
+                    &format!("p3-chg-{n}"),
+                    ReserveSpec {
+                        item_id: w.item,
+                        warehouse_id: wh,
+                        location_id: None,
+                        qty: dec(1),
+                        uom: None,
+                        source_document_id: None,
+                        expires_on: None,
+                    },
+                )
+                .await,
+                "a reservation",
+            );
+        }
+        P3Change::Revalue => {
+            committed(
+                &service::adjust(
+                    reg,
+                    &t.ctx,
+                    &format!("p3-chg-{n}"),
+                    count_spec(w, wh, AdjustmentKind::Value, None, Some("5"), None),
+                )
+                .await,
+                "a revaluation",
+            );
+        }
+        P3Change::WriteOff => {
+            committed(
+                &service::adjust(
+                    reg,
+                    &t.ctx,
+                    &format!("p3-chg-{n}"),
+                    count_spec(w, wh, AdjustmentKind::Qty, Some(-1), None, None),
+                )
+                .await,
+                "a write-off",
+            );
+        }
+    }
+
+    let before = balance_state(reg, t, w.item, wh).await;
+    let (movements_before, journals_before) = (
+        movement_count(reg, t, wh).await,
+        journal_count(reg, t).await,
+    );
+    let key = format!("p3-count-{n}");
+    let count = service::adjust(
+        reg,
+        &t.ctx,
+        &key,
+        count_spec(
+            w,
+            wh,
+            AdjustmentKind::Qty,
+            Some(sc.delta as i64),
+            None,
+            Some(seen_version),
+        ),
+    )
+    .await;
+
+    if sc.change == P3Change::Nothing {
+        let out = committed(&count, "a count of the stock it saw");
+        assert_eq!(out["movement"]["kind"].as_str(), Some("ADJUST"));
+        assert_eq!(out["movement"]["adjustment_kind"].as_str(), Some("QTY"));
+        let after = balance_state(reg, t, w.item, wh).await;
+        assert_eq!(
+            after.split(':').next().unwrap().parse::<Decimal>().unwrap(),
+            dec(target),
+            "the shelf now holds what was counted"
+        );
+        assert_eq!(version_of(&after), seen_version + 1);
+        assert_eq!(movement_count(reg, t, wh).await, movements_before + 1);
+        // The same submission again is a replay, not a second adjustment.
+        let again = service::adjust(
+            reg,
+            &t.ctx,
+            &key,
+            count_spec(
+                w,
+                wh,
+                AdjustmentKind::Qty,
+                Some(sc.delta as i64),
+                None,
+                Some(seen_version),
+            ),
+        )
+        .await;
+        assert!(is_replay(&again));
+        assert_eq!(balance_state(reg, t, w.item, wh).await, after);
+        assert_eq!(movement_count(reg, t, wh).await, movements_before + 1);
+    } else {
+        let (code, reason) = refusal(&count, "a count of stock that moved");
+        assert_eq!(code, "VERSION_CONFLICT");
+        assert!(
+            reason.starts_with("stale_count:"),
+            "the reason names the rule: {reason}"
+        );
+        assert_eq!(
+            balance_state(reg, t, w.item, wh).await,
+            before,
+            "the balance is untouched"
+        );
+        assert_eq!(movement_count(reg, t, wh).await, movements_before);
+        assert_eq!(journal_count(reg, t).await, journals_before);
+        // Counting again against what is there now applies.
+        let current = balance_state(reg, t, w.item, wh).await;
+        let on_hand: Decimal = current.split(':').next().unwrap().parse().unwrap();
+        let redo = Decimal::from(target) - on_hand;
+        let reserved = if sc.change == P3Change::Reserve { 1 } else { 0 };
+        if !redo.is_zero() && target < reserved {
+            // Counting away stock that is earmarked is refused in words, and
+            // leaves the balance as it was.
+            let recount = service::adjust(
+                reg,
+                &t.ctx,
+                &format!("p3-recount-{n}"),
+                AdjustmentSpec {
+                    qty_delta: Some(redo),
+                    ..count_spec(
+                        w,
+                        wh,
+                        AdjustmentKind::Qty,
+                        None,
+                        None,
+                        Some(version_of(&current)),
+                    )
+                },
+            )
+            .await;
+            let (code, reason) = refusal(&recount, "a count below the reserved quantity");
+            assert_eq!(code, "INSUFFICIENT_RESIDUAL");
+            assert!(reason.starts_with("insufficient_available:"), "{reason}");
+            assert_eq!(balance_state(reg, t, w.item, wh).await, current);
+        } else if !redo.is_zero() {
+            let recount = service::adjust(
+                reg,
+                &t.ctx,
+                &format!("p3-recount-{n}"),
+                AdjustmentSpec {
+                    qty_delta: Some(redo),
+                    ..count_spec(
+                        w,
+                        wh,
+                        AdjustmentKind::Qty,
+                        None,
+                        None,
+                        Some(version_of(&current)),
+                    )
+                },
+            )
+            .await;
+            committed(&recount, "a recount of the current stock");
+            assert_eq!(
+                balance_state(reg, t, w.item, wh)
+                    .await
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .parse::<Decimal>()
+                    .unwrap(),
+                dec(target)
+            );
+        }
+    }
+}
+
+/// Property 3, the other side: an adjustment that carries no version (a
+/// write-off or a landed-cost correction) is unconditional, and a version the
+/// balance has never had is refused like a stale one.
+///
+/// Validates: Requirement 2.2.
+pub async fn p3_a_version_is_only_checked_when_given(reg: &DbRegistry, t: &Tenant, w: &World) {
+    let n = w.next();
+    let wh = new_warehouse(reg, t, w, "p3u").await;
+    committed(
+        &receive(reg, t, w.item, wh, 3, w.book, &format!("p3u-rcv-{n}")).await,
+        "opening stock",
+    );
+    committed(
+        &receive(reg, t, w.item, wh, 1, w.book, &format!("p3u-rcv2-{n}")).await,
+        "a second receipt",
+    );
+    let current = version_of(&balance_state(reg, t, w.item, wh).await);
+    let future = service::adjust(
+        reg,
+        &t.ctx,
+        &format!("p3u-future-{n}"),
+        count_spec(
+            w,
+            wh,
+            AdjustmentKind::Qty,
+            Some(-1),
+            None,
+            Some(current + 5),
+        ),
+    )
+    .await;
+    let (code, reason) = refusal(&future, "a version the balance never had");
+    assert_eq!(code, "VERSION_CONFLICT");
+    assert!(reason.starts_with("stale_count:"), "{reason}");
+    committed(
+        &service::adjust(
+            reg,
+            &t.ctx,
+            &format!("p3u-plain-{n}"),
+            count_spec(w, wh, AdjustmentKind::Qty, Some(-1), None, None),
+        )
+        .await,
+        "a write-off with no version",
+    );
+    let after = balance_state(reg, t, w.item, wh).await;
+    assert_eq!(
+        after.split(':').next().unwrap().parse::<Decimal>().unwrap(),
+        dec(3),
+        "the unversioned write-off applied"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The reason a write-off or revaluation carries (requirement 2.3)
+// ---------------------------------------------------------------------------
+
+/// A reason is written into the journal's description, trimmed; an empty,
+/// over-long or control-character reason is refused before anything is
+/// written.
+///
+/// Validates: Requirement 2.3.
+pub async fn s2_adjustment_reason_is_written_to_the_journal(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+) {
+    let n = w.next();
+    let wh = new_warehouse(reg, t, w, "rsn").await;
+    committed(
+        &receive(reg, t, w.item, wh, 4, w.book, &format!("rsn-rcv-{n}")).await,
+        "opening stock",
+    );
+    let with_reason = |reason: &str, qty: i64| AdjustmentSpec {
+        reason: Some(reason.to_string()),
+        ..count_spec(w, wh, AdjustmentKind::Qty, Some(qty), None, None)
+    };
+    committed(
+        &service::adjust(
+            reg,
+            &t.ctx,
+            &format!("rsn-ok-{n}"),
+            with_reason("  Water damage in transit  ", -1),
+        )
+        .await,
+        "a write-off with a reason",
+    );
+    let description = scalar(
+        reg,
+        t,
+        &format!(
+            "SELECT j.description FROM book_journals j \
+             JOIN inv_stock_movements m ON m.journal_id = j.id \
+             WHERE m.warehouse_id = '{wh}' ORDER BY m.seq DESC LIMIT 1"
+        ),
+    )
+    .await;
+    assert!(
+        description.ends_with(": Water damage in transit"),
+        "the reason explains the entry: {description}"
+    );
+    let before = balance_state(reg, t, w.item, wh).await;
+    for (label, reason, expected) in [
+        ("empty", "   ".to_string(), "reason_empty"),
+        ("too long", "x".repeat(201), "reason_too_long"),
+        (
+            "control character",
+            "bad\nreason".to_string(),
+            "reason_invalid",
+        ),
+    ] {
+        let refused = service::adjust(
+            reg,
+            &t.ctx,
+            &format!("rsn-{label}-{n}"),
+            with_reason(&reason, -1),
+        )
+        .await;
+        let (_, why) = refusal(&refused, label);
+        assert_eq!(why, expected, "{label}");
+    }
+    assert_eq!(balance_state(reg, t, w.item, wh).await, before);
 }
