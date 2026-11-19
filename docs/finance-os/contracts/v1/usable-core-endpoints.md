@@ -71,7 +71,12 @@ reference for `commercial.beneficiary.register`.
 Result: `{ "secret_ref": "bds_<32 hex>", "account_display": "****7890" }`.
 
 * Needs `FINANCE_SECRETS_KEY` (32 bytes, base64). Without it the command fails
-  with `FEATURE_UNAVAILABLE`; it never stores unsealed data.
+  with `FEATURE_UNAVAILABLE`; it never stores unsealed data. The capability
+  report (`GET /api/v2/finance/capabilities`) says so up front: this operation
+  is `available: false` with `unavailable_reason` `vault_not_configured` (no key)
+  or `vault_key_invalid` (a key that is not 32 bytes of base64), in both the
+  operation row and the inventory row, and the payee dialog shows the reason
+  before submit.
 * The number is sealed (AES-256-GCM, bound to entity and reference) and stored
   only as ciphertext in `bank_detail_secrets`. The command envelope carries only a
   keyed fingerprint, so the number appears in no receipt, effect or audit row

@@ -44,6 +44,9 @@ beforeEach(() => {
           ? json({ error: { reason: "Nope" } }, 500)
           : json({ ok: true, data: { items: payees } });
       }
+      // The capability report (vault readiness) is not a command.
+      if (url.pathname.endsWith("/capabilities"))
+        return json({ ok: true, data: { operations: [] } });
       const op = url.pathname.split("/commands/")[1] ?? url.pathname;
       commands.push(op);
       if (op === "commercial.bank_detail.store")

@@ -8,7 +8,7 @@
 //! on unmount, and is never logged, keyed on, or shown again.
 
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Dialog,
@@ -20,6 +20,8 @@ import {
   Select,
 } from "@finops/ui/primitives";
 
+import { getOperationAvailability } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
 import {
   newAttemptKey,
   registerBeneficiary,
@@ -47,6 +49,20 @@ const COMMON_CURRENCIES = [
 
 export const VAULT_UNAVAILABLE_MESSAGE =
   "Bank details can't be stored yet because this server has no encryption key. Ask your administrator to set FINANCE_SECRETS_KEY.";
+
+export const VAULT_KEY_INVALID_MESSAGE =
+  "Bank details can't be stored because this server's encryption key is not valid. Ask your administrator to check FINANCE_SECRETS_KEY.";
+
+const STORE_OPERATION = "commercial.bank_detail.store";
+
+/** The notice to show before submit, when the capability report says the vault
+ * cannot take bank details. Any other state (including an unreadable report)
+ * shows nothing and lets the server decide. */
+export function vaultNotice(reason: string | null | undefined): string | null {
+  if (reason === "vault_not_configured") return VAULT_UNAVAILABLE_MESSAGE;
+  if (reason === "vault_key_invalid") return VAULT_KEY_INVALID_MESSAGE;
+  return null;
+}
 
 /** Spaces and hyphens are formatting, not part of the number (the server strips them too). */
 function strip(value: string): string {
@@ -138,6 +154,15 @@ function AddPayeeForm({
     attemptKey.current = newAttemptKey("bank-detail");
   };
 
+  // Asked once per dialog. A failed or missing report never blocks the form.
+  const availability = useQuery({
+    queryKey: [...workspaceKeys.tenant(), "capabilities", STORE_OPERATION],
+    queryFn: ({ signal }) => getOperationAvailability(STORE_OPERATION, { signal }),
+    staleTime: stale.feed,
+    retry: false,
+  });
+  const vaultBlock = vaultNotice(availability.data?.reason);
+
   const labelError = label.trim() ? null : "Enter a name for this account.";
   const numberError = stored ? null : accountNumberError(accountNumber);
   const routingError = routingCodeError(routing);
@@ -210,7 +235,12 @@ function AddPayeeForm({
           <DialogClose asChild>
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
-          <Button variant="primary" type="submit" form="add-payee-form" disabled={busy}>
+          <Button
+            variant="primary"
+            type="submit"
+            form="add-payee-form"
+            disabled={busy || vaultBlock !== null}
+          >
             {busy ? "Saving" : "Save payee"}
           </Button>
         </>
@@ -227,6 +257,7 @@ function AddPayeeForm({
           void save();
         }}
       >
+        {vaultBlock ? <InlineError message={vaultBlock} /> : null}
         <Field label="Label" error={submitted ? labelError : null}>
           {(c) => <Input {...c} value={label} onChange={(e) => setLabel(e.target.value)} />}
         </Field>

@@ -46,6 +46,7 @@ Slices ship as separate pull requests in this order: 2a, 2b, 2d, 2c, 2e. 2b and 
 5.1 WHEN a run completes THEN the provider, model and token counts SHALL be recorded on the run and rolled up per workspace for the admin console.
 5.2 WHEN the evals run THEN they SHALL be able to run against a live model through the bound eval adapter, separately from the deterministic matrix.
 5.3 WHEN no usable provider is configured THEN the run SHALL stop with a message naming where to set one (already shown in chat by Phase 1; extended to triggers).
+5.4 WHEN the bank-detail vault key is missing or invalid THEN the capability report SHALL mark `commercial.bank_detail.store` unavailable with a reason (`vault_not_configured` or `vault_key_invalid`), and the payee dialog SHALL say so before submit.
 
 ## Non-goals and anti-goals
 

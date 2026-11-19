@@ -122,6 +122,35 @@ export interface CapabilityScope {
   granted_capabilities: string[];
 }
 
+/** One operation's availability for the caller, from the capability report. */
+export interface OperationAvailability {
+  available: boolean;
+  /** Why it is unavailable (`vault_not_configured`, `vault_key_invalid`, `missing_capability`, ...). */
+  reason: string | null;
+}
+
+/** `null` when the report cannot be read or does not list the operation: the
+ * caller then lets the server decide rather than blocking the person. */
+export async function getOperationAvailability(
+  operation: string,
+  options: CallOptions = {},
+): Promise<OperationAvailability | null> {
+  const body = unwrapV2Read<JsonValue>((await financeV2Api.capabilities(options)) as JsonValue);
+  if (body == null || typeof body !== "object" || Array.isArray(body)) return null;
+  const rows = (body as JsonRecord).operations;
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    if (row == null || typeof row !== "object" || Array.isArray(row)) continue;
+    const r = row as JsonRecord;
+    if (r.operation !== operation) continue;
+    return {
+      available: r.available === true,
+      reason: typeof r.unavailable_reason === "string" ? r.unavailable_reason : null,
+    };
+  }
+  return null;
+}
+
 export async function getCapabilityScope(
   options: CallOptions = {},
 ): Promise<CapabilityScope | null> {

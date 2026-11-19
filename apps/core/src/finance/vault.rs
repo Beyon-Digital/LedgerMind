@@ -13,8 +13,9 @@
 //!   a row copied to another entity or reference fails authentication.
 //! * Nothing here logs plaintext. There is deliberately no route that reveals a
 //!   stored number; [`open`] exists for the future payment-file writer.
-//! * The route is absent from the capability report unless the key is set; with
-//!   no key, storing fails closed with `FEATURE_UNAVAILABLE`.
+//! * The capability report marks the store operation unavailable, with a reason
+//!   (`vault_not_configured` or `vault_key_invalid`), unless the key is usable;
+//!   with no usable key, storing fails closed with `FEATURE_UNAVAILABLE`.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -88,6 +89,43 @@ pub fn secret_box_from_env() -> Result<Option<SecretBox>, VaultError> {
         Ok(raw) if !raw.trim().is_empty() => Ok(Some(SecretBox::from_base64(&raw)?)),
         _ => Ok(None),
     }
+}
+
+/// Whether the vault can seal bank details right now, told apart so a person
+/// can be shown the real reason: no key at all, or a key that cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultReadiness {
+    Ready,
+    NotConfigured,
+    KeyInvalid,
+}
+
+impl VaultReadiness {
+    /// The capability-report reason, `None` when ready.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            VaultReadiness::Ready => None,
+            VaultReadiness::NotConfigured => Some("vault_not_configured"),
+            VaultReadiness::KeyInvalid => Some("vault_key_invalid"),
+        }
+    }
+}
+
+/// Readiness from a raw key value: absent or blank is not configured, a value
+/// that is not a 32-byte base64 key is invalid, anything else is ready.
+pub fn readiness_from(raw: Option<&str>) -> VaultReadiness {
+    match raw.map(str::trim).filter(|r| !r.is_empty()) {
+        None => VaultReadiness::NotConfigured,
+        Some(raw) => match SecretBox::from_base64(raw) {
+            Ok(_) => VaultReadiness::Ready,
+            Err(_) => VaultReadiness::KeyInvalid,
+        },
+    }
+}
+
+/// Readiness from the process environment.
+pub fn readiness() -> VaultReadiness {
+    readiness_from(std::env::var(VAULT_KEY_ENV).ok().as_deref())
 }
 
 /// A new opaque reference.
@@ -343,6 +381,40 @@ fn invalid(e: VaultError) -> crate::finance::commands::CommandError {
         }
         VaultError::NotConfigured => CommandError::feature_unavailable("bank_detail_vault"),
         VaultError::Crypto => CommandError::dependency("bank_detail_vault_crypto"),
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn readiness_is_told_apart_without_touching_the_environment() {
+        assert_eq!(readiness_from(None), VaultReadiness::NotConfigured);
+        assert_eq!(readiness_from(Some("")), VaultReadiness::NotConfigured);
+        assert_eq!(readiness_from(Some("   ")), VaultReadiness::NotConfigured);
+        assert_eq!(
+            readiness_from(Some("not base64!!")),
+            VaultReadiness::KeyInvalid
+        );
+        assert_eq!(
+            readiness_from(Some(&STANDARD.encode([1u8; 16]))),
+            VaultReadiness::KeyInvalid
+        );
+        assert_eq!(
+            readiness_from(Some(&STANDARD.encode([9u8; 32]))),
+            VaultReadiness::Ready
+        );
+        assert_eq!(VaultReadiness::Ready.reason(), None);
+        assert_eq!(
+            VaultReadiness::NotConfigured.reason(),
+            Some("vault_not_configured")
+        );
+        assert_eq!(
+            VaultReadiness::KeyInvalid.reason(),
+            Some("vault_key_invalid")
+        );
     }
 }
 

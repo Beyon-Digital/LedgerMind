@@ -61,6 +61,15 @@ A single constant list in `act_gate.rs` (`workflow.policy.*`, `workflow.approval
 * Container tests: ALLOW executes with a POLICY actor step and the decision id on the receipt; REQUIRE_APPROVAL holds, then a person's decision releases exactly once; DENY mints no approval; a same-digest replay is idempotent; the excluded operations are refused on every channel; `tools/invoke` and MCP cannot bypass the gate (assert no `journal.post` receipt without a policy decision); tenant isolation; a failed audit write blocks the call.
 * Copilot eval matrix gains a case per outcome.
 
+### Properties (2e)
+
+Numbered from 8 (Properties 1-7 are recorded in `act_gate.rs`, `reach/tools/common.rs` and `reach/tools/mod.rs`).
+
+* P8 capability availability rule (5.4): an operation is available exactly when it is not internal, nothing is missing, and (for the bank-detail store only) the vault is ready; the reason is present exactly when unavailable and follows the precedence internal, capability, scope, vault. Implemented in `api/v2/meta.rs`.
+* P9 usage fold (5.1); P10 effective-record and selector independence (5.1); P11 rollup merge (5.1); P12 sliced eval equivalence under caps, charges, breaker and cancel (5.2); P13 live gate refusal (5.2); P14 no-provider classifier (5.3). Recorded when their slices land.
+
+(Memory and attachment properties added in 2d are numbered in `design-2cde.md` and in the code that tests them; if their numbers collide with these, shift 2e up by the same offset.)
+
 ## Later slices (summary)
 
 * 2b: a generator over `api/v2/ops.rs` emits tool contracts (name, scope, payload schema, preview template); groups live in `copilot/capabilities.rs`; profiles in `finance/copilot/enterprise/` take groups.
