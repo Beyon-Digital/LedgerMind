@@ -1089,7 +1089,7 @@ async fn propose_command(
             policy_versions,
             approver_spec,
             ttl_secs,
-            impact_preview: staged.readable().clone(),
+            impact_preview: staged.approval_view().clone(),
             proposal_ref: Some(proposal_ref),
             request_nonce: nonce,
             create_work_item,

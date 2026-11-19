@@ -167,4 +167,11 @@ pub trait ReachTool: Send + Sync + 'static {
     fn readable(&self, _payload: &Value, _facts: &ToolFacts) -> Value {
         serde_json::json!({"headline": self.name()})
     }
+    /// What is frozen into the shared approval row and its review work item,
+    /// which other members of the workspace can list. Defaults to the full
+    /// preview; a tool whose content is private to one person overrides it so
+    /// the content stays in the chat (the parked proposal), not the shared row.
+    fn approval_view(&self, payload: &Value, facts: &ToolFacts) -> Value {
+        self.readable(payload, facts)
+    }
 }

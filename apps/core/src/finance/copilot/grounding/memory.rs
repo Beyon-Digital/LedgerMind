@@ -445,6 +445,12 @@ pub async fn record_note(
                 },
             )
             .await?;
+            // The same text was saved before and has since been forgotten: that
+            // identity is redacted for good, so say so rather than report a save
+            // that never becomes current.
+            if out.deduplicated && out.object.redacted_at.is_some() {
+                return Err(CommandError::forbidden("memory_note_was_forgotten"));
+            }
             let evidence_id = out.object.evidence_id;
             let mut link_ids = Vec::new();
             for src in &sources {
