@@ -44,7 +44,9 @@ use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::context::values::AccountingDate;
-use crate::finance::copilot::enterprise::{self, EvalCaseRow, ModelAdapter, ModelResponse};
+use crate::finance::copilot::enterprise::{
+    self, AdapterError, EvalCaseRow, EvalTarget, ModelAdapter, ModelResponse,
+};
 use crate::finance::{banking, intercompany, migration, projects, revenue};
 
 use super::host;
@@ -55,10 +57,11 @@ use super::worker::{
 use super::{ClaimSpec, JobsError};
 
 // ---------------------------------------------------------------------------
-// The eval adapter seam — no provider-backed ModelAdapter exists in-tree
-// yet, so the composition binds an explicit "unbound" adapter: eval jobs
-// park truthfully (permanent FEATURE_UNAVAILABLE `eval_model_unbound`) in
-// dead-letters instead of silently skipping or half-executing.
+// The eval adapter seam — no provider-backed ModelAdapter is bound yet, so
+// the composition binds an explicit "unbound" adapter that refuses every
+// case: a queued eval run ends FAILED with reason `eval_model_unbound` and
+// its job completes, instead of silently skipping, half-executing, or
+// leaving the run QUEUED behind a dead-lettered job.
 // ---------------------------------------------------------------------------
 
 struct UnboundModelAdapter;
@@ -67,20 +70,13 @@ impl ModelAdapter for UnboundModelAdapter {
     fn evaluate<'a>(
         &'a self,
         _case: &'a EvalCaseRow,
-        _model: &'a str,
+        _target: &'a EvalTarget,
         _max_tokens: i64,
+        _timeout: std::time::Duration,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = Result<ModelResponse, enterprise::EnterpriseError>>
-                + Send
-                + 'a,
-        >,
+        Box<dyn std::future::Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>,
     > {
-        Box::pin(async {
-            Err(enterprise::EnterpriseError::feature_unavailable(
-                "eval_model_unbound",
-            ))
-        })
+        Box::pin(async { Err(AdapterError::refused("eval_model_unbound")) })
     }
 }
 

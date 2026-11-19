@@ -658,7 +658,8 @@ pub async fn get_eval_dataset(
         Box::pin(async move {
             match evals::get_dataset(tx, &entity_id, &dataset_id).await? {
                 Some(d) => {
-                    let cases = evals::list_cases(tx, &d.dataset_id, MAX_EVAL_CASES as i64).await?;
+                    let cases =
+                        evals::list_cases(tx, &d.dataset_id, None, MAX_EVAL_CASES as i64).await?;
                     Ok(Some(dataset_view(&d, cases.len())))
                 }
                 None => Ok(None),

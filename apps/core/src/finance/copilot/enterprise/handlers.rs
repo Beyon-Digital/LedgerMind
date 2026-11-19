@@ -11,9 +11,10 @@
 //!     never writes a ledger table: the tool contract decides whether
 //!     the emission is an `Answer` (read) or a P10 action `Preview`
 //!     (artifact awaiting bound human approval).
-//!   * [`EvalRunHandler`] (`agent.eval.run` v1) — drives one queued eval
-//!     run through the injected `ModelAdapter` inside its declared cost
-//!     envelope.
+//!   * [`EvalRunHandler`] (`agent.eval.run` v1) — drives one lease-bounded
+//!     slice of a queued eval run through the injected `ModelAdapter`
+//!     inside its declared cost envelope, and lands the run FAILED rather
+//!     than leaving it QUEUED or RUNNING when the slice cannot succeed.
 //!
 //! Failure taxonomy mirrors P08: `FORBIDDEN`/`FEATURE_UNAVAILABLE`/
 //! `RESOURCE_NOT_FOUND`/`IDEMPOTENCY_CONFLICT`/`APPROVAL_REQUIRED`/
@@ -25,7 +26,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use sea_orm::DatabaseTransaction;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -218,7 +219,16 @@ impl AutomationRunHandler {
 // agent.eval.run
 // ---------------------------------------------------------------------------
 
-/// Drives one queued eval run inside its cost/token/case envelope.
+/// Drives one slice of a queued eval run inside its cost/token/case
+/// envelope.
+///
+/// The slice runs under `SAVEPOINT eval_slice`. When it fails with a
+/// permanent error (a missing dataset, denied provenance) or with any error
+/// on the job's last attempt, the slice's writes are rolled back to the
+/// savepoint, the run is written FAILED with the error's reason in the same
+/// transaction, and the job completes: a run row is never left QUEUED or
+/// RUNNING behind a dead-lettered job. Only a retryable error with attempts
+/// left fails the job, so it retries.
 pub struct EvalRunHandler {
     pub adapter: Arc<dyn ModelAdapter>,
 }
@@ -231,6 +241,50 @@ impl JobHandler for EvalRunHandler {
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, Failure>> + Send + 'c>> {
         Box::pin(async move { self.execute(tx, job).await })
     }
+}
+
+/// The job's `tenant_id`: absent on a job queued before the input carried
+/// it, refused when present and malformed.
+fn job_tenant(job: &JobRow) -> Result<Option<Uuid>, EnterpriseError> {
+    match job.input.get("tenant_id") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .map(Some)
+            .ok_or_else(|| EnterpriseError::forbidden("job_input_invalid:tenant_id")),
+    }
+}
+
+/// Whether a failed attempt is the job's last (`attempts` counts only the
+/// earlier failures).
+fn is_final_attempt(job: &JobRow) -> bool {
+    job.attempts.saturating_add(1) >= job.max_attempts
+}
+
+fn eval_result(run: &EvalRunRow, continuation: Option<Uuid>) -> serde_json::Value {
+    let mut out = json!({
+        "run_id": run.run_id.to_string(),
+        "state": run.state.as_str(),
+        "cases_scored": run.cases_scored,
+        "cases_passed": run.cases_passed,
+        "cost_micros": run.cost_micros,
+        "tokens": run.tokens,
+    });
+    if let Some(reason) = run.summary.get("reason").and_then(|r| r.as_str()) {
+        out["reason"] = json!(reason);
+    }
+    if let Some(job_id) = continuation {
+        out["continuation_job_id"] = json!(job_id.to_string());
+    }
+    truncate_result(out)
+}
+
+async fn savepoint(tx: &DatabaseTransaction, sql: &str) -> Result<(), Failure> {
+    tx.execute_unprepared(sql)
+        .await
+        .map(|_| ())
+        .map_err(|e| failure_for(&EnterpriseError::storage(e)))
 }
 
 impl EvalRunHandler {
@@ -250,18 +304,32 @@ impl EvalRunHandler {
                 reason: "job_input_invalid:run_id".to_string(),
             })?;
 
-        let run = evals::run_eval(tx, self.adapter.as_ref(), &run_id)
-            .await
-            .map_err(|e| failure_for(&e))?;
-
-        Ok(json!({
-            "run_id": run_id.to_string(),
-            "state": run.state.as_str(),
-            "cases_scored": run.cases_scored,
-            "cases_passed": run.cases_passed,
-            "cost_micros": run.cost_micros,
-            "tokens": run.tokens,
-        }))
+        savepoint(tx, "SAVEPOINT eval_slice").await?;
+        let slice = match job_tenant(job) {
+            Ok(tenant_id) => {
+                evals::run_eval(tx, self.adapter.as_ref(), job, &run_id, tenant_id).await
+            }
+            Err(e) => Err(e),
+        };
+        let err = match slice {
+            Ok(out) => {
+                savepoint(tx, "RELEASE SAVEPOINT eval_slice").await?;
+                return Ok(eval_result(&out.run, out.continuation));
+            }
+            Err(e) => e,
+        };
+        let failure = failure_for(&err);
+        if failure.class == FailureClass::Retryable && !is_final_attempt(job) {
+            return Err(failure);
+        }
+        savepoint(tx, "ROLLBACK TO SAVEPOINT eval_slice").await?;
+        savepoint(tx, "RELEASE SAVEPOINT eval_slice").await?;
+        match evals::fail_run(tx, &run_id, err.reason()).await {
+            Ok(Some(run)) => Ok(eval_result(&run, None)),
+            // No run row to leave stuck: the job dead-letters as before.
+            Ok(None) => Err(failure),
+            Err(e) => Err(failure_for(&e)),
+        }
     }
 }
 
@@ -298,5 +366,88 @@ fn truncate_result(v: serde_json::Value) -> serde_json::Value {
         v
     } else {
         json!({"truncated": true})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::jobs::types::JobState;
+
+    fn job(attempts: i32, max_attempts: i32, input: serde_json::Value) -> JobRow {
+        JobRow {
+            job_id: Uuid::nil(),
+            dedupe_key: "agent-eval:x".into(),
+            handler: handler::EVAL_RUN.into(),
+            handler_version: handler::VERSION_V1,
+            input,
+            input_digest: String::new(),
+            entity_id: Uuid::nil(),
+            book_id: None,
+            command_id: None,
+            effect_id: None,
+            correlation_id: None,
+            causation_id: None,
+            due_at: None,
+            state: JobState::Leased,
+            attempts,
+            max_attempts,
+            lease_owner: None,
+            lease_expiry: None,
+            fencing: 1,
+            cancel_requested: false,
+            last_error_code: None,
+            last_error_reason: None,
+            result: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn only_the_last_attempt_turns_a_retryable_error_into_failed() {
+        assert!(!is_final_attempt(&job(0, 3, json!({}))));
+        assert!(!is_final_attempt(&job(1, 3, json!({}))));
+        assert!(is_final_attempt(&job(2, 3, json!({}))));
+        assert!(is_final_attempt(&job(0, 1, json!({}))));
+        // A dependency error is retryable, a refusal or missing row is not.
+        assert_eq!(
+            failure_for(&EnterpriseError::dependency("x")).class,
+            FailureClass::Retryable
+        );
+        assert_eq!(
+            failure_for(&EnterpriseError::retryable("eval_lease_lost")).class,
+            FailureClass::Retryable
+        );
+        assert_eq!(
+            failure_for(&EnterpriseError::forbidden("eval_provenance_denied:X")).class,
+            FailureClass::Permanent
+        );
+        assert_eq!(
+            failure_for(&EnterpriseError::not_found("agent_eval_datasets", "d")).class,
+            FailureClass::Permanent
+        );
+    }
+
+    #[test]
+    fn the_tenant_comes_from_the_job_input() {
+        let t = Uuid::from_u128(5);
+        assert_eq!(
+            job_tenant(&job(0, 3, json!({"tenant_id": t.to_string()}))).unwrap(),
+            Some(t)
+        );
+        assert_eq!(
+            job_tenant(&job(0, 3, json!({"run_id": "r"}))).unwrap(),
+            None
+        );
+        assert_eq!(
+            job_tenant(&job(0, 3, json!({"tenant_id": null}))).unwrap(),
+            None
+        );
+        assert_eq!(
+            job_tenant(&job(0, 3, json!({"tenant_id": "nope"})))
+                .unwrap_err()
+                .reason(),
+            "job_input_invalid:tenant_id"
+        );
     }
 }

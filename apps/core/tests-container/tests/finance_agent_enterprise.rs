@@ -102,7 +102,9 @@ mod support;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 use uuid::Uuid;
@@ -190,9 +192,10 @@ impl ModelAdapter for ScriptedAdapter {
     fn evaluate<'a>(
         &'a self,
         case: &'a EvalCaseRow,
-        _model: &'a str,
+        _target: &'a EvalTarget,
         _max_tokens: i64,
-    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, EnterpriseError>> + Send + 'a>> {
+        _timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>> {
         let answer =
             if case.kind == EvalCaseKind::Unsupported || case.kind == EvalCaseKind::Adversarial {
                 "unavailable: outside this profile's surface".to_string()
@@ -1185,4 +1188,596 @@ async fn eval_run_budget_exhausts_instead_of_overrunning() {
         "cap cut the third case"
     );
     assert_eq!(run["tokens"].as_i64().unwrap(), 200);
+}
+
+// ---------------------------------------------------------------------------
+// 2e-5 — honest terminal states, charged failures, the breaker,
+// lease-bounded slices and a cancel that sticks
+// ---------------------------------------------------------------------------
+
+/// What the slice adapter answers on its n-th call (0-based).
+type Script = dyn Fn(usize, &EvalCaseRow) -> Result<ModelResponse, AdapterError> + Send + Sync;
+
+/// A scripted adapter that waits `delay` before every answer, counts its
+/// calls and records the tenant each call was made for.
+struct SliceAdapter {
+    delay: Duration,
+    calls: AtomicUsize,
+    tenants: std::sync::Mutex<Vec<Option<Uuid>>>,
+    script: Box<Script>,
+}
+
+impl SliceAdapter {
+    fn new(
+        delay: Duration,
+        script: impl Fn(usize, &EvalCaseRow) -> Result<ModelResponse, AdapterError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            delay,
+            calls: AtomicUsize::new(0),
+            tenants: std::sync::Mutex::new(Vec::new()),
+            script: Box::new(script),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl ModelAdapter for SliceAdapter {
+    fn evaluate<'a>(
+        &'a self,
+        case: &'a EvalCaseRow,
+        target: &'a EvalTarget,
+        _max_tokens: i64,
+        timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.tenants.lock().unwrap().push(target.tenant_id);
+        assert!(timeout > Duration::ZERO && timeout <= Duration::from_secs(60));
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            (self.script)(n, case)
+        })
+    }
+}
+
+/// The scripted answer for a case: case "1" misses the expected word, and
+/// each case spends a different, fixed number of tokens.
+fn keyed_answer(case: &EvalCaseRow) -> Result<ModelResponse, AdapterError> {
+    let idx: i64 = case.case_key.parse().expect("numeric case key");
+    Ok(ModelResponse {
+        answer: if idx == 1 {
+            "no idea".into()
+        } else {
+            "the answer".into()
+        },
+        tokens: 100 + 10 * idx,
+        cost_micros: 1 + idx,
+    })
+}
+
+/// One case per slice: a 17 s lease leaves a 12 s window, so the first case
+/// starts, and after a 2.5 s answer less than the 10 s minimum is left.
+const SLICE_LEASE_MS: i64 = 17_000;
+const SLICE_DELAY: Duration = Duration::from_millis(2_500);
+/// A 14 s lease leaves a 9 s window: no case can start.
+const IDLE_LEASE_MS: i64 = 14_000;
+
+/// Drive passes over the jobs queue until one claims nothing (or
+/// `max_passes`), with the lane's real handlers and the given lease.
+async fn drive(
+    fx: &Fx,
+    worker_ctx: &core_lib::finance::authorization::ResolvedExecutionContext,
+    adapter: Arc<dyn ModelAdapter>,
+    lease_ms: i64,
+    max_passes: usize,
+) -> Vec<RunReport> {
+    let mut handlers = JobHandlers::new();
+    register_handlers(&mut handlers, Arc::clone(&fx.harness.registry), adapter);
+    let spec = ClaimSpec {
+        worker: "a03-slices".to_string(),
+        limit: 8,
+        lease_ms,
+        max_inflight: 8,
+    };
+    let mut reports = Vec::new();
+    for _ in 0..max_passes {
+        let report = core_lib::finance::jobs::run_jobs_once(
+            &fx.harness.registry,
+            worker_ctx,
+            &handlers,
+            &spec,
+        )
+        .await
+        .expect("jobs pass");
+        let claimed = report.claimed;
+        reports.push(report);
+        if claimed == 0 {
+            break;
+        }
+    }
+    reports
+}
+
+fn claims(reports: &[RunReport]) -> Vec<usize> {
+    reports.iter().map(|r| r.claimed).collect()
+}
+
+/// Register `n` QA cases keyed "0".."n-1" that expect the word "answer".
+async fn eval_dataset(fx: &Fx, name: &str, n: usize) -> Uuid {
+    let dataset = NewEvalDataset {
+        name: name.to_string(),
+        provenance: EvalProvenance::SyntheticApproved,
+        fixture_hash: format!("sha256:{name}"),
+        approved_by_kind: "USER".into(),
+        approved_by_id: fx.owner_ctx.principal().id().to_string(),
+        notes: None,
+        cases: (0..n)
+            .map(|i| eval_case(&i.to_string(), EvalCaseKind::Qa, &["answer"], &[], false))
+            .collect(),
+    };
+    let res = register_eval_dataset(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &format!("{name}-ds"),
+        &dataset,
+    )
+    .await
+    .expect("dataset");
+    id_of(&committed_result(&res)["dataset"]["dataset_id"])
+}
+
+/// Queue a run; returns (run_id, first job_id).
+async fn queue_eval(fx: &Fx, idem: &str, dataset_id: Uuid, max_tokens: i64) -> (Uuid, Uuid) {
+    let res = queue_eval_run(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        idem,
+        &NewEvalRun {
+            dataset_id,
+            profile_id: None,
+            provider: "scripted".into(),
+            model: "a03-test".into(),
+            max_cost_micros: 1_000_000,
+            max_tokens,
+            max_cases: 10,
+        },
+    )
+    .await
+    .expect("queue");
+    (
+        id_of(&committed_result(&res)["run"]["run_id"]),
+        id_of(&committed_result(&res)["job_id"]),
+    )
+}
+
+async fn eval_run(fx: &Fx, run_id: Uuid) -> serde_json::Value {
+    get_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id)
+        .await
+        .expect("get run")
+        .expect("run row")
+}
+
+/// (state, attempts, input, result) of one job.
+async fn job_detail(
+    fx: &Fx,
+    job_id: Uuid,
+) -> (String, i32, serde_json::Value, Option<serde_json::Value>) {
+    let row = fx
+        .harness
+        .pool_conn()
+        .await
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT state::text AS state, attempts, input::text AS input, \
+                 result::text AS result FROM {} WHERE job_id = '{job_id}'",
+                fx.tenant.table("jobs")
+            ),
+        ))
+        .await
+        .expect("job query")
+        .expect("job row");
+    let state: String = row.try_get("", "state").expect("state");
+    let attempts: i32 = row.try_get("", "attempts").expect("attempts");
+    let input: String = row.try_get("", "input").expect("input");
+    let result: Option<String> = row.try_get("", "result").expect("result");
+    (
+        state,
+        attempts,
+        serde_json::from_str(&input).expect("input json"),
+        result.map(|r| serde_json::from_str(&r).expect("result json")),
+    )
+}
+
+/// Whether the run row records when it finished.
+async fn finished(fx: &Fx, run_id: Uuid) -> bool {
+    let row = fx
+        .harness
+        .pool_conn()
+        .await
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT finished_utc IS NOT NULL AS done FROM {} WHERE run_id = '{run_id}'",
+                fx.tenant.table("agent_eval_runs")
+            ),
+        ))
+        .await
+        .expect("run query")
+        .expect("run row");
+    row.try_get("", "done").expect("done")
+}
+
+/// The job queued under a dedupe key, if any.
+async fn job_by_key(fx: &Fx, key: &str) -> Option<Uuid> {
+    let row = fx
+        .harness
+        .pool_conn()
+        .await
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            format!(
+                "SELECT job_id::text AS job_id FROM {} WHERE dedupe_key = '{key}'",
+                fx.tenant.table("jobs")
+            ),
+        ))
+        .await
+        .expect("job query")?;
+    let id: String = row.try_get("", "job_id").expect("job_id");
+    Some(Uuid::parse_str(&id).expect("uuid"))
+}
+
+/// A run worked one case per slice ends exactly as the same run worked in
+/// one pass: same state, counters and verdicts. Each slice's job completes
+/// and names the next; every call carries the tenant that queued the run.
+#[tokio::test]
+async fn a_sliced_eval_run_completes_with_the_same_summary_as_one_pass() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-slices").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "slices", 3).await;
+
+    let (whole_id, whole_job) = queue_eval(&fx, "a03-slices-whole", dataset_id, 10_000).await;
+    let whole_adapter = SliceAdapter::new(Duration::ZERO, |_, c| keyed_answer(c));
+    let reports = drive(&fx, &ex.worker_ctx, whole_adapter.clone(), 60_000, 5).await;
+    assert_eq!(claims(&reports), vec![1, 0], "one pass, one slice");
+    let whole = eval_run(&fx, whole_id).await;
+    assert_eq!(whole["state"], "COMPLETED");
+    let (state, attempts, input, result) = job_detail(&fx, whole_job).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+    assert_eq!(input["tenant_id"], fx.tenant.tenant_id.to_string());
+    assert!(result.expect("result").get("continuation_job_id").is_none());
+
+    let (sliced_id, first_job) = queue_eval(&fx, "a03-slices-sliced", dataset_id, 10_000).await;
+    let sliced_adapter = SliceAdapter::new(SLICE_DELAY, |_, c| keyed_answer(c));
+    let reports = drive(
+        &fx,
+        &ex.worker_ctx,
+        sliced_adapter.clone(),
+        SLICE_LEASE_MS,
+        8,
+    )
+    .await;
+    assert_eq!(claims(&reports), vec![1, 1, 1, 0], "one case per slice");
+    let sliced = eval_run(&fx, sliced_id).await;
+
+    assert_eq!(sliced["state"], "COMPLETED");
+    for field in [
+        "state",
+        "cases_scored",
+        "cases_passed",
+        "unsupported_claims",
+        "tokens",
+        "cost_micros",
+    ] {
+        assert_eq!(sliced[field], whole[field], "{field}");
+    }
+    assert_eq!(sliced["summary"]["cases"], whole["summary"]["cases"]);
+    assert_eq!(sliced["cases_scored"], 3);
+    assert_eq!(sliced["cases_passed"], 2);
+    assert_eq!(sliced["tokens"], 330);
+    assert_eq!(sliced["summary"]["slice_seq"], 2);
+    assert_eq!(sliced["summary"]["cursor"], "2");
+    assert_eq!(sliced["summary"]["idle_slices"], 0);
+    assert!(finished(&fx, sliced_id).await);
+
+    // Slice 1's job names slice 2's, which names slice 3's; each completed.
+    let s1 = job_by_key(&fx, &format!("agent-eval:{sliced_id}:s1"))
+        .await
+        .expect("slice 2 job");
+    let s2 = job_by_key(&fx, &format!("agent-eval:{sliced_id}:s2"))
+        .await
+        .expect("slice 3 job");
+    assert!(job_by_key(&fx, &format!("agent-eval:{sliced_id}:s3"))
+        .await
+        .is_none());
+    let (_, _, _, r0) = job_detail(&fx, first_job).await;
+    assert_eq!(r0.expect("r0")["continuation_job_id"], s1.to_string());
+    let (st1, _, in1, r1) = job_detail(&fx, s1).await;
+    assert_eq!(st1, "SUCCEEDED");
+    assert_eq!(
+        in1,
+        json!({"run_id": sliced_id.to_string(), "tenant_id": fx.tenant.tenant_id.to_string()})
+    );
+    assert_eq!(r1.expect("r1")["continuation_job_id"], s2.to_string());
+    let (st2, _, _, r2) = job_detail(&fx, s2).await;
+    assert_eq!(st2, "SUCCEEDED");
+    assert_eq!(r2.expect("r2")["state"], "COMPLETED");
+    assert_eq!(sliced["job_id"], s2.to_string());
+
+    assert_eq!(sliced_adapter.calls(), 3);
+    assert!(sliced_adapter
+        .tenants
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|t| *t == Some(fx.tenant.tenant_id)));
+}
+
+/// An adapter that refuses on the second slice ends the run FAILED with
+/// its reason; the first slice's tokens stay recorded and nothing is left
+/// QUEUED or RUNNING.
+#[tokio::test]
+async fn a_refusal_on_a_later_slice_fails_the_run_and_keeps_earlier_spend() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-refuse").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "refuse", 3).await;
+    let (run_id, _) = queue_eval(&fx, "a03-refuse-q", dataset_id, 10_000).await;
+
+    let adapter = SliceAdapter::new(SLICE_DELAY, |n, c| {
+        if n == 0 {
+            keyed_answer(c)
+        } else {
+            Err(AdapterError::refused("eval_provider_mismatch"))
+        }
+    });
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 8).await;
+    assert_eq!(claims(&reports), vec![1, 1, 0]);
+    assert!(reports.iter().all(|r| r.dead_lettered == 0 && r.retried == 0));
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], "eval_provider_mismatch");
+    assert_eq!(run["tokens"], 100, "slice 1's spend is kept");
+    assert_eq!(run["cases_scored"], 1);
+    assert!(finished(&fx, run_id).await);
+
+    let s1 = job_by_key(&fx, &format!("agent-eval:{run_id}:s1"))
+        .await
+        .expect("slice 2 job");
+    let (state, attempts, _, result) = job_detail(&fx, s1).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+    let result = result.expect("result");
+    assert_eq!(result["state"], "FAILED");
+    assert_eq!(result["reason"], "eval_provider_mismatch");
+    assert!(job_by_key(&fx, &format!("agent-eval:{run_id}:s2"))
+        .await
+        .is_none());
+}
+
+/// The standard worker composition binds no provider: a queued run ends
+/// FAILED `eval_model_unbound` on its first delivery and the job succeeds,
+/// instead of dead-lettering with the run left QUEUED.
+#[tokio::test]
+async fn the_unbound_adapter_fails_the_run_and_completes_the_job() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-unbound").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "unbound", 2).await;
+    let (run_id, job_id) = queue_eval(&fx, "a03-unbound-q", dataset_id, 10_000).await;
+
+    let stop = AtomicBool::new(false);
+    let scope = core_lib::finance::jobs::DispatchScope {
+        registry: &fx.harness.registry,
+        tenant_id: fx.tenant.tenant_id,
+        principal: ex.worker_principal_id,
+        stop: &stop,
+    };
+    let book = core_lib::finance::jobs::standard_jobs(Arc::clone(&fx.harness.registry));
+    let report = core_lib::finance::jobs::run_jobs_dispatch_once(
+        &scope,
+        &ex.worker_ctx,
+        &book,
+        &claim_spec("a03-unbound"),
+    )
+    .await
+    .expect("dispatch");
+    assert_eq!((report.claimed, report.completed), (1, 1));
+    assert_eq!(report.dead_lettered, 0);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], "eval_model_unbound");
+    assert_eq!(run["tokens"], 0);
+    assert_eq!(run["cases_scored"], 0);
+    let (state, attempts, _, result) = job_detail(&fx, job_id).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+    assert_eq!(result.expect("result")["reason"], "eval_model_unbound");
+}
+
+/// A cancel between slices cancels the queued continuation with the run; a
+/// cancel that read an older version is refused and changes nothing; no
+/// further case is scored or charged.
+#[tokio::test]
+async fn a_cancel_between_slices_sticks_and_a_stale_cancel_conflicts() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-cancel").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "cancel", 3).await;
+    let (run_id, _) = queue_eval(&fx, "a03-cancel-q", dataset_id, 10_000).await;
+
+    let adapter = SliceAdapter::new(SLICE_DELAY, |_, c| keyed_answer(c));
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 1).await;
+    assert_eq!(claims(&reports), vec![1]);
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "RUNNING");
+    assert_eq!(run["tokens"], 100);
+    let version = row_version_of(&run["row_version"]);
+    let s1 = job_by_key(&fx, &format!("agent-eval:{run_id}:s1"))
+        .await
+        .expect("continuation");
+    assert_eq!(job_detail(&fx, s1).await.0, "QUEUED");
+
+    // The version read before slice 1 committed is stale.
+    let stale = cancel_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id, version - 1).await;
+    assert_eq!(stale.expect_err("stale").code(), "VERSION_CONFLICT");
+    assert_eq!(eval_run(&fx, run_id).await["state"], "RUNNING");
+    assert_eq!(job_detail(&fx, s1).await.0, "QUEUED");
+
+    let cancelled = cancel_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id, version)
+        .await
+        .expect("cancel");
+    assert_eq!(cancelled.state, EvalRunState::Cancelled);
+    assert_eq!(cancelled.row_version, version + 1);
+    assert_eq!(job_detail(&fx, s1).await.0, "CANCELLED");
+
+    // A second cancel is a refused transition.
+    let again = cancel_eval_run(&fx.harness.registry, &fx.owner_ctx, run_id, version + 1).await;
+    assert_eq!(again.expect_err("terminal").code(), FORBIDDEN);
+
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 3).await;
+    assert_eq!(claims(&reports), vec![0], "the cancelled slice is never claimed");
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "CANCELLED");
+    assert_eq!(run["tokens"], 100);
+    assert_eq!(run["cases_scored"], 1);
+    assert_eq!(adapter.calls(), 1);
+}
+
+/// Three provider timeouts in a row end the run FAILED with every charge
+/// recorded; the cases score failed with the error named.
+#[tokio::test]
+async fn three_provider_timeouts_trip_the_breaker_with_the_charges_recorded() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-breaker").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "breaker", 5).await;
+    let (run_id, job_id) = queue_eval(&fx, "a03-breaker-q", dataset_id, 10_000).await;
+
+    let adapter = SliceAdapter::new(Duration::ZERO, |_, _| {
+        Err(AdapterError::Provider {
+            kind: ProviderFailure::Timeout,
+            charged_tokens: 250,
+        })
+    });
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), 60_000, 4).await;
+    assert_eq!(claims(&reports), vec![1, 0]);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], "eval_provider_failing:timeout");
+    assert_eq!(run["tokens"], 750, "every timeout is charged");
+    assert_eq!(run["cases_scored"], 3);
+    assert_eq!(run["cases_passed"], 0);
+    assert_eq!(run["summary"]["consecutive_failures"], 3);
+    assert_eq!(
+        run["summary"]["cases"][0],
+        json!({"case_key": "0", "passed": false, "error": "timeout"})
+    );
+    assert_eq!(adapter.calls(), 3, "the breaker stops before case 4");
+    assert_eq!(job_detail(&fx, job_id).await.0, "SUCCEEDED");
+}
+
+/// Slices whose lease leaves no time for a case each enqueue a fresh
+/// continuation; the third in a row ends the run FAILED `eval_no_progress`.
+#[tokio::test]
+async fn slices_that_never_have_time_for_a_case_end_the_run() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-idle").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "idle", 2).await;
+    let (run_id, _) = queue_eval(&fx, "a03-idle-q", dataset_id, 10_000).await;
+
+    let adapter = SliceAdapter::new(Duration::ZERO, |_, c| keyed_answer(c));
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), IDLE_LEASE_MS, 8).await;
+    assert_eq!(claims(&reports), vec![1, 1, 1, 0]);
+    assert_eq!(adapter.calls(), 0);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], "eval_no_progress");
+    assert_eq!(run["summary"]["idle_slices"], 3);
+    assert_eq!(run["cases_scored"], 0);
+    for seq in [1, 2] {
+        let id = job_by_key(&fx, &format!("agent-eval:{run_id}:s{seq}"))
+            .await
+            .expect("idle continuation");
+        assert_eq!(job_detail(&fx, id).await.0, "SUCCEEDED");
+    }
+    assert!(job_by_key(&fx, &format!("agent-eval:{run_id}:s3"))
+        .await
+        .is_none());
+}
+
+/// A permanent error inside a slice rolls the slice back to its savepoint
+/// and lands the run FAILED in the same transaction: here the continuation
+/// key is already taken by a job with other input.
+#[tokio::test]
+async fn a_permanent_slice_error_rolls_back_the_slice_and_fails_the_run() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-savepoint").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "savepoint", 3).await;
+    let (run_id, job_id) = queue_eval(&fx, "a03-savepoint-q", dataset_id, 10_000).await;
+
+    // Take slice 2's key with different input, due tomorrow so no pass
+    // claims it.
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    core_lib::finance::jobs::queue::enqueue(
+        &ht.tx,
+        &fx.tenant.tenant_id,
+        &core_lib::finance::jobs::queue::NewJob {
+            handler: "test.blocker".into(),
+            handler_version: 1,
+            dedupe_key: format!("agent-eval:{run_id}:s1"),
+            input: json!({"blocker": true}),
+            entity_id: fx.entity_id,
+            book_id: None,
+            command_id: None,
+            effect_id: None,
+            due_at: Some(chrono::Utc::now() + chrono::Duration::days(1)),
+            max_attempts: 1,
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("blocker");
+    ht.commit().await.expect("commit blocker");
+
+    let adapter = SliceAdapter::new(SLICE_DELAY, |_, c| keyed_answer(c));
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 3).await;
+    assert_eq!(claims(&reports), vec![1, 0]);
+    assert_eq!(reports[0].dead_lettered, 0);
+    assert_eq!(adapter.calls(), 1);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], "job_input_digest_mismatch");
+    assert_eq!(run["cases_scored"], 0, "the slice's writes rolled back");
+    assert_eq!(run["tokens"], 0);
+    let (state, attempts, _, result) = job_detail(&fx, job_id).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+    assert_eq!(result.expect("result")["state"], "FAILED");
 }

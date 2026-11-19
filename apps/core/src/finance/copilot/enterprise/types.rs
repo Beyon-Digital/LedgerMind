@@ -81,6 +81,21 @@ pub const MAX_EVAL_CASES: i32 = 10_000;
 pub const MAX_JOB_RESULT_BYTES: usize = 8 * 1024;
 /// Eval-run summary's per-case verdict bound.
 pub const MAX_EVAL_SUMMARY_CASES: usize = 256;
+/// The longest one eval case may wait on its provider.
+pub const EVAL_CASE_TIMEOUT_MS: i64 = 60_000;
+/// A slice scores no further case once less than this remains of its window.
+pub const EVAL_MIN_CASE_WINDOW_MS: i64 = 10_000;
+/// Kept back twice: between the job's lease expiry and the slice deadline,
+/// and between the slice deadline and a case's provider timeout.
+pub const EVAL_LEASE_MARGIN_MS: i64 = 5_000;
+/// This many failed provider calls in a row end the run FAILED.
+pub const EVAL_MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// This many slices in a row that score nothing end the run FAILED.
+pub const EVAL_MAX_IDLE_SLICES: u32 = 3;
+/// Attempts a continuation slice job gets.
+pub const EVAL_CONTINUATION_MAX_ATTEMPTS: i32 = 3;
+/// Longest `summary.reason` an eval run records.
+pub const MAX_EVAL_REASON_LEN: usize = 200;
 
 // ---------------------------------------------------------------------------
 // Automation vocabulary
@@ -661,8 +676,67 @@ pub struct ModelResponse {
     pub cost_micros: i64,
 }
 
+/// What an eval case is asked of: built from the run row (provider, model,
+/// profile) plus the job input (the tenant that queued it). `tenant_id` is
+/// `None` only for a job queued before the input carried it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalTarget {
+    pub tenant_id: Option<Uuid>,
+    pub provider: String,
+    pub model: String,
+    pub profile_id: Option<String>,
+}
+
+/// How a provider call for one case failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailure {
+    Timeout,
+    Error,
+}
+
+impl ProviderFailure {
+    /// The verdict's `error` word and the breaker reason's suffix.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Error => "provider_error",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "timeout" => Some(Self::Timeout),
+            "provider_error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// Why a `ModelAdapter` gave no answer for a case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdapterError {
+    /// Configuration: the adapter will not serve this run at all. The run
+    /// ends FAILED with this reason; retrying cannot help.
+    Refused { reason: String },
+    /// The provider was asked and failed. The case scores failed and the
+    /// run is charged `charged_tokens` (a conservative estimate of what the
+    /// provider may have consumed).
+    Provider {
+        kind: ProviderFailure,
+        charged_tokens: i64,
+    },
+}
+
+impl AdapterError {
+    pub fn refused(reason: impl Into<String>) -> Self {
+        Self::Refused {
+            reason: reason.into(),
+        }
+    }
+}
+
 /// A case's deterministic verdict.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseVerdict {
     pub case_key: String,
     pub passed: bool,

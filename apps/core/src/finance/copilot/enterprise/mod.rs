@@ -35,7 +35,10 @@
 //!     CHECK + code gate); runs require positive `max_cost_micros`/
 //!     `max_tokens`/`max_cases` under `MAX_EVAL_*` ceilings; the
 //!     provider boundary is an injected [`evals::ModelAdapter`] so the
-//!     substrate never calls a provider itself.
+//!     substrate never calls a provider itself. A run is worked in
+//!     lease-bounded slices, failed provider calls are charged, a breaker
+//!     and an idle limit end a stuck run FAILED, and a cancel waits for
+//!     the in-flight slice.
 //!
 //! Money/rules stay deterministic — agents propose, humans approve,
 //! the runtime enforces.
@@ -59,7 +62,11 @@ pub use agent_triggers::{
     trigger_profile, Admit, Budget, DailySubject, TriggerAction, Verdict, DOCUMENT_TYPES,
 };
 pub use error::EnterpriseError;
-pub use evals::ModelAdapter;
+pub use evals::{
+    apply_case, bounded_reason, case_timeout_ms, continuation_dedupe_key, end_slice, slice_step,
+    slice_window_ms, CaseOutcome, EvalCaps, EvalFinish, EvalProgress, ModelAdapter, SliceEnd,
+    SliceStep,
+};
 pub use handlers::{register_handlers, AutomationRunHandler, EvalRunHandler};
 pub use profiles::{
     profile, profiles, validate_profiles, AgentProfile, PrincipalClass, PROFILE_AP_SPECIALIST,

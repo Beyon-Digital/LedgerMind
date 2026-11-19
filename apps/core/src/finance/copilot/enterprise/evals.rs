@@ -15,7 +15,21 @@
 //!     `BUDGET_EXHAUSTED` instead of overrunning;
 //!   * the substrate never calls a provider: [`ModelAdapter`] is
 //!     injected at handler registration, so ordinary CI runs a scripted
-//!     adapter and a real provider is opt-in behind the same cost caps.
+//!     adapter and a real provider is opt-in behind the same cost caps;
+//!   * a failed provider call still scores its case (failed) and charges
+//!     the adapter's conservative estimate, so the token cap binds; three
+//!     failures in a row end the run FAILED (`eval_provider_failing:*`);
+//!   * a run is worked in slices bounded by the job's lease, measured on
+//!     the database clock: a slice stops before a case it has no time for,
+//!     records a keyset cursor in `summary`, and enqueues the next slice
+//!     under the run's row lock; three slices in a row that score nothing
+//!     end the run FAILED (`eval_no_progress`);
+//!   * a run never stays QUEUED or RUNNING on an error that will not go
+//!     away: an adapter refusal ends it FAILED with the refusal as the
+//!     reason, and the handler turns a permanent error or the last attempt's
+//!     error into FAILED (see `handlers::EvalRunHandler`);
+//!   * a cancel locks the row, so it waits for an in-flight slice, then
+//!     cancels the current slice job with the row.
 //!
 //! Scoring is deterministic — `score_case` reads each case's typed
 //! `spec` expectations (substring inclusion, forbidden claims,
@@ -24,15 +38,19 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::jobs::queue::{self, NewJob};
+use crate::finance::jobs::types::JobRow;
 
 use super::error::EnterpriseError;
-use super::rowutil::{opt_i32, opt_i64, opt_str, opt_uuid, req_json, req_str, req_uuid, stmt, ts};
+use super::rowutil::{
+    opt_bool, opt_i32, opt_i64, opt_str, opt_uuid, req_json, req_str, req_uuid, stmt, ts,
+};
 use super::types::*;
 
 // ---------------------------------------------------------------------------
@@ -155,19 +173,25 @@ pub async fn get_run(
     row.as_ref().map(decode_run).transpose()
 }
 
+/// A dataset's cases in `case_key` order, starting after `after_case_key`
+/// when given (the keyset cursor an eval run resumes from).
 pub async fn list_cases(
     tx: &DatabaseTransaction,
     dataset_id: &Uuid,
+    after_case_key: Option<&str>,
     limit: i64,
 ) -> Result<Vec<EvalCaseRow>, EnterpriseError> {
     let rows = tx
         .query_all(stmt(
             &format!(
                 "SELECT {CASE_COLS} FROM agent_eval_cases \
-                 WHERE dataset_id = $1::uuid ORDER BY case_key LIMIT $2"
+                 WHERE dataset_id = $1::uuid \
+                   AND ($2::text IS NULL OR case_key > $2::text) \
+                 ORDER BY case_key LIMIT $3"
             ),
             vec![
                 dataset_id.to_string().into(),
+                after_case_key.map(str::to_string).into(),
                 limit.clamp(1, MAX_EVAL_CASES as i64).into(),
             ],
         ))
@@ -233,7 +257,7 @@ pub async fn register_dataset(
                 new.name
             )));
         }
-        let case_count = list_cases(tx, &row.dataset_id, MAX_EVAL_CASES as i64)
+        let case_count = list_cases(tx, &row.dataset_id, None, MAX_EVAL_CASES as i64)
             .await?
             .len();
         return Ok((row, case_count));
@@ -400,7 +424,7 @@ pub async fn queue_run(
             handler: handler::EVAL_RUN.to_string(),
             handler_version: handler::VERSION_V1,
             dedupe_key: format!("agent-eval:{run_id}"),
-            input: serde_json::json!({ "run_id": run_id.to_string() }),
+            input: slice_job_input(&run_id, tenant_id),
             entity_id: ctx.entity_id(),
             book_id: ctx.book_id(),
             command_id: None,
@@ -428,20 +452,22 @@ pub async fn queue_run(
 }
 
 // ---------------------------------------------------------------------------
-// The run driver — what `agent.eval.run` executes inside its job tx
+// The adapter boundary
 // ---------------------------------------------------------------------------
 
-/// The provider boundary — injected at handler registration. The
-/// substrate passes one case at a time; the adapter returns the model's
-/// answer plus its measured spend, which the driver decrements the
-/// declared envelope by. Ordinary CI binds a scripted adapter.
+/// The provider boundary — injected at handler registration. The driver
+/// passes one case at a time with the tokens left in the run's envelope and
+/// the longest the call may take; the adapter returns the model's answer
+/// plus its measured spend, or says why it has none ([`AdapterError`]).
+/// Ordinary CI binds a scripted adapter.
 pub trait ModelAdapter: Send + Sync {
     fn evaluate<'a>(
         &'a self,
         case: &'a EvalCaseRow,
-        model: &'a str,
+        target: &'a EvalTarget,
         max_tokens: i64,
-    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, EnterpriseError>> + Send + 'a>>;
+        timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>>;
 }
 
 /// Deterministic scoring against the case's typed expectations —
@@ -480,35 +506,542 @@ pub fn score_case(case: &EvalCaseRow, answer: &str) -> CaseVerdict {
     }
 }
 
-/// What the `agent.eval.run` handler executes. Loads the run + dataset +
-/// cases inside the job tx, decrements the declared envelope as cases
-/// score, and lands a terminal state + bounded summary — all in the same
-/// commit as the job's `complete`.
-pub async fn run_eval(
+/// What a case is asked of, from the run row and the job input.
+pub fn eval_target(run: &EvalRunRow, tenant_id: Option<Uuid>) -> EvalTarget {
+    EvalTarget {
+        tenant_id,
+        provider: run.provider.clone(),
+        model: run.model.clone(),
+        profile_id: run.profile_id.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The pure fold — what one case and one slice do to a run's progress. The
+// driver below and the property test (`finance::copilot::eval_properties`)
+// share these functions, so the test exercises the decisions the worker
+// makes.
+// ---------------------------------------------------------------------------
+
+/// A run's progress between slices: the counter columns plus what `summary`
+/// carries (the keyset cursor, the slice sequence, the breaker and idle
+/// counters, and the bounded verdict list).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EvalProgress {
+    pub tokens: i64,
+    pub cost_micros: i64,
+    pub cases_scored: i32,
+    pub cases_passed: i32,
+    pub unsupported_claims: i32,
+    /// Failed provider calls since the last answered case.
+    pub consecutive_failures: u32,
+    /// The kind of the most recent of those failures.
+    pub last_failure: Option<ProviderFailure>,
+    /// Slices in a row that scored no case.
+    pub idle_slices: u32,
+    /// Continuations enqueued so far (the first slice is 0).
+    pub slice_seq: u32,
+    /// The last scored `case_key`; the next slice resumes after it.
+    pub cursor: Option<String>,
+    /// Per-case verdicts, at most `MAX_EVAL_SUMMARY_CASES`.
+    pub verdicts: Vec<serde_json::Value>,
+}
+
+impl EvalProgress {
+    /// Rebuild progress from the run's counter columns and its `summary`.
+    /// A summary written before slicing existed has no cursor and zero
+    /// counters, which is exactly a run that has not started.
+    pub fn restore(
+        tokens: i64,
+        cost_micros: i64,
+        cases_scored: i32,
+        cases_passed: i32,
+        unsupported_claims: i32,
+        summary: &serde_json::Value,
+    ) -> Self {
+        let count = |key: &str| {
+            summary
+                .get(key)
+                .and_then(|v| v.as_u64())
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                .unwrap_or(0)
+        };
+        Self {
+            tokens,
+            cost_micros,
+            cases_scored,
+            cases_passed,
+            unsupported_claims,
+            consecutive_failures: count("consecutive_failures"),
+            last_failure: summary
+                .get("last_failure")
+                .and_then(|v| v.as_str())
+                .and_then(ProviderFailure::parse),
+            idle_slices: count("idle_slices"),
+            slice_seq: count("slice_seq"),
+            cursor: summary
+                .get("cursor")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            verdicts: summary
+                .get("cases")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().take(MAX_EVAL_SUMMARY_CASES).cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn of_run(run: &EvalRunRow) -> Self {
+        Self::restore(
+            run.tokens,
+            run.cost_micros,
+            run.cases_scored,
+            run.cases_passed,
+            run.unsupported_claims,
+            &run.summary,
+        )
+    }
+
+    /// The `summary` jsonb this progress persists as; `reason` is set on a
+    /// FAILED run.
+    pub fn summary(&self, model: &str, reason: Option<&str>) -> serde_json::Value {
+        let mut out = serde_json::json!({
+            "cases": self.verdicts,
+            "cases_scored": self.cases_scored,
+            "cases_passed": self.cases_passed,
+            "unsupported_claims": self.unsupported_claims,
+            "cost_micros": self.cost_micros,
+            "tokens": self.tokens,
+            "model": model,
+            "cursor": self.cursor,
+            "slice_seq": self.slice_seq,
+            "idle_slices": self.idle_slices,
+            "consecutive_failures": self.consecutive_failures,
+            "last_failure": self.last_failure.map(|k| k.as_str()),
+        });
+        if let Some(reason) = reason {
+            out["reason"] = serde_json::Value::from(reason);
+        }
+        out
+    }
+}
+
+/// What asking the provider about one case produced.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaseOutcome {
+    /// The model answered; the verdict is the deterministic score.
+    Answered {
+        verdict: CaseVerdict,
+        tokens: i64,
+        cost_micros: i64,
+    },
+    /// The provider failed; the case scores failed and the charge is spent.
+    ProviderFailed {
+        case_key: String,
+        kind: ProviderFailure,
+        charged_tokens: i64,
+    },
+}
+
+/// Fold one scored case into the run's progress. Every counter only grows
+/// (negative spend is read as zero; sums saturate).
+pub fn apply_case(p: &mut EvalProgress, outcome: &CaseOutcome) {
+    let verdict = match outcome {
+        CaseOutcome::Answered {
+            verdict,
+            tokens,
+            cost_micros,
+        } => {
+            p.tokens = p.tokens.saturating_add((*tokens).max(0));
+            p.cost_micros = p.cost_micros.saturating_add((*cost_micros).max(0));
+            if verdict.passed {
+                p.cases_passed = p.cases_passed.saturating_add(1);
+            }
+            let claims = i32::try_from(verdict.unsupported_claims.max(0)).unwrap_or(i32::MAX);
+            p.unsupported_claims = p.unsupported_claims.saturating_add(claims);
+            p.consecutive_failures = 0;
+            p.last_failure = None;
+            p.cursor = Some(verdict.case_key.clone());
+            serde_json::json!({
+                "case_key": verdict.case_key,
+                "passed": verdict.passed,
+                "unsupported_claims": verdict.unsupported_claims,
+            })
+        }
+        CaseOutcome::ProviderFailed {
+            case_key,
+            kind,
+            charged_tokens,
+        } => {
+            p.tokens = p.tokens.saturating_add((*charged_tokens).max(0));
+            p.consecutive_failures = p.consecutive_failures.saturating_add(1);
+            p.last_failure = Some(*kind);
+            p.cursor = Some(case_key.clone());
+            serde_json::json!({
+                "case_key": case_key,
+                "passed": false,
+                "error": kind.as_str(),
+            })
+        }
+    };
+    p.cases_scored = p.cases_scored.saturating_add(1);
+    if p.verdicts.len() < MAX_EVAL_SUMMARY_CASES {
+        p.verdicts.push(verdict);
+    }
+}
+
+/// A run's declared envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvalCaps {
+    pub max_tokens: i64,
+    pub max_cost_micros: i64,
+    pub max_cases: i32,
+}
+
+impl EvalCaps {
+    fn of_run(run: &EvalRunRow) -> Self {
+        Self {
+            max_tokens: run.max_tokens,
+            max_cost_micros: run.max_cost_micros,
+            max_cases: run.max_cases,
+        }
+    }
+}
+
+/// How a run ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvalFinish {
+    Completed,
+    BudgetExhausted,
+    Failed(String),
+}
+
+impl EvalFinish {
+    pub fn state(&self) -> EvalRunState {
+        match self {
+            Self::Completed => EvalRunState::Completed,
+            Self::BudgetExhausted => EvalRunState::BudgetExhausted,
+            Self::Failed(_) => EvalRunState::Failed,
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Failed(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// What the driver does next inside a slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SliceStep {
+    /// Ask the provider about the next case, for at most this long.
+    Score { timeout_ms: i64 },
+    /// Stop this slice; a continuation picks up the remaining cases.
+    Yield,
+    /// End the run.
+    Finish(EvalFinish),
+}
+
+/// The decision before each case, in order: the breaker, then the envelope,
+/// then whether any case is left, then whether the slice still has time.
+/// The time check comes last, so a slice boundary never changes how a run
+/// ends.
+pub fn slice_step(p: &EvalProgress, caps: &EvalCaps, has_case: bool, window_ms: i64) -> SliceStep {
+    if p.consecutive_failures >= EVAL_MAX_CONSECUTIVE_FAILURES {
+        let kind = p.last_failure.unwrap_or(ProviderFailure::Error);
+        return SliceStep::Finish(EvalFinish::Failed(format!(
+            "eval_provider_failing:{}",
+            kind.as_str()
+        )));
+    }
+    if p.tokens >= caps.max_tokens || p.cost_micros >= caps.max_cost_micros {
+        return SliceStep::Finish(EvalFinish::BudgetExhausted);
+    }
+    if !has_case || p.cases_scored >= caps.max_cases {
+        return SliceStep::Finish(EvalFinish::Completed);
+    }
+    match case_timeout_ms(window_ms) {
+        Some(timeout_ms) => SliceStep::Score { timeout_ms },
+        None => SliceStep::Yield,
+    }
+}
+
+/// How a slice that yielded hands over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SliceEnd {
+    /// Enqueue the continuation for `p.slice_seq` (already advanced).
+    Continue,
+    Finish(EvalFinish),
+}
+
+/// Close a slice that yielded with cases left: a slice that scored nothing
+/// counts towards the idle limit (progress resets it), and the slice
+/// sequence advances so every continuation has its own dedupe key.
+pub fn end_slice(p: &mut EvalProgress, scored_in_slice: u32) -> SliceEnd {
+    if scored_in_slice == 0 {
+        p.idle_slices = p.idle_slices.saturating_add(1);
+        if p.idle_slices >= EVAL_MAX_IDLE_SLICES {
+            return SliceEnd::Finish(EvalFinish::Failed("eval_no_progress".to_string()));
+        }
+    } else {
+        p.idle_slices = 0;
+    }
+    p.slice_seq = p.slice_seq.saturating_add(1);
+    SliceEnd::Continue
+}
+
+/// The time a slice may spend, from the lease time the database reports
+/// left: the lease minus the margin, never negative.
+pub fn slice_window_ms(lease_remaining_ms: i64) -> i64 {
+    lease_remaining_ms
+        .saturating_sub(EVAL_LEASE_MARGIN_MS)
+        .max(0)
+}
+
+/// The provider timeout for the next case, or `None` when the window is too
+/// short to start one.
+pub fn case_timeout_ms(window_ms: i64) -> Option<i64> {
+    if window_ms < EVAL_MIN_CASE_WINDOW_MS {
+        None
+    } else {
+        Some((window_ms - EVAL_LEASE_MARGIN_MS).min(EVAL_CASE_TIMEOUT_MS))
+    }
+}
+
+/// The continuation job's dedupe key for slice `slice_seq` (the first
+/// slice's job is `agent-eval:{run_id}`).
+pub fn continuation_dedupe_key(run_id: &Uuid, slice_seq: u32) -> String {
+    format!("agent-eval:{run_id}:s{slice_seq}")
+}
+
+/// Every `agent.eval.run` job's input.
+fn slice_job_input(run_id: &Uuid, tenant_id: &Uuid) -> serde_json::Value {
+    serde_json::json!({
+        "run_id": run_id.to_string(),
+        "tenant_id": tenant_id.to_string(),
+    })
+}
+
+/// A reason cut to `MAX_EVAL_REASON_LEN` bytes on a character boundary.
+pub fn bounded_reason(reason: &str) -> String {
+    if reason.len() <= MAX_EVAL_REASON_LEN {
+        return reason.to_string();
+    }
+    let mut end = MAX_EVAL_REASON_LEN;
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    reason[..end].to_string()
+}
+
+// ---------------------------------------------------------------------------
+// The run driver — one slice of `agent.eval.run` inside its job tx
+// ---------------------------------------------------------------------------
+
+/// What one slice did.
+#[derive(Debug, Clone)]
+pub struct SliceOutcome {
+    pub run: EvalRunRow,
+    /// The job that runs the next slice, when this one stopped with cases
+    /// left.
+    pub continuation: Option<Uuid>,
+}
+
+async fn load_run(
     tx: &DatabaseTransaction,
-    adapter: &dyn ModelAdapter,
     run_id: &Uuid,
-) -> Result<EvalRunRow, EnterpriseError> {
-    // Load the run FOR UPDATE — the job's lease is its scheduling claim;
-    // this row lock serializes the state transition.
-    let src = tx
+    for_update: bool,
+) -> Result<Option<EvalRunRow>, EnterpriseError> {
+    let lock = if for_update { " FOR UPDATE" } else { "" };
+    let row = tx
         .query_one(stmt(
-            &format!(
-                "SELECT {RUN_COLS} FROM agent_eval_runs WHERE run_id = $1::uuid \
-                 FOR UPDATE"
-            ),
+            &format!("SELECT {RUN_COLS} FROM agent_eval_runs WHERE run_id = $1::uuid{lock}"),
             vec![run_id.to_string().into()],
         ))
         .await
-        .map_err(EnterpriseError::storage)?
-        .ok_or_else(|| EnterpriseError::not_found("agent_eval_runs", run_id))?;
-    let mut run = decode_run(&src)?;
+        .map_err(EnterpriseError::storage)?;
+    row.as_ref().map(decode_run).transpose()
+}
 
-    match run.state {
-        EvalRunState::Queued | EvalRunState::Running => {}
-        // Terminal (or mid-run dedupe): complete the job with the stored
-        // state — a re-delivered job is idempotent.
-        _ => return Ok(run),
+/// The job's lease as the database sees it now, and whether a cancel was
+/// requested since the claim.
+struct SliceLease {
+    remaining_ms: i64,
+    cancel_requested: bool,
+}
+
+async fn slice_lease(
+    tx: &DatabaseTransaction,
+    job: &JobRow,
+) -> Result<SliceLease, EnterpriseError> {
+    let row = tx
+        .query_one(stmt(
+            "SELECT COALESCE((EXTRACT(EPOCH FROM (lease_expiry - clock_timestamp())) \
+               * 1000)::bigint, 0) AS remaining_ms, cancel_requested \
+             FROM jobs WHERE job_id = $1::uuid AND fencing = $2",
+            vec![job.job_id.to_string().into(), job.fencing.into()],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?
+        .ok_or_else(|| EnterpriseError::retryable("eval_lease_lost"))?;
+    Ok(SliceLease {
+        remaining_ms: opt_i64(&row, "remaining_ms")?,
+        cancel_requested: opt_bool(&row, "cancel_requested")?,
+    })
+}
+
+fn ms_until(deadline: Instant) -> i64 {
+    i64::try_from(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Ask the adapter about one case. The adapter is given `timeout_ms`; the
+/// driver also stops waiting `EVAL_LEASE_MARGIN_MS` later, which still ends
+/// inside the slice window. An adapter that has to be stopped that way did
+/// not report its spend, so the case is charged every token it was granted.
+/// `Err` carries a refusal reason.
+async fn ask(
+    adapter: &dyn ModelAdapter,
+    case: &EvalCaseRow,
+    target: &EvalTarget,
+    granted_tokens: i64,
+    timeout_ms: i64,
+) -> Result<CaseOutcome, String> {
+    let guard = millis(timeout_ms.saturating_add(EVAL_LEASE_MARGIN_MS));
+    ask_within(
+        adapter,
+        case,
+        target,
+        granted_tokens,
+        millis(timeout_ms),
+        guard,
+    )
+    .await
+}
+
+async fn ask_within(
+    adapter: &dyn ModelAdapter,
+    case: &EvalCaseRow,
+    target: &EvalTarget,
+    granted_tokens: i64,
+    timeout: Duration,
+    guard: Duration,
+) -> Result<CaseOutcome, String> {
+    let call = adapter.evaluate(case, target, granted_tokens, timeout);
+    match tokio::time::timeout(guard, call).await {
+        Ok(Ok(resp)) => Ok(CaseOutcome::Answered {
+            verdict: score_case(case, &resp.answer),
+            tokens: resp.tokens,
+            cost_micros: resp.cost_micros,
+        }),
+        Ok(Err(AdapterError::Provider {
+            kind,
+            charged_tokens,
+        })) => Ok(CaseOutcome::ProviderFailed {
+            case_key: case.case_key.clone(),
+            kind,
+            charged_tokens,
+        }),
+        Ok(Err(AdapterError::Refused { reason })) => Err(bounded_reason(&reason)),
+        Err(_) => Ok(CaseOutcome::ProviderFailed {
+            case_key: case.case_key.clone(),
+            kind: ProviderFailure::Timeout,
+            charged_tokens: granted_tokens,
+        }),
+    }
+}
+
+/// Persist a slice's progress: a terminal state (with `finished_utc`) or
+/// RUNNING with the continuation's job id.
+async fn write_slice(
+    tx: &DatabaseTransaction,
+    run: &EvalRunRow,
+    state: EvalRunState,
+    progress: &EvalProgress,
+    reason: Option<&str>,
+    continuation: Option<Uuid>,
+) -> Result<(), EnterpriseError> {
+    let terminal = !matches!(state, EvalRunState::Queued | EvalRunState::Running);
+    let res = tx
+        .execute(stmt(
+            "UPDATE agent_eval_runs SET state = $2, cost_micros = $3, tokens = $4, \
+             cases_scored = $5, cases_passed = $6, unsupported_claims = $7, \
+             summary = $8::jsonb, \
+             finished_utc = CASE WHEN $9::boolean THEN NOW() ELSE NULL END, \
+             job_id = COALESCE($10::uuid, job_id), row_version = row_version + 1 \
+             WHERE run_id = $1::uuid",
+            vec![
+                run.run_id.to_string().into(),
+                state.as_str().into(),
+                progress.cost_micros.into(),
+                progress.tokens.into(),
+                progress.cases_scored.into(),
+                progress.cases_passed.into(),
+                progress.unsupported_claims.into(),
+                progress.summary(&run.model, reason).to_string().into(),
+                terminal.into(),
+                continuation.map(|id| id.to_string()).into(),
+            ],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?;
+    if res.rows_affected() != 1 {
+        return Err(EnterpriseError::dependency("eval_run_vanished"));
+    }
+    Ok(())
+}
+
+/// One slice of `agent.eval.run`, inside the job's transaction. Loads the run
+/// under a row lock, honours a cancel, scores cases in `case_key` order from
+/// the persisted cursor while the lease window allows, and either ends the
+/// run or enqueues the next slice under the same lock. A terminal row is
+/// returned as stored, so a re-delivered job is idempotent.
+pub async fn run_eval(
+    tx: &DatabaseTransaction,
+    adapter: &dyn ModelAdapter,
+    job: &JobRow,
+    run_id: &Uuid,
+    tenant_id: Option<Uuid>,
+) -> Result<SliceOutcome, EnterpriseError> {
+    // The job's lease is its scheduling claim; this row lock serializes the
+    // run's transitions against `cancel_run`.
+    let run = load_run(tx, run_id, true)
+        .await?
+        .ok_or_else(|| EnterpriseError::not_found("agent_eval_runs", run_id))?;
+    if !matches!(run.state, EvalRunState::Queued | EvalRunState::Running) {
+        return Ok(SliceOutcome {
+            run,
+            continuation: None,
+        });
+    }
+
+    let lease = slice_lease(tx, job).await?;
+    if lease.cancel_requested || job.cancel_requested {
+        tx.execute(stmt(
+            "UPDATE agent_eval_runs SET state = 'CANCELLED', finished_utc = NOW(), \
+             row_version = row_version + 1 \
+             WHERE run_id = $1::uuid AND state IN ('QUEUED', 'RUNNING')",
+            vec![run_id.to_string().into()],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?;
+        let run = load_run(tx, run_id, false)
+            .await?
+            .ok_or_else(|| EnterpriseError::dependency("eval_run_vanished"))?;
+        return Ok(SliceOutcome {
+            run,
+            continuation: None,
+        });
     }
 
     let dataset_src = tx
@@ -532,103 +1065,152 @@ pub async fn run_eval(
         )));
     }
 
-    let cases = list_cases(tx, &dataset.dataset_id, run.max_cases as i64).await?;
-
-    // RUNNING
-    tx.execute(stmt(
-        "UPDATE agent_eval_runs SET state = 'RUNNING', started_utc = NOW(), \
-         row_version = row_version + 1 WHERE run_id = $1::uuid",
-        vec![run_id.to_string().into()],
-    ))
-    .await
-    .map_err(EnterpriseError::storage)?;
-
-    let mut verdicts: Vec<serde_json::Value> = Vec::new();
-    let mut exhausted = false;
-    for case in &cases {
-        let budget_tokens = run.max_tokens - run.tokens;
-        let budget_cost = run.max_cost_micros - run.cost_micros;
-        if budget_tokens <= 0 || budget_cost <= 0 {
-            exhausted = true;
-            break;
-        }
-        let resp = adapter
-            .evaluate(case, &run.model, budget_tokens)
-            .await
-            .map_err(|e| EnterpriseError::dependency(format!("adapter:{e}")))?;
-        run.tokens += resp.tokens.max(0);
-        run.cost_micros += resp.cost_micros.max(0);
-        let verdict = score_case(case, &resp.answer);
-        run.cases_scored += 1;
-        if verdict.passed {
-            run.cases_passed += 1;
-        }
-        run.unsupported_claims += verdict.unsupported_claims as i32;
-        if verdicts.len() < MAX_EVAL_SUMMARY_CASES {
-            verdicts.push(serde_json::json!({
-                "case_key": verdict.case_key,
-                "passed": verdict.passed,
-                "unsupported_claims": verdict.unsupported_claims,
-            }));
-        }
-        if run.tokens >= run.max_tokens || run.cost_micros >= run.max_cost_micros {
-            exhausted = true;
-            break;
-        }
+    if run.state == EvalRunState::Queued {
+        tx.execute(stmt(
+            "UPDATE agent_eval_runs SET state = 'RUNNING', started_utc = NOW(), \
+             row_version = row_version + 1 WHERE run_id = $1::uuid",
+            vec![run_id.to_string().into()],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?;
     }
 
-    run.state = if exhausted {
-        EvalRunState::BudgetExhausted
+    let mut progress = EvalProgress::of_run(&run);
+    let caps = EvalCaps::of_run(&run);
+    let room = caps.max_cases.saturating_sub(progress.cases_scored);
+    let cases = if room > 0 {
+        list_cases(
+            tx,
+            &dataset.dataset_id,
+            progress.cursor.as_deref(),
+            i64::from(room),
+        )
+        .await?
     } else {
-        EvalRunState::Completed
+        Vec::new()
     };
-    run.summary = serde_json::json!({
-        "cases": verdicts,
-        "cases_scored": run.cases_scored,
-        "cases_passed": run.cases_passed,
-        "unsupported_claims": run.unsupported_claims,
-        "cost_micros": run.cost_micros,
-        "tokens": run.tokens,
-        "model": run.model,
-    });
+    let target = eval_target(&run, tenant_id);
+    let deadline = Instant::now() + millis(slice_window_ms(lease.remaining_ms));
 
+    let mut next = 0usize;
+    let mut scored = 0u32;
+    let stopped = loop {
+        match slice_step(&progress, &caps, next < cases.len(), ms_until(deadline)) {
+            SliceStep::Finish(finish) => break Some(finish),
+            SliceStep::Yield => break None,
+            SliceStep::Score { timeout_ms } => {
+                let case = &cases[next];
+                let granted = caps.max_tokens.saturating_sub(progress.tokens);
+                match ask(adapter, case, &target, granted, timeout_ms).await {
+                    Ok(outcome) => {
+                        apply_case(&mut progress, &outcome);
+                        next += 1;
+                        scored += 1;
+                    }
+                    Err(reason) => break Some(EvalFinish::Failed(reason)),
+                }
+            }
+        }
+    };
+
+    let finish = match stopped {
+        Some(finish) => Some(finish),
+        None => match end_slice(&mut progress, scored) {
+            SliceEnd::Finish(finish) => Some(finish),
+            SliceEnd::Continue if target.tenant_id.is_none() => Some(EvalFinish::Failed(
+                "eval_job_input_invalid:tenant_id".to_string(),
+            )),
+            SliceEnd::Continue => None,
+        },
+    };
+
+    let continuation = match (&finish, target.tenant_id) {
+        (None, Some(tenant_id)) => {
+            let enq = queue::enqueue(
+                tx,
+                &tenant_id,
+                &NewJob {
+                    handler: handler::EVAL_RUN.to_string(),
+                    handler_version: handler::VERSION_V1,
+                    dedupe_key: continuation_dedupe_key(run_id, progress.slice_seq),
+                    input: slice_job_input(run_id, &tenant_id),
+                    entity_id: job.entity_id,
+                    book_id: job.book_id,
+                    command_id: None,
+                    effect_id: None,
+                    due_at: None,
+                    max_attempts: EVAL_CONTINUATION_MAX_ATTEMPTS,
+                    correlation_id: job.correlation_id.clone(),
+                    causation_id: Some(job.job_id.to_string()),
+                },
+            )
+            .await?;
+            Some(enq.job_id)
+        }
+        _ => None,
+    };
+
+    let (state, reason) = match &finish {
+        Some(finish) => (finish.state(), finish.reason()),
+        None => (EvalRunState::Running, None),
+    };
+    write_slice(tx, &run, state, &progress, reason, continuation).await?;
+
+    let fresh = load_run(tx, run_id, false)
+        .await?
+        .ok_or_else(|| EnterpriseError::dependency("eval_run_vanished"))?;
+    Ok(SliceOutcome {
+        run: fresh,
+        continuation,
+    })
+}
+
+/// End a run FAILED with `reason`, keeping what earlier slices committed.
+/// Used by the handler after it rolled a slice back to its savepoint. A run
+/// that is already terminal is returned unchanged; `None` means no such run.
+pub async fn fail_run(
+    tx: &DatabaseTransaction,
+    run_id: &Uuid,
+    reason: &str,
+) -> Result<Option<EvalRunRow>, EnterpriseError> {
     tx.execute(stmt(
-        "UPDATE agent_eval_runs SET state = $2, cost_micros = $3, tokens = $4, \
-         cases_scored = $5, cases_passed = $6, unsupported_claims = $7, \
-         summary = $8::jsonb, finished_utc = NOW(), row_version = row_version + 1 \
-         WHERE run_id = $1::uuid",
-        vec![
-            run_id.to_string().into(),
-            run.state.as_str().into(),
-            run.cost_micros.into(),
-            run.tokens.into(),
-            run.cases_scored.into(),
-            run.cases_passed.into(),
-            run.unsupported_claims.into(),
-            run.summary.to_string().into(),
-        ],
+        "UPDATE agent_eval_runs SET state = 'FAILED', finished_utc = NOW(), \
+         summary = summary || jsonb_build_object('reason', $2::text), \
+         row_version = row_version + 1 \
+         WHERE run_id = $1::uuid AND state IN ('QUEUED', 'RUNNING')",
+        vec![run_id.to_string().into(), bounded_reason(reason).into()],
     ))
     .await
     .map_err(EnterpriseError::storage)?;
-
-    let fresh = get_run(tx, &run.entity_id, run_id)
-        .await?
-        .ok_or_else(|| EnterpriseError::dependency("eval_run_vanished"))?;
-    Ok(fresh)
+    load_run(tx, run_id, false).await
 }
 
-/// Cancel a queued/running eval — `agent.eval.run` jobs observe the flag
-/// on their next delivery; the row lands CANCELLED when the flag lands
-/// before RUNNING.
+/// Cancel a queued or running eval. The row lock waits for an in-flight
+/// slice to commit, so the version a caller read is checked against the
+/// latest slice; the current job (a queued continuation is cancelled
+/// outright, a leased one is flagged and its slice lands CANCELLED) and the
+/// row change in one transaction.
 pub async fn cancel_run(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
     run_id: &Uuid,
     expect_version: i64,
 ) -> Result<EvalRunRow, EnterpriseError> {
-    let row = get_run(tx, &ctx.entity_id(), run_id)
-        .await?
+    let src = tx
+        .query_one(stmt(
+            &format!(
+                "SELECT {RUN_COLS} FROM agent_eval_runs \
+                 WHERE run_id = $1::uuid AND entity_id = $2::uuid FOR UPDATE"
+            ),
+            vec![
+                run_id.to_string().into(),
+                ctx.entity_id().to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?
         .ok_or_else(|| EnterpriseError::not_found("agent_eval_runs", run_id))?;
+    let row = decode_run(&src)?;
     if row.row_version != expect_version {
         return Err(EnterpriseError::version_conflict(format!(
             "eval_run_version:{run_id}"
@@ -645,17 +1227,349 @@ pub async fn cancel_run(
         }
     }
     if let Some(job_id) = row.job_id {
-        let _ = queue::request_cancel(tx, job_id).await?;
+        queue::request_cancel(tx, job_id).await?;
     }
-    tx.execute(stmt(
-        "UPDATE agent_eval_runs SET state = 'CANCELLED', finished_utc = NOW(), \
-         row_version = row_version + 1 \
-         WHERE run_id = $1::uuid AND row_version = $2",
-        vec![run_id.to_string().into(), row.row_version.into()],
-    ))
-    .await
-    .map_err(EnterpriseError::storage)?;
+    let res = tx
+        .execute(stmt(
+            "UPDATE agent_eval_runs SET state = 'CANCELLED', finished_utc = NOW(), \
+             row_version = row_version + 1 \
+             WHERE run_id = $1::uuid AND row_version = $2 \
+               AND state IN ('QUEUED', 'RUNNING')",
+            vec![run_id.to_string().into(), row.row_version.into()],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?;
+    if res.rows_affected() != 1 {
+        return Err(EnterpriseError::version_conflict(format!(
+            "eval_run_version:{run_id}"
+        )));
+    }
     get_run(tx, &ctx.entity_id(), run_id)
         .await?
         .ok_or_else(|| EnterpriseError::dependency("eval_run_vanished"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case(key: &str) -> EvalCaseRow {
+        EvalCaseRow {
+            case_id: Uuid::nil(),
+            dataset_id: Uuid::nil(),
+            entity_id: Uuid::nil(),
+            case_key: key.to_string(),
+            kind: EvalCaseKind::Qa,
+            spec: serde_json::json!({"question": "q", "expect_substrings": ["yes"]}),
+            row_version: 1,
+        }
+    }
+
+    fn target() -> EvalTarget {
+        EvalTarget {
+            tenant_id: Some(Uuid::nil()),
+            provider: "scripted".into(),
+            model: "m".into(),
+            profile_id: None,
+        }
+    }
+
+    /// Answers, fails or refuses as told, after an optional delay.
+    struct Fixed(Result<ModelResponse, AdapterError>, Duration);
+
+    impl ModelAdapter for Fixed {
+        fn evaluate<'a>(
+            &'a self,
+            _case: &'a EvalCaseRow,
+            _target: &'a EvalTarget,
+            _max_tokens: i64,
+            _timeout: Duration,
+        ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                tokio::time::sleep(self.1).await;
+                self.0.clone()
+            })
+        }
+    }
+
+    const CAPS: EvalCaps = EvalCaps {
+        max_tokens: 1_000,
+        max_cost_micros: 1_000,
+        max_cases: 10,
+    };
+
+    #[test]
+    fn the_window_comes_from_the_database_reported_lease() {
+        assert_eq!(slice_window_ms(30_000), 25_000);
+        assert_eq!(slice_window_ms(5_000), 0);
+        assert_eq!(slice_window_ms(-2_000), 0);
+        assert_eq!(slice_window_ms(i64::MIN), 0);
+        assert_eq!(case_timeout_ms(9_999), None);
+        assert_eq!(case_timeout_ms(10_000), Some(5_000));
+        assert_eq!(case_timeout_ms(30_000), Some(25_000));
+        assert_eq!(case_timeout_ms(65_000), Some(60_000));
+        assert_eq!(case_timeout_ms(600_000), Some(60_000));
+        // A 60 s lease leaves 55 s: one case gets a 50 s timeout.
+        assert_eq!(case_timeout_ms(slice_window_ms(60_000)), Some(50_000));
+        // A 14 s lease leaves 9 s: no case starts.
+        assert_eq!(case_timeout_ms(slice_window_ms(14_000)), None);
+    }
+
+    #[test]
+    fn continuation_keys_are_per_slice() {
+        let run = Uuid::from_u128(7);
+        assert_eq!(
+            continuation_dedupe_key(&run, 1),
+            "agent-eval:00000000-0000-0000-0000-000000000007:s1"
+        );
+        assert_ne!(
+            continuation_dedupe_key(&run, 1),
+            continuation_dedupe_key(&run, 2)
+        );
+        assert_eq!(
+            slice_job_input(&run, &Uuid::from_u128(9)),
+            serde_json::json!({
+                "run_id": "00000000-0000-0000-0000-000000000007",
+                "tenant_id": "00000000-0000-0000-0000-000000000009",
+            })
+        );
+    }
+
+    #[test]
+    fn a_provider_failure_scores_the_case_failed_and_charges_it() {
+        let mut p = EvalProgress::default();
+        apply_case(
+            &mut p,
+            &CaseOutcome::ProviderFailed {
+                case_key: "a".into(),
+                kind: ProviderFailure::Timeout,
+                charged_tokens: 4_200,
+            },
+        );
+        assert_eq!(p.tokens, 4_200);
+        assert_eq!(p.cases_scored, 1);
+        assert_eq!(p.cases_passed, 0);
+        assert_eq!(p.consecutive_failures, 1);
+        assert_eq!(p.cursor.as_deref(), Some("a"));
+        assert_eq!(
+            p.verdicts,
+            vec![serde_json::json!({"case_key": "a", "passed": false, "error": "timeout"})]
+        );
+        // A negative charge is read as zero; an answer resets the breaker.
+        apply_case(
+            &mut p,
+            &CaseOutcome::ProviderFailed {
+                case_key: "b".into(),
+                kind: ProviderFailure::Error,
+                charged_tokens: -9,
+            },
+        );
+        assert_eq!(p.tokens, 4_200);
+        assert_eq!(p.verdicts[1]["error"], "provider_error");
+        apply_case(
+            &mut p,
+            &CaseOutcome::Answered {
+                verdict: CaseVerdict {
+                    case_key: "c".into(),
+                    passed: true,
+                    unsupported_claims: 0,
+                },
+                tokens: 10,
+                cost_micros: 3,
+            },
+        );
+        assert_eq!((p.tokens, p.cost_micros, p.cases_passed), (4_210, 3, 1));
+        assert_eq!(p.consecutive_failures, 0);
+        assert_eq!(p.last_failure, None);
+    }
+
+    #[test]
+    fn the_breaker_wins_over_the_envelope_and_the_clock() {
+        let mut p = EvalProgress::default();
+        for key in ["a", "b", "c"] {
+            assert!(matches!(
+                slice_step(&p, &CAPS, true, 60_000),
+                SliceStep::Score { .. }
+            ));
+            apply_case(
+                &mut p,
+                &CaseOutcome::ProviderFailed {
+                    case_key: key.into(),
+                    kind: ProviderFailure::Error,
+                    charged_tokens: 400,
+                },
+            );
+        }
+        // 1 200 tokens is past the cap too, and no time is left.
+        assert_eq!(
+            slice_step(&p, &CAPS, true, 0),
+            SliceStep::Finish(EvalFinish::Failed(
+                "eval_provider_failing:provider_error".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_envelope_and_the_case_list_decide_before_the_clock() {
+        let spent = EvalProgress {
+            tokens: 1_000,
+            ..EvalProgress::default()
+        };
+        assert_eq!(
+            slice_step(&spent, &CAPS, true, 0),
+            SliceStep::Finish(EvalFinish::BudgetExhausted)
+        );
+        let fresh = EvalProgress::default();
+        assert_eq!(
+            slice_step(&fresh, &CAPS, false, 0),
+            SliceStep::Finish(EvalFinish::Completed)
+        );
+        assert_eq!(slice_step(&fresh, &CAPS, true, 9_000), SliceStep::Yield);
+        assert_eq!(
+            slice_step(&fresh, &CAPS, true, 20_000),
+            SliceStep::Score { timeout_ms: 15_000 }
+        );
+        let full = EvalProgress {
+            cases_scored: 10,
+            ..EvalProgress::default()
+        };
+        assert_eq!(
+            slice_step(&full, &CAPS, true, 20_000),
+            SliceStep::Finish(EvalFinish::Completed)
+        );
+    }
+
+    #[test]
+    fn idle_slices_end_the_run_and_progress_resets_them() {
+        let mut p = EvalProgress::default();
+        assert_eq!(end_slice(&mut p, 0), SliceEnd::Continue);
+        assert_eq!(end_slice(&mut p, 0), SliceEnd::Continue);
+        assert_eq!((p.idle_slices, p.slice_seq), (2, 2));
+        assert_eq!(end_slice(&mut p, 1), SliceEnd::Continue);
+        assert_eq!((p.idle_slices, p.slice_seq), (0, 3));
+        assert_eq!(end_slice(&mut p, 0), SliceEnd::Continue);
+        assert_eq!(end_slice(&mut p, 0), SliceEnd::Continue);
+        assert_eq!(
+            end_slice(&mut p, 0),
+            SliceEnd::Finish(EvalFinish::Failed("eval_no_progress".into()))
+        );
+        assert_eq!(p.slice_seq, 5, "a finished run enqueues nothing more");
+    }
+
+    #[test]
+    fn progress_survives_the_summary_round_trip() {
+        let mut p = EvalProgress::default();
+        apply_case(
+            &mut p,
+            &CaseOutcome::ProviderFailed {
+                case_key: "k1".into(),
+                kind: ProviderFailure::Timeout,
+                charged_tokens: 5,
+            },
+        );
+        p.idle_slices = 1;
+        p.slice_seq = 4;
+        let summary = p.summary("m", Some("why"));
+        assert_eq!(summary["reason"], "why");
+        assert_eq!(summary["model"], "m");
+        let back = EvalProgress::restore(
+            p.tokens,
+            p.cost_micros,
+            p.cases_scored,
+            p.cases_passed,
+            p.unsupported_claims,
+            &summary,
+        );
+        assert_eq!(back, p);
+        // A summary from before slicing is a run that has not started.
+        assert_eq!(
+            EvalProgress::restore(0, 0, 0, 0, 0, &serde_json::json!({})),
+            EvalProgress::default()
+        );
+    }
+
+    #[test]
+    fn reasons_are_cut_on_a_character_boundary() {
+        assert_eq!(bounded_reason("eval_model_unbound"), "eval_model_unbound");
+        let long = "é".repeat(MAX_EVAL_REASON_LEN);
+        let cut = bounded_reason(&long);
+        assert!(cut.len() <= MAX_EVAL_REASON_LEN);
+        assert!(long.starts_with(&cut));
+    }
+
+    #[tokio::test]
+    async fn asking_maps_every_adapter_answer() {
+        let c = case("k");
+        let t = target();
+        let ok = Fixed(
+            Ok(ModelResponse {
+                answer: "Yes".into(),
+                tokens: 12,
+                cost_micros: 1,
+            }),
+            Duration::ZERO,
+        );
+        match ask(&ok, &c, &t, 100, 50_000).await {
+            Ok(CaseOutcome::Answered {
+                verdict, tokens, ..
+            }) => {
+                assert!(verdict.passed);
+                assert_eq!(tokens, 12);
+            }
+            other => panic!("answered expected, got {other:?}"),
+        }
+
+        let failing = Fixed(
+            Err(AdapterError::Provider {
+                kind: ProviderFailure::Error,
+                charged_tokens: 77,
+            }),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            ask(&failing, &c, &t, 100, 50_000).await,
+            Ok(CaseOutcome::ProviderFailed {
+                case_key: "k".into(),
+                kind: ProviderFailure::Error,
+                charged_tokens: 77,
+            })
+        );
+
+        let refusing = Fixed(
+            Err(AdapterError::refused("eval_model_unbound")),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            ask(&refusing, &c, &t, 100, 50_000).await,
+            Err("eval_model_unbound".to_string())
+        );
+
+        // An adapter that overruns its timeout is stopped and charged every
+        // token it was granted.
+        let stuck = Fixed(
+            Ok(ModelResponse {
+                answer: "late".into(),
+                tokens: 1,
+                cost_micros: 0,
+            }),
+            Duration::from_secs(30),
+        );
+        assert_eq!(
+            ask_within(
+                &stuck,
+                &c,
+                &t,
+                640,
+                Duration::from_millis(5),
+                Duration::from_millis(20)
+            )
+            .await,
+            Ok(CaseOutcome::ProviderFailed {
+                case_key: "k".into(),
+                kind: ProviderFailure::Timeout,
+                charged_tokens: 640,
+            })
+        );
+    }
 }
