@@ -105,14 +105,27 @@ impl std::fmt::Display for RunError {
     }
 }
 
+/// Where an engine reads the provider settings each run resolves its model
+/// from; `None` means no provider is configured.
+pub type LmSettingsSource = Arc<dyn Fn() -> Option<lm::LMSettings> + Send + Sync>;
+
+/// The process's settings: the admin console's platform default, otherwise
+/// the environment.
+fn process_lm_settings() -> Option<lm::LMSettings> {
+    lm::effective_lm_settings().ok()
+}
+
 /// The run engine — one per process, shared across requests.
 pub struct RunnerEngine {
     registry: Arc<DbRegistry>,
     media_backend: Option<Arc<MediaBackend>>,
     fanout: Fanout,
-    /// Test/mock seam: a scripted LM. `None` resolves the provider from env
-    /// per run (provider-neutral — no process-global LM).
+    /// Test/mock seam: a scripted LM. `None` resolves the provider from
+    /// `lm_settings` per run (provider-neutral — no process-global LM).
     lm_override: Option<dsir::LM>,
+    /// Where provider settings come from when no LM was injected: the
+    /// process's by default.
+    lm_settings: LmSettingsSource,
     /// Process boot instant — recovery only sweeps rows older than this.
     booted_at: DateTime<Utc>,
     /// Tenant schemas already swept by restart recovery this process.
@@ -135,10 +148,19 @@ impl RunnerEngine {
             media_backend,
             fanout,
             lm_override: None,
+            lm_settings: Arc::new(process_lm_settings),
             booted_at: Utc::now(),
             recovered: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             reach_tools: reach::registry::all_tools().to_vec(),
         }
+    }
+
+    /// Read provider settings from `source` instead of the process's (a test
+    /// seam: a worker test configures or removes a provider for one engine
+    /// without touching the process environment or the platform default).
+    pub fn with_lm_settings(mut self, source: LmSettingsSource) -> Self {
+        self.lm_settings = source;
+        self
     }
 
     /// Replace the reach tools (a test seam; production uses the registry).
@@ -332,7 +354,7 @@ impl RunnerEngine {
             .map(str::trim)
             .filter(|m| !m.is_empty())
         {
-            let settings = lm::effective_lm_settings().map_err(|_| {
+            let settings = (self.lm_settings)().ok_or_else(|| {
                 StartError::Invalid("model_id requires a configured LM provider".into())
             })?;
             if !lm::catalog_model_ids(&settings)
@@ -1091,6 +1113,7 @@ impl RunnerEngine {
             media_backend: self.media_backend.clone(),
             fanout: self.fanout.clone(),
             lm_override: self.lm_override.clone(),
+            lm_settings: self.lm_settings.clone(),
             ctx,
             booted_at: self.booted_at,
             reach_tools: self.reach_tools.clone(),
@@ -1941,6 +1964,7 @@ struct Spawned {
     media_backend: Option<Arc<MediaBackend>>,
     fanout: Fanout,
     lm_override: Option<dsir::LM>,
+    lm_settings: LmSettingsSource,
     ctx: TenantContext,
     booted_at: DateTime<Utc>,
     reach_tools: Vec<&'static dyn ReachTool>,
@@ -2296,7 +2320,7 @@ impl Spawned {
                 // catalog: provider settings can change between start and
                 // execution, and the stored selector must never name a model
                 // the live config doesn't advertise.
-                let settings = lm::effective_lm_settings().ok();
+                let settings = (self.lm_settings)();
                 let built = match settings.as_ref() {
                     Some(s) if lm::model_offered(s, model_id.as_deref()) => {
                         lm::build_lm_for_model(s, model_id.as_deref()).await.ok()
@@ -2576,7 +2600,10 @@ mod tests {
     // failure stops with `model_not_configured` and a non-empty detail that
     // names a place to act: the admin console on a server, the Cloud AI
     // connect control under Workspace settings, Connections in the local app,
-    // or another model when the chosen one is gone.
+    // or another model when the chosen one is gone. A trigger-started run
+    // stops the same way in the worker's `agent.run` lane, and its job then
+    // finishes once with that code as the reason, never a retry (2e-8,
+    // `lane::segment_outcome`).
     // Validates: Requirements 5.3
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
@@ -2614,6 +2641,20 @@ mod tests {
                     };
                     for place in places {
                         proptest::prop_assert!(detail.contains(place), "{} lacks {}", detail, place);
+                    }
+                    let run_id = uuid::Uuid::nil();
+                    match crate::copilot::conversations::lane::segment_outcome(
+                        run_id,
+                        crate::copilot::conversations::types::RunStatus::Failed.as_str(),
+                        Some(code),
+                    ) {
+                        crate::copilot::conversations::lane::JobOutcome::Complete(result) => {
+                            proptest::prop_assert_eq!(&result["reason"], code);
+                            proptest::prop_assert_eq!(&result["status"], "failed");
+                        }
+                        crate::copilot::conversations::lane::JobOutcome::Fail(f) => {
+                            proptest::prop_assert!(false, "the trigger job was failed: {:?}", f);
+                        }
                     }
                 }
             }

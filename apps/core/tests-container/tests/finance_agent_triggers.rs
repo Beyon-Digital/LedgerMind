@@ -38,6 +38,14 @@
 //! nothing overdue completes the job with no run and no work item, and that a
 //! day with something overdue runs a read-only briefing and raises exactly one
 //! review work item whose fields are fixed and whose figures are the books'.
+//!
+//! Phase 2e-8: the no-provider stop for trigger runs. Proves that with no
+//! provider a document trigger's run fails `model_not_configured` with the
+//! words naming where to set one and `none` as its provider, that its job
+//! finishes after one claim with that reason and is never retried or
+//! dead-lettered, that nothing is proposed or approved and the trigger stays
+//! on, and that once a provider is set the next event runs, records the
+//! provider and model that served it, and shows in the AI usage rollup.
 
 mod common;
 mod finance_harness;
@@ -47,18 +55,20 @@ mod finance_harness;
 mod sup;
 
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration as StdDuration;
 
 use chrono::{Duration, NaiveDate, Utc};
+use core_lib::admin::metrics;
 use core_lib::config::AgentRunSettings;
 use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::lane::AgentRuns;
-use core_lib::copilot::conversations::runner::RunnerEngine;
+use core_lib::copilot::conversations::runner::{LmSettingsSource, RunnerEngine};
 use core_lib::copilot::conversations::store;
 use core_lib::copilot::conversations::sweep;
 use core_lib::copilot::conversations::types::{Run, RunStatus, TriggerKind};
+use core_lib::copilot::lm;
 use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::commercial::documents::service as docs;
@@ -1903,22 +1913,161 @@ async fn a_trigger_paused_while_a_draft_waits_cancels_the_continuation() {
     assert!(model.last_request().is_some(), "the first segment ran");
 }
 
-/// With no provider configured the run stops with the standing code.
+/// An engine whose provider settings the test sets, apart from the process
+/// environment and the platform default, and the handle that sets them.
+fn engine_with_settings_seam(fx: &Fx) -> (Arc<RwLock<Option<lm::LMSettings>>>, RunnerEngine) {
+    let configured: Arc<RwLock<Option<lm::LMSettings>>> = Arc::new(RwLock::new(None));
+    let read = Arc::clone(&configured);
+    let source: LmSettingsSource = Arc::new(move || {
+        read.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    });
+    let engine = RunnerEngine::new(Arc::clone(&fx.harness.registry), None, Fanout::default())
+        .with_lm_settings(source);
+    (configured, engine)
+}
+
+/// 2e-8: with no provider configured, a document trigger's run stops in the
+/// worker lane with the words naming where to set one, records `none` as its
+/// provider, and its job finishes after one claim with the reason, never
+/// retried or dead-lettered. Nothing is proposed or approved and the trigger
+/// stays on: once a provider is set, the next event runs and records the
+/// provider and model that served it, and both runs show in the workspace's AI
+/// usage rollup.
 #[tokio::test]
-async fn no_model_provider_fails_the_run_model_not_configured() {
+async fn no_provider_ends_a_trigger_run_once_and_the_next_event_runs_once_one_is_set() {
     let Some(fx) = sup::sme_support::fixture("lane-no-lm").await else {
         return;
     };
     sup::activate(&fx).await;
-    queued_document_event(&fx, "doc-no-lm").await;
-    let engine = RunnerEngine::new(Arc::clone(&fx.harness.registry), None, Fanout::default());
+    let since = Utc::now() - Duration::minutes(5);
+    let trigger = queued_document_event(&fx, "doc-no-lm").await;
+    let (configured, engine) = engine_with_settings_seam(&fx);
     let lane = lane_over(&fx, engine, limits(2, 1));
+
     lane.pass(&fx).await;
     jobs_finished(&fx, 1).await;
     let run_id = run_for_key(&fx, "doc-no-lm").await;
     let ended = run_row(&fx, run_id).await;
     assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
     assert_eq!(error_code(&ended), "model_not_configured");
+    let detail = lm::no_provider_detail();
+    let error = ended.error.clone().unwrap_or_default();
+    assert_eq!(error["message"], detail, "{error}");
+    assert!(
+        detail.contains("admin console")
+            || lm::NO_PROVIDER_LOCAL_PATH
+                .iter()
+                .all(|label| detail.contains(label)),
+        "{detail}"
+    );
+    assert_eq!(
+        ended.effective_provider_id.as_deref(),
+        Some(lm::PROVIDER_NONE)
+    );
+    assert!(ended.effective_model_id.is_none(), "{ended:?}");
+
+    // The run's failure event carries the same words.
+    let events = store::events_after(
+        &fx.harness.registry,
+        &sup::owner_tctx(&fx, sup::OWNER_SCOPES),
+        run_id,
+        0,
+        100,
+    )
+    .await
+    .expect("events");
+    let failed = events.last().expect("events");
+    assert_eq!(failed.event_type, "run.failed", "{events:?}");
+    assert_eq!(failed.data["message"], detail);
+
+    // The job finished after its one claim, with the reason, never retried.
+    let job = sup::query_value(
+        &fx,
+        format!(
+            "SELECT state::text || '|' || fencing || '|' || attempts || '|' || \
+             (result->>'status') || '|' || (result->>'reason') || '|' || (result->>'run_id') \
+             AS v FROM {} WHERE handler = 'agent.run'",
+            fx.tenant.table("jobs")
+        ),
+    )
+    .await;
+    assert_eq!(
+        job.as_deref(),
+        Some(format!("SUCCEEDED|1|0|failed|model_not_configured|{run_id}").as_str())
+    );
+    assert_eq!(sup::count_where(&fx, "dead_letters", "TRUE").await, 0);
+    let again = lane.pass(&fx).await;
+    assert_eq!(again.processed, 0, "nothing is left to retry: {again:?}");
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 1);
+
+    // Nothing was proposed, approved or called, and the trigger is still on.
+    assert_eq!(
+        sup::count_where(&fx, "ai_write_proposals", &format!("run_id = '{run_id}'")).await,
+        0
+    );
+    assert_eq!(sup::count_where(&fx, "approvals", "TRUE").await, 0);
+    assert_eq!(
+        sup::count_where(&fx, "ai_tool_calls", &format!("run_id = '{run_id}'")).await,
+        0
+    );
+    assert_eq!(
+        reread(&fx, &fx.owner_ctx, &trigger).await["state"],
+        "ACTIVE"
+    );
+
+    // A provider is set for this engine; the next event runs on it.
+    *configured
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lm::LMSettings {
+        provider: lm::PROVIDER_MOCK.to_string(),
+        params: Default::default(),
+    });
+    queue_document_event(&fx, "doc-with-lm").await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 2).await;
+    let second = run_for_key(&fx, "doc-with-lm").await;
+    let served = run_row(&fx, second).await;
+    assert_eq!(
+        served.effective_provider_id.as_deref(),
+        Some(lm::PROVIDER_MOCK),
+        "{served:?}"
+    );
+    let model = served
+        .effective_model_id
+        .clone()
+        .filter(|m| !m.is_empty())
+        .expect("the serving model is recorded");
+    assert_ne!(error_code(&served), "model_not_configured", "{served:?}");
+
+    // Both trigger runs are in the workspace's AI usage rollup.
+    let usage = metrics::tenant_ai_usage(
+        &fx.harness.registry,
+        fx.tenant.tenant_id.to_string(),
+        core_lib::admin::sql::ts_param(since),
+    )
+    .await
+    .expect("usage");
+    let runs_of = |provider: &str, model: &str| {
+        usage
+            .chat
+            .iter()
+            .filter(|row| row.provider_id == provider && row.model_id == model)
+            .map(|row| row.runs)
+            .sum::<i64>()
+    };
+    assert_eq!(runs_of(lm::PROVIDER_MOCK, &model), 1, "{usage:?}");
+    assert_eq!(
+        usage
+            .chat
+            .iter()
+            .filter(|row| row.provider_id == lm::PROVIDER_NONE)
+            .map(|row| row.runs)
+            .sum::<i64>(),
+        1,
+        "{usage:?}"
+    );
 }
 
 /// A run that spends past its fixed token budget stops.

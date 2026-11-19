@@ -261,7 +261,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // ---------------------------------------------------------------------------
 
 /// What a job's execution decided for its row.
-enum JobOutcome {
+#[derive(Debug)]
+pub(crate) enum JobOutcome {
     /// Finish the job with this result (the run's id and status).
     Complete(Value),
     /// The job could not be carried out at all.
@@ -416,6 +417,21 @@ fn retryable(reason: impl Into<String>) -> Failure {
 
 fn result_of(run_id: Uuid, status: &str) -> Value {
     json!({"run_id": run_id, "status": status})
+}
+
+/// How a job ends once its run segment has stopped: finished under its fencing
+/// token, never retried, whatever stopped the run. A failed run's error code
+/// becomes the result's `reason`. A run that found no usable provider is
+/// already failed `model_not_configured` with words naming where to set one
+/// (`RunnerEngine::execute`), so its job ends here once: one document or import
+/// event never turns into retries against the same missing provider, and the
+/// trigger stays on for the next event.
+pub(crate) fn segment_outcome(run_id: Uuid, status: &str, reason: Option<&str>) -> JobOutcome {
+    let mut result = result_of(run_id, status);
+    if let Some(reason) = reason.filter(|_| status == RunStatus::Failed.as_str()) {
+        result["reason"] = json!(reason);
+    }
+    JobOutcome::Complete(result)
 }
 
 impl Inner {
@@ -1058,14 +1074,16 @@ impl Inner {
             }
         };
 
+        // A missing provider stops the run inside `execute`: its effective
+        // provider is recorded (`none`) and it fails `model_not_configured`.
         self.runner.execute(&ctx, run.id).await;
 
         // A segment ends parked or finished. Anything else would be a run
         // stranded `running` with no job left to resume it: end it visibly,
         // unless a person resumed it meanwhile (the fenced failure leaves that
         // run to its continuation job).
-        let mut status = self.status_of(&ctx, run.id).await;
-        if status == RunStatus::Running.as_str() || status == RunStatus::Queued.as_str() {
+        let mut settled = self.settled(&ctx, run.id).await;
+        if settled.0 == RunStatus::Running.as_str() || settled.0 == RunStatus::Queued.as_str() {
             let _ = self
                 .runner
                 .fail_stranded_run(
@@ -1076,9 +1094,9 @@ impl Inner {
                     "the run stopped without finishing or waiting for approval",
                 )
                 .await;
-            status = self.status_of(&ctx, run.id).await;
+            settled = self.settled(&ctx, run.id).await;
         }
-        JobOutcome::Complete(result_of(run.id, &status))
+        segment_outcome(run.id, &settled.0, settled.1.as_deref())
     }
 
     /// Raise the sweep's review item. `None` means it exists. A failure retries
@@ -1177,6 +1195,22 @@ impl Inner {
         match store::get_run(&self.registry, ctx, run_id).await {
             Ok(run) => run.status.as_str().to_string(),
             Err(_) => "unknown".to_string(),
+        }
+    }
+
+    /// The run's status as text and its error code, if it has one; `unknown`
+    /// and no code if it cannot be read.
+    async fn settled(&self, ctx: &TenantContext, run_id: Uuid) -> (String, Option<String>) {
+        match store::get_run(&self.registry, ctx, run_id).await {
+            Ok(run) => {
+                let code = run
+                    .error
+                    .as_ref()
+                    .and_then(|e| e["code"].as_str())
+                    .map(str::to_string);
+                (run.status.as_str().to_string(), code)
+            }
+            Err(_) => ("unknown".to_string(), None),
         }
     }
 
@@ -1434,6 +1468,60 @@ mod tests {
             pool_schema(&ResolvedRoute::SiloDsn("postgres://x".into())),
             None
         );
+    }
+
+    #[test]
+    fn a_run_with_no_usable_provider_finishes_its_job_once_with_the_reason() {
+        use crate::copilot::conversations::runner::resolve_failure;
+        use crate::copilot::lm::ResolveFailure;
+        let run_id = Uuid::new_v4();
+        for failure in [
+            ResolveFailure::NoSettings,
+            ResolveFailure::ModelNotOffered,
+            ResolveFailure::BuildFailed,
+        ] {
+            for local in [None, Some("1")] {
+                let (code, _detail) =
+                    resolve_failure(Some(failure), local).expect("a failure stops the run");
+                match segment_outcome(run_id, RunStatus::Failed.as_str(), Some(code)) {
+                    JobOutcome::Complete(result) => assert_eq!(
+                        result,
+                        json!({
+                            "run_id": run_id,
+                            "status": "failed",
+                            "reason": error_code::MODEL_NOT_CONFIGURED,
+                        }),
+                        "{failure:?} {local:?}"
+                    ),
+                    JobOutcome::Fail(failure) => {
+                        panic!("a no-provider stop must not fail the job: {failure:?}")
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_failed_run_puts_its_code_in_the_job_result() {
+        let run_id = Uuid::new_v4();
+        for status in [
+            RunStatus::Completed,
+            RunStatus::AwaitingApproval,
+            RunStatus::Cancelled,
+        ] {
+            let JobOutcome::Complete(result) =
+                segment_outcome(run_id, status.as_str(), Some("model_not_configured"))
+            else {
+                panic!("{status:?} must finish the job");
+            };
+            assert_eq!(result, result_of(run_id, status.as_str()), "{status:?}");
+        }
+        let JobOutcome::Complete(result) =
+            segment_outcome(run_id, RunStatus::Failed.as_str(), None)
+        else {
+            panic!("a failed run finishes its job");
+        };
+        assert_eq!(result, result_of(run_id, "failed"));
     }
 
     #[test]
