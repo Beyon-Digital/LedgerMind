@@ -410,6 +410,14 @@ pub async fn register(
         .map_err(EnterpriseError::storage)?;
     if let Some(row) = &existing {
         let row = decode_automation(row)?;
+        // A trigger that can no longer run keeps its name, so the same name
+        // is not a replay of it: a replacement needs a new name.
+        if row.action_kind == ActionKind::AgentRun && !row.state.can_still_run() {
+            return Err(EnterpriseError::idempotency_conflict(format!(
+                "automation_name_retired:{}",
+                new.name
+            )));
+        }
         let same = row.profile_id == new.profile_id
             && row.worker_principal_id == new.worker_principal_id
             && row.schedule_kind == new.schedule_kind
@@ -428,16 +436,18 @@ pub async fn register(
         return Ok((row, true));
     }
 
-    // One live trigger of each kind per workspace entity (the unique index
-    // is the backstop; this names the conflict instead of surfacing a
-    // storage error).
+    // One trigger of each kind per workspace entity that can still run (the
+    // unique index is the backstop; this names the conflict instead of
+    // surfacing a storage error). A spent, cancelled or disabled one is
+    // replaced, not revived.
     if new.action_kind == ActionKind::AgentRun {
         let trigger = agent_triggers::parse_action(&new.action)?.trigger;
         let taken = tx
             .query_one(stmt(
                 "SELECT automation_id::text AS automation_id FROM agent_automations \
                  WHERE entity_id = $1::uuid AND action_kind = 'AGENT_RUN' \
-                   AND action->>'trigger' = $2 AND state <> 'CANCELLED'",
+                   AND action->>'trigger' = $2 \
+                   AND state IN ('NEEDS_REVIEW', 'ACTIVE', 'SUSPENDED')",
                 vec![ctx.entity_id().to_string().into(), trigger.as_str().into()],
             ))
             .await

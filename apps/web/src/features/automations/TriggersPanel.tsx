@@ -16,6 +16,7 @@ import {
   TriggerError,
   dailyCap,
   findTrigger,
+  latestTrigger,
   pauseTrigger,
   runsAs,
   runsToday,
@@ -33,7 +34,7 @@ const PROBLEM: Record<TriggerFailure, string> = {
   failed: "Could not change this. Nothing was applied, so you can try again.",
 };
 
-type Change = { def: TriggerDef; row: AutomationRead | undefined; to: "on" | "paused" };
+type Change = { def: TriggerDef; rows: readonly AutomationRead[]; to: "on" | "paused" };
 
 export function TriggersPanel(): React.JSX.Element {
   const tenant = useActiveTenant();
@@ -56,10 +57,8 @@ export function TriggersPanel(): React.JSX.Element {
     });
 
   const change = useMutation({
-    mutationFn: ({ def, row, to }: Change) =>
-      to === "on"
-        ? turnOnTrigger(def, row, refetch)
-        : pauseTrigger(row as AutomationRead, def.kind, refetch),
+    mutationFn: ({ def, rows, to }: Change) =>
+      to === "on" ? turnOnTrigger(def, rows, refetch) : pauseTrigger(def.kind, rows, refetch),
     onSuccess: (_row, { def, to }) => {
       setProblem("");
       setAnnounce(`${def.title} ${to === "on" ? "turned on" : "paused"}`);
@@ -110,7 +109,7 @@ export function TriggersPanel(): React.JSX.Element {
         <ul className="flex flex-col divide-y divide-border border-y border-border">
           {TRIGGERS.map((def) => {
             const row = findTrigger(rows, def.kind);
-            const status = triggerStatus(row);
+            const status = triggerStatus(row, latestTrigger(rows, def.kind));
             const pending = change.isPending && change.variables?.def.kind === def.kind;
             const person = runsAs(row, me);
             return (
@@ -140,16 +139,17 @@ export function TriggersPanel(): React.JSX.Element {
                   </p>
                   {status === "limit_reached" ? (
                     <p className="text-sm text-text-2">
-                      It reached its lifetime run limit and will not start new runs.
+                      The last one reached its lifetime run limit and starts no new runs. Turning it
+                      on sets up a new one.
                     </p>
                   ) : null}
                 </div>
-                {status === "limit_reached" ? null : status === "on" ? (
+                {status === "on" ? (
                   <Button
                     variant="secondary"
                     disabled={pending}
                     aria-label={`Pause ${def.title}`}
-                    onClick={() => change.mutate({ def, row, to: "paused" })}
+                    onClick={() => change.mutate({ def, rows, to: "paused" })}
                   >
                     {pending ? "Pausing…" : "Pause"}
                   </Button>
@@ -158,7 +158,7 @@ export function TriggersPanel(): React.JSX.Element {
                     variant="secondary"
                     disabled={pending}
                     aria-label={`Turn on ${def.title}`}
-                    onClick={() => change.mutate({ def, row, to: "on" })}
+                    onClick={() => change.mutate({ def, rows, to: "on" })}
                   >
                     {pending ? "Turning on…" : "Turn on"}
                   </Button>

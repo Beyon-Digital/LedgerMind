@@ -20,8 +20,8 @@ use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecution
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::copilot::act_gate;
 use core_lib::finance::copilot::enterprise::{
-    activate_automation, admit_event, admit_event_on, cancel_automation, dispatch_due,
-    get_automation, register_automation, suspend_automation, trigger_profile, ActionKind, Admit,
+    activate_automation, admit_event, admit_event_on, cancel_automation, disable_automation,
+    dispatch_due, get_automation, register_automation, suspend_automation, trigger_profile, ActionKind, Admit,
     ApprovalMode, EnterpriseError, NewAutomation, ScheduleKind, Trigger,
 };
 use core_lib::finance::copilot::reach::gate as reach_gate;
@@ -662,6 +662,106 @@ async fn the_lifetime_budget_exhausts_the_trigger_exactly_at_max_runs() {
     assert_eq!(jobs_for(&fx, "agent.run").await, 2);
     // Exhausted is terminal: it cannot be turned back on.
     assert!(activate(&fx, &fx.owner_ctx, &row).await.is_err());
+}
+
+#[tokio::test]
+async fn a_spent_disabled_or_cancelled_trigger_is_replaced_by_a_new_one_never_revived() {
+    let Some(fx) = sup::sme_support::fixture("trig-replace").await else {
+        return;
+    };
+    let owner = &fx.owner_ctx;
+    let day = Utc::now().date_naive();
+
+    // Spend the whole lifetime budget: EXHAUSTED is terminal and cannot be
+    // cancelled, so it must not hold the kind's slot.
+    let spent = active_trigger(&fx, Trigger::DocumentRegistered, "documents", 50, 1).await;
+    admit(&fx, Trigger::DocumentRegistered, None, "spent-1", Some(day)).await;
+    let spent = reread(&fx, owner, &spent).await;
+    assert_eq!(spent["state"], "EXHAUSTED");
+    let err = cancel_automation(
+        &fx.harness.registry,
+        owner,
+        "cancel-spent",
+        id_of(&spent["automation_id"]),
+        version_of(&spent),
+    )
+    .await
+    .expect_err("a spent trigger cannot be cancelled");
+    assert_eq!(err.code(), FORBIDDEN);
+
+    // The old name is retired: it is not a replay of the dead row.
+    let err = register(
+        &fx,
+        owner,
+        &trigger_row(Trigger::DocumentRegistered, "documents", 50, 1),
+    )
+    .await
+    .expect_err("a spent trigger's name is retired");
+    assert_eq!(err.code(), IDEMPOTENCY_CONFLICT);
+    assert_eq!(err.reason(), "automation_name_retired:documents");
+
+    // A new name registers and turns on; events reach it, not the spent row.
+    let second = active_trigger(&fx, Trigger::DocumentRegistered, "documents 2", 50, 5).await;
+    assert_eq!(second["state"], "ACTIVE");
+    assert!(matches!(
+        admit(&fx, Trigger::DocumentRegistered, None, "spent-2", Some(day)).await,
+        Admit::Enqueued { .. }
+    ));
+    assert_eq!(reread(&fx, owner, &second).await["runs_count"], 1);
+    assert_eq!(reread(&fx, owner, &spent).await["runs_count"], 1);
+
+    // While the new one can still run, another of the kind is refused.
+    let err = register(
+        &fx,
+        owner,
+        &trigger_row(Trigger::DocumentRegistered, "documents 3", 50, 5),
+    )
+    .await
+    .expect_err("one live trigger per kind");
+    assert_eq!(
+        err.reason(),
+        "trigger_already_registered:DOCUMENT_REGISTERED"
+    );
+
+    // A disabled trigger can never be activated, so it frees the slot too.
+    let bank = register(
+        &fx,
+        owner,
+        &trigger_row(Trigger::BankImportCommitted, "bank", 5, 10),
+    )
+    .await
+    .expect("bank");
+    let disabled = disable_automation(
+        &fx.harness.registry,
+        owner,
+        "disable-bank",
+        id_of(&bank["automation_id"]),
+        version_of(&bank),
+    )
+    .await
+    .expect("disable");
+    assert_eq!(automation_of(&disabled)["state"], "DISABLED");
+    assert!(activate(&fx, owner, automation_of(&disabled))
+        .await
+        .is_err());
+    let bank2 = register(
+        &fx,
+        owner,
+        &trigger_row(Trigger::BankImportCommitted, "bank 2", 5, 10),
+    )
+    .await
+    .expect("a disabled trigger does not block a new one");
+    activate(&fx, owner, &bank2).await.expect("activate");
+
+    // The disabled row keeps its name, which stays retired.
+    let err = register(
+        &fx,
+        owner,
+        &trigger_row(Trigger::BankImportCommitted, "bank", 5, 10),
+    )
+    .await
+    .expect_err("a disabled trigger's name is retired");
+    assert_eq!(err.reason(), "automation_name_retired:bank");
 }
 
 #[tokio::test]

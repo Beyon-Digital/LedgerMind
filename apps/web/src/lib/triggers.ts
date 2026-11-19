@@ -2,10 +2,13 @@
 //! from the automations list, and how to turn one on or pause it.
 //!
 //! A trigger is an automation whose action is `AGENT_RUN`. Turning one on
-//! registers it if the workspace has none yet and then activates it; the
-//! person who activates it is the person it acts as. Pausing suspends it.
-//! Every change sends the row's `expected_version`, and a change that lost a
-//! race is retried once on a fresh read.
+//! registers it if the workspace has none that can still run and then
+//! activates it; the person who activates it is the person it acts as.
+//! Pausing suspends it. A trigger that used up its run limit, was cancelled or
+//! was disabled never runs again: turning the kind on registers a new one
+//! under a fresh name (the old name stays with the old row). Every change
+//! sends the row's `expected_version`, and a change that lost a race is
+//! retried once on a fresh read.
 
 import {
   ApiError,
@@ -83,29 +86,55 @@ export const STATUS_LABEL: Record<TriggerStatus, string> = {
   limit_reached: "Run limit reached",
 };
 
-/** The live row of one trigger kind, newest first, or undefined. */
+const isTriggerOf = (row: AutomationRead, kind: TriggerKind): boolean =>
+  row.action_kind === "AGENT_RUN" && row.action?.trigger === kind;
+
+/** A row holds its kind's slot only while it can still run. */
+const CAN_STILL_RUN: ReadonlySet<string> = new Set(["NEEDS_REVIEW", "ACTIVE", "SUSPENDED"]);
+
+/** The row of one trigger kind that can still run, or undefined. */
 export function findTrigger(
   rows: readonly AutomationRead[],
   kind: TriggerKind,
 ): AutomationRead | undefined {
-  return rows.find(
-    (row) =>
-      row.action_kind === "AGENT_RUN" && row.action?.trigger === kind && row.state !== "CANCELLED",
-  );
+  return rows.find((row) => isTriggerOf(row, kind) && CAN_STILL_RUN.has(row.state));
 }
 
-export function triggerStatus(row: AutomationRead | undefined): TriggerStatus {
+/** The newest row of one trigger kind in any state (the list is newest first). */
+export function latestTrigger(
+  rows: readonly AutomationRead[],
+  kind: TriggerKind,
+): AutomationRead | undefined {
+  return rows.find((row) => isTriggerOf(row, kind));
+}
+
+/** `row` is the trigger that can still run; `latest` is the newest of its kind,
+ * which tells a spent trigger from one never set up. */
+export function triggerStatus(
+  row: AutomationRead | undefined,
+  latest?: AutomationRead,
+): TriggerStatus {
   switch (row?.state) {
     case "ACTIVE":
       return "on";
     case "SUSPENDED":
       return "paused";
-    case "EXHAUSTED":
-      return "limit_reached";
+    case undefined:
+      return latest?.state === "EXHAUSTED" ? "limit_reached" : "not_set_up";
     default:
-      // Never registered, registered but never turned on, or disabled.
+      // Registered but never turned on.
       return "not_set_up";
   }
+}
+
+/** The first name of this trigger no row of the workspace uses: a retired row
+ * keeps its name for good. */
+export function freshName(def: TriggerDef, rows: readonly AutomationRead[]): string {
+  const used = new Set(rows.map((row) => row.name));
+  if (!used.has(def.name)) return def.name;
+  let n = 2;
+  while (used.has(`${def.name} (${n})`)) n += 1;
+  return `${def.name} (${n})`;
 }
 
 /** The day cap a row carries, falling back to the trigger's default. */
@@ -176,11 +205,11 @@ async function post(
   return automation;
 }
 
-function register(def: TriggerDef, options: CallOptions): Promise<AutomationRead> {
+function register(def: TriggerDef, name: string, options: CallOptions): Promise<AutomationRead> {
   return post(
     "agent.automation.register",
     {
-      name: def.name,
+      name,
       profile_id: def.profile_id,
       book_id: null,
       schedule_kind: def.schedule_kind,
@@ -206,48 +235,50 @@ function transition(
   );
 }
 
-/** Run `attempt` on the row we have; if it lost a race, read again and try once
+/** Run `attempt` on the rows we have; if it lost a race, read again and try once
  * more on what is there now. */
 async function withOneRetry(
-  row: AutomationRead | undefined,
-  kind: TriggerKind,
+  rows: readonly AutomationRead[],
   refetch: () => Promise<readonly AutomationRead[]>,
-  attempt: (row: AutomationRead | undefined) => Promise<AutomationRead>,
+  attempt: (rows: readonly AutomationRead[]) => Promise<AutomationRead>,
 ): Promise<AutomationRead> {
   try {
-    return await attempt(row);
+    return await attempt(rows);
   } catch (e) {
     if (!(e instanceof TriggerError) || e.kind !== "changed") throw e;
-    return attempt(findTrigger(await refetch(), kind));
+    return attempt(await refetch());
   }
 }
 
-/** Turn a trigger on: register it if the workspace has none, then activate. */
+/** Turn a trigger on: register it if the workspace has none that can still run,
+ * then activate. */
 export function turnOnTrigger(
   def: TriggerDef,
-  row: AutomationRead | undefined,
+  rows: readonly AutomationRead[],
   refetch: () => Promise<readonly AutomationRead[]>,
   options: CallOptions = {},
 ): Promise<AutomationRead> {
-  return withOneRetry(row, def.kind, refetch, async (current) => {
+  return withOneRetry(rows, refetch, async (current) => {
+    const live = findTrigger(current, def.kind);
     // Someone else turned it on while we were looking: nothing left to do.
-    if (current?.state === "ACTIVE") return current;
-    const registered = current ?? (await register(def, options));
+    if (live?.state === "ACTIVE") return live;
+    const registered = live ?? (await register(def, freshName(def, current), options));
     return transition("agent.automation.activate", registered, options);
   });
 }
 
 /** Pause a trigger that is on. */
 export function pauseTrigger(
-  row: AutomationRead,
   kind: TriggerKind,
+  rows: readonly AutomationRead[],
   refetch: () => Promise<readonly AutomationRead[]>,
   options: CallOptions = {},
 ): Promise<AutomationRead> {
-  return withOneRetry(row, kind, refetch, async (current) => {
-    if (!current) throw new TriggerError("changed");
+  return withOneRetry(rows, refetch, async (current) => {
+    const live = findTrigger(current, kind);
+    if (!live) throw new TriggerError("changed");
     // Already paused by someone else: nothing left to do.
-    if (current.state !== "ACTIVE") return current;
-    return transition("agent.automation.suspend", current, options);
+    if (live.state !== "ACTIVE") return live;
+    return transition("agent.automation.suspend", live, options);
   });
 }

@@ -132,6 +132,13 @@ impl AutomationState {
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::Exhausted | Self::Cancelled)
     }
+
+    /// Whether the row can still reach ACTIVE. Only such a trigger row holds
+    /// its kind's slot (migration 000164): a spent, cancelled or disabled one
+    /// never runs again, so a fresh trigger of the same kind may replace it.
+    pub fn can_still_run(&self) -> bool {
+        matches!(self, Self::NeedsReview | Self::Active | Self::Suspended)
+    }
 }
 
 /// How an automation's semantics were established.

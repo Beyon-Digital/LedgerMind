@@ -18,6 +18,7 @@ vi.mock("../../lib/auth-session", async () => {
 });
 
 import type { AutomationRead } from "../../lib/finance";
+import { TRIGGERS, freshName, type TriggerDef } from "../../lib/triggers";
 import { TriggersPanel } from "./TriggersPanel";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -215,13 +216,74 @@ describe("TriggersPanel", () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
-  it("offers no button once a trigger has used its lifetime budget", async () => {
-    api.list.mockResolvedValue([row({ trigger: "DAILY_SWEEP", state: "EXHAUSTED" })]);
+  it("says a trigger reached its limit and turning it on registers a new one under a fresh name", async () => {
+    const user = userEvent.setup();
+    const spent = row({
+      trigger: "DAILY_SWEEP",
+      state: "EXHAUSTED",
+      name: "AI trigger: daily review",
+    });
+    api.list.mockResolvedValue([spent]);
+    const registered = row({
+      trigger: "DAILY_SWEEP",
+      automation_id: "auto-new",
+      state: "NEEDS_REVIEW",
+      row_version: 1,
+      run_as_user_id: null,
+    });
+    post
+      .mockResolvedValueOnce(receipt(registered) as never)
+      .mockResolvedValueOnce(receipt({ ...registered, state: "ACTIVE", row_version: 2 }) as never);
     renderPanel();
     await screen.findByText("Daily review");
     const daily = item("Daily review");
     expect(within(daily).getByText("Run limit reached")).toBeVisible();
-    expect(within(daily).queryByRole("button")).not.toBeInTheDocument();
+
+    await user.click(within(daily).getByRole("button", { name: "Turn on Daily review" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[0]?.[0]).toBe("agent.automation.register");
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ name: "AI trigger: daily review (2)" });
+    expect(post.mock.calls[1]?.[1]).toEqual({ automation_id: "auto-new", expect_version: 1 });
+  });
+
+  it("treats a cancelled or disabled trigger as not set up and never revives it", async () => {
+    const user = userEvent.setup();
+    api.list.mockResolvedValue([
+      row({ trigger: "BANK_IMPORT_COMMITTED", state: "DISABLED", automation_id: "auto-off" }),
+      row({
+        trigger: "DOCUMENT_REGISTERED",
+        state: "CANCELLED",
+        automation_id: "auto-cancelled",
+        name: "AI trigger: documents you upload",
+      }),
+    ]);
+    const registered = row({
+      trigger: "BANK_IMPORT_COMMITTED",
+      automation_id: "auto-new",
+      state: "NEEDS_REVIEW",
+      row_version: 1,
+    });
+    post
+      .mockResolvedValueOnce(receipt(registered) as never)
+      .mockResolvedValueOnce(receipt({ ...registered, state: "ACTIVE", row_version: 2 }) as never);
+    renderPanel();
+    await screen.findByText("Bank imports");
+    expect(within(item("Bank imports")).getByText("Not set up")).toBeVisible();
+    expect(within(item("Documents you upload")).getByText("Not set up")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Turn on Bank imports" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    // Registered anew; the disabled row is never activated.
+    expect(post.mock.calls[0]?.[0]).toBe("agent.automation.register");
+    expect(post.mock.calls[1]?.[1]).toEqual({ automation_id: "auto-new", expect_version: 1 });
+  });
+
+  it("picks the first name no row uses", () => {
+    const def = TRIGGERS[0] as TriggerDef;
+    const named = (name: string) => row({ trigger: "DOCUMENT_REGISTERED", name });
+    expect(freshName(def, [])).toBe(def.name);
+    expect(freshName(def, [named(def.name)])).toBe(`${def.name} (2)`);
+    expect(freshName(def, [named(def.name), named(`${def.name} (2)`)])).toBe(`${def.name} (3)`);
   });
 
   it("shows a loading state, then an error with a retry that reads again", async () => {
