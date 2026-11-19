@@ -13,6 +13,12 @@
 //! or `spf=pass` for an envelope sender domain, that is aligned with the From
 //! domain: the same domain, or a parent of it (`example.com` signs for
 //! `billing.example.com`). A single-label domain never aligns.
+//!
+//! Comments and quoted strings never count. A resinfo is tokenised outside
+//! quoted strings (so `"a@vendor.com x"@attacker.com` stays one value), and a
+//! property value that carries a quote or a backslash is ignored outright:
+//! the domain a check vouched for is read only from a plain value, and only
+//! when it is a well-formed domain name.
 
 /// Which check produced the aligned pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +81,7 @@ pub fn evaluate(results: &[&str], authserv_id: &str, from_domain: &str) -> AuthO
         return AuthOutcome::Fail(AuthFailure::NoResults);
     };
     let cleaned = strip_comments(top);
-    let mut parts = split_unquoted(&cleaned, ';').into_iter();
+    let mut parts = split_unquoted(&cleaned, |c| c == ';').into_iter();
     let id = parts
         .next()
         .and_then(|head| head.split_whitespace().next().map(str::to_ascii_lowercase))
@@ -94,14 +100,15 @@ pub fn evaluate(results: &[&str], authserv_id: &str, from_domain: &str) -> AuthO
         let domain = match result.method.as_str() {
             "dkim" => result
                 .prop("header.d")
-                .or_else(|| result.prop("header.i").map(domain_of))
-                .map(str::to_string),
-            "spf" => result
-                .prop("smtp.mailfrom")
-                .map(|v| domain_of(v).to_string()),
+                .filter(|d| !d.contains('@'))
+                .or_else(|| result.prop("header.i").and_then(domain_of)),
+            "spf" => result.prop("smtp.mailfrom").and_then(domain_of),
             _ => continue,
         };
-        let Some(domain) = domain.map(|d| d.trim_end_matches('.').to_ascii_lowercase()) else {
+        let Some(domain) = domain
+            .map(|d| d.trim_end_matches('.').to_ascii_lowercase())
+            .filter(|d| plain_domain(d))
+        else {
             continue;
         };
         let method = if result.method == "dkim" {
@@ -133,8 +140,19 @@ pub fn aligned(authenticated: &str, from: &str) -> bool {
 }
 
 /// The domain part of `user@domain` or `@domain`; a bare domain as itself.
-fn domain_of(value: &str) -> &str {
-    value.rsplit_once('@').map(|(_, d)| d).unwrap_or(value)
+/// Values are plain (a quoted value never reaches here), so the last `@` is
+/// the separator.
+fn domain_of(value: &str) -> Option<&str> {
+    Some(value.rsplit_once('@').map(|(_, d)| d).unwrap_or(value)).filter(|d| !d.is_empty())
+}
+
+/// Letters, digits, hyphens and dots only, no empty label, at most 253 bytes.
+fn plain_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain
+            .split('.')
+            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 struct ResInfo {
@@ -153,9 +171,12 @@ impl ResInfo {
     }
 }
 
-/// `method[/version]=result [reason=...] [ptype.property=value ...]`.
+/// `method[/version]=result [reason=...] [ptype.property=value ...]`,
+/// tokenised outside quoted strings. A value with a quote or a backslash in
+/// it is dropped (it can hide a different domain than it shows).
 fn parse_resinfo(raw: &str) -> Option<ResInfo> {
-    let mut tokens = raw.split_whitespace();
+    let tokens = split_unquoted(raw, char::is_whitespace);
+    let mut tokens = tokens.iter().filter(|t| !t.is_empty());
     let (method, result) = tokens.next()?.split_once('=')?;
     let method = method
         .split('/')
@@ -165,7 +186,8 @@ fn parse_resinfo(raw: &str) -> Option<ResInfo> {
     let result = result.to_ascii_lowercase();
     let props = tokens
         .filter_map(|t| t.split_once('='))
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim_matches('"').to_string()))
+        .filter(|(_, v)| !v.contains(['"', '\\']))
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
         .collect();
     Some(ResInfo {
         method,
@@ -211,20 +233,33 @@ fn strip_comments(raw: &str) -> String {
     out
 }
 
-/// Split on `sep` outside quoted strings.
-fn split_unquoted(raw: &str, sep: char) -> Vec<String> {
+/// Split where `is_sep` holds outside quoted strings; a backslash inside a
+/// quoted string escapes the next character (so `\"` never ends it).
+fn split_unquoted(raw: &str, is_sep: impl Fn(char) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
+    let mut escaped = false;
     for ch in raw.chars() {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        if ch == sep && !quoted {
-            out.push(current.trim().to_string());
-            current.clear();
-        } else {
+        if escaped {
+            escaped = false;
             current.push(ch);
+            continue;
+        }
+        match ch {
+            '\\' if quoted => {
+                escaped = true;
+                current.push(ch);
+            }
+            '"' => {
+                quoted = !quoted;
+                current.push(ch);
+            }
+            _ if !quoted && is_sep(ch) => {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
         }
     }
     out.push(current.trim().to_string());
@@ -325,6 +360,56 @@ mod tests {
             evaluate(&[h], ID, "vendor.com"),
             AuthOutcome::Fail(AuthFailure::NotPassed)
         );
+    }
+
+    #[test]
+    fn a_quoted_local_part_cannot_smuggle_another_domain() {
+        // The envelope sender is `"billing@vendor.com x"@attacker.com`: its
+        // domain is attacker.com, never vendor.com.
+        let h = "mx.example.net; spf=pass smtp.mailfrom=\"billing@vendor.com x\"@attacker.com";
+        assert_eq!(
+            evaluate(&[h], ID, "vendor.com"),
+            AuthOutcome::Fail(AuthFailure::NotPassed)
+        );
+        // The same through DKIM's `header.i` fallback, and a quoted `header.d`.
+        let h = "mx.example.net; dkim=pass header.i=\"x@vendor.com y\"@attacker.com";
+        assert_eq!(
+            evaluate(&[h], ID, "vendor.com"),
+            AuthOutcome::Fail(AuthFailure::NotPassed)
+        );
+        let h = "mx.example.net; dkim=pass header.d=\"vendor.com\"";
+        assert_eq!(
+            evaluate(&[h], ID, "vendor.com"),
+            AuthOutcome::Fail(AuthFailure::NotPassed)
+        );
+        // An escaped quote does not end a quoted string early, so the pass
+        // inside it is still not a resinfo.
+        let h = "mx.example.net; spf=fail reason=\"a\\\" ; dkim=pass header.d=vendor.com ; b\"";
+        assert_eq!(
+            evaluate(&[h], ID, "vendor.com"),
+            AuthOutcome::Fail(AuthFailure::NotPassed)
+        );
+        // A plain envelope sender in the same header still passes.
+        let h = "mx.example.net; spf=pass smtp.mailfrom=billing@vendor.com";
+        assert_eq!(
+            evaluate(&[h], ID, "vendor.com"),
+            pass(AuthMethod::Spf, "vendor.com")
+        );
+    }
+
+    #[test]
+    fn a_malformed_domain_never_passes() {
+        for value in [
+            "header.d=vendor.com@x",
+            "header.d=vend_or.com",
+            "header.d=vendor..com",
+        ] {
+            let h = format!("mx.example.net; dkim=pass {value}");
+            assert!(
+                !evaluate(&[h.as_str()], ID, "vendor.com").passed(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

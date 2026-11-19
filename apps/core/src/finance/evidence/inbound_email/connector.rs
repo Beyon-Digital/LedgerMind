@@ -19,20 +19,33 @@
 //! reached was settled. Anything transient (database, storage, authority)
 //! leaves it unread, and the next pull redoes it: the inbox answers what was
 //! settled and the command keys replay what already ran, so nothing registers
-//! twice. Mail that names no workspace this worker serves, or cannot be read
-//! as a message, is dropped and logged (there is no workspace to audit it in).
+//! twice. A refusal of one attachment by the commands themselves (a redacted
+//! document it deduplicates to, say) is not transient: it would refuse the
+//! same way on every pull, so it is settled with the message and audited as a
+//! refused attachment. A message that still fails [`PARK_AFTER`] pulls in a
+//! row is parked: left unread but skipped by the fetch for [`PARK_FOR`], so it
+//! cannot hold one of the batch's slots on every pull and starve the mail
+//! behind it. Mail that names no workspace this worker serves, or cannot be
+//! read as a message, is dropped and logged (there is no workspace to audit
+//! it in).
+//!
+//! Memory is bounded per pull: the fetch stops taking whole messages once
+//! `max_pull_bytes` are held (the first is always taken), routing reads
+//! headers only, and each message's attachments are decoded, delivered and
+//! dropped before the next message is read.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::decide::{self, Inputs, RejectReason, RouteRow, Verdict};
+use super::decide::{self, MessageView, RejectReason, RouteRow, Verdict};
 use super::message::{self, AttachmentLimits, MailFacts};
 use super::{InboundAddress, AUDIT_CHANNEL, CONNECTOR_ID, DOCUMENT_TYPE, OP_RECEIVE};
 use crate::db::routing::{self, Target};
@@ -45,6 +58,7 @@ use crate::finance::commands::audit::{append_audit, NewAudit};
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::types::{AuditPhase, OutcomeKind, ReceiptState};
 use crate::finance::commands::uow::Execution;
+use crate::finance::context::error as vocab;
 use crate::finance::evidence::service;
 use crate::finance::evidence::types::{
     EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
@@ -83,11 +97,25 @@ impl std::fmt::Display for MailSourceError {
 
 pub type MailFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, MailSourceError>> + Send + 'a>>;
 
+/// What one fetch asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct FetchRequest<'a> {
+    /// Most messages returned.
+    pub limit: usize,
+    /// A message larger than this is returned headers-only.
+    pub max_bytes: usize,
+    /// Most bytes held across the returned messages: once the next one would
+    /// pass it, the fetch stops (the first message is always returned).
+    pub budget: usize,
+    /// Messages to leave out (parked).
+    pub skip: &'a [MailHandle],
+}
+
 /// Where mail comes from: IMAP in production, a scripted mailbox in tests.
 pub trait MailSource: Send + Sync {
-    /// Up to `limit` unread messages, oldest first, each whole when it is at
-    /// most `max_bytes` and headers-only otherwise. Reading marks nothing.
-    fn fetch(&self, limit: usize, max_bytes: usize) -> MailFuture<'_, Vec<FetchedMail>>;
+    /// Unread messages, oldest first, within the request's bounds. Reading
+    /// marks nothing.
+    fn fetch<'a>(&'a self, request: FetchRequest<'a>) -> MailFuture<'a, Vec<FetchedMail>>;
     /// Mark these messages read so they are not fetched again.
     fn settle<'a>(&'a self, handles: &'a [MailHandle]) -> MailFuture<'a, ()>;
 }
@@ -108,12 +136,15 @@ pub struct IntakePolicy {
     pub batch: usize,
     /// Messages larger than this are read headers-only and refused.
     pub max_message_bytes: usize,
+    /// Most raw bytes one pull holds (the first message is always taken).
+    pub max_pull_bytes: usize,
     pub limits: AttachmentLimits,
 }
 
 impl IntakePolicy {
-    /// The production bounds: 20 messages a pull, 40 MiB a message, and an
-    /// attachment no larger than both the media cap and the parser's cap.
+    /// The production bounds: 20 messages and 64 MiB a pull, 40 MiB a
+    /// message, and an attachment no larger than both the media cap and the
+    /// parser's cap.
     pub fn new(
         mailbox: InboundAddress,
         authserv_id: String,
@@ -130,6 +161,7 @@ impl IntakePolicy {
             interval,
             batch: 20,
             max_message_bytes: 40 * 1024 * 1024,
+            max_pull_bytes: 64 * 1024 * 1024,
             limits: AttachmentLimits { max_bytes },
         }
     }
@@ -151,6 +183,8 @@ pub struct PullReport {
     pub dropped: usize,
     /// Messages left unread for the next pull after a transient failure.
     pub deferred: usize,
+    /// Of those, messages parked by this pull (failed [`PARK_AFTER`] pulls).
+    pub parked: usize,
     /// Messages marked read.
     pub settled: usize,
 }
@@ -161,6 +195,67 @@ pub struct InboundMail {
     backend: Arc<MediaBackend>,
     policy: IntakePolicy,
     last_pull: Mutex<Option<Instant>>,
+    deferrals: Mutex<Deferrals>,
+}
+
+/// Failed pulls in a row after which a message is parked.
+pub const PARK_AFTER: u32 = 3;
+/// How long a parked message is skipped before it is tried again.
+pub const PARK_FOR: Duration = Duration::from_secs(30 * 60);
+/// A failure record not renewed for this long is forgotten.
+const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Messages whose delivery failed, by mailbox handle. In memory only: a
+/// restarted worker tries every unread message again.
+#[derive(Debug, Default)]
+struct Deferrals {
+    entries: HashMap<String, Deferral>,
+}
+
+#[derive(Debug)]
+struct Deferral {
+    failures: u32,
+    last: Instant,
+    parked_until: Option<Instant>,
+}
+
+impl Deferrals {
+    /// The handles the fetch skips now.
+    fn parked(&self, now: Instant) -> Vec<MailHandle> {
+        self.entries
+            .iter()
+            .filter(|(_, d)| d.parked_until.is_some_and(|until| until > now))
+            .map(|(h, _)| MailHandle(h.clone()))
+            .collect()
+    }
+
+    /// Record a failed delivery; `true` when this parks the message. A
+    /// message that fails again after its parking ran out is parked again.
+    fn failed(&mut self, handle: &MailHandle, now: Instant) -> bool {
+        let entry = self.entries.entry(handle.0.clone()).or_insert(Deferral {
+            failures: 0,
+            last: now,
+            parked_until: None,
+        });
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last = now;
+        if entry.failures >= PARK_AFTER {
+            entry.parked_until = Some(now + PARK_FOR);
+            return true;
+        }
+        false
+    }
+
+    fn settled(&mut self, handle: &MailHandle) {
+        self.entries.remove(&handle.0);
+    }
+
+    fn forget_stale(&mut self, now: Instant) {
+        self.entries.retain(|_, d| {
+            now.duration_since(d.last) < FORGET_AFTER
+                || d.parked_until.is_some_and(|until| until > now)
+        });
+    }
 }
 
 enum Outcome {
@@ -181,8 +276,24 @@ fn dep(what: &str, e: impl std::fmt::Display) -> JobsError {
     JobsError::dependency(format!("{what}:{e}"))
 }
 
+/// A command's failure, keeping its code so [`transient`] can classify it.
 fn command_failure(what: &str, e: CommandError) -> JobsError {
-    JobsError::dependency(format!("{what}:{}:{}", e.code(), e.reason()))
+    JobsError::new(e.code(), format!("{what}:{}", e.reason()), e.next_action())
+}
+
+/// Whether a failure is the system being unavailable (the message is retried
+/// on the next pull) rather than a refusal of this attachment, which would
+/// refuse the same way on every pull.
+fn transient(code: &str) -> bool {
+    matches!(
+        code,
+        vocab::DEPENDENCY_UNAVAILABLE
+            | vocab::RETRYABLE_CONFLICT
+            | vocab::WRITE_IN_PROGRESS
+            | vocab::OUTCOME_UNKNOWN
+            | vocab::VERSION_CONFLICT
+            | vocab::UNAUTHENTICATED
+    )
 }
 
 impl InboundMail {
@@ -196,7 +307,14 @@ impl InboundMail {
             backend,
             policy,
             last_pull: Mutex::new(None),
+            deferrals: Mutex::new(Deferrals::default()),
         }
+    }
+
+    fn deferrals(&self) -> MutexGuard<'_, Deferrals> {
+        self.deferrals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// One pull now, whatever the interval. `tenants` are the served tenants.
@@ -208,9 +326,20 @@ impl InboundMail {
         stop: &AtomicBool,
     ) -> Result<PullReport, JobsError> {
         let mut report = PullReport::default();
+        let skip = {
+            let mut deferrals = self.deferrals();
+            let now = Instant::now();
+            deferrals.forget_stale(now);
+            deferrals.parked(now)
+        };
         let fetched = self
             .source
-            .fetch(self.policy.batch, self.policy.max_message_bytes)
+            .fetch(FetchRequest {
+                limit: self.policy.batch,
+                max_bytes: self.policy.max_message_bytes,
+                budget: self.policy.max_pull_bytes,
+                skip: &skip,
+            })
             .await
             .map_err(|e| dep("mail_source_fetch", e))?;
         report.fetched = fetched.len();
@@ -218,39 +347,42 @@ impl InboundMail {
             return Ok(report);
         }
 
-        let mut read: Vec<(MailHandle, Option<MailFacts>)> = Vec::with_capacity(fetched.len());
-        let mut tokens: Vec<String> = Vec::new();
-        for mail in fetched {
-            match message::read(
-                &mail.raw,
-                mail.truncated,
-                &self.policy.mailbox,
-                &self.policy.authserv_id,
-                self.policy.limits,
-            ) {
-                Ok(facts) => {
-                    tokens.extend(facts.tokens.iter().cloned());
-                    read.push((mail.handle, Some(facts)));
-                }
-                Err(why) => {
-                    tracing::warn!(reason = why.code(), "email-in: unreadable message dropped");
-                    read.push((mail.handle, None));
-                }
-            }
-        }
+        // The batch's routes, from the headers alone: no part is decoded
+        // before the message's turn comes.
+        let mut tokens: Vec<String> = fetched
+            .iter()
+            .flat_map(|mail| message::route_tokens(&mail.raw, &self.policy.mailbox))
+            .collect();
         tokens.sort();
         tokens.dedup();
         let routes = load_routes(registry, principal, tenants, &tokens).await?;
 
         let mut settle: Vec<MailHandle> = Vec::new();
-        for (handle, facts) in read {
+        for mail in fetched {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let Some(facts) = facts else {
-                report.dropped += 1;
-                settle.push(handle);
-                continue;
+            let FetchedMail {
+                handle,
+                raw,
+                truncated,
+            } = mail;
+            let read = message::read(
+                &raw,
+                truncated,
+                &self.policy.mailbox,
+                &self.policy.authserv_id,
+                self.policy.limits,
+            );
+            drop(raw);
+            let facts = match read {
+                Ok(facts) => facts,
+                Err(why) => {
+                    tracing::warn!(reason = why.code(), "email-in: unreadable message dropped");
+                    report.dropped += 1;
+                    settle.push(handle);
+                    continue;
+                }
             };
             let routed: Vec<&RouteRow> = decide::candidates(&facts.tokens, &routes)
                 .into_iter()
@@ -290,9 +422,18 @@ impl InboundMail {
                 }
             }
             if handled {
+                self.deferrals().settled(&handle);
                 settle.push(handle);
             } else {
                 report.deferred += 1;
+                let parked = self.deferrals().failed(&handle, Instant::now());
+                if parked {
+                    report.parked += 1;
+                    tracing::warn!(
+                        message = %&facts.message_key[..16],
+                        "email-in: delivery keeps failing; left unread and skipped for a while"
+                    );
+                }
             }
         }
         if !settle.is_empty() {
@@ -376,15 +517,14 @@ impl InboundMail {
                 sender_active,
             } => (route_active, sender_active),
         };
-        let verdict = decide::decide(Inputs {
-            route_active,
-            truncated: facts.truncated,
-            from_present: facts.from.is_some(),
-            sender_active,
+        let view = MessageView {
+            tokens: &facts.tokens,
+            from: facts.from.as_deref(),
             auth: &facts.auth,
+            truncated: facts.truncated,
             usable_attachments: facts.attachments.len(),
-        });
-        match verdict {
+        };
+        match decide::verdict(&view, route_active, sender_active) {
             Verdict::Reject(reason) => {
                 self.settle_rejected(registry, &ctx, target, facts, principal, reason)
                     .await
@@ -416,6 +556,7 @@ impl InboundMail {
                 "from": facts.from,
                 "attachments": facts.attachments.len(),
                 "refused_attachments": refused_json(facts),
+                "refused_count": facts.refused_total,
             }),
         );
         let new = inbox_row(ctx, facts);
@@ -456,74 +597,40 @@ impl InboundMail {
         principal: Uuid,
     ) -> Result<Outcome, JobsError> {
         let mut documents: Vec<Value> = Vec::with_capacity(facts.attachments.len());
+        let mut not_registered: Vec<Value> = Vec::new();
         for attachment in &facts.attachments {
-            let (media_id, bucket, object_key) = self
-                .store(registry, ctx, &target, facts, attachment)
-                .await?;
-            let input = RecordDocumentInput {
-                document_type: DOCUMENT_TYPE.to_string(),
-                origin_channel: OriginChannel::Email,
-                received_at: None,
-                retention_class: RetentionClass::Accounting,
-                book_id: None,
-                source_media_object_id: Some(media_id),
-                source_bucket: bucket,
-                source_object_key: object_key,
-                checksum_sha256: attachment.sha256.clone(),
-                encryption_status: EncryptionStatus::Unknown,
-                detail: json!({
-                    "email": {
-                        "from": facts.from,
-                        "filename": attachment.filename,
-                        "message_key": facts.message_key,
-                    }
-                }),
-                size_bytes: Some(attachment.bytes.len() as i64),
-                version_media_object_id: Some(media_id),
-            };
-            let registered = service::record_document(
-                registry,
-                ctx,
-                &command_key("register", ctx, facts, &attachment.sha256),
-                input,
-            )
-            .await
-            .map_err(|e| command_failure("email_in_register", e))?;
-            let evidence_id = succeeded_uuid(&registered, "evidence_id")?;
-            // Never AI-assisted: inbound mail is not sent to a model for
-            // suggestions. The parser's run is what the document trigger
-            // (when the workspace turned it on) acts on.
-            let extraction = service::start_extraction(
-                registry,
-                ctx,
-                &command_key("extract", ctx, facts, &attachment.sha256),
-                evidence_id,
-                false,
-                false,
-            )
-            .await
-            .map_err(|e| command_failure("email_in_extract", e))?;
-            let job_id = succeeded_uuid(&extraction, "job_id")?;
-            documents.push(json!({
-                "evidence_id": evidence_id.to_string(),
-                "extraction_job_id": job_id.to_string(),
-                "filename": attachment.filename,
-                "sha256": attachment.sha256,
-            }));
+            match self
+                .register_one(registry, ctx, &target, facts, attachment)
+                .await
+            {
+                Ok(document) => documents.push(document),
+                Err(e) if !transient(e.code()) => not_registered.push(json!({
+                    "filename": attachment.filename,
+                    "reason": "not_registered",
+                    "size": attachment.bytes.len(),
+                    "error": bounded(&format!("{}:{}", e.code(), e.reason()), 160),
+                })),
+                Err(e) => return Err(e),
+            }
         }
 
-        let refused_audit = (!facts.refused.is_empty()).then(|| {
+        let mut refused = refused_json(facts);
+        refused.extend(not_registered.iter().cloned());
+        let refused_count = facts.refused_total + not_registered.len();
+        let refused_audit = (refused_count > 0).then(|| {
             refusal_audit(
                 ctx,
                 principal,
                 facts,
                 "ATTACHMENT_REFUSED",
-                "Some attachments were not registered: too large, empty, of a kind that \
-                 cannot be read, or over the per-message limit.",
+                "Not every attachment was registered: too large, empty, of a kind that \
+                 cannot be read, over the per-message limit, or refused when it was \
+                 registered.",
                 json!({
                     "message_key": facts.message_key,
                     "from": facts.from,
-                    "refused_attachments": refused_json(facts),
+                    "refused_attachments": refused,
+                    "refused_count": refused_count,
                 }),
             )
         });
@@ -532,7 +639,8 @@ impl InboundMail {
         let receipt = json!({
             "accepted": true,
             "documents": documents,
-            "refused_attachments": refused_json(facts),
+            "refused_attachments": refused,
+            "refused_count": refused_count,
         });
         routing::with_tenant_connection(registry, target, move |tx| {
             Box::pin(async move {
@@ -552,6 +660,70 @@ impl InboundMail {
         })
         .await?;
         Ok(Outcome::Accepted { documents: count })
+    }
+
+    /// Store, register and extract one attachment; the document's receipt
+    /// entry. A non-[`transient`] error is a refusal of this attachment.
+    async fn register_one(
+        &self,
+        registry: &DbRegistry,
+        ctx: &ResolvedExecutionContext,
+        target: &Target,
+        facts: &MailFacts,
+        attachment: &message::Attachment,
+    ) -> Result<Value, JobsError> {
+        let (media_id, bucket, object_key) =
+            self.store(registry, ctx, target, facts, attachment).await?;
+        let input = RecordDocumentInput {
+            document_type: DOCUMENT_TYPE.to_string(),
+            origin_channel: OriginChannel::Email,
+            received_at: None,
+            retention_class: RetentionClass::Accounting,
+            book_id: None,
+            source_media_object_id: Some(media_id),
+            source_bucket: bucket,
+            source_object_key: object_key,
+            checksum_sha256: attachment.sha256.clone(),
+            encryption_status: EncryptionStatus::Unknown,
+            detail: json!({
+                "email": {
+                    "from": facts.from,
+                    "filename": attachment.filename,
+                    "message_key": facts.message_key,
+                }
+            }),
+            size_bytes: Some(attachment.bytes.len() as i64),
+            version_media_object_id: Some(media_id),
+        };
+        let registered = service::record_document(
+            registry,
+            ctx,
+            &command_key("register", ctx, facts, &attachment.sha256),
+            input,
+        )
+        .await
+        .map_err(|e| command_failure("email_in_register", e))?;
+        let evidence_id = succeeded_uuid(&registered, "evidence_id")?;
+        // Never AI-assisted: inbound mail is not sent to a model for
+        // suggestions. The parser's run is what the document trigger
+        // (when the workspace turned it on) acts on.
+        let extraction = service::start_extraction(
+            registry,
+            ctx,
+            &command_key("extract", ctx, facts, &attachment.sha256),
+            evidence_id,
+            false,
+            false,
+        )
+        .await
+        .map_err(|e| command_failure("email_in_extract", e))?;
+        let job_id = succeeded_uuid(&extraction, "job_id")?;
+        Ok(json!({
+            "evidence_id": evidence_id.to_string(),
+            "extraction_job_id": job_id.to_string(),
+            "filename": attachment.filename,
+            "sha256": attachment.sha256,
+        }))
     }
 
     /// Store one attachment's bytes under a key derived from the message and
@@ -655,8 +827,8 @@ impl PassSource for InboundMail {
                 failed: r.deferred,
                 dead_lettered: 0,
                 detail: Some(format!(
-                    "accepted:{} documents:{} rejected:{} duplicates:{} dropped:{}",
-                    r.accepted, r.documents, r.rejected, r.duplicates, r.dropped
+                    "accepted:{} documents:{} rejected:{} duplicates:{} dropped:{} parked:{}",
+                    r.accepted, r.documents, r.rejected, r.duplicates, r.dropped, r.parked
                 )),
             })
         })
@@ -763,6 +935,7 @@ fn inbox_row(ctx: &ResolvedExecutionContext, facts: &MailFacts) -> NewInboxMessa
                 "sha256": a.sha256,
             })).collect::<Vec<_>>(),
             "refused_attachments": refused_json(facts),
+            "refused_count": facts.refused_total,
         }),
         payload_ref: None,
         handler: None,
@@ -781,6 +954,8 @@ fn auth_json(facts: &MailFacts) -> Value {
     }
 }
 
+/// The named refused attachments (at most `MAX_REFUSED_LISTED`; the count
+/// travels beside them).
 fn refused_json(facts: &MailFacts) -> Vec<Value> {
     facts
         .refused
@@ -856,13 +1031,23 @@ fn command_key(
     format!("email-in:{what}:{}", &digest[..40])
 }
 
-/// The uuid field of a command's succeeded result.
+/// At most `max` bytes of `text`, cut on a character boundary.
+fn bounded(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// The uuid field of a command's succeeded result. A receipt that settled
+/// otherwise is the command's recorded refusal, so it is not transient.
 fn succeeded_uuid(exec: &Execution, field: &str) -> Result<Uuid, JobsError> {
     let receipt = match exec {
         Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
     };
     if receipt.state != ReceiptState::Succeeded {
-        return Err(JobsError::dependency(format!(
+        return Err(JobsError::forbidden(format!(
             "email_in_{}:{}",
             receipt.operation,
             receipt.error_code.as_deref().unwrap_or("not_succeeded")
@@ -875,4 +1060,85 @@ fn succeeded_uuid(exec: &Execution, field: &str) -> Result<Uuid, JobsError> {
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| JobsError::dependency(format!("email_in_{}_result", receipt.operation)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle(n: u32) -> MailHandle {
+        MailHandle(format!("1:{n}"))
+    }
+
+    #[test]
+    fn a_message_is_parked_after_repeated_failures_and_tried_again_later() {
+        let mut d = Deferrals::default();
+        let t0 = Instant::now();
+        for n in 1..PARK_AFTER {
+            assert!(!d.failed(&handle(1), t0), "failure {n} does not park");
+            assert!(d.parked(t0).is_empty());
+        }
+        assert!(d.failed(&handle(1), t0), "the last failure parks it");
+        assert_eq!(d.parked(t0), vec![handle(1)]);
+        // Other messages are unaffected.
+        assert!(!d.failed(&handle(2), t0));
+        assert_eq!(d.parked(t0), vec![handle(1)]);
+
+        // Once the parking runs out it is fetched again; one more failure
+        // parks it again straight away.
+        let later = t0 + PARK_FOR + Duration::from_secs(1);
+        assert!(d.parked(later).is_empty());
+        assert!(d.failed(&handle(1), later));
+        assert_eq!(d.parked(later), vec![handle(1)]);
+
+        // Settling forgets it.
+        d.settled(&handle(1));
+        assert!(d.parked(later).is_empty());
+    }
+
+    #[test]
+    fn stale_failure_records_are_forgotten_but_parked_ones_are_kept() {
+        let mut d = Deferrals::default();
+        let t0 = Instant::now();
+        d.failed(&handle(1), t0);
+        for _ in 0..PARK_AFTER {
+            d.failed(&handle(2), t0);
+        }
+        let much_later = t0 + FORGET_AFTER + Duration::from_secs(1);
+        d.forget_stale(t0 + Duration::from_secs(1));
+        assert_eq!(d.entries.len(), 2);
+        d.forget_stale(much_later);
+        assert!(d.entries.is_empty(), "both are stale and no longer parked");
+    }
+
+    #[test]
+    fn only_unavailability_is_transient() {
+        for code in [
+            vocab::DEPENDENCY_UNAVAILABLE,
+            vocab::RETRYABLE_CONFLICT,
+            vocab::WRITE_IN_PROGRESS,
+            vocab::OUTCOME_UNKNOWN,
+        ] {
+            assert!(transient(code), "{code}");
+        }
+        for code in [
+            vocab::FORBIDDEN,
+            vocab::RESOURCE_NOT_FOUND,
+            vocab::IDEMPOTENCY_CONFLICT,
+            vocab::FEATURE_UNAVAILABLE,
+        ] {
+            assert!(!transient(code), "{code}");
+        }
+        // A command refusal keeps its code through the connector's mapping.
+        let e = command_failure("x", CommandError::forbidden("evidence_redacted"));
+        assert_eq!(e.code(), vocab::FORBIDDEN);
+        assert_eq!(e.reason(), "x:evidence_redacted");
+    }
+
+    #[test]
+    fn bounded_cuts_on_a_character_boundary() {
+        assert_eq!(bounded("abcdef", 4), "abcd");
+        assert_eq!(bounded("ab", 4), "ab");
+        assert_eq!(bounded("aé", 2), "a");
+    }
 }

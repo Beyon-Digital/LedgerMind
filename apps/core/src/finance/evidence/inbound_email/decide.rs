@@ -1,6 +1,11 @@
 //! The email-in decision: which workspace a message is for, and whether its
-//! attachments may be registered there. Pure, so the property test checks the
-//! exact functions the connector runs.
+//! attachments may be registered there. Pure. The connector runs
+//! [`candidates`] and then [`verdict`] per route, exactly as [`plan`] does;
+//! the property test drives [`plan`] with an oracle for "is From an ACTIVE
+//! sender of this entity". What the connector feeds `verdict` instead (the
+//! route and sender rows it reads for that one entity) is proven against
+//! real Postgres, including a sender verified only by another entity of the
+//! same workspace (`finance_inbound_email.rs`).
 //!
 //! A message is delivered to every entity whose route token it was addressed
 //! to, and to no other. In each one it is accepted only when that route is
@@ -135,18 +140,27 @@ pub fn plan(
         .map(|route| Delivery {
             tenant_id: route.tenant_id,
             entity_id: route.entity_id,
-            verdict: decide(Inputs {
-                route_active: route.active,
-                truncated: mail.truncated,
-                from_present: mail.from.is_some(),
-                sender_active: mail
-                    .from
+            verdict: verdict(
+                mail,
+                route.active,
+                mail.from
                     .is_some_and(|from| sender_active(route.entity_id, from)),
-                auth: mail.auth,
-                usable_attachments: mail.usable_attachments,
-            }),
+            ),
         })
         .collect()
+}
+
+/// The verdict for one message at one routed entity, given whether that
+/// entity's route is ACTIVE and whether From is one of ITS ACTIVE senders.
+pub fn verdict(mail: &MessageView<'_>, route_active: bool, sender_active: bool) -> Verdict {
+    decide(Inputs {
+        route_active,
+        truncated: mail.truncated,
+        from_present: mail.from.is_some(),
+        sender_active: mail.from.is_some() && sender_active,
+        auth: mail.auth,
+        usable_attachments: mail.usable_attachments,
+    })
 }
 
 #[cfg(test)]

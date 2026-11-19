@@ -16,6 +16,10 @@ use crate::media::backend::{sanitize_filename, sha256_hex};
 pub const MAX_ROUTES_PER_MESSAGE: usize = 4;
 /// Most attachments one message may register.
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Most refused attachments named in the inbox row, its receipt and its
+/// audit row. A sender controls how many parts a message has; the rest are
+/// only counted, so a message can never outgrow the inbox's size bound.
+pub const MAX_REFUSED_LISTED: usize = 20;
 
 /// One attachment that may become a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +52,10 @@ pub struct MailFacts {
     pub tokens: Vec<String>,
     pub auth: AuthOutcome,
     pub attachments: Vec<Attachment>,
+    /// The first [`MAX_REFUSED_LISTED`] refused attachments.
     pub refused: Vec<RefusedAttachment>,
+    /// Every refused attachment, listed or not.
+    pub refused_total: usize,
     /// Only the headers were read because the message is over the size cap.
     pub truncated: bool,
 }
@@ -101,39 +108,17 @@ pub fn read(
 
     let from = single_address(message.from());
 
-    // Recipients: the provider's delivery headers first, then To and Cc.
-    let mut recipients: Vec<String> = Vec::new();
-    let mut auth_results: Vec<&str> = Vec::new();
-    for header in message.headers() {
-        let name = header.name.as_str();
-        let raw_value = message
-            .raw_message()
-            .get(header.offset_start as usize..header.offset_end as usize)
-            .and_then(|v| std::str::from_utf8(v).ok());
-        let Some(value) = raw_value else { continue };
-        if name.eq_ignore_ascii_case("Authentication-Results") {
-            auth_results.push(value);
-        } else if name.eq_ignore_ascii_case("Delivered-To")
-            || name.eq_ignore_ascii_case("X-Original-To")
-        {
-            recipients.push(value.to_string());
-        }
-    }
-    for list in [message.to(), message.cc()].into_iter().flatten() {
-        for addr in list.iter() {
-            if let Some(a) = addr.address.as_deref() {
-                recipients.push(a.to_string());
-            }
-        }
-    }
-    let mut tokens: Vec<String> = Vec::new();
-    for r in &recipients {
-        if let Some(token) = normalize_address(r).and_then(|a| address.token_in(&a)) {
-            if !tokens.contains(&token) && tokens.len() < MAX_ROUTES_PER_MESSAGE {
-                tokens.push(token);
-            }
-        }
-    }
+    let tokens = tokens_in(&message, address);
+    let auth_results: Vec<&str> = message
+        .headers()
+        .iter()
+        .filter(|h| {
+            h.name
+                .as_str()
+                .eq_ignore_ascii_case("Authentication-Results")
+        })
+        .filter_map(|h| raw_header_value(&message, h))
+        .collect();
 
     let auth = match &from {
         Some(f) => {
@@ -144,7 +129,7 @@ pub fn read(
     };
 
     let mut attachments: Vec<Attachment> = Vec::new();
-    let mut refused: Vec<RefusedAttachment> = Vec::new();
+    let mut refused = Refusals::default();
     if !truncated {
         for part in message.attachments() {
             let filename = sanitize_filename(part.attachment_name().unwrap_or("attachment"));
@@ -164,28 +149,16 @@ pub fn read(
                 // Inline images and other body furniture are not documents;
                 // only an explicit attachment of an unsupported kind is refused.
                 if disposition_attachment {
-                    refused.push(RefusedAttachment {
-                        filename,
-                        reason: "unsupported_type",
-                        size: bytes.len(),
-                    });
+                    refused.push(filename, "unsupported_type", bytes.len());
                 }
                 continue;
             };
             if bytes.is_empty() {
-                refused.push(RefusedAttachment {
-                    filename,
-                    reason: "empty",
-                    size: 0,
-                });
+                refused.push(filename, "empty", 0);
                 continue;
             }
             if bytes.len() > limits.max_bytes {
-                refused.push(RefusedAttachment {
-                    filename,
-                    reason: "too_large",
-                    size: bytes.len(),
-                });
+                refused.push(filename, "too_large", bytes.len());
                 continue;
             }
             let sha256 = sha256_hex(bytes);
@@ -193,11 +166,7 @@ pub fn read(
                 continue;
             }
             if attachments.len() >= MAX_ATTACHMENTS {
-                refused.push(RefusedAttachment {
-                    filename,
-                    reason: "too_many",
-                    size: bytes.len(),
-                });
+                refused.push(filename, "too_many", bytes.len());
                 continue;
             }
             attachments.push(Attachment {
@@ -215,9 +184,82 @@ pub fn read(
         tokens,
         auth,
         attachments,
-        refused,
+        refused: refused.listed,
+        refused_total: refused.total,
         truncated,
     })
+}
+
+/// The route tokens a raw message was addressed to, read from its headers
+/// only (no part is decoded). The connector looks a whole batch's tokens up
+/// before it reads any message in full.
+pub fn route_tokens(raw: &[u8], address: &InboundAddress) -> Vec<String> {
+    MessageParser::default()
+        .parse_headers(raw)
+        .map(|m| tokens_in(&m, address))
+        .unwrap_or_default()
+}
+
+/// Recipients: the provider's delivery headers first, then To and Cc; the
+/// distinct tokens on the configured mailbox, at most
+/// [`MAX_ROUTES_PER_MESSAGE`].
+fn tokens_in(message: &mail_parser::Message<'_>, address: &InboundAddress) -> Vec<String> {
+    let mut recipients: Vec<String> = message
+        .headers()
+        .iter()
+        .filter(|h| {
+            let name = h.name.as_str();
+            name.eq_ignore_ascii_case("Delivered-To") || name.eq_ignore_ascii_case("X-Original-To")
+        })
+        .filter_map(|h| raw_header_value(message, h).map(str::to_string))
+        .collect();
+    for list in [message.to(), message.cc()].into_iter().flatten() {
+        for addr in list.iter() {
+            if let Some(a) = addr.address.as_deref() {
+                recipients.push(a.to_string());
+            }
+        }
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for r in &recipients {
+        if let Some(token) = normalize_address(r).and_then(|a| address.token_in(&a)) {
+            if !tokens.contains(&token) && tokens.len() < MAX_ROUTES_PER_MESSAGE {
+                tokens.push(token);
+            }
+        }
+    }
+    tokens
+}
+
+/// A header's value exactly as it was sent (unfolded by nobody).
+fn raw_header_value<'m>(
+    message: &'m mail_parser::Message<'_>,
+    header: &mail_parser::Header<'_>,
+) -> Option<&'m str> {
+    message
+        .raw_message()
+        .get(header.offset_start as usize..header.offset_end as usize)
+        .and_then(|v| std::str::from_utf8(v).ok())
+}
+
+/// Refused attachments: the first [`MAX_REFUSED_LISTED`] named, all counted.
+#[derive(Default)]
+struct Refusals {
+    listed: Vec<RefusedAttachment>,
+    total: usize,
+}
+
+impl Refusals {
+    fn push(&mut self, filename: String, reason: &'static str, size: usize) {
+        self.total += 1;
+        if self.listed.len() < MAX_REFUSED_LISTED {
+            self.listed.push(RefusedAttachment {
+                filename,
+                reason,
+                size,
+            });
+        }
+    }
 }
 
 /// The one From address, or `None` when there is not exactly one.
@@ -343,6 +385,33 @@ mod tests {
         assert!(facts.attachments.is_empty());
         let reasons: Vec<&str> = facts.refused.iter().map(|r| r.reason).collect();
         assert_eq!(reasons, vec!["too_large", "unsupported_type", "empty"]);
+    }
+
+    #[test]
+    fn a_flood_of_refused_parts_is_counted_but_only_the_first_are_named() {
+        let name = format!("{}.exe", "n".repeat(90));
+        let parts: String = (0..250)
+            .map(|_| part("application/x-msdownload", "attachment", &name, "MZ"))
+            .collect();
+        let raw = mail(
+            &headers("a@vendor.com", &format!("bills+{TOKEN}@in.example.com")),
+            &parts,
+        );
+        let facts = read(&raw, false, &address(), AUTHSERV, limits()).expect("read");
+        assert_eq!(facts.refused_total, 250);
+        assert_eq!(facts.refused.len(), MAX_REFUSED_LISTED);
+        assert!(facts.attachments.is_empty());
+    }
+
+    #[test]
+    fn the_header_only_token_read_matches_the_full_read() {
+        let raw = mail(
+            &headers("a@vendor.com", &format!("bills+{TOKEN}@in.example.com")),
+            &part("application/pdf", "attachment", "b.pdf", "%PDF"),
+        );
+        let facts = read(&raw, false, &address(), AUTHSERV, limits()).expect("read");
+        assert_eq!(route_tokens(&raw, &address()), facts.tokens);
+        assert!(route_tokens(b"not a message", &address()).is_empty());
     }
 
     #[test]

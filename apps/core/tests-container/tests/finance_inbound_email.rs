@@ -9,6 +9,13 @@
 //! while the rest of the message registers; mail to no known address is
 //! dropped; and a verified bill email becomes a non-assisted extraction, then
 //! the document trigger's run, then a draft bill parked for a person.
+//!
+//! Review fixes: a sender verified only by another entity of the same
+//! workspace is not trusted here; a flood of refused parts is settled and
+//! audited (never left unread over the inbox's size bound); an attachment the
+//! commands refuse (a redacted duplicate) is settled as a refused attachment;
+//! a message that keeps failing is parked so it does not hold a batch slot;
+//! and one pull holds at most its byte budget.
 
 mod common;
 mod finance_harness;
@@ -32,7 +39,8 @@ use core_lib::finance::copilot::enterprise::{
     NewAutomation, Trigger,
 };
 use core_lib::finance::evidence::inbound_email::connector::{
-    FetchedMail, InboundMail, IntakePolicy, MailFuture, MailHandle, MailSource, PullReport,
+    FetchRequest, FetchedMail, InboundMail, IntakePolicy, MailFuture, MailHandle, MailSource,
+    PullReport, PARK_AFTER,
 };
 use core_lib::finance::evidence::inbound_email::message::AttachmentLimits;
 use core_lib::finance::evidence::inbound_email::{self as email_in, InboundAddress};
@@ -80,17 +88,24 @@ impl FakeMailbox {
 }
 
 impl MailSource for FakeMailbox {
-    fn fetch(&self, limit: usize, max_bytes: usize) -> MailFuture<'_, Vec<FetchedMail>> {
+    fn fetch<'a>(&'a self, request: FetchRequest<'a>) -> MailFuture<'a, Vec<FetchedMail>> {
         let seen = self.seen.lock().unwrap().clone();
+        let mut held = 0usize;
         let out: Vec<FetchedMail> = self
             .mail
             .lock()
             .unwrap()
             .iter()
             .filter(|(h, _)| !seen.contains(h))
-            .take(limit)
+            .filter(|(h, _)| !request.skip.contains(&MailHandle(h.clone())))
+            .take(request.limit)
+            .take_while(|(_, raw)| {
+                let first = held == 0;
+                held += raw.len().min(request.max_bytes);
+                first || held <= request.budget
+            })
             .map(|(h, raw)| {
-                let truncated = raw.len() > max_bytes;
+                let truncated = raw.len() > request.max_bytes;
                 let raw = if truncated {
                     let end = raw
                         .windows(4)
@@ -124,19 +139,31 @@ struct Rig {
     connector: InboundMail,
 }
 
-fn rig() -> Rig {
-    let mailbox = Arc::new(FakeMailbox::default());
-    let backend = Arc::new(MediaBackend::Local {
-        root: std::env::temp_dir().join(format!("ledgermind-email-in-{}", Uuid::new_v4())),
-    });
-    let policy = IntakePolicy {
+fn policy() -> IntakePolicy {
+    IntakePolicy {
         mailbox: InboundAddress::parse(MAILBOX).expect("mailbox"),
         authserv_id: AUTHSERV.into(),
         interval: StdDuration::ZERO,
         batch: 20,
         max_message_bytes: 8 * 1024,
+        max_pull_bytes: 1024 * 1024,
         limits: AttachmentLimits { max_bytes: 1024 },
-    };
+    }
+}
+
+fn rig() -> Rig {
+    rig_with(policy(), None)
+}
+
+/// A rig with its own bounds, and optionally a media root that cannot be
+/// written (every attachment store fails, as a storage outage would).
+fn rig_with(policy: IntakePolicy, media_root: Option<std::path::PathBuf>) -> Rig {
+    let mailbox = Arc::new(FakeMailbox::default());
+    let backend = Arc::new(MediaBackend::Local {
+        root: media_root.unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("ledgermind-email-in-{}", Uuid::new_v4()))
+        }),
+    });
     let connector = InboundMail::new(mailbox.clone(), backend.clone(), policy);
     Rig {
         mailbox,
@@ -630,6 +657,324 @@ async fn an_oversize_attachment_or_message_is_refused_and_a_retired_or_unknown_a
     assert_eq!(rig.mailbox.unread(), 0);
     // The stored bytes are the accepted attachment only.
     assert_eq!(sup::count_where(&fx, "media_objects", "TRUE").await, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Review fixes
+// ---------------------------------------------------------------------------
+
+/// A message with `n` explicitly attached parts of a kind that is never
+/// registered, each with a long name.
+fn junk_parts(n: usize) -> Vec<Part> {
+    (0..n)
+        .map(|i| Part {
+            ctype: "application/x-msdownload",
+            name: format!("{i:04}-{}.exe", "n".repeat(86)),
+            body: "MZ".into(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sender_verified_for_another_entity_of_the_workspace_is_not_trusted_here() {
+    let Some(fx) = sup::sme_support::fixture("email-two-entities").await else {
+        return;
+    };
+    // Entity A (the workspace's own) has an address but has verified nobody.
+    let to_a = rotate(&fx).await;
+    // Entity B, in the same tenant schema, has its own address and has
+    // verified the sender. This worker does not serve B.
+    let entity_b = Uuid::new_v4();
+    let token_b = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
+    sup::exec_sql(
+        &fx,
+        format!(
+            "INSERT INTO {} (route_id, entity_id, token, created_by) VALUES ('{}', '{entity_b}', \
+             '{token_b}', '{}')",
+            fx.tenant.table("inbound_email_routes"),
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    sup::exec_sql(
+        &fx,
+        format!(
+            "INSERT INTO {} (sender_id, entity_id, address_normalized, added_by) \
+             VALUES ('{}', '{entity_b}', '{SENDER}', '{}')",
+            fx.tenant.table("inbound_email_senders"),
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    let to_b = format!("bills+{token_b}@in.example.com");
+    let rig = rig();
+    let attached = [pdf("bill.pdf", "BILL")];
+
+    // To A: B's verification does not count for A.
+    rig.mailbox.deliver(mail(
+        "to-a@vendor.com",
+        SENDER,
+        &to_a,
+        &dkim_pass("vendor.com"),
+        &attached,
+    ));
+    // To B only: not a workspace this worker serves, so nothing is decided.
+    rig.mailbox.deliver(mail(
+        "to-b@vendor.com",
+        SENDER,
+        &to_b,
+        &dkim_pass("vendor.com"),
+        &attached,
+    ));
+    let report = rig.pull(&fx).await;
+    assert_eq!(
+        (report.rejected, report.accepted, report.dropped),
+        (1, 0, 1)
+    );
+    assert_eq!(refusals(&fx, "SENDER_UNVERIFIED").await, 1);
+    assert_eq!(email_documents(&fx).await, 0);
+    assert_eq!(sup::count_where(&fx, "media_objects", "TRUE").await, 0);
+    assert_eq!(
+        sup::count_where(&fx, "inbox_messages", &format!("entity_id = '{entity_b}'")).await,
+        0,
+        "B was never decided"
+    );
+    assert_eq!(
+        sup::count_where(
+            &fx,
+            "inbox_messages",
+            &format!("entity_id = '{}' AND state = 'REJECTED'", fx.entity_id)
+        )
+        .await,
+        1
+    );
+
+    // Once A verifies the sender itself, the same kind of mail registers in A.
+    add_sender(&fx, SENDER).await;
+    rig.mailbox.deliver(mail(
+        "to-a-2@vendor.com",
+        SENDER,
+        &to_a,
+        &dkim_pass("vendor.com"),
+        &attached,
+    ));
+    let report = rig.pull(&fx).await;
+    assert_eq!((report.accepted, report.documents), (1, 1));
+    assert_eq!(rig.mailbox.unread(), 0);
+}
+
+#[tokio::test]
+async fn a_flood_of_refused_parts_is_settled_and_audited_not_left_unread() {
+    let Some(fx) = sup::sme_support::fixture("email-flood").await else {
+        return;
+    };
+    let to = set_up(&fx).await;
+    let rig = rig_with(
+        IntakePolicy {
+            max_message_bytes: 1024 * 1024,
+            ..policy()
+        },
+        None,
+    );
+
+    // A stranger floods 250 refused parts: refused for the sender, and the
+    // refused list is named only up to its bound.
+    rig.mailbox.deliver(mail(
+        "flood-1@stranger.org",
+        "x@stranger.org",
+        &to,
+        &dkim_pass("stranger.org"),
+        &junk_parts(250),
+    ));
+    // A verified sender's bill with the same flood beside it registers the
+    // bill and audits the rest.
+    let mut parts = junk_parts(250);
+    parts.push(pdf("bill.pdf", "FLOODED-BILL"));
+    rig.mailbox.deliver(mail(
+        "flood-2@vendor.com",
+        SENDER,
+        &to,
+        &dkim_pass("vendor.com"),
+        &parts,
+    ));
+    let report = rig.pull(&fx).await;
+    assert_eq!(
+        (
+            report.rejected,
+            report.accepted,
+            report.documents,
+            report.deferred
+        ),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(rig.mailbox.unread(), 0, "both are settled");
+    assert_eq!(refusals(&fx, "SENDER_UNVERIFIED").await, 1);
+    assert_eq!(refusals(&fx, "ATTACHMENT_REFUSED").await, 1);
+    assert_eq!(email_documents(&fx).await, 1);
+    let counted = sup::query_value(
+        &fx,
+        format!(
+            "SELECT string_agg((payload->>'refused_count') || '/' || \
+                    jsonb_array_length(payload->'refused_attachments')::text, ',' \
+                    ORDER BY state) AS v \
+             FROM {} WHERE connector_id = 'email.imap'",
+            fx.tenant.table("inbox_messages")
+        ),
+    )
+    .await;
+    assert_eq!(counted.as_deref(), Some("250/20,250/20"));
+    let audited = sup::query_value(
+        &fx,
+        format!(
+            "SELECT (detail->>'refused_count') AS v FROM {} \
+             WHERE error_code = 'ATTACHMENT_REFUSED'",
+            fx.tenant.table("command_audit_events")
+        ),
+    )
+    .await;
+    assert_eq!(audited.as_deref(), Some("250"));
+}
+
+#[tokio::test]
+async fn an_attachment_the_commands_refuse_is_settled_as_refused() {
+    let Some(fx) = sup::sme_support::fixture("email-redacted").await else {
+        return;
+    };
+    let to = set_up(&fx).await;
+    let rig = rig();
+    rig.mailbox.deliver(mail(
+        "first@vendor.com",
+        SENDER,
+        &to,
+        &dkim_pass("vendor.com"),
+        &[pdf("bill.pdf", "SAME-BYTES")],
+    ));
+    assert_eq!(rig.pull(&fx).await.documents, 1);
+    // A person redacts it; the vendor then sends the identical file again,
+    // with a second, new one beside it.
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET redacted_at = NOW(), redaction_reason = 'test', \
+             row_version = row_version + 1 WHERE origin_channel = 'EMAIL'",
+            fx.tenant.table("evidence_objects")
+        ),
+    )
+    .await;
+    rig.mailbox.deliver(mail(
+        "again@vendor.com",
+        SENDER,
+        &to,
+        &dkim_pass("vendor.com"),
+        &[pdf("bill.pdf", "SAME-BYTES"), pdf("new.pdf", "NEW-BYTES")],
+    ));
+    let report = rig.pull(&fx).await;
+    assert_eq!(
+        (
+            report.accepted,
+            report.documents,
+            report.deferred,
+            report.settled
+        ),
+        (1, 1, 0, 1)
+    );
+    assert_eq!(rig.mailbox.unread(), 0);
+    assert_eq!(refusals(&fx, "ATTACHMENT_REFUSED").await, 1);
+    let refused = sup::query_value(
+        &fx,
+        format!(
+            "SELECT receipt->'refused_attachments'->0->>'error' AS v FROM {} \
+             WHERE connector_id = 'email.imap' AND receipt->>'refused_count' = '1'",
+            fx.tenant.table("inbox_messages")
+        ),
+    )
+    .await;
+    assert_eq!(
+        refused.as_deref(),
+        Some("FORBIDDEN:email_in_extract:evidence_redacted")
+    );
+    // Pulling again changes nothing.
+    let again = rig.pull(&fx).await;
+    assert_eq!(again.fetched, 0);
+    assert_eq!(refusals(&fx, "ATTACHMENT_REFUSED").await, 1);
+}
+
+#[tokio::test]
+async fn a_message_that_keeps_failing_is_parked_and_the_mail_behind_it_flows() {
+    let Some(fx) = sup::sme_support::fixture("email-park").await else {
+        return;
+    };
+    let to = set_up(&fx).await;
+    // Storage is down for good: the media root is a file.
+    let root = std::env::temp_dir().join(format!("ledgermind-email-in-file-{}", Uuid::new_v4()));
+    std::fs::write(&root, b"not a directory").expect("media root file");
+    let rig = rig_with(
+        IntakePolicy {
+            batch: 1,
+            ..policy()
+        },
+        Some(root),
+    );
+    rig.mailbox.deliver(mail(
+        "stuck@vendor.com",
+        SENDER,
+        &to,
+        &dkim_pass("vendor.com"),
+        &[pdf("bill.pdf", "STUCK")],
+    ));
+    rig.mailbox.deliver(mail(
+        "behind@stranger.org",
+        "x@stranger.org",
+        &to,
+        &dkim_pass("stranger.org"),
+        &[pdf("bill.pdf", "BEHIND")],
+    ));
+    // With one slot a pull, the stuck message holds it until it is parked.
+    for n in 1..=PARK_AFTER {
+        let report = rig.pull(&fx).await;
+        assert_eq!((report.fetched, report.deferred), (1, 1), "pull {n}");
+        assert_eq!(report.parked, usize::from(n == PARK_AFTER));
+        assert_eq!(refusals(&fx, "SENDER_UNVERIFIED").await, 0);
+    }
+    let report = rig.pull(&fx).await;
+    assert_eq!((report.fetched, report.rejected), (1, 1));
+    assert_eq!(refusals(&fx, "SENDER_UNVERIFIED").await, 1);
+    // The stuck one is still unread, with nothing settled or audited for it.
+    assert_eq!(rig.mailbox.unread(), 1);
+    assert_eq!(inbox_rows(&fx, "PROCESSED").await, 0);
+    assert_eq!(rig.pull(&fx).await.fetched, 0, "parked, so skipped");
+}
+
+#[tokio::test]
+async fn one_pull_holds_at_most_its_byte_budget() {
+    let Some(fx) = sup::sme_support::fixture("email-budget").await else {
+        return;
+    };
+    let to = set_up(&fx).await;
+    let rig = rig_with(
+        IntakePolicy {
+            max_pull_bytes: 3 * 1024,
+            ..policy()
+        },
+        None,
+    );
+    for n in 0..3 {
+        rig.mailbox.deliver(mail(
+            &format!("budget-{n}@vendor.com"),
+            SENDER,
+            &to,
+            &dkim_pass("vendor.com"),
+            &[pdf(&format!("b{n}.pdf"), &"B".repeat(900))],
+        ));
+    }
+    // Each message is about 1.5 KiB: two fit in 3 KiB, the third waits.
+    let first = rig.pull(&fx).await;
+    assert_eq!((first.fetched, first.documents), (2, 2));
+    let second = rig.pull(&fx).await;
+    assert_eq!((second.fetched, second.documents), (1, 1));
+    assert_eq!(rig.mailbox.unread(), 0);
 }
 
 // ---------------------------------------------------------------------------

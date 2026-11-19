@@ -3,7 +3,9 @@
 //! never mark a message read. Settling stores `\Seen` on exactly the UIDs it
 //! was given, and only while the mailbox's UIDVALIDITY is unchanged; if it
 //! changed, nothing is marked and the messages are fetched again (the inbox
-//! dedupes them). Each fetch or settle opens its own short session.
+//! dedupes them). Each fetch or settle opens its own short session. A fetch
+//! leaves out the handles it is told to skip, and stops taking whole messages
+//! once the next would pass its byte budget (the first is always taken).
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,7 +16,9 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
-use super::connector::{FetchedMail, MailFuture, MailHandle, MailSource, MailSourceError};
+use super::connector::{
+    FetchRequest, FetchedMail, MailFuture, MailHandle, MailSource, MailSourceError,
+};
 
 /// Mailbox connection settings (from `INBOUND_EMAIL_IMAP_*`).
 #[derive(Clone)]
@@ -100,8 +104,7 @@ impl ImapSource {
 
     async fn fetch_inner(
         &self,
-        limit: usize,
-        max_bytes: usize,
+        request: FetchRequest<'_>,
     ) -> Result<Vec<FetchedMail>, MailSourceError> {
         let (mut session, validity) = self.open().await?;
         let validity = validity.unwrap_or(0);
@@ -112,7 +115,8 @@ impl ImapSource {
             .into_iter()
             .collect();
         uids.sort_unstable();
-        uids.truncate(limit);
+        uids.retain(|uid| !request.skip.contains(&handle_of(validity, *uid)));
+        uids.truncate(request.limit);
         let mut out = Vec::with_capacity(uids.len());
         if uids.is_empty() {
             let _ = session.logout().await;
@@ -139,9 +143,20 @@ impl ImapSource {
                 })
                 .collect()
         };
+        let mut held = 0usize;
         for (uid, size, header) in heads {
-            let handle = MailHandle(format!("{validity}:{uid}"));
-            if size as usize > max_bytes {
+            let handle = handle_of(validity, uid);
+            let truncated = size as usize > request.max_bytes;
+            let cost = if truncated {
+                header.len()
+            } else {
+                size as usize
+            };
+            if !out.is_empty() && held.saturating_add(cost) > request.budget {
+                break;
+            }
+            held = held.saturating_add(cost);
+            if truncated {
                 out.push(FetchedMail {
                     handle,
                     raw: header,
@@ -203,6 +218,10 @@ impl ImapSource {
     }
 }
 
+fn handle_of(validity: u32, uid: u32) -> MailHandle {
+    MailHandle(format!("{validity}:{uid}"))
+}
+
 /// `1,5,9` for a UID list.
 fn uid_set(uids: &[u32]) -> String {
     uids.iter()
@@ -212,9 +231,9 @@ fn uid_set(uids: &[u32]) -> String {
 }
 
 impl MailSource for ImapSource {
-    fn fetch(&self, limit: usize, max_bytes: usize) -> MailFuture<'_, Vec<FetchedMail>> {
+    fn fetch<'a>(&'a self, request: FetchRequest<'a>) -> MailFuture<'a, Vec<FetchedMail>> {
         Box::pin(async move {
-            tokio::time::timeout(self.timeout, self.fetch_inner(limit, max_bytes))
+            tokio::time::timeout(self.timeout, self.fetch_inner(request))
                 .await
                 .map_err(|_| MailSourceError("imap_fetch:timeout".into()))?
         })
@@ -258,5 +277,6 @@ mod tests {
         };
         assert!(ImapSource::new(cfg).is_ok());
         assert_eq!(uid_set(&[3, 7, 11]), "3,7,11");
+        assert_eq!(handle_of(9, 42), MailHandle("9:42".into()));
     }
 }
