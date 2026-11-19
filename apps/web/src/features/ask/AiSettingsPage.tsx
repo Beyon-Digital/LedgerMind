@@ -2,6 +2,7 @@ import { PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
 import { useCopilotCapabilities, useCopilotModels } from "../../lib/copilot-hooks";
 import { Card, ErrorState } from "../common/States";
+import { MemoryNotesCard } from "./MemoryNotesCard";
 
 const MODE_COPY: Record<string, { label: string; body: string }> = {
   ask: {
@@ -84,12 +85,7 @@ export function AiSettingsPage(): React.JSX.Element {
       </Card>
 
       <Card>
-        <Text variant="headingSm" color="primary" style={{ display: "block", marginBottom: 4 }}>
-          Private notes
-        </Text>
-        <Text variant="small" color="secondary" style={{ display: "block" }}>
-          Copilot doesn&rsquo;t keep private notes about you yet.
-        </Text>
+        <MemoryNotesCard />
       </Card>
     </div>
   );

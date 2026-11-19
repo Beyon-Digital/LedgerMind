@@ -1075,6 +1075,9 @@ export interface CopilotListAutomationsParams {
   state?: "needs_review" | "disabled" | "active" | "suspended" | "exhausted" | "cancelled" | null;
   limit?: number;
 }
+export interface CopilotListMyMemoryNotesParams {
+  limit?: number;
+}
 export interface CopilotGetEvalDatasetParams {
   dataset_id?: UuidString;
 }
@@ -3147,6 +3150,9 @@ export const financeV2 = {
     /** GET /api/v2/finance/reads/copilot/list_automations */
     readCopilotListAutomations: (params: CopilotListAutomationsParams = {}, options: CallOptions = {}) =>
       requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/copilot/list_automations" + qs(params as unknown as JsonRecord), {}, options),
+    /** GET /api/v2/finance/reads/copilot/list_my_memory_notes */
+    readCopilotListMyMemoryNotes: (params: CopilotListMyMemoryNotesParams = {}, options: CallOptions = {}) =>
+      requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/copilot/list_my_memory_notes" + qs(params as unknown as JsonRecord), {}, options),
     /** GET /api/v2/finance/reads/copilot/get_eval_dataset */
     readCopilotGetEvalDataset: (params: CopilotGetEvalDatasetParams = {}, options: CallOptions = {}) =>
       requestJson<JsonRecord | null>("/api/v2/finance/reads/copilot/get_eval_dataset" + qs(params as unknown as JsonRecord), {}, options),

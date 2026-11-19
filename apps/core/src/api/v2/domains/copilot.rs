@@ -276,6 +276,43 @@ async fn r_copilot_list_automations(
     .await
 }
 
+async fn r_copilot_list_my_memory_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            let limit = usize::try_from(r.limit(wire::DEFAULT_PAGE_LIMIT)?).unwrap_or(50);
+            // Only the caller's own private notes: Copilot's memory is theirs to
+            // see and to forget. Service principals have none.
+            let notes = crate::finance::copilot::grounding::memory::own_notes(tx, r.ctx, limit)
+                .await
+                .map_err(|e| {
+                    wire::ApiErr::new(
+                        e.code().to_string(),
+                        e.reason().to_string(),
+                        "try again".to_string(),
+                    )
+                })?;
+            let items = notes
+                .into_iter()
+                .filter_map(|n| {
+                    Some(serde_json::json!({
+                        "evidence_id": n.evidence_id.to_string(),
+                        "summary": n.summary?,
+                        "origin": n.origin,
+                        "saved_at": crate::render::format_utc_isoformat(n.received_at),
+                        "row_version": n.row_version,
+                    }))
+                })
+                .collect();
+            Ok(wire::paged(items, None))
+        })
+    })
+    .await
+}
+
 async fn r_copilot_get_eval_dataset(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -478,6 +515,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/copilot/list_automations",
             get(r_copilot_list_automations),
+        )
+        .route(
+            "/api/v2/finance/reads/copilot/list_my_memory_notes",
+            get(r_copilot_list_my_memory_notes),
         )
         .route(
             "/api/v2/finance/reads/copilot/get_eval_dataset",

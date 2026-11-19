@@ -2966,6 +2966,11 @@ pub static READS: &[(&str, &str, &str)] = &[
     ),
     (
         "copilot",
+        "list_my_memory_notes",
+        "/api/v2/finance/reads/copilot/list_my_memory_notes",
+    ),
+    (
+        "copilot",
         "preview_confirm_match",
         "/api/v2/finance/reads/copilot/preview_confirm_match",
     ),
