@@ -60,6 +60,23 @@ pub fn effective_token_budget(requested: Option<i64>) -> i64 {
         .unwrap_or(DEFAULT_TOKEN_BUDGET)
         .clamp(1, MAX_TOKEN_BUDGET)
 }
+
+/// How a run stops when it could not get a model: `None` when it has one
+/// (`outcome` is `None`), otherwise `model_not_configured` with the wording
+/// that names where to act, for a process whose
+/// [`crate::local::LOCAL_MODE_ENV`] holds `local`.
+pub fn resolve_failure(
+    outcome: Option<lm::ResolveFailure>,
+    local: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    outcome.map(|failure| {
+        (
+            error_code::MODEL_NOT_CONFIGURED,
+            lm::resolve_failure_detail_for(failure, local),
+        )
+    })
+}
+
 /// Hard input bounds — a run row and its model context are sized by these,
 /// so they must be bounded before storage (SEC: unbounded run input).
 const MAX_MESSAGE_CHARS: usize = 8_000;
@@ -2294,24 +2311,29 @@ impl Spawned {
                 let model = built.as_ref().map(lm::model_label);
                 self.record_effective(run_id, &provider, model.as_deref())
                     .await;
-                match (
-                    built,
-                    lm::classify_resolution(
-                        settings.as_ref(),
-                        model_id.as_deref(),
-                        model.is_some(),
-                    ),
-                ) {
+                let failure = lm::classify_resolution(
+                    settings.as_ref(),
+                    model_id.as_deref(),
+                    model.is_some(),
+                );
+                // The stop names where to act: the admin console on a server,
+                // AI settings in the local app, or another model.
+                let local = std::env::var(crate::local::LOCAL_MODE_ENV).ok();
+                match (built, resolve_failure(failure, local.as_deref())) {
                     (Some(lm), None) => lm,
-                    (_, failure) => {
+                    (_, stop) => {
                         tracing::warn!(%run_id, ?failure, "run could not resolve a model");
+                        let (code, detail) = stop.unwrap_or((
+                            error_code::MODEL_NOT_CONFIGURED,
+                            lm::no_provider_detail_for(local.as_deref()),
+                        ));
                         let _ = fail_run(
                             &self.registry,
                             &self.ctx,
                             &self.fanout,
                             run_id,
-                            error_code::MODEL_NOT_CONFIGURED,
-                            "no LM provider configured",
+                            code,
+                            detail,
                         )
                         .await;
                         return;
@@ -2543,6 +2565,53 @@ mod tests {
             proptest::prop_assert!((1..=MAX_TOKEN_BUDGET).contains(&b));
             if let Some(r) = req {
                 if (1..=MAX_TOKEN_BUDGET).contains(&r) { proptest::prop_assert_eq!(b, r); }
+            }
+        }
+    }
+
+    // Property 17: no-provider classifier. Over every resolution outcome
+    // (each `ResolveFailure` and a resolved run) and any value of the local
+    // mode marker, `resolve_failure` is `None` only for a resolved run; every
+    // failure stops with `model_not_configured` and a non-empty detail that
+    // names a place to act: the admin console on a server, AI settings in the
+    // local app, or another model when the chosen one is gone.
+    // Validates: Requirements 5.3
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+        #[test]
+        fn no_provider_stop_names_where_to_act(
+            outcome in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::NoSettings),
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::ModelNotOffered),
+                proptest::strategy::Just(crate::copilot::lm::ResolveFailure::BuildFailed),
+            ]),
+            local in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(String::new()),
+                proptest::strategy::Just("0".to_string()),
+                proptest::strategy::Just("1".to_string()),
+                proptest::strategy::Just("false".to_string()),
+                "[ -~]{0,8}",
+            ]),
+        ) {
+            use crate::copilot::conversations::types::error_code;
+            use crate::copilot::lm::ResolveFailure;
+            let stop = super::resolve_failure(outcome, local.as_deref());
+            let local_app = local.as_deref().map(str::trim).is_some_and(|v| {
+                !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+            });
+            match outcome {
+                None => proptest::prop_assert!(stop.is_none()),
+                Some(failure) => {
+                    let (code, detail) = stop.expect("a failure always stops the run");
+                    proptest::prop_assert_eq!(code, error_code::MODEL_NOT_CONFIGURED);
+                    proptest::prop_assert!(!detail.trim().is_empty());
+                    let place = match failure {
+                        ResolveFailure::ModelNotOffered => "Pick another model",
+                        _ if local_app => "AI settings",
+                        _ => "admin console",
+                    };
+                    proptest::prop_assert!(detail.contains(place), "{} lacks {}", detail, place);
+                }
             }
         }
     }

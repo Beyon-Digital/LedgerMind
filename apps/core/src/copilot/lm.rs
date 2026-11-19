@@ -480,6 +480,54 @@ pub fn classify_resolution(
     }
 }
 
+/// What a person reads when the local app has no provider: the local app
+/// connects one itself, under AI settings.
+pub const NO_PROVIDER_DETAIL_LOCAL: &str =
+    "No AI provider is configured. Connect one in AI settings in this app.";
+/// What a person reads when a server has no provider: only a platform
+/// administrator can choose one, in the admin console.
+pub const NO_PROVIDER_DETAIL_SERVER: &str = "No AI provider is configured. A platform administrator sets one in the admin console under AI providers.";
+/// What a person reads when the model their run chose has left the catalog.
+/// Only a run whose client chose a model can see it: an automatic run keeps
+/// its selector empty and follows the current default.
+pub const MODEL_NOT_OFFERED_DETAIL: &str =
+    "The model chosen for this run is no longer offered. Pick another model.";
+
+/// Whether the value of [`crate::local::LOCAL_MODE_ENV`] marks the local app:
+/// set and neither empty, `0` nor `false`.
+fn is_local_mode(local: Option<&str>) -> bool {
+    local
+        .map(str::trim)
+        .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// The no-provider wording for a process whose
+/// [`crate::local::LOCAL_MODE_ENV`] holds `local`: the local app names its
+/// own AI settings, a server names the admin console.
+pub fn no_provider_detail_for(local: Option<&str>) -> &'static str {
+    if is_local_mode(local) {
+        NO_PROVIDER_DETAIL_LOCAL
+    } else {
+        NO_PROVIDER_DETAIL_SERVER
+    }
+}
+
+/// [`no_provider_detail_for`] for this process.
+pub fn no_provider_detail() -> &'static str {
+    no_provider_detail_for(std::env::var(crate::local::LOCAL_MODE_ENV).ok().as_deref())
+}
+
+/// The wording a run stops with when it could not get a model, for a process
+/// whose [`crate::local::LOCAL_MODE_ENV`] holds `local`. A missing provider and
+/// a provider that cannot be built both name where to set one; a model that is
+/// no longer offered asks for another.
+pub fn resolve_failure_detail_for(failure: ResolveFailure, local: Option<&str>) -> &'static str {
+    match failure {
+        ResolveFailure::NoSettings | ResolveFailure::BuildFailed => no_provider_detail_for(local),
+        ResolveFailure::ModelNotOffered => MODEL_NOT_OFFERED_DETAIL,
+    }
+}
+
 /// Settings of the platform default provider chosen in the admin console.
 /// When present they take precedence over the environment-derived settings.
 static PLATFORM_LM_SETTINGS: std::sync::RwLock<Option<LMSettings>> = std::sync::RwLock::new(None);
@@ -1412,6 +1460,38 @@ mod tests {
         );
         // An auto run (no selector) is always offered the default model.
         assert_eq!(classify_resolution(Some(&settings), None, true), None);
+    }
+
+    #[test]
+    fn no_provider_detail_names_the_local_or_server_place() {
+        for local in [Some("1"), Some("true"), Some(" yes ")] {
+            assert_eq!(no_provider_detail_for(local), NO_PROVIDER_DETAIL_LOCAL);
+        }
+        for server in [None, Some(""), Some("  "), Some("0"), Some("FALSE")] {
+            assert_eq!(no_provider_detail_for(server), NO_PROVIDER_DETAIL_SERVER);
+        }
+        assert!(NO_PROVIDER_DETAIL_LOCAL.contains("AI settings"));
+        assert!(NO_PROVIDER_DETAIL_SERVER.contains("admin console"));
+        assert!(NO_PROVIDER_DETAIL_SERVER.contains("AI providers"));
+    }
+
+    #[test]
+    fn resolve_failure_detail_maps_each_failure() {
+        for local in [None, Some("1")] {
+            let place = no_provider_detail_for(local);
+            assert_eq!(
+                resolve_failure_detail_for(ResolveFailure::NoSettings, local),
+                place
+            );
+            assert_eq!(
+                resolve_failure_detail_for(ResolveFailure::BuildFailed, local),
+                place
+            );
+            assert_eq!(
+                resolve_failure_detail_for(ResolveFailure::ModelNotOffered, local),
+                MODEL_NOT_OFFERED_DETAIL
+            );
+        }
     }
 
     #[tokio::test]

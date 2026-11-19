@@ -15,7 +15,8 @@
 //! start, step/tool budgets, malformed tool output, multi-tool turns,
 //! crash recovery, rolling summary, run accounting (effective provider and
 //! model, prompt/completion tokens) and the token budget, whose usage is
-//! scripted with `TestCompletionModel::with_usage`. (Reconciliation no-match
+//! scripted with `TestCompletionModel::with_usage`, and the no-provider stop
+//! naming where to set one (requirement 5.3). (Reconciliation no-match
 //! lives in the advisory-engine proptests in `copilot/modules.rs`.)
 
 mod common;
@@ -1297,6 +1298,67 @@ fn cases() -> Vec<Case> {
                     "assistant messages carry {:?}",
                     assistant.iter().map(|m| &m.model_id).collect::<Vec<_>>()
                 ),
+            )
+        }),
+        // ── No-provider stop (requirement 5.3) ─────────────────────────
+        case!("no_provider_fails_with_location", |fx| {
+            use core_lib::copilot::lm;
+            // Never set COPILOT_LM_PROVIDER for the process: other cases share
+            // it. Property 17 covers the mapping when a provider is present.
+            if lm::effective_lm_settings().is_ok() {
+                eprintln!(
+                    "  SKIP no_provider_fails_with_location: this process has a provider \
+                     (COPILOT_LM_PROVIDER or platform settings)"
+                );
+                return Ok(());
+            }
+            if lm::no_provider_detail() != lm::NO_PROVIDER_DETAIL_SERVER {
+                eprintln!(
+                    "  SKIP no_provider_fails_with_location: this process runs as the local app"
+                );
+                return Ok(());
+            }
+            let ctx = fx.ctx(READS);
+            let engine = RunnerEngine::new(Arc::clone(&fx.registry), None, Fanout::default());
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("which accounts?"))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Failed,
+                format!("run ended {:?}", run.status),
+            )?;
+            let error = run.error.clone().unwrap_or_default();
+            ensure(
+                error["code"] == "model_not_configured",
+                format!("error {error}"),
+            )?;
+            let detail = error["message"].as_str().unwrap_or_default();
+            ensure(
+                detail == lm::NO_PROVIDER_DETAIL_SERVER && detail.contains("admin console"),
+                format!("detail does not name the admin console: {detail:?}"),
+            )?;
+            ensure(
+                run.effective_provider_id.as_deref() == Some(lm::PROVIDER_NONE),
+                format!("effective provider {:?}", run.effective_provider_id),
+            )?;
+            ensure(
+                run.effective_model_id.is_none(),
+                format!("effective model {:?}", run.effective_model_id),
+            )?;
+            let failed = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|e| e.event_type == event::RUN_FAILED)
+                .ok_or("no run.failed event")?;
+            ensure(
+                failed.data["message"] == lm::NO_PROVIDER_DETAIL_SERVER,
+                format!("run.failed event carries {}", failed.data),
             )
         }),
         case!("usage_split_recorded", |fx| {

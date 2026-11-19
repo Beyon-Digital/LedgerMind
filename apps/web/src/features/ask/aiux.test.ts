@@ -161,3 +161,23 @@ describe("Streamed answer text", () => {
     expect(textOf(failed)).not.toContain("Partial answer");
   });
 });
+
+describe("No-provider stop", () => {
+  it("renders the server's location detail verbatim", () => {
+    const detail =
+      "No AI provider is configured. A platform administrator sets one in the admin console under AI providers.";
+    const failed = toSnapshot({
+      ...base,
+      runStatus: "failed",
+      runError: { code: "model_not_configured", message: detail },
+      running: false,
+      streamTerminal: true,
+    });
+    const markdown = failed.messages
+      ?.flatMap((message) => message.parts ?? [])
+      .filter((part) => part.type === "markdown")
+      .map((part) => part.markdown);
+    expect(markdown).toEqual([`Ask couldn't finish this run — ${detail}`]);
+    expect(failed.messages?.[0]?.status).toBe("failed");
+  });
+});

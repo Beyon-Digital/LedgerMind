@@ -49,15 +49,7 @@ import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 import { messageText, streamedText } from "./stream-text";
-
-function runErrorText(error: unknown): string {
-  if (error && typeof error === "object") {
-    const e = error as Record<string, unknown>;
-    if (typeof e.message === "string" && e.message) return e.message;
-    if (typeof e.code === "string" && e.code) return e.code;
-  }
-  return "The run failed before finishing.";
-}
+import { runErrorText } from "./runError";
 
 /** One event per tool-call phase (started/completed) — collapse onto the
  * call so a tool renders as a single row with its latest status. */
