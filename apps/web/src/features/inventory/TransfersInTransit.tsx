@@ -4,7 +4,7 @@
 //! Cancelling cannot be undone, so it asks first in a dialog that names the
 //! transfer.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Truck } from "lucide-react";
 import { Button, EmptyState, Field, InlineError, Input, Skeleton } from "@finops/ui/primitives";
@@ -12,11 +12,11 @@ import { Button, EmptyState, Field, InlineError, Input, Skeleton } from "@finops
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { listTransfers, type TransferRow } from "../../lib/workbench";
-import { newAttemptKey, type StockItem } from "../suite/api";
+import type { StockItem } from "../suite/api";
 import { compare, formatQty, parseDec, sub, type Dec } from "./decimal";
 import { refusalSentence } from "./errors";
 import { itemName, useItemNames } from "./items";
-import { dateError, today, useMovementDefaults } from "./movementData";
+import { dateError, today, useAttempt, useMovementDefaults } from "./movementData";
 import { parseQuantity, quantityError } from "./movementModel";
 import { MovementDialog, PreviewPanel } from "./MovementParts";
 import { cancelTransfer, receiveTransfer } from "./stockApi";
@@ -173,7 +173,7 @@ function ReceiveTransferDialog({
   const [date, setDate] = useState(today);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("transfer-receive"));
+  const attempt = useAttempt("transfer-receive");
   const quantity = parseQuantity(qty);
   const tooMuch = quantity && left ? compare(quantity, left) > 0 : false;
   const errors = {
@@ -196,17 +196,17 @@ function ReceiveTransferDialog({
             left && quantity && compare(quantity, left) === 0 ? null : formatQty(quantity as Dec),
           receive_date: date,
         },
-        key.current,
+        attempt.key(),
         setup.bookId,
       ),
     onSuccess: async () => {
-      key.current = newAttemptKey("transfer-receive");
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(`Received ${formatQty(quantity as Dec)} ${unit} of ${what} at ${to}.`);
       onOpenChange(false);
     },
     onError: (reason) => {
-      key.current = newAttemptKey("transfer-receive");
+      attempt.failed(reason);
       setError(refusalSentence(reason, "The stock could not be received. Nothing was recorded."));
     },
   });
@@ -219,12 +219,13 @@ function ReceiveTransferDialog({
       submitLabel="Receive stock"
       pendingLabel="Receiving…"
       pending={save.isPending}
-      onOpenChange={onOpenChange}
+      locked={attempt.unconfirmed}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       onSubmit={() => {
         setSubmitted(true);
         setError(null);
-        if (!invalid) save.mutate();
+        if (attempt.unconfirmed || !invalid) save.mutate();
       }}
     >
       <Field
@@ -290,21 +291,22 @@ function CancelTransferDialog({
   const setup = useMovementDefaults();
   const left = inTransit(transfer);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("transfer-cancel"));
+  const attempt = useAttempt("transfer-cancel");
   const save = useMutation({
     mutationFn: () =>
       cancelTransfer(
         { transfer_id: transfer.transfer_id, cancel_date: today() },
-        key.current,
+        attempt.key(),
         setup.bookId,
       ),
     onSuccess: async () => {
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(`Cancelled. ${left ? formatQty(left) : ""} ${unit} of ${what} went back to ${from}.`);
       onOpenChange(false);
     },
     onError: (reason) => {
-      key.current = newAttemptKey("transfer-cancel");
+      attempt.failed(reason);
       setError(
         refusalSentence(reason, "The transfer could not be cancelled. Nothing was recorded."),
       );
@@ -322,10 +324,14 @@ function CancelTransferDialog({
       submitVariant="destructive-confirm"
       pending={save.isPending}
       pendingLabel="Cancelling…"
-      onOpenChange={onOpenChange}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       dismissAction={
-        <Button variant="secondary" disabled={save.isPending} onClick={() => onOpenChange(false)}>
+        <Button
+          variant="secondary"
+          disabled={save.isPending}
+          onClick={() => attempt.close(onOpenChange)(false)}
+        >
           Keep transfer
         </Button>
       }

@@ -36,6 +36,7 @@ export function MovementDialog({
   onSubmit,
   error,
   dismissAction,
+  locked = false,
   children,
 }: {
   title: string;
@@ -51,6 +52,9 @@ export function MovementDialog({
   error: string | null;
   /** Replaces the Cancel button, for a step that goes back instead. */
   dismissAction?: React.ReactNode;
+  /** The form cannot be changed: an earlier submit may have been recorded, so
+   * the next one must send exactly what the first did. */
+  locked?: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
@@ -88,7 +92,9 @@ export function MovementDialog({
             onSubmit();
           }}
         >
-          {children}
+          <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+            {children}
+          </fieldset>
           {error ? <InlineError message={error} /> : null}
         </form>
       </DialogContent>
@@ -304,6 +310,21 @@ export function MovementNotice({
         <X aria-hidden="true" className="size-4 stroke-icon" />
       </Button>
     </div>
+  );
+}
+
+/** Shown when the workspace's stock settings could not be read: a screen must
+ * not claim they are unset, and must not let the movement through. */
+export function SetupFailed({ onRetry }: { onRetry: () => void }): React.JSX.Element {
+  return (
+    <InlineError
+      message="Your stock settings could not be read, so this cannot be posted yet."
+      action={
+        <Button size="compact" onClick={onRetry}>
+          Try again
+        </Button>
+      }
+    />
   );
 }
 

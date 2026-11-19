@@ -3,8 +3,14 @@
 //! the rest of the suite client, each command sends the flat payload the
 //! server decodes, and money and quantities stay exact decimal text.
 
-import type { CallOptions, JsonRecord } from "@finops/api-client";
+import {
+  ApiError,
+  type CallOptions,
+  type ExecutionResult,
+  type JsonRecord,
+} from "@finops/api-client";
 
+import { OutcomeUnknownError } from "./errors";
 import {
   command,
   failureMessage,
@@ -101,6 +107,28 @@ async function run(
   bookId?: string | null,
 ): Promise<Record<string, unknown>> {
   const result = await command(operation, payload, key, {}, bookId);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  return resultOf(result);
+}
+
+/** A movement command. When the command could not be delivered or answered and
+ * its recorded outcome could not be read either (a lost connection or a server
+ * error), whether it was recorded is not known, which is not a refusal: the
+ * caller keeps its idempotency key so that submitting again cannot record it
+ * twice. A refusal the server recorded, or a request it rejected, is final. */
+async function runMovement(
+  operation: string,
+  payload: JsonRecord,
+  key: string,
+  bookId?: string | null,
+): Promise<Record<string, unknown>> {
+  let result: ExecutionResult;
+  try {
+    result = await command(operation, payload, key, {}, bookId);
+  } catch (reason) {
+    const rejected = reason instanceof ApiError && reason.status >= 400 && reason.status < 500;
+    throw rejected ? reason : new OutcomeUnknownError(reason);
+  }
   if (!succeeded(result)) throw new Error(failureMessage(result));
   return resultOf(result);
 }
@@ -207,7 +235,7 @@ export async function receiveStock(
   input: ReceiveStockInput,
   attemptKey: string,
 ): Promise<MovementResult> {
-  const out = await run(
+  const out = await runMovement(
     "inventory.receipt",
     { ...input, uom: null, source_document_id: null, source_line_id: null, is_return: false },
     attemptKey,
@@ -240,7 +268,7 @@ export async function adjustStock(
   input: AdjustStockInput,
   attemptKey: string,
 ): Promise<MovementResult> {
-  const out = await run(
+  const out = await runMovement(
     "inventory.adjust",
     { ...input, source_document_id: null, source_movement_id: null },
     attemptKey,
@@ -266,7 +294,7 @@ export async function dispatchTransfer(
   input: DispatchTransferInput,
   attemptKey: string,
 ): Promise<{ transfer_id: string }> {
-  const out = await run(
+  const out = await runMovement(
     "inventory.transfer.dispatch",
     { ...input, uom: null, source_document_id: null },
     attemptKey,
@@ -283,7 +311,7 @@ export async function receiveTransfer(
   attemptKey: string,
   bookId?: string | null,
 ): Promise<void> {
-  await run("inventory.transfer.receive", { ...input }, attemptKey, bookId);
+  await runMovement("inventory.transfer.receive", { ...input }, attemptKey, bookId);
 }
 
 /** `inventory.transfer.cancel`: whatever is still in transit goes back to the
@@ -293,5 +321,5 @@ export async function cancelTransfer(
   attemptKey: string,
   bookId?: string | null,
 ): Promise<void> {
-  await run("inventory.transfer.cancel", { ...input }, attemptKey, bookId);
+  await runMovement("inventory.transfer.cancel", { ...input }, attemptKey, bookId);
 }

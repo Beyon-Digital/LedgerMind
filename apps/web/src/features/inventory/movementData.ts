@@ -3,12 +3,15 @@
 //! (with the version a count must carry), and the workspace's account roles.
 //! Everything stays decimal text from the server; arithmetic is exact (`./decimal`).
 
-import { useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { usePrimaryBook } from "../../lib/finance";
-import { stale } from "../../lib/query";
+import { stale, workspaceKeys } from "../../lib/query";
+import { newAttemptKey } from "../suite/api";
 import { listStockBalances, type StockBalanceRow } from "../../lib/workbench";
-import { ZERO, parseDec, type Dec } from "./decimal";
+import { ZERO, parseDec, ratio, sign, type Dec } from "./decimal";
+import { isOutcomeUnknown } from "./errors";
 import {
   getStockDefaults,
   listLocations,
@@ -64,13 +67,57 @@ export function useMovementDefaults() {
     enabled: bookId != null,
     queryFn: ({ signal }) => getStockDefaults(bookId as string, { signal }),
   });
+  const loading = book.isPending || (bookId != null && defaults.isPending);
+  const failed = !loading && (book.isError || defaults.isError);
   return {
     bookId,
     defaults: defaults.data as StockDefaults | undefined,
-    loading: book.isPending || (bookId != null && defaults.isPending),
-    error: book.error ?? defaults.error ?? null,
+    loading,
+    /** The book or the workspace's stock settings could not be read. Nothing
+     * can be said about them, so a screen must not call them unset. */
+    failed,
+    /** True once the settings are known: not loading and not failed. */
+    settled: !loading && !failed,
+    retry: () => {
+      void book.refetch();
+      void defaults.refetch();
+    },
     /** True once the workspace has chosen how stock is valued. */
     costingChosen: defaults.data ? defaults.data.costing_policy !== null : false,
+  };
+}
+
+/** One attempt at a movement command. The key is kept while the outcome is
+ * unknown (the connection dropped and the server's record could not be read),
+ * so submitting again replays the same command and it is recorded once; it is
+ * replaced only when the command succeeded or was refused for good. */
+export function useAttempt(prefix: string) {
+  const client = useQueryClient();
+  const key = useRef(newAttemptKey(prefix));
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  return {
+    key: () => key.current,
+    /** An earlier submit may have been recorded: the form is locked to what
+     * was sent, and the next submit confirms it. */
+    unconfirmed,
+    succeeded: () => {
+      key.current = newAttemptKey(prefix);
+      setUnconfirmed(false);
+    },
+    failed: (reason: unknown) => {
+      if (isOutcomeUnknown(reason)) {
+        setUnconfirmed(true);
+        return;
+      }
+      key.current = newAttemptKey(prefix);
+      setUnconfirmed(false);
+    },
+    /** Closing with an unknown outcome refreshes what the page shows, so the
+     * stock is read as the server has it. */
+    close: (onOpenChange: (open: boolean) => void) => (open: boolean) => {
+      if (!open && unconfirmed) void client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
+      onOpenChange(open);
+    },
   };
 }
 
@@ -82,7 +129,9 @@ export interface BalanceReading {
   reserved: Dec;
   /** Value of the stock, four decimals. */
   value: Dec;
-  /** Unit cost with up to eight decimals. */
+  /** Average unit cost, `value / quantity` to eight decimals: the server's own
+   * rule (`stock::average_cost`). The balance read shows the cost to four
+   * decimals only, so it is derived here, never read. */
   unitCost: Dec;
   /** The balance's `row_version`; a count carries it. `0` for a balance that
    * has never held stock. */
@@ -101,10 +150,9 @@ function readingOf(row: StockBalanceRow): BalanceReading | null {
   const quantity = parseDec(row.qty_physical, 12);
   const reserved = parseDec(row.qty_reserved, 12);
   const value = parseDec(row.value, 4);
-  const unitCost = parseDec(row.unit_cost, 8);
-  return quantity && reserved && value && unitCost
-    ? { quantity, reserved, value, unitCost, version: row.row_version }
-    : null;
+  if (!quantity || !reserved || !value) return null;
+  const unitCost = sign(quantity) > 0 ? ratio(value, quantity, 8) : ZERO;
+  return { quantity, reserved, value, unitCost, version: row.row_version };
 }
 
 export type BalanceState =
@@ -127,6 +175,9 @@ export function useBalanceReading(
     staleTime: 0,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    // A dropped connection must not swap the stock under a command whose
+    // outcome is still unknown.
+    refetchOnReconnect: false,
     enabled: itemId != null && warehouseId != null,
     queryFn: ({ signal }) =>
       listStockBalances(

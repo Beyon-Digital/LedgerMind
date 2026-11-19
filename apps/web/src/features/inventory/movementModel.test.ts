@@ -6,6 +6,7 @@ import type { BalanceReading } from "./movementData";
 import {
   available,
   countOutcome,
+  countShortfall,
   countedError,
   outflowOutcome,
   outflowShortfall,
@@ -104,6 +105,14 @@ describe("what a movement does to the stock", () => {
     expect(formatMoney(some.valueAfter)).toBe("6.6667");
     const none = countOutcome(reading("3", "10.0001", "3.33336667"), dec("0"));
     expect(formatMoney(none.valueAfter)).toBe("0.0000");
+  });
+
+  it("a count below the reserved quantity is refused in words, a count at it is not", () => {
+    const r = reading("5", "50", "10", "2");
+    expect(countShortfall(r, dec("1"), "EA")).toMatch(/2 EA of this stock is reserved/);
+    expect(countShortfall(r, dec("2"), "EA")).toBeNull();
+    expect(countShortfall(r, dec("7"), "EA")).toBeNull();
+    expect(countShortfall(reading("5", "50", "10"), dec("0"), "EA")).toBeNull();
   });
 
   it("a count that agrees changes nothing", () => {

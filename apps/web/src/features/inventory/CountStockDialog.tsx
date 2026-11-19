@@ -4,25 +4,26 @@
 //! adjustment account. The command carries the balance version the difference
 //! was computed from, so a count never applies to stock it did not see.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Field, Input, Skeleton } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
-import { newAttemptKey } from "../suite/api";
 import { formatMoney, formatQty, sign } from "./decimal";
-import { isStaleCount, refusalSentence } from "./errors";
+import { isStaleCount, isUnavailable, refusalSentence } from "./errors";
 import {
   dateError,
   today,
   useActiveWarehouses,
+  useAttempt,
   useBalanceReading,
   useMovementDefaults,
   type MovementItem,
 } from "./movementData";
 import {
   countOutcome,
+  countShortfall,
   countedError,
   parseCounted,
   resultSentence,
@@ -34,6 +35,7 @@ import {
   LocationField,
   MovementDialog,
   Preview,
+  SetupFailed,
   WarehouseField,
 } from "./MovementParts";
 import { adjustStock, type StockAccount } from "./stockApi";
@@ -64,25 +66,32 @@ export function CountStockDialog({
   const [date, setDate] = useState(today);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("stock-count"));
+  const attempt = useAttempt("stock-count");
 
   const active = warehouses.data?.items ?? [];
   const warehouse = warehouseId ?? (active.length === 1 ? (active[0]?.warehouse_id ?? null) : null);
   const balance = useBalanceReading(item.item_id, warehouse, locationId);
   const offset = setup.defaults?.accounts.stock_adjustment ?? adjustmentFallback;
   const quantity = parseCounted(counted);
+  // A count cannot go below what is reserved: reserved stock cannot be counted away.
+  const shortfall =
+    balance.status === "ready" && quantity
+      ? countShortfall(balance.reading, quantity, item.base_uom)
+      : null;
   const outcome =
-    balance.status === "ready" && quantity ? countOutcome(balance.reading, quantity) : null;
+    balance.status === "ready" && quantity && !shortfall
+      ? countOutcome(balance.reading, quantity)
+      : null;
   const matches = outcome ? sign(outcome.difference) === 0 : false;
 
   const errors = {
     warehouse: warehouse ? null : "Choose a warehouse.",
-    counted: countedError(counted),
+    counted: countedError(counted) ?? shortfall,
     date: dateError(date),
   };
   const invalid = Object.values(errors).some(Boolean);
-  const blocked = !setup.loading && !setup.costingChosen;
-  const noAccount = !setup.loading && !offset;
+  const blocked = setup.settled && !setup.costingChosen;
+  const noAccount = setup.settled && !offset;
   const noWarehouse = !warehouses.isPending && active.length === 0;
 
   const rows = outcome
@@ -130,21 +139,27 @@ export function CountStockDialog({
           reason: "Stock count",
           expected_balance_version: balance.reading.version,
         },
-        key.current,
+        attempt.key(),
       );
     },
     onSuccess: async (result) => {
-      key.current = newAttemptKey("stock-count");
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(resultSentence(`Counted ${item.name}`, item.base_uom, result));
       onOpenChange(false);
     },
     onError: async (reason) => {
-      key.current = newAttemptKey("stock-count");
-      setError(refusalSentence(reason, "The count could not be posted. Nothing was recorded."));
+      attempt.failed(reason);
+      setError(
+        isUnavailable(reason)
+          ? "Some of this stock is reserved, so the count cannot be lower than the reserved quantity. The balance has been reloaded. Count at least the reserved quantity, or release a reservation first."
+          : refusalSentence(reason, "The count could not be posted. Nothing was recorded."),
+      );
       // A count that no longer matches the balance is recomputed from the
       // balance as it is now, so the next submit carries the new version.
-      if (isStaleCount(reason) && balance.status === "ready") balance.retry();
+      if ((isStaleCount(reason) || isUnavailable(reason)) && balance.status === "ready") {
+        balance.retry();
+      }
     },
   });
 
@@ -156,15 +171,21 @@ export function CountStockDialog({
       submitLabel="Post count"
       pendingLabel="Posting…"
       pending={save.isPending}
-      submitDisabled={blocked || noAccount || noWarehouse || matches || setup.bookId == null}
-      onOpenChange={onOpenChange}
+      submitDisabled={
+        blocked || noAccount || noWarehouse || matches || setup.failed || setup.bookId == null
+      }
+      locked={attempt.unconfirmed}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       onSubmit={() => {
         setSubmitted(true);
         setError(null);
-        if (!invalid && balance.status === "ready" && setup.bookId) save.mutate();
+        if ((attempt.unconfirmed || (!invalid && balance.status === "ready")) && setup.bookId) {
+          save.mutate();
+        }
       }}
     >
+      {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
           message="Stock cannot move until you choose how it is valued."

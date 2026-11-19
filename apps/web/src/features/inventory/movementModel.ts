@@ -130,6 +130,16 @@ export function outflowOutcome(reading: BalanceReading, qty: Dec): Outcome {
   };
 }
 
+/** The sentence for a count below what is reserved, or `null`. Counting fewer
+ * than the reserved quantity would take reserved stock out, which the server
+ * refuses. */
+export function countShortfall(reading: BalanceReading, counted: Dec, unit: string): string | null {
+  if (compare(counted, reading.quantity) >= 0 || compare(counted, reading.reserved) >= 0) {
+    return null;
+  }
+  return `${formatQty(reading.reserved)} ${unit} of this stock is reserved, so the count cannot be lower than that. Count at least ${formatQty(reading.reserved)} ${unit}, or release a reservation first.`;
+}
+
 /** Moving value on the balance with no change to its quantity. */
 export function revaluationOutcome(reading: BalanceReading, change: Dec): Outcome {
   return {

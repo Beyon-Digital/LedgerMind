@@ -3,13 +3,12 @@
 //! destination or cancelled back. The dialog shows what leaves, what it is
 //! worth, and what is left at the origin.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { EntityPicker, Field, Input, Skeleton } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
-import { newAttemptKey } from "../suite/api";
 import { formatMoney, formatQty, negate } from "./decimal";
 import { refusalSentence } from "./errors";
 import { searchItemChoices, type ItemChoice } from "./items";
@@ -18,6 +17,7 @@ import {
   today,
   useActiveWarehouses,
   useBalanceReading,
+  useAttempt,
   useMovementDefaults,
   type MovementItem,
 } from "./movementData";
@@ -27,6 +27,7 @@ import {
   LocationField,
   MovementDialog,
   Preview,
+  SetupFailed,
   WarehouseField,
 } from "./MovementParts";
 import { dispatchTransfer } from "./stockApi";
@@ -56,7 +57,7 @@ export function MoveStockDialog({
   const [date, setDate] = useState(today);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("stock-move"));
+  const attempt = useAttempt("stock-move");
 
   const chosen: MovementItem | null =
     item ??
@@ -90,7 +91,7 @@ export function MoveStockDialog({
     date: dateError(date),
   };
   const invalid = Object.values(errors).some(Boolean);
-  const blocked = !setup.loading && !setup.costingChosen;
+  const blocked = setup.settled && !setup.costingChosen;
   const noWarehouse = !warehouses.isPending && active.length === 0;
 
   const rows =
@@ -120,10 +121,10 @@ export function MoveStockDialog({
           dispatch_date: date,
           book_id: setup.bookId as string,
         },
-        key.current,
+        attempt.key(),
       ),
     onSuccess: async () => {
-      key.current = newAttemptKey("stock-move");
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(
         `${formatQty(quantity as NonNullable<typeof quantity>)} ${unit} of ${(chosen as MovementItem).name} left ${nameOf(from)} for ${nameOf(toId)}. It is in transit until it is received.`,
@@ -131,7 +132,7 @@ export function MoveStockDialog({
       onOpenChange(false);
     },
     onError: (reason) => {
-      key.current = newAttemptKey("stock-move");
+      attempt.failed(reason);
       setError(refusalSentence(reason, "The stock could not be moved. Nothing was recorded."));
     },
   });
@@ -148,15 +149,19 @@ export function MoveStockDialog({
       submitLabel="Move stock"
       pendingLabel="Moving…"
       pending={save.isPending}
-      submitDisabled={blocked || noWarehouse || setup.bookId == null}
-      onOpenChange={onOpenChange}
+      submitDisabled={blocked || noWarehouse || setup.failed || setup.bookId == null}
+      locked={attempt.unconfirmed}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       onSubmit={() => {
         setSubmitted(true);
         setError(null);
-        if (!invalid && balance.status === "ready" && setup.bookId) save.mutate();
+        if ((attempt.unconfirmed || (!invalid && balance.status === "ready")) && setup.bookId) {
+          save.mutate();
+        }
       }}
     >
+      {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
           message="Stock cannot move until you choose how it is valued."

@@ -3,14 +3,13 @@
 //! account that is credited, shows what the receipt adds and what is on hand
 //! afterwards, and runs `inventory.receipt`.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { EntityPicker, Field, Input, Skeleton } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { accountChoice, type AccountChoice } from "../items/StockTracking";
-import { newAttemptKey } from "../suite/api";
 import { formatMoney, formatQty } from "./decimal";
 import { refusalSentence } from "./errors";
 import { searchItemChoices, type ItemChoice } from "./items";
@@ -19,6 +18,7 @@ import {
   today,
   useActiveWarehouses,
   useBalanceReading,
+  useAttempt,
   useMovementDefaults,
   type MovementItem,
 } from "./movementData";
@@ -36,6 +36,7 @@ import {
   LocationField,
   MovementDialog,
   Preview,
+  SetupFailed,
   WarehouseField,
 } from "./MovementParts";
 import { receiveStock } from "./stockApi";
@@ -64,7 +65,7 @@ export function ReceiveStockDialog({
   const [date, setDate] = useState(today);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("stock-receipt"));
+  const attempt = useAttempt("stock-receipt");
 
   const chosen: MovementItem | null =
     item ??
@@ -102,7 +103,7 @@ export function ReceiveStockDialog({
         })()
       : null;
 
-  const blocked = !setup.loading && !setup.costingChosen;
+  const blocked = setup.settled && !setup.costingChosen;
   const noWarehouse = !warehouses.isPending && active.length === 0;
 
   const save = useMutation({
@@ -118,10 +119,10 @@ export function ReceiveStockDialog({
           accounting_date: date,
           book_id: setup.bookId as string,
         },
-        key.current,
+        attempt.key(),
       ),
     onSuccess: async (result) => {
-      key.current = newAttemptKey("stock-receipt");
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       onDone(
         resultSentence(
@@ -133,7 +134,7 @@ export function ReceiveStockDialog({
       onOpenChange(false);
     },
     onError: (reason) => {
-      key.current = newAttemptKey("stock-receipt");
+      attempt.failed(reason);
       setError(refusalSentence(reason, "The stock could not be received. Nothing was recorded."));
     },
   });
@@ -150,15 +151,17 @@ export function ReceiveStockDialog({
       submitLabel="Receive stock"
       pendingLabel="Receiving…"
       pending={save.isPending}
-      submitDisabled={blocked || noWarehouse || setup.bookId == null}
-      onOpenChange={onOpenChange}
+      submitDisabled={blocked || noWarehouse || setup.failed || setup.bookId == null}
+      locked={attempt.unconfirmed}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       onSubmit={() => {
         setSubmitted(true);
         setError(null);
-        if (!invalid && setup.bookId) save.mutate();
+        if ((attempt.unconfirmed || !invalid) && setup.bookId) save.mutate();
       }}
     >
+      {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
           message="Stock cannot move until you choose how it is valued."

@@ -5,6 +5,23 @@
 
 import { formatQty, parseDec } from "./decimal";
 
+/** A movement command whose outcome could not be learned: the connection
+ * dropped, the same-key retry failed and the server's record of the command
+ * could not be read. The command may or may not have been recorded. */
+export class OutcomeUnknownError extends Error {
+  constructor(cause: unknown) {
+    super("outcome_unknown", { cause });
+    this.name = "OutcomeUnknownError";
+  }
+}
+
+export function isOutcomeUnknown(error: unknown): boolean {
+  return error instanceof OutcomeUnknownError;
+}
+
+const UNKNOWN_SENTENCE =
+  "The connection dropped, so we could not confirm whether this was recorded. Submit again to find out. It will be recorded once, not twice.";
+
 const UUID = [8, 4, 4, 4, 12].map((n) => `[0-9a-f]{${n}}`).join("-");
 
 type Sentence = string | ((match: RegExpExecArray) => string);
@@ -131,6 +148,7 @@ const RULES: ReadonlyArray<readonly [RegExp, Sentence]> = [
 /** The sentence for a refusal. `error` is what a failed command threw (its
  * message is the receipt's reason); `fallback` is shown for anything unknown. */
 export function refusalSentence(error: unknown, fallback: string): string {
+  if (isOutcomeUnknown(error)) return UNKNOWN_SENTENCE;
   const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   for (const [pattern, sentence] of RULES) {
     const match = pattern.exec(text);
@@ -143,4 +161,10 @@ export function refusalSentence(error: unknown, fallback: string): string {
  * screen can reload the balance it read. */
 export function isStaleCount(error: unknown): boolean {
   return error instanceof Error && /stale_count/.test(error.message);
+}
+
+/** True when the refusal is that the stock asked for is not all available
+ * (some of it is reserved), so a screen can word it for its own action. */
+export function isUnavailable(error: unknown): boolean {
+  return error instanceof Error && /insufficient_available/.test(error.message);
 }

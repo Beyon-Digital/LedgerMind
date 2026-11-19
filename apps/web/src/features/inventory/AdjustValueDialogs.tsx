@@ -5,20 +5,20 @@
 //! step names the stock and says what cannot be undone, and only that step's
 //! button is filled danger.
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, Field, Input, Skeleton } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
-import { newAttemptKey } from "../suite/api";
 import { formatMoney, formatQty, negate, sign } from "./decimal";
-import { refusalSentence } from "./errors";
+import { isOutcomeUnknown, refusalSentence } from "./errors";
 import {
   dateError,
   today,
   useActiveWarehouses,
   useBalanceReading,
+  useAttempt,
   useMovementDefaults,
   type MovementItem,
 } from "./movementData";
@@ -40,6 +40,7 @@ import {
   LocationField,
   MovementDialog,
   Preview,
+  SetupFailed,
   WarehouseField,
 } from "./MovementParts";
 import { adjustStock, type StockAccount } from "./stockApi";
@@ -82,7 +83,7 @@ function AdjustValueDialog({
   const [step, setStep] = useState<"form" | "confirm">("form");
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const key = useRef(newAttemptKey("stock-adjust"));
+  const attempt = useAttempt("stock-adjust");
   const writeOff = mode === "write-off";
 
   const active = warehouses.data?.items ?? [];
@@ -121,8 +122,8 @@ function AdjustValueDialog({
   }
 
   const invalid = Object.values(errors).some(Boolean) || problem != null;
-  const blocked = !setup.loading && !setup.costingChosen;
-  const noAccount = !setup.loading && !offset;
+  const blocked = setup.settled && !setup.costingChosen;
+  const noAccount = setup.settled && !offset;
   const noWarehouse = !warehouses.isPending && active.length === 0;
 
   const rows =
@@ -156,11 +157,11 @@ function AdjustValueDialog({
           reason: reason.trim(),
           expected_balance_version: null,
         },
-        key.current,
+        attempt.key(),
       );
     },
     onSuccess: async (result) => {
-      key.current = newAttemptKey("stock-adjust");
+      attempt.succeeded();
       await client.invalidateQueries({ queryKey: workspaceKeys.tenant() });
       const done = writeOff
         ? `Wrote off ${formatQty(quantity as NonNullable<typeof quantity>)} ${item.base_uom} of ${item.name}`
@@ -169,8 +170,10 @@ function AdjustValueDialog({
       onOpenChange(false);
     },
     onError: (refusal) => {
-      key.current = newAttemptKey("stock-adjust");
-      setStep("form");
+      attempt.failed(refusal);
+      // An unknown outcome stays on the screen that was submitted, so the next
+      // submit sends the same command; a refusal goes back to the form.
+      if (!isOutcomeUnknown(refusal)) setStep("form");
       setError(
         refusalSentence(
           refusal,
@@ -185,7 +188,12 @@ function AdjustValueDialog({
   const submit = () => {
     setSubmitted(true);
     setError(null);
-    if (invalid || balance.status !== "ready" || setup.bookId == null) return;
+    if (setup.bookId == null) return;
+    if (attempt.unconfirmed) {
+      save.mutate();
+      return;
+    }
+    if (invalid || balance.status !== "ready") return;
     if (writeOff) setStep("confirm");
     else save.mutate();
   };
@@ -200,14 +208,18 @@ function AdjustValueDialog({
         submitVariant="destructive-confirm"
         pending={save.isPending}
         pendingLabel="Writing off…"
-        onOpenChange={onOpenChange}
+        onOpenChange={attempt.close(onOpenChange)}
         error={error}
         onSubmit={() => {
           setError(null);
           save.mutate();
         }}
         dismissAction={
-          <Button variant="secondary" disabled={save.isPending} onClick={() => setStep("form")}>
+          <Button
+            variant="secondary"
+            disabled={save.isPending || attempt.unconfirmed}
+            onClick={() => setStep("form")}
+          >
             Back
           </Button>
         }
@@ -239,11 +251,13 @@ function AdjustValueDialog({
       submitVariant={writeOff ? "secondary" : "primary"}
       pending={save.isPending}
       pendingLabel="Posting…"
-      submitDisabled={blocked || noAccount || noWarehouse || setup.bookId == null}
-      onOpenChange={onOpenChange}
+      submitDisabled={blocked || noAccount || noWarehouse || setup.failed || setup.bookId == null}
+      locked={attempt.unconfirmed}
+      onOpenChange={attempt.close(onOpenChange)}
       error={error}
       onSubmit={submit}
     >
+      {setup.failed ? <SetupFailed onRetry={setup.retry} /> : null}
       {blocked ? (
         <CannotMove
           message="Stock cannot move until you choose how it is valued."

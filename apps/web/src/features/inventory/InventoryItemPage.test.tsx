@@ -160,7 +160,7 @@ const stockedBalance = () => [
     entity_id: "entity",
     qty_physical: "10",
     qty_reserved: "0",
-    unit_cost: "10.00000000",
+    unit_cost: "10.0000",
     value: "100.0000",
     last_movement_seq: 1,
     row_version: 4,

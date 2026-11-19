@@ -111,7 +111,7 @@ const transferRow = (): TransferRow => ({
   qty_shipped: "5",
   qty_received: "1",
   qty_returned: "0",
-  unit_cost: "10.00000000",
+  unit_cost: "10.0000",
   value_shipped: "50.0000",
   value_received: "10.0000",
   state: "IN_TRANSIT",
@@ -123,6 +123,7 @@ const transferRow = (): TransferRow => ({
 
 interface Sent {
   op: string;
+  key: string;
   payload: Record<string, unknown>;
 }
 let sent: Sent[];
@@ -131,6 +132,7 @@ let stockDefaults: StockDefaults;
 let balances: () => StockBalanceRow[];
 let transfers: TransferRow[];
 let commandReply: (op: string) => Response;
+let defaultsReply: () => Response;
 
 const succeeded = (result: Record<string, unknown> = {}) =>
   json({ receipt: { state: "SUCCEEDED", result }, effects: [] });
@@ -151,6 +153,7 @@ beforeEach(() => {
   balances = () => [];
   transfers = [transferRow()];
   commandReply = () => succeeded();
+  defaultsReply = () => ok(stockDefaults);
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
     getAccessToken: () => "token",
@@ -159,17 +162,21 @@ beforeEach(() => {
       const url = new URL(String(input));
       if (url.pathname.includes("/commands/")) {
         const op = url.pathname.split("/commands/")[1] ?? "";
-        const body = JSON.parse(String(init.body ?? "{}")) as { payload: Record<string, unknown> };
-        sent.push({ op, payload: body.payload });
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          idempotency_key: string;
+          payload: Record<string, unknown>;
+        };
+        sent.push({ op, key: body.idempotency_key, payload: body.payload });
         return commandReply(op);
       }
+      if (url.pathname.includes("/outcomes/")) return json({}, 503);
       if (url.pathname.endsWith("/context/active_primary_book")) return ok(BOOK);
       if (url.pathname.endsWith("/inventory/list_warehouses")) return page(warehouses);
       if (url.pathname.endsWith("/inventory/list_locations")) {
         const wanted = url.searchParams.get("warehouse_id");
         return page(LOCATIONS.filter((l) => !wanted || l.warehouse_id === wanted));
       }
-      if (url.pathname.endsWith("/inventory/stock_defaults")) return ok(stockDefaults);
+      if (url.pathname.endsWith("/inventory/stock_defaults")) return defaultsReply();
       if (url.pathname.endsWith("/inventory/list_balances")) {
         const wanted = url.searchParams.get("warehouse_id");
         return page(balances().filter((b) => !wanted || b.warehouse_id === wanted));
@@ -204,9 +211,7 @@ function mount(ui: React.JSX.Element) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-const ONE_WAREHOUSE_BALANCE = () => [
-  balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.00000000", 7),
-];
+const ONE_WAREHOUSE_BALANCE = () => [balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.0000", 7)];
 
 describe("Receive stock", () => {
   it("shows what the receipt adds before it is sent, then sends exact text and reports the server's result", async () => {
@@ -374,14 +379,14 @@ describe("Count stock", () => {
   });
 
   it("reloads the balance after a stale count, and the next submit carries the new version", async () => {
-    let current = balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.00000000", 7);
+    let current = balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.0000", 7);
     balances = () => [current];
     mount(dialog());
     await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "8");
     expect(await screen.findByText("-2 EA")).toBeInTheDocument();
 
     // Someone receives 2 more before the count is submitted.
-    current = balanceRow(MAIN_ID, MAIN_LOC, "12", "120.0000", "10.00000000", 8);
+    current = balanceRow(MAIN_ID, MAIN_LOC, "12", "120.0000", "10.0000", 8);
     commandReply = () => refused(`command:stale_count:${ITEM_ID}:${MAIN_ID}:expected=7:actual=8`);
     await userEvent.click(screen.getByRole("button", { name: "Post count" }));
     expect(
@@ -396,6 +401,46 @@ describe("Count stock", () => {
     await userEvent.click(screen.getByRole("button", { name: "Post count" }));
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]?.payload).toMatchObject({ qty_delta: "-4", expected_balance_version: 8 });
+    // A refusal is final, so the next attempt is a new command under a new key.
+    expect(sent[1]?.key).not.toBe(sent[0]?.key);
+  });
+
+  it("prices extra units at the average the server computes, not at the four-place cost the read shows", async () => {
+    // 3 units worth 10.0000 average 3.33333333; the read shows 3.3333.
+    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "3", "10.0000", "3.3333", 4)];
+    mount(dialog());
+    await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "6");
+    // round4(3 x 3.33333333) = 10.0000, not 3 x 3.3333 = 9.9999.
+    expect(await screen.findByText("+10.0000")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/9\.9999/);
+  });
+
+  it("refuses a count below the reserved quantity in words about the count, and sends nothing", async () => {
+    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "5", "50.0000", "10.0000", 7, "2")];
+    mount(dialog());
+    await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Post count" }));
+    expect(await screen.findByText(/2 EA of this stock is reserved/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Lower the quantity/);
+    expect(sent).toHaveLength(0);
+
+    // Counting exactly the reserved quantity is allowed.
+    await userEvent.clear(screen.getByLabelText(/^Counted quantity/));
+    await userEvent.type(screen.getByLabelText(/^Counted quantity/), "2");
+    await userEvent.click(screen.getByRole("button", { name: "Post count" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload).toMatchObject({ qty_delta: "-3" });
+  });
+
+  it("words a server refusal for reserved stock as a count, not as a quantity to lower", async () => {
+    balances = ONE_WAREHOUSE_BALANCE;
+    mount(dialog());
+    await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "1");
+    commandReply = () =>
+      refused(`command:insufficient_available:${ITEM_ID}:${MAIN_ID}:have=3.00000000:need=9`);
+    await userEvent.click(screen.getByRole("button", { name: "Post count" }));
+    expect(await screen.findByText(/count cannot be lower than the reserved/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Lower the quantity/);
   });
 
   it("uses the item's own adjustment account when the workspace has not mapped the role", async () => {
@@ -476,7 +521,7 @@ describe("Write off stock", () => {
   });
 
   it("refuses more than is available, reserved stock included, and needs a reason", async () => {
-    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.00000000", 7, "4")];
+    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.0000", 7, "4")];
     mount(writeOff());
     await userEvent.type(await screen.findByLabelText(/^Quantity to write off/), "7");
     await userEvent.click(screen.getByRole("button", { name: "Review write-off" }));
@@ -498,6 +543,106 @@ describe("Write off stock", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Write off stock" }));
     expect(await screen.findByText(/Only 1 is available/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Write off stock" })).toBeInTheDocument();
+  });
+});
+
+describe("When the outcome of a command is not known", () => {
+  const writeOff = (onDone = vi.fn()) => (
+    <WriteOffDialog
+      item={ITEM}
+      adjustmentFallback={null}
+      onOpenChange={() => undefined}
+      onDone={onDone}
+    />
+  );
+
+  it("keeps the key, does not say nothing was recorded, locks the form, and a second submit is the same command", async () => {
+    balances = ONE_WAREHOUSE_BALANCE;
+    const onDone = vi.fn();
+    mount(writeOff(onDone));
+    await userEvent.type(await screen.findByLabelText(/^Quantity to write off/), "3");
+    await userEvent.type(screen.getByLabelText(/^Reason/), "Water damage");
+    await userEvent.click(screen.getByRole("button", { name: "Review write-off" }));
+
+    // The connection drops: the command, its same-key retry and the lookup all fail.
+    commandReply = () => json({}, 503);
+    await userEvent.click(await screen.findByRole("button", { name: "Write off stock" }));
+    expect(
+      await screen.findByText(/could not confirm whether this was recorded/),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Nothing was recorded/);
+    expect(onDone).not.toHaveBeenCalled();
+    // Still on the confirmation, with no way back to edit what was sent.
+    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+
+    commandReply = () => succeeded(movement("7", "70.0000"));
+    await userEvent.click(screen.getByRole("button", { name: "Write off stock" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(new Set(sent.map((s) => s.key)).size).toBe(1);
+    expect(new Set(sent.map((s) => JSON.stringify(s.payload))).size).toBe(1);
+  });
+
+  it("locks a revaluation form to what was sent until the outcome is confirmed", async () => {
+    balances = ONE_WAREHOUSE_BALANCE;
+    mount(
+      <RevalueDialog
+        item={ITEM}
+        adjustmentFallback={null}
+        onOpenChange={() => undefined}
+        onDone={() => undefined}
+      />,
+    );
+    await userEvent.type(await screen.findByLabelText(/^Change in value/), "5");
+    await userEvent.type(screen.getByLabelText(/^Reason/), "Supplier credit");
+    commandReply = () => json({}, 503);
+    await userEvent.click(screen.getByRole("button", { name: "Post revaluation" }));
+    expect(
+      await screen.findByText(/could not confirm whether this was recorded/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Change in value/)).toBeDisabled();
+    expect(screen.getByLabelText(/^Reason/)).toBeDisabled();
+  });
+
+  it("applies to receipts, moves and transfer receipts as well", async () => {
+    mount(
+      <ReceiveStockDialog item={ITEM} onOpenChange={() => undefined} onDone={() => undefined} />,
+    );
+    await userEvent.type(await screen.findByLabelText(/^Quantity/), "2");
+    await userEvent.type(screen.getByLabelText(/^Cost of one/), "3");
+    commandReply = () => json({}, 503);
+    await userEvent.click(screen.getByRole("button", { name: "Receive stock" }));
+    expect(
+      await screen.findByText(/could not confirm whether this was recorded/),
+    ).toBeInTheDocument();
+    const firstKey = sent[0]?.key;
+    await userEvent.click(screen.getByRole("button", { name: "Receive stock" }));
+    await waitFor(() => expect(sent.length).toBeGreaterThan(2));
+    expect(new Set(sent.map((s) => s.key))).toEqual(new Set([firstKey]));
+  });
+});
+
+describe("When the stock settings cannot be read", () => {
+  it("says so with a way to try again, instead of saying nothing is set up", async () => {
+    balances = ONE_WAREHOUSE_BALANCE;
+    defaultsReply = () => json({}, 500);
+    mount(
+      <CountStockDialog
+        item={ITEM}
+        adjustmentFallback={null}
+        onOpenChange={() => undefined}
+        onDone={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/stock settings could not be read/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Stock cannot move until you choose/);
+    expect(document.body.textContent).not.toMatch(/No stock adjustment account is set/);
+    expect(screen.getByRole("button", { name: "Post count" })).toBeDisabled();
+
+    defaultsReply = () => ok(stockDefaults);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/stock settings could not be read/)).toBeNull());
+    await userEvent.type(await screen.findByLabelText(/^Counted quantity/), "9");
+    expect(screen.getByRole("button", { name: "Post count" })).toBeEnabled();
   });
 });
 
@@ -605,7 +750,7 @@ describe("Move stock", () => {
 
   it("refuses more than is available", async () => {
     warehouses = [MAIN, NORTH];
-    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.00000000", 7, "8")];
+    balances = () => [balanceRow(MAIN_ID, MAIN_LOC, "10", "100.0000", "10.0000", 7, "8")];
     mount(move());
     await userEvent.type(await screen.findByLabelText(/^Quantity/), "5");
     await userEvent.click(await screen.findByRole("combobox", { name: /Move to/ }));
