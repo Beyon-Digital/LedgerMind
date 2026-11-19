@@ -48,6 +48,7 @@ import {
   creditLimitError,
   emailError,
   identityReasonText,
+  mergeReasonText,
   emptyAddressForm,
   phoneError,
   roleDiff,
@@ -137,9 +138,12 @@ function FormDialog({
   );
 }
 
+/** Select values cannot be empty, so "nothing chosen" is this sentinel. */
+const NONE = "__none";
+
 const message = (reason: unknown) =>
   reason instanceof Error
-    ? (identityReasonText(reason.message) ?? reason.message)
+    ? (identityReasonText(reason.message) ?? mergeReasonText(reason.message) ?? reason.message)
     : "The change could not be saved. Try again.";
 
 // ---------------------------------------------------------------------------
@@ -222,6 +226,14 @@ export function DetailsDialog({
         ...(limit.trim() && limit.trim() !== trimLimit(party.credit_limit ?? "")
           ? { credit_limit: limit.trim() }
           : {}),
+        clear_fields: [
+          ...(!treatment && party.tax_treatment ? (["tax_treatment"] as const) : []),
+          ...(!currency && party.default_currency ? (["default_currency"] as const) : []),
+          ...(!limit.trim() && party.credit_limit ? (["credit_limit"] as const) : []),
+          ...(!termsId && party.default_payment_terms_id
+            ? (["default_payment_terms"] as const)
+            : []),
+        ],
       };
       await update.mutateAsync(patch);
       onOpenChange(false);
@@ -322,10 +334,13 @@ export function DetailsDialog({
               <Select
                 id={c.id}
                 aria-describedby={c["aria-describedby"]}
-                value={termsId || null}
-                onValueChange={setTermsId}
+                value={termsId || NONE}
+                onValueChange={(v) => setTermsId(v === NONE ? "" : v)}
                 placeholder="No default"
-                options={terms.map((t) => ({ value: t.payment_terms_id, label: termsLabel(t) }))}
+                options={[
+                  { value: NONE, label: "No default" },
+                  ...terms.map((t) => ({ value: t.payment_terms_id, label: termsLabel(t) })),
+                ]}
               />
             )}
           </Field>
@@ -347,10 +362,13 @@ export function DetailsDialog({
           <Select
             id={c.id}
             aria-describedby={c["aria-describedby"]}
-            value={treatment || null}
-            onValueChange={setTreatment}
+            value={treatment || NONE}
+            onValueChange={(v) => setTreatment(v === NONE ? "" : v)}
             placeholder="Not set"
-            options={TAX_TREATMENTS.map((t) => ({ value: t.value, label: t.label }))}
+            options={[
+              { value: NONE, label: "Not set" },
+              ...TAX_TREATMENTS.map((t) => ({ value: t.value, label: t.label })),
+            ]}
           />
         )}
       </Field>
@@ -360,13 +378,16 @@ export function DetailsDialog({
             <Select
               id={c.id}
               aria-describedby={c["aria-describedby"]}
-              value={currency || null}
-              onValueChange={setCurrency}
+              value={currency || NONE}
+              onValueChange={(v) => setCurrency(v === NONE ? "" : v)}
               placeholder="Workspace currency"
-              options={(currency && !CURRENCIES.includes(currency)
-                ? [currency, ...CURRENCIES]
-                : CURRENCIES
-              ).map((code) => ({ value: code, label: code }))}
+              options={[
+                { value: NONE, label: "Workspace currency" },
+                ...(currency && !CURRENCIES.includes(currency)
+                  ? [currency, ...CURRENCIES]
+                  : CURRENCIES
+                ).map((code) => ({ value: code, label: code })),
+              ]}
             />
           )}
         </Field>
@@ -675,7 +696,8 @@ export function TaxIdentityDialog({
     ? COUNTRIES
     : [{ value: country, label: country }, ...COUNTRIES];
 
-  const submit = async () => {
+  const [duplicate, setDuplicate] = useState(false);
+  const submit = async (acknowledge = false) => {
     setSubmitted(true);
     setError(null);
     if (valueError) return;
@@ -684,9 +706,11 @@ export function TaxIdentityDialog({
         tax_identities: [
           { jurisdiction: country, identity_type: type, identity_value: value.trim() },
         ],
+        ...(acknowledge ? { acknowledge_duplicates: true } : {}),
       });
       onOpenChange(false);
     } catch (reason) {
+      setDuplicate(reason instanceof Error && reason.message.includes("duplicate_party"));
       setError(message(reason));
     }
   };
@@ -743,6 +767,76 @@ export function TaxIdentityDialog({
           />
         )}
       </Field>
+      {duplicate ? (
+        <div>
+          <Button variant="secondary" disabled={update.isPending} onClick={() => void submit(true)}>
+            Save anyway
+          </Button>
+        </div>
+      ) : null}
     </FormDialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Remove one address, channel or tax number
+// ---------------------------------------------------------------------------
+
+export function RemoveDialog({
+  party,
+  title,
+  description,
+  patch,
+  open,
+  onOpenChange,
+}: {
+  party: PartyRecord;
+  title: string;
+  description: string;
+  patch: PartyPatch;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const update = usePartyUpdate(party);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setError(null);
+    try {
+      await update.mutateAsync(patch);
+      onOpenChange(false);
+    } catch (reason) {
+      setError(message(reason));
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (update.isPending ? undefined : onOpenChange(next))}
+    >
+      {open ? (
+        <DialogContent
+          title={title}
+          description={description}
+          footer={
+            <>
+              <DialogClose asChild>
+                <Button variant="secondary" disabled={update.isPending}>
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button
+                variant="destructive-confirm"
+                disabled={update.isPending}
+                onClick={() => void run()}
+              >
+                {update.isPending ? "Removing…" : "Remove"}
+              </Button>
+            </>
+          }
+        >
+          {error ? <InlineError message={error} /> : null}
+        </DialogContent>
+      ) : null}
+    </Dialog>
   );
 }

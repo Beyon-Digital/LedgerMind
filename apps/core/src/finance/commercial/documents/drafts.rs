@@ -26,6 +26,17 @@ pub async fn create_draft(
     spec: &DraftSpec,
 ) -> Result<DocumentHeader, DocumentError> {
     let entity_id = ctx.entity_id();
+    let resolved_party = rows::resolve_party_alias(tx, spec.party_id).await?;
+    let aliased;
+    let spec = if resolved_party != spec.party_id {
+        aliased = DraftSpec {
+            party_id: resolved_party,
+            ..spec.clone()
+        };
+        &aliased
+    } else {
+        spec
+    };
     if spec.lines.is_empty() {
         return Err(DocumentError::forbidden("draft_requires_lines"));
     }
@@ -113,7 +124,7 @@ pub async fn update_draft(
     }
 
     if let Some(v) = spec.party_id {
-        header.party_id = Some(v);
+        header.party_id = Some(rows::resolve_party_alias(tx, v).await?);
     }
     if let Some(v) = spec.series_id {
         header.series_id = Some(v);

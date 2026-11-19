@@ -217,6 +217,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["policy:manage"], false, &[]),
     ),
     ("commercial.party.create", p(&["party:write"], false, &[])),
+    (
+        "commercial.party.merge",
+        p(&["party:write"], false, &["PARTY_ALIAS"]),
+    ),
     ("commercial.party.update", p(&["party:write"], false, &[])),
     ("commercial.terms.upsert", p(&["party:write"], false, &[])),
     (

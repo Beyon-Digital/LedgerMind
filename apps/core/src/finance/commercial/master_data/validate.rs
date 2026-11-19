@@ -292,6 +292,8 @@ pub struct Warning {
     pub message: String,
     /// The address the warning is about, when it is about one.
     pub address_id: Option<String>,
+    /// Other parties the warning is about (duplicates).
+    pub party_ids: Vec<String>,
 }
 
 /// The party facts the warnings read.
@@ -337,6 +339,7 @@ pub fn warnings(facts: &PartyFacts) -> Vec<Warning> {
                         state_name(region_code).unwrap_or("another state"),
                     ),
                     address_id: Some(address_id.clone()),
+                    party_ids: Vec::new(),
                 });
             }
         }
@@ -353,6 +356,7 @@ pub fn warnings(facts: &PartyFacts) -> Vec<Warning> {
             code: "missing_gstin",
             message: "This party is marked as registered for GST but has no valid GSTIN.".into(),
             address_id: None,
+            party_ids: Vec::new(),
         });
     }
     out

@@ -129,3 +129,8 @@ container_case!(p1b_default_terms_must_exist_in_the_entity, "party-p1b");
 container_case!(p3_tax_identities_are_validated_and_stored_normalized, "party-p3");
 container_case!(p4_state_mismatch_and_missing_gstin_are_warnings_not_errors, "party-p4");
 container_case!(p5_credit_limit_currency_and_treatment_round_trip, "party-p5");
+container_case!(p7_name_key_ignores_case_punctuation_spacing_and_legal_suffixes, "party-p7");
+container_case!(p6_duplicates_are_found_by_tax_number_name_and_email, "party-p6");
+container_case!(p8_merge_unions_records_and_rewrites_no_posted_document, "party-p8");
+container_case!(p10_clearing_and_removing_fields_removes_them_everywhere, "party-p10");
+container_case!(p11_reactivating_restores_the_same_party, "party-p11");

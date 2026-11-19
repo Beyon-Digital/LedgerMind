@@ -631,6 +631,8 @@ pub struct PartyCreateSpec {
     pub credit_limit: Option<String>,
     pub default_currency: Option<String>,
     pub tax_treatment: Option<TaxTreatment>,
+    /// Create even though another live party holds one of the tax numbers.
+    pub acknowledge_duplicates: bool,
     /// Roles opened at creation — at least one required (a role-less
     /// party is a caller bug, not domain data).
     pub roles: Vec<PartyRoleKind>,
@@ -653,6 +655,13 @@ pub struct PartyUpdateSpec {
     pub credit_limit: Option<String>,
     pub default_currency: Option<String>,
     pub tax_treatment: Option<TaxTreatment>,
+    /// Fields to set back to NULL; naming a field that is also set is refused.
+    pub clear_fields: Vec<PartyClearField>,
+    pub remove_address_ids: Vec<Uuid>,
+    pub remove_channel_ids: Vec<Uuid>,
+    pub remove_tax_identities: Vec<TaxIdentityKey>,
+    /// Save even though another live party holds one of the tax numbers.
+    pub acknowledge_duplicates: bool,
     /// Roles to open (closed or never-opened → new `party_roles` row;
     /// already-live → no-op).
     pub open_roles: Vec<PartyRoleKind>,
@@ -662,6 +671,57 @@ pub struct PartyUpdateSpec {
     pub addresses: Vec<AddressInput>,
     pub channels: Vec<ChannelInput>,
     pub tax_identities: Vec<TaxIdentityInput>,
+}
+
+/// A field `commercial.party.update` empties (sets back to NULL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartyClearField {
+    CreditLimit,
+    DefaultCurrency,
+    TaxTreatment,
+    DefaultPaymentTerms,
+}
+
+impl PartyClearField {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "credit_limit" => Some(PartyClearField::CreditLimit),
+            "default_currency" => Some(PartyClearField::DefaultCurrency),
+            "tax_treatment" => Some(PartyClearField::TaxTreatment),
+            "default_payment_terms" => Some(PartyClearField::DefaultPaymentTerms),
+            _ => None,
+        }
+    }
+}
+
+/// The key of a tax identity row: (jurisdiction, type).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxIdentityKey {
+    pub jurisdiction: String,
+    pub identity_type: String,
+}
+
+/// `commercial.party.merge` input: fold `source` into `target`. Both versions
+/// gate the write (lost update -> `VERSION_CONFLICT`).
+#[derive(Debug, Clone)]
+pub struct PartyMergeSpec {
+    pub source_party_id: Uuid,
+    pub target_party_id: Uuid,
+    pub expected_source_version: i64,
+    pub expected_target_version: i64,
+}
+
+/// A live party that looks like another: why, and enough to show and merge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateMatch {
+    pub party_id: Uuid,
+    pub display_name: String,
+    pub status: PartyStatus,
+    /// Subset of `tax_id`, `email`, `name`.
+    pub reasons: Vec<&'static str>,
+    pub email: Option<String>,
+    pub tax_id: Option<String>,
+    pub row_version: i64,
 }
 
 /// `commercial.beneficiary.register` input — the bank-detail set is

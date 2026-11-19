@@ -179,28 +179,11 @@ export const accountingApi = {
   uploadMedia: (input: { name: string; contentType: string; body: Blob }) =>
     rawUpload(input),
   /** Customers/vendors — canonical `reads/commercial/list_contacts` folded
-   * over bounded keyset pages (same 40-page cap as listBookAccounts).
-   * First sweep runs `commercial.contacts.import` best-effort so unmapped
-   * legacy rows become editable parties; a failed claim (e.g. read-only
-   * capability) still lists — rows render unmapped and read-only. */
+   * over bounded keyset pages (same 40-page cap as listBookAccounts). The list
+   * is read-only: it never runs `commercial.contacts.import` (a write on every
+   * load). Claiming old `contacts` rows is an explicit command for old
+   * workspaces, and the list no longer reads that table. */
   contacts: async (params: { kind?: string } & CallOptions = {}) => {
-    try {
-      await financeV2Api.command(
-        "commercial.contacts.import",
-        { limit: 500 },
-        // Per-call key: the import is the claimed-migration sweep — replaying
-        // an old key would return the old receipt without claiming new rows.
-        commandIdempotencyKey(
-          `commercial.contacts.import:${params.kind ?? "all"}`,
-          {
-            at: Date.now(),
-          },
-        ),
-        { signal: params.signal },
-      );
-    } catch {
-      // The union list still answers over unmapped rows.
-    }
     const contacts: Contact[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 40; page++) {
@@ -229,6 +212,7 @@ export const accountingApi = {
       channels: partyChannels(spec),
       tax_identities: [],
     };
+    if (spec.acknowledgeDuplicates) payload.acknowledge_duplicates = true;
     return financeV2Api.commandWithRecovery(
       "commercial.party.create",
       payload,

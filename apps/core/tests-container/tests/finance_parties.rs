@@ -76,6 +76,9 @@ mod digest;
 #[path = "../../src/finance/commercial/master_data/error.rs"]
 mod error;
 #[allow(dead_code)]
+#[path = "../../src/finance/commercial/master_data/merge.rs"]
+mod merge;
+#[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/parties.rs"]
 mod parties;
 #[allow(dead_code)]
@@ -390,6 +393,7 @@ fn create_party_spec(name: &str, roles: &[PartyRoleKind]) -> PartyCreateSpec {
         credit_limit: None,
         default_currency: None,
         tax_treatment: None,
+        acknowledge_duplicates: false,
         roles: roles.to_vec(),
         addresses: vec![],
         channels: vec![],
@@ -581,6 +585,11 @@ async fn party_multi_role_lifecycle() {
             credit_limit: None,
             default_currency: None,
             tax_treatment: None,
+            clear_fields: vec![],
+            remove_address_ids: vec![],
+            remove_channel_ids: vec![],
+            remove_tax_identities: vec![],
+            acknowledge_duplicates: false,
             open_roles: vec![PartyRoleKind::Payee],
             close_roles: vec![PartyRoleKind::Customer],
             addresses: vec![],
@@ -618,6 +627,11 @@ async fn party_multi_role_lifecycle() {
             credit_limit: None,
             default_currency: None,
             tax_treatment: None,
+            clear_fields: vec![],
+            remove_address_ids: vec![],
+            remove_channel_ids: vec![],
+            remove_tax_identities: vec![],
+            acknowledge_duplicates: false,
             open_roles: vec![PartyRoleKind::Customer],
             close_roles: vec![],
             addresses: vec![],
@@ -682,6 +696,11 @@ async fn party_update_version_conflict() {
             credit_limit: None,
             default_currency: None,
             tax_treatment: None,
+            clear_fields: vec![],
+            remove_address_ids: vec![],
+            remove_channel_ids: vec![],
+            remove_tax_identities: vec![],
+            acknowledge_duplicates: false,
             open_roles: vec![],
             close_roles: vec![],
             addresses: vec![],
@@ -1350,6 +1369,11 @@ async fn concurrent_party_updates_serialize() {
                 credit_limit: None,
                 default_currency: None,
                 tax_treatment: None,
+                clear_fields: vec![],
+                remove_address_ids: vec![],
+                remove_channel_ids: vec![],
+                remove_tax_identities: vec![],
+                acknowledge_duplicates: false,
                 open_roles: vec![],
                 close_roles: vec![],
                 addresses: vec![],
@@ -1375,6 +1399,11 @@ async fn concurrent_party_updates_serialize() {
                 credit_limit: None,
                 default_currency: None,
                 tax_treatment: None,
+                clear_fields: vec![],
+                remove_address_ids: vec![],
+                remove_channel_ids: vec![],
+                remove_tax_identities: vec![],
+                acknowledge_duplicates: false,
                 open_roles: vec![],
                 close_roles: vec![],
                 addresses: vec![],

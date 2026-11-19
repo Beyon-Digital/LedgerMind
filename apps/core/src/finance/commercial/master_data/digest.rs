@@ -68,6 +68,15 @@ pub fn tax_identity_id(party_id: &Uuid, jurisdiction: &str, identity_type: &str)
     )
 }
 
+/// Id of a row copied from a merged-away party onto the survivor: deterministic
+/// per (survivor, kind, source row), so a replayed merge names the same rows.
+pub fn merged_row_identity(target_party_id: &Uuid, kind: &str, source_row_id: &Uuid) -> Uuid {
+    derive_uuid(
+        "ledgermind/finance/commercial/party-merge-row/v1",
+        &format!("{target_party_id}:{kind}:{source_row_id}"),
+    )
+}
+
 /// `payment_terms.payment_terms_id` — the code is the business key.
 pub fn payment_terms_identity(entity_id: &Uuid, code: &str) -> Uuid {
     derive_uuid(

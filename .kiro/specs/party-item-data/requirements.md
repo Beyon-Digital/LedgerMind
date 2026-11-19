@@ -41,7 +41,7 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 3.1 WHEN a party is created or updated THEN the system SHALL look for duplicate candidates by tax identity value (normalized), by normalized name (case, punctuation, spacing and common legal suffixes such as "Pvt Ltd", "Private Limited", "LLP", "Inc" ignored) and by contact email (case-insensitive), within the same entity, excluding the party itself and merged-away parties.
 
-3.2 WHEN a create or update would give a party a tax identity value already held by another live party THEN the command SHALL be refused with `DUPLICATE_PARTY` naming the candidates, unless the request states `acknowledge_duplicates`. Name and email matches SHALL never block and SHALL be returned as warnings in the command result.
+3.2 WHEN a create or update would give a party a tax identity value already held by another live party THEN the command SHALL be refused (`FORBIDDEN`, reason `duplicate_party:<ids>`, because the error vocabulary is a locked set of 17 codes) naming the candidates, unless the request states `acknowledge_duplicates`. Name and email matches SHALL never block and SHALL be returned as warnings in the command result.
 
 3.3 A read SHALL return the duplicate candidates for a draft (name, email, tax ID) so the form can warn before saving, and for an existing party so a person can start a merge.
 

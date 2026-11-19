@@ -1800,6 +1800,7 @@ pub fn decode_partycreatespec_v(
             tax_treatment: opt_enum_field::<
                 crate::finance::commercial::master_data::types::TaxTreatment,
             >(v, "tax_treatment")?,
+            acknowledge_duplicates: opt_bool_field(v, "acknowledge_duplicates")?.unwrap_or(false),
             roles: list_field(
                 v,
                 "roles",
@@ -1910,6 +1911,26 @@ pub fn decode_partyupdatespec_v(
             tax_treatment: opt_enum_field::<
                 crate::finance::commercial::master_data::types::TaxTreatment,
             >(v, "tax_treatment")?,
+            clear_fields: opt_list_field(v, "clear_fields", |x| {
+                let name = str_v(x)?;
+                crate::finance::commercial::master_data::types::PartyClearField::parse(&name)
+                    .ok_or_else(|| ApiErr::invalid_field("clear_fields", "unknown_field"))
+            })?
+            .unwrap_or_default(),
+            remove_address_ids: opt_list_field(v, "remove_address_ids", uuid_v)?
+                .unwrap_or_default(),
+            remove_channel_ids: opt_list_field(v, "remove_channel_ids", uuid_v)?
+                .unwrap_or_default(),
+            remove_tax_identities: opt_list_field(v, "remove_tax_identities", |x| {
+                Ok(
+                    crate::finance::commercial::master_data::types::TaxIdentityKey {
+                        jurisdiction: string_field(x, "jurisdiction")?,
+                        identity_type: string_field(x, "identity_type")?,
+                    },
+                )
+            })?
+            .unwrap_or_default(),
+            acknowledge_duplicates: opt_bool_field(v, "acknowledge_duplicates")?.unwrap_or(false),
             open_roles: list_field(
                 v,
                 "open_roles",
