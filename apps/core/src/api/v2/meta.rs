@@ -23,10 +23,35 @@ use crate::finance::commands::{authority, uow};
 use crate::finance::identity;
 use crate::AppState;
 
+/// Whether an operation is available to the caller, and if not, why. Reason
+/// precedence: internal worker op, missing capability, missing scope, then the
+/// vault key (only for the bank-detail store). Pure, so it is property-tested.
+fn availability(
+    op: &str,
+    internal: bool,
+    missing_capability: bool,
+    missing_scope: bool,
+    vault: crate::finance::vault::VaultReadiness,
+) -> (bool, Option<&'static str>) {
+    let reason = if internal {
+        Some("internal_worker_operation")
+    } else if missing_capability {
+        Some("missing_capability")
+    } else if missing_scope {
+        Some("missing_scope")
+    } else if op == crate::finance::vault::STORE_OPERATION {
+        vault.reason()
+    } else {
+        None
+    };
+    (reason.is_none(), reason)
+}
+
 fn capability_row(
     op: &'static str,
     ctx: &authorization::types::ResolvedExecutionContext,
     internal: bool,
+    vault: crate::finance::vault::VaultReadiness,
 ) -> Value {
     let pol = authority::policy_for(op);
     let caps: Vec<&str> = pol.map(|p| p.capabilities.to_vec()).unwrap_or_default();
@@ -39,7 +64,8 @@ fn capability_row(
         op,
         crate::tax::profile::service::SAVE_OPERATION | crate::tax::gst::SAVE_OPERATION
     ) && !ctx.has_scope("tax:write");
-    let available = !internal && missing.is_empty() && !missing_tax_scope;
+    let (available, reason) =
+        availability(op, internal, !missing.is_empty(), missing_tax_scope, vault);
     json!({
         "operation": op,
         "contract_version": pol.map(|p| p.contract_version).unwrap_or(1),
@@ -53,15 +79,7 @@ fn capability_row(
         "approval_bound": pol.map(|p| p.approval_bound).unwrap_or(false),
         "internal": internal,
         "available": available,
-        "unavailable_reason": if internal {
-            Some("internal_worker_operation")
-        } else if !missing.is_empty() {
-            Some("missing_capability")
-        } else if missing_tax_scope {
-            Some("missing_scope")
-        } else {
-            None
-        },
+        "unavailable_reason": reason,
         "missing_capabilities": missing,
     })
 }
@@ -73,16 +91,17 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    let vault = crate::finance::vault::readiness();
     let mut operations: Vec<Value> = ops::OPS
         .iter()
         .chain(tax::OPS.iter())
         .chain(suite::OPS.iter())
-        .map(|op| capability_row(op, &ctx, false))
+        .map(|op| capability_row(op, &ctx, false, vault))
         .collect();
     operations.extend(
         ops::INTERNAL
             .iter()
-            .map(|op| capability_row(op, &ctx, true)),
+            .map(|op| capability_row(op, &ctx, true, vault)),
     );
     let reads: Vec<Value> = ops::READS
         .iter()
@@ -136,13 +155,18 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     inventory.push(json!({"operation":crate::tax::gst::SAVE_OPERATION,"domain":"tax","state":"draft_working_papers","mounted":true,"route":"/api/v2/finance/commands/tax.gst.draft.save","unavailable_reason":Value::Null}));
     for op in suite::OPS {
         let domain = op.split('.').next().unwrap_or("suite");
+        let reason = if *op == crate::finance::vault::STORE_OPERATION {
+            vault.reason()
+        } else {
+            None
+        };
         inventory.push(json!({
             "operation": op,
             "domain": domain,
             "state": "implemented",
             "mounted": true,
             "route": format!("/api/v2/finance/commands/{op}"),
-            "unavailable_reason": Value::Null,
+            "unavailable_reason": reason,
         }));
     }
     wire::ok_json(json!({
@@ -448,4 +472,84 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v2/finance/identity/entities", get(entities))
         .route("/api/v2/finance/identity/entity", get(entity_self))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::vault::{VaultReadiness, STORE_OPERATION};
+    use proptest::prelude::*;
+
+    fn arb_vault() -> impl Strategy<Value = VaultReadiness> {
+        prop_oneof![
+            Just(VaultReadiness::Ready),
+            Just(VaultReadiness::NotConfigured),
+            Just(VaultReadiness::KeyInvalid),
+        ]
+    }
+
+    // Property 8: capability availability. An operation is available exactly
+    // when it is not internal, nothing is missing, and (for the bank-detail
+    // store only) the vault is ready; the reason is present exactly when it is
+    // unavailable and follows the documented precedence.
+    // Validates: Requirements 5.4
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+        #[test]
+        fn availability_follows_the_precedence(
+            internal in any::<bool>(),
+            missing_cap in any::<bool>(),
+            missing_scope in any::<bool>(),
+            store in any::<bool>(),
+            vault in arb_vault(),
+        ) {
+            let op = if store { STORE_OPERATION } else { "journal.post" };
+            let (available, reason) = availability(op, internal, missing_cap, missing_scope, vault);
+            let vault_blocks = store && vault != VaultReadiness::Ready;
+            prop_assert_eq!(available, !internal && !missing_cap && !missing_scope && !vault_blocks);
+            prop_assert_eq!(reason.is_some(), !available);
+            let expected = if internal {
+                Some("internal_worker_operation")
+            } else if missing_cap {
+                Some("missing_capability")
+            } else if missing_scope {
+                Some("missing_scope")
+            } else if vault_blocks {
+                vault.reason()
+            } else {
+                None
+            };
+            prop_assert_eq!(reason, expected);
+        }
+    }
+
+    #[test]
+    fn the_vault_only_affects_the_bank_detail_store() {
+        for vault in [VaultReadiness::NotConfigured, VaultReadiness::KeyInvalid] {
+            assert!(availability("journal.post", false, false, false, vault).0);
+            assert!(!availability(STORE_OPERATION, false, false, false, vault).0);
+        }
+        assert_eq!(
+            availability(
+                STORE_OPERATION,
+                false,
+                false,
+                false,
+                VaultReadiness::NotConfigured
+            )
+            .1,
+            Some("vault_not_configured")
+        );
+        assert_eq!(
+            availability(
+                STORE_OPERATION,
+                false,
+                false,
+                false,
+                VaultReadiness::KeyInvalid
+            )
+            .1,
+            Some("vault_key_invalid")
+        );
+    }
 }

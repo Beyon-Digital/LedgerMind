@@ -20,6 +20,21 @@ interface Sent {
 let sent: Sent[];
 let storeReply: () => Response;
 let registerReply: () => Response;
+/** The capability report; a function that throws simulates a failed fetch. */
+let capabilitiesReply: () => Response;
+const caps = (reason: string | null) =>
+  json({
+    ok: true,
+    data: {
+      operations: [
+        {
+          operation: "commercial.bank_detail.store",
+          available: reason === null,
+          unavailable_reason: reason,
+        },
+      ],
+    },
+  });
 
 beforeEach(() => {
   sent = [];
@@ -27,12 +42,14 @@ beforeEach(() => {
     receipt("SUCCEEDED", { result: { secret_ref: "bds_abc", account_display: "****7890" } });
   registerReply = () =>
     receipt("SUCCEEDED", { result: { beneficiary_id: "ben-1", status: "ACTIVE", revision: 1 } });
+  capabilitiesReply = () => caps(null);
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
     getAccessToken: () => "token",
     getTenantId: () => "tenant-1",
     fetchImpl: vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const path = new URL(String(input)).pathname;
+      if (path.endsWith("/capabilities")) return capabilitiesReply();
       const op = path.split("/commands/")[1] ?? path;
       const raw = String(init.body ?? "");
       sent.push({ op, body: JSON.parse(raw || "{}"), raw });
@@ -91,6 +108,39 @@ describe("account number and routing code validation", () => {
     expect(routingCodeError("HDFC 0001234")).toBeNull();
     expect(routingCodeError("A".repeat(17))).toBe("Use up to 16 letters or digits.");
     expect(routingCodeError("HDFC/0001")).toBe("Use up to 16 letters or digits.");
+  });
+});
+
+describe("AddPayeeDialog vault readiness", () => {
+  it("says before submit that the key is missing and disables Save", async () => {
+    capabilitiesReply = () => caps("vault_not_configured");
+    mount();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no encryption key/);
+    expect(screen.getByRole("button", { name: "Save payee" })).toBeDisabled();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("uses its own words when the key is invalid", async () => {
+    capabilitiesReply = () => caps("vault_key_invalid");
+    mount();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/key is not valid/);
+    expect(screen.getByRole("button", { name: "Save payee" })).toBeDisabled();
+  });
+
+  it("leaves Save enabled and silent when the vault is ready", async () => {
+    mount();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save payee" })).toBeEnabled());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("never blocks the dialog when the capability report cannot be read", async () => {
+    capabilitiesReply = () => {
+      throw new Error("offline");
+    };
+    mount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByRole("button", { name: "Save payee" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
