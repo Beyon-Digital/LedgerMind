@@ -935,6 +935,62 @@ pub async fn p1_deactivation_never_strands_stock(reg: &DbRegistry, t: &Tenant, w
     }
 }
 
+/// Creating a warehouse under the code of a deactivated one is refused, whether
+/// or not the name matches, and the deactivated row stays exactly as it was; an
+/// active warehouse still dedupes on the same code and name.
+///
+/// Validates: Requirement 1.2.
+pub async fn p1_create_under_a_deactivated_code_is_refused(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+) {
+    let n = w.next();
+    let code = format!("GONE{n}");
+    let create = |key: String, name: &str| {
+        let spec = WarehouseCreateSpec {
+            code: code.to_lowercase(),
+            name: name.to_string(),
+        };
+        async move { service::create_warehouse(reg, &t.ctx, &key, spec).await }
+    };
+    let made = committed(
+        &create(format!("gone-a-{n}"), "Gone").await,
+        "create warehouse",
+    );
+    let id: Uuid = made["warehouse_id"].as_str().unwrap().parse().unwrap();
+    let again = committed(
+        &create(format!("gone-b-{n}"), "Gone").await,
+        "dedupe create",
+    );
+    assert_eq!(again["created"], false);
+    assert_eq!(again["warehouse_id"], made["warehouse_id"]);
+
+    let off = service::deactivate_warehouse(
+        reg,
+        &t.ctx,
+        &format!("gone-off-{n}"),
+        WarehouseDeactivateSpec { warehouse_id: id },
+    )
+    .await;
+    assert_eq!(receipt_of(&off).0, "SUCCEEDED");
+    let before = warehouse_state(reg, t, id).await;
+    assert_eq!(before.0, "INACTIVE");
+
+    for (key, name) in [("gone-c", "Gone"), ("gone-d", "Another name")] {
+        let attempt = create(format!("{key}-{n}"), name).await;
+        let (c, r) = refusal(&attempt, "create under a deactivated code");
+        assert_eq!(
+            (c.as_str(), r.as_str()),
+            (
+                "FORBIDDEN",
+                format!("warehouse_code_inactive:{code}").as_str()
+            )
+        );
+    }
+    assert_eq!(warehouse_state(reg, t, id).await, before);
+}
+
 /// The read returns exactly this entity's warehouses, in code order, with the
 /// modelled status, location count and on-hand value; the other entity's
 /// warehouse never appears, by list or by location.

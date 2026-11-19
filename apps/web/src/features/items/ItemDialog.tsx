@@ -113,7 +113,12 @@ export function ItemDialog({
 
   // A good that is not yet in stock can be tracked: the stock item is created
   // with this item's code and unit, and linked.
-  const canTrack = kind === "GOOD" && !item?.inv_item_id;
+  // Stock codes are in capitals and a stock item's code must equal the item's, so
+  // an existing item whose code has lower case letters (the code cannot be edited)
+  // cannot be tracked from here.
+  const codeNeedsCapitals = sku.trim() !== sku.trim().toUpperCase();
+  const untrackableCode = editing && codeNeedsCapitals;
+  const canTrack = kind === "GOOD" && !item?.inv_item_id && !untrackableCode;
   const tracking = canTrack && trackStock;
   const book = usePrimaryBook();
   const bookId = book.data ?? null;
@@ -128,7 +133,7 @@ export function ItemDialog({
   const errors = {
     sku:
       skuError(sku) ??
-      (tracking && sku.trim() !== sku.trim().toUpperCase()
+      (tracking && codeNeedsCapitals
         ? "Use capital letters for the code of an item you track in stock, for example WID-1."
         : null),
     label: label.trim() ? null : "Enter a name.",
@@ -415,6 +420,13 @@ export function ItemDialog({
                   />
                 ) : null}
               </div>
+            ) : null}
+            {kind === "GOOD" && !item?.inv_item_id && untrackableCode ? (
+              <p className="m-0 border-t border-border pt-4 text-sm text-text-2">
+                This item cannot be tracked in stock because its code has lower case letters and
+                stock codes are in capitals. Create a new item with a capital letter code to track
+                stock.
+              </p>
             ) : null}
             {kind === "GOOD" && editing && !tracking ? (
               <Field label="Stock item" help="Optional. Its code must match this item's code.">

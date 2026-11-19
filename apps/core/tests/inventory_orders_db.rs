@@ -268,6 +268,20 @@ async fn property_1_deactivation_never_strands_stock() {
     db.finish().await;
 }
 
+/// A deactivated warehouse keeps its code: creating one under it is refused.
+///
+/// Validates: Requirement 1.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_1_create_under_a_deactivated_code_is_refused() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::p1_create_under_a_deactivated_code_is_refused(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}
+
 /// Property 2: Role defaults never guess.
 ///
 /// Validates: Requirements 1.3, 1.5.

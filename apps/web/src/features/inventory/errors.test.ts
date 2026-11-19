@@ -27,6 +27,13 @@ describe("refusalSentence", () => {
     );
   });
 
+  it("says a deactivated warehouse keeps its code when a create reuses it", () => {
+    const text = refusalSentence(new Error("command:warehouse_code_inactive:NORTH"), "fallback");
+    expect(text).toMatch(/deactivated/);
+    expect(text).toMatch(/Choose another code/);
+    expect(text).not.toMatch(/NORTH|warehouse_code_inactive/);
+  });
+
   it("explains an inactive warehouse without its id", () => {
     const text = refusalSentence(new Error(`command:warehouse_inactive:${WAREHOUSE}`), "fallback");
     expect(text).toMatch(/inactive/);

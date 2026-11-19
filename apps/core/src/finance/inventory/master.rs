@@ -203,7 +203,8 @@ pub async fn update_item(
 /// `inventory.warehouse.create` — registers the warehouse and its
 /// default `MAIN` location (the balance/movement grain resolves through
 /// it when callers name only a warehouse). Dedupe: same code + same
-/// name returns the existing pair.
+/// name returns the existing pair; a deactivated warehouse keeps its code
+/// and is refused (`warehouse_code_inactive:<code>`).
 pub async fn create_warehouse(
     tx: &DatabaseTransaction,
     ctx: &ResolvedExecutionContext,
@@ -221,6 +222,14 @@ pub async fn create_warehouse(
     }
     let warehouse_id = digest::warehouse_identity(&entity_id, &code);
     if let Some(existing) = rows::get_warehouse(tx, &entity_id, &warehouse_id).await? {
+        // A deactivated warehouse is terminal and keeps its code: handing it
+        // back as a successful create would look like a new, usable warehouse.
+        if existing.lifecycle != ResourceLifecycle::Active {
+            return Err(InventoryError::forbidden(format!(
+                "warehouse_code_inactive:{}",
+                existing.code
+            )));
+        }
         if existing.name != name {
             return Err(InventoryError::idempotency_conflict(
                 "inv_warehouses",

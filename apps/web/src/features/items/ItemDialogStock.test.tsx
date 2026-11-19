@@ -173,6 +173,27 @@ describe("Track stock in the item dialog", () => {
     expect(screen.queryByRole("checkbox", { name: "Track stock" })).toBeNull();
   });
 
+  it("does not offer Track stock for an existing good whose fixed code has lower case letters, and says why", async () => {
+    mount({
+      ...SERVICE_ITEM,
+      catalog_item_id: "item-lower",
+      sku: "widget-1",
+      label: "Widget",
+      item_kind: "GOOD",
+      uom_code: "EA",
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("checkbox", { name: "Track stock" })).toBeNull();
+    expect(within(dialog).getByText(/cannot be tracked in stock because its code/)).toBeTruthy();
+    expect(within(dialog).getByLabelText(/^Code/)).toHaveProperty("disabled", true);
+    expect(within(dialog).queryByText(/Use capital letters/)).toBeNull();
+  });
+
+  it("offers Track stock for an existing good whose code is already in capitals", async () => {
+    mount({ ...SERVICE_ITEM, catalog_item_id: "item-upper", sku: "WID-2", item_kind: "GOOD" });
+    expect(await screen.findByRole("checkbox", { name: "Track stock" })).toBeTruthy();
+  });
+
   it("prefills the three accounts from the workspace's account roles", async () => {
     const user = userEvent.setup();
     mount();

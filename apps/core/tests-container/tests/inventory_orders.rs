@@ -134,6 +134,17 @@ async fn property_1_deactivation_never_strands_stock() {
     h.shutdown().await;
 }
 
+/// A deactivated warehouse keeps its code: creating one under it is refused.
+#[tokio::test]
+async fn property_1_create_under_a_deactivated_code_is_refused() {
+    let Some((h, t)) = boot("inv-p1-reuse").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::p1_create_under_a_deactivated_code_is_refused(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}
+
 /// Property 2: every subset of the four stock roles.
 #[tokio::test]
 async fn property_2_role_defaults_never_guess() {

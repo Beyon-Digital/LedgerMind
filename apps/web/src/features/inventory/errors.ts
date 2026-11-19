@@ -14,6 +14,10 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /warehouse_has_transit/,
     "A transfer from or to this warehouse is still in transit. Receive it or cancel it first.",
   ],
+  [
+    /warehouse_code_inactive/,
+    "A warehouse with this code was deactivated, and a deactivated warehouse keeps its code. Choose another code.",
+  ],
   [/warehouse_inactive/, "This warehouse is inactive, so it cannot take new stock or locations."],
   // A warehouse code reused for a different name is the only conflict a
   // warehouse can have; an id that is not found carries a uuid.
