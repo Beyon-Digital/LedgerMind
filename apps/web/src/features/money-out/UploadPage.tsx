@@ -157,7 +157,13 @@ export function UploadPage(): React.JSX.Element {
             </label>
             <Text variant="caption" color="secondary">
               When selected, extracted document text is sent to your workspace’s configured AI
-              provider. Original files stay in the vault. You check every suggestion.
+              provider for field suggestions. Original files stay in the vault. You check every
+              suggestion.
+            </Text>
+            <Text variant="caption" color="secondary">
+              If your workspace has turned on document automation, a supplier bill or receipt is
+              also read by the AI assistant to prepare a draft bill, whether or not this is
+              selected. The draft waits for a person to approve it.
             </Text>
             {stage && busy ? (
               <Text variant="small" role="status">

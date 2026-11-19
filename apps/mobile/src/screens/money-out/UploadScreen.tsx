@@ -142,6 +142,12 @@ export function UploadScreen(): React.JSX.Element {
             }}
           />
         </FormField>
+        <NText variant="caption" color={colors.textSecondary}>
+          If your workspace has turned on document automation, a supplier bill
+          or receipt is also read by the AI assistant to prepare a draft bill,
+          whether or not this is enabled. The draft waits for a person to
+          approve it.
+        </NText>
         {busy ? <NText accessibilityLiveRegion="polite">{stage}</NText> : null}
         <Button
           icon="upload"

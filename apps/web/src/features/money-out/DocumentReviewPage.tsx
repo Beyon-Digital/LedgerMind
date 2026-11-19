@@ -610,6 +610,11 @@ function DocumentReviewBody({
                 When selected, extracted text is sent to your configured AI provider. Suggestions
                 always need your review.
               </Text>
+              <Text variant="caption" color="secondary">
+                If your workspace has turned on document automation, a supplier bill or receipt is
+                also read by the AI assistant to prepare a draft bill, whether or not this is
+                selected. The draft waits for a person to approve it.
+              </Text>
               <Button
                 variant="secondary"
                 icon="ask"

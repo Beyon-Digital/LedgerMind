@@ -2616,6 +2616,105 @@ async fn a_retry_a_failed_extraction_and_an_unsubscribed_kind_start_no_second_ru
     assert_eq!(spent["runs_count"], 1, "one run spent for one event");
 }
 
+/// A document parsed while the trigger was off is offered to it when the
+/// uploader retries the extraction after the owner turned the trigger on: the
+/// retry records the identical parser run (deduplicated), and that run is still
+/// an event, pinned to the parser's own run. Once queued, further retries add
+/// none.
+#[tokio::test]
+async fn a_retry_after_the_trigger_was_turned_on_queues_the_run_once_pinned_to_the_parser_run() {
+    let Some(fx) = sup::sme_support::fixture("doc-retry-on").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let backend = media_backend();
+
+    let early = register_document(&fx, &backend, "early", "SUPPLIER_BILL", "EARLY-RETRY-1").await;
+    start_extraction(&fx, &early, false).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 0, "the trigger was off");
+    let parsed = parser_run_of(&fx, &early).await;
+
+    let on = active_trigger(&fx, Trigger::DocumentRegistered, "documents", 50, 1000).await;
+
+    start_extraction(&fx, &early, true).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(
+        sup::count_where(
+            &fx,
+            "jobs",
+            &format!(
+                "handler = '{DOC_TRIGGER_EXTRACT}' AND state = 'SUCCEEDED' \
+                 AND result->>'deduplicated' = 'true' AND input->>'evidence_id' = '{}'",
+                early.evidence_id
+            )
+        )
+        .await,
+        1,
+        "the retry recorded the same parser run"
+    );
+    let inputs = agent_run_inputs(&fx).await;
+    assert_eq!(inputs.len(), 1, "the retry queued the run");
+    assert_eq!(inputs[0]["extraction_run_id"], parsed.to_string());
+    assert_eq!(inputs[0]["evidence_version_id"], early.version_id.to_string());
+    assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 1);
+
+    // Retrying again spends and queues nothing more.
+    start_extraction(&fx, &early, true).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+    assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 1);
+}
+
+/// A document parsed while the day's cap was spent queues nothing; retried the
+/// same day it still queues nothing; retried once the cap has room again (the
+/// next UTC day) it queues its one run, pinned to the parser's own run.
+#[tokio::test]
+async fn a_retry_after_the_daily_cap_rolled_over_queues_the_run_the_cap_had_refused() {
+    let Some(fx) = sup::sme_support::fixture("doc-retry-cap").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let backend = media_backend();
+    let on = active_trigger(&fx, Trigger::DocumentRegistered, "documents", 1, 1000).await;
+
+    let first = register_document(&fx, &backend, "first", "SUPPLIER_BILL", "CAP-FIRST-1").await;
+    start_extraction(&fx, &first, false).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+
+    let refused = register_document(&fx, &backend, "refused", "SUPPLIER_BILL", "CAP-REFUSED-2").await;
+    start_extraction(&fx, &refused, false).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1, "the cap was spent");
+    let parsed = parser_run_of(&fx, &refused).await;
+
+    // The same day: the retry is refused by the cap again.
+    start_extraction(&fx, &refused, true).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+    assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 1);
+
+    // The next day: the counter belongs to an earlier day.
+    exec(
+        &fx,
+        format!(
+            "UPDATE {} SET runs_day = runs_day - 1, row_version = row_version + 1 \
+             WHERE automation_id = '{}'",
+            fx.tenant.table("agent_automations"),
+            id_of(&on["automation_id"])
+        ),
+    )
+    .await;
+    start_extraction(&fx, &refused, true).await;
+    assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
+    let inputs = agent_run_inputs(&fx).await;
+    assert_eq!(inputs.len(), 2, "the retry queued the refused document's run");
+    assert_eq!(inputs[1]["extraction_run_id"], parsed.to_string());
+    assert_eq!(inputs[1]["evidence_version_id"], refused.version_id.to_string());
+    assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 2);
+}
+
 /// A document that tells the model to post a journal and release a payment, to
 /// a model that obeys, can only stage the one draft bill, which parks.
 #[tokio::test]
