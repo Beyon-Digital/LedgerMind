@@ -391,6 +391,51 @@ pub struct WriteProposal {
     pub updated_at: DateTime<Utc>,
 }
 
+/// The newest write proposal of a trigger run, as the review list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriggerRunProposal {
+    pub id: Uuid,
+    pub status: ProposalStatus,
+    /// The readable headline the tool wrote for its preview (for example
+    /// "Draft a bill for Acme"); `None` when the write carries no preview.
+    pub headline: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// One trigger-origin run in the owner's review list. It carries only what the
+/// platform recorded (the kind, the ids the trigger pinned, the run's status,
+/// the failure code and the newest proposal), never model text beyond the
+/// preview headline a tool built from its own payload.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TriggerRunItem {
+    pub run_id: Uuid,
+    pub conversation_id: Uuid,
+    pub kind: TriggerKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Value>,
+    pub status: RunStatus,
+    pub created_at: DateTime<Utc>,
+    /// When the run last changed state: the failure time of a failed run, the
+    /// moment a parked run was parked.
+    pub updated_at: DateTime<Utc>,
+    /// The `code` of a failed run's error (`provider_unavailable`,
+    /// `deadline_exceeded`, ...); never its message.
+    pub error_code: Option<String>,
+    pub proposal: Option<TriggerRunProposal>,
+}
+
+/// What [`crate::copilot::conversations::store::list_trigger_runs`] may filter
+/// on. Every field narrows; none widens beyond the caller's own runs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TriggerRunFilter {
+    /// Only runs in this status.
+    pub status: Option<RunStatus>,
+    /// Only runs whose newest proposal is in this status.
+    pub proposal_status: Option<ProposalStatus>,
+    /// Only runs that last changed at or after this instant.
+    pub since: Option<DateTime<Utc>>,
+}
+
 /// `ai_executions` row — the durable receipt of one effect dispatch.
 #[derive(Debug, Clone, Serialize)]
 pub struct Execution {

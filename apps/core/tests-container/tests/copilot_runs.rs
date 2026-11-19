@@ -3085,3 +3085,347 @@ async fn restart_recovery_leaves_trigger_runs_to_the_worker() {
     assert_eq!(status(chat_ids[1]).await, RunStatus::Failed);
     assert_eq!(status(chat_ids[0]).await, RunStatus::Queued);
 }
+
+// ===========================================================================
+// 2c-8: the owner's review list of automatic runs
+// ===========================================================================
+
+/// Park a trigger run the way the runner does, with raw SQL so the test pins
+/// the listing and not the staging path: the run is `awaiting_approval` and
+/// carries one proposal in `proposal_status`, created `age_minutes` ago.
+async fn give_proposal(
+    fx: &Fixture,
+    run: &Run,
+    proposal_status: &str,
+    preview: Option<serde_json::Value>,
+    expires_in_minutes: i64,
+    age_minutes: i64,
+) -> uuid::Uuid {
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let tool_call = uuid::Uuid::new_v4();
+    let proposal = uuid::Uuid::new_v4();
+    let target = preview
+        .map(|p| format!("'{}'::jsonb", json!({"preview": p})))
+        .unwrap_or_else(|| "NULL".to_string());
+    for sql in [
+        format!(
+            "INSERT INTO \"{s}\".ai_tool_calls (id, run_id, name, arguments, status) \
+             VALUES ('{tool_call}', '{}', 'ap.draft_bill', '{{}}'::jsonb, 'awaiting_approval')",
+            run.id,
+            s = fx.schema
+        ),
+        format!(
+            "INSERT INTO \"{s}\".ai_write_proposals (id, run_id, tool_call_id, tool, payload, \
+             target, status, proposed_by_user_id, expires_at, created_at) \
+             VALUES ('{proposal}', '{}', '{tool_call}', 'ap.draft_bill', '{{}}'::jsonb, {target}, \
+             '{proposal_status}', '{}', NOW() + INTERVAL '{expires_in_minutes} minutes', \
+             NOW() - INTERVAL '{age_minutes} minutes')",
+            run.id,
+            run.proposed_by_user_id,
+            s = fx.schema
+        ),
+    ] {
+        dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap();
+    }
+    proposal
+}
+
+async fn set_run_state(fx: &Fixture, run: &Run, status: &str, error: Option<&str>) {
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let error = error
+        .map(|code| format!("'{}'::jsonb", json!({"code": code, "message": "private detail"})))
+        .unwrap_or_else(|| "NULL".to_string());
+    let finished = if matches!(status, "completed" | "failed") {
+        "NOW()"
+    } else {
+        "NULL"
+    };
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_runs SET status = '{status}', error = {error}, \
+                 finished_at = {finished}, updated_at = NOW() WHERE id = '{}'",
+                fx.schema, run.id
+            ),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn trigger_list(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    status: Option<RunStatus>,
+    proposal_status: Option<ProposalStatus>,
+) -> Vec<TriggerRunItem> {
+    store::list_trigger_runs(
+        &fx.registry,
+        ctx,
+        TriggerRunFilter {
+            status,
+            proposal_status,
+            since: None,
+        },
+        50,
+    )
+    .await
+    .unwrap()
+}
+
+// Validates: requirements 4.1 to 4.3 (visibility): the review list holds only
+// the caller's own trigger runs, never a chat run and never another member's;
+// the status and proposal-status filters narrow it; each row carries the kind,
+// the pinned subject, the failure code (not its message) and the newest
+// proposal's headline and expiry.
+#[tokio::test]
+async fn trigger_runs_list_is_owner_scoped_trigger_only_and_filterable() {
+    let fx = setup("cpr_trigger_list").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+
+    let (waiting, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:waiting",
+        json!({"evidence_id": "e1", "evidence_version_id": "v1", "extraction_run_id": "x1"}),
+    )
+    .await;
+    set_run_state(&fx, &waiting, "awaiting_approval", None).await;
+    let waiting_proposal = give_proposal(
+        &fx,
+        &waiting,
+        "pending",
+        Some(json!({"headline": "Draft a bill for Acme", "amount": "10.0000"})),
+        120,
+        1,
+    )
+    .await;
+
+    let (failed, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::BankImportCommitted,
+        "agent.run:bank:failed",
+        json!({"import_id": "b1"}),
+    )
+    .await;
+    set_run_state(&fx, &failed, "failed", Some("provider_unavailable")).await;
+
+    let (lapsed, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:lapsed",
+        json!({"evidence_version_id": "v2"}),
+    )
+    .await;
+    set_run_state(&fx, &lapsed, "completed", None).await;
+    give_proposal(
+        &fx,
+        &lapsed,
+        "expired",
+        Some(json!({"headline": "Draft a bill for Beta"})),
+        -60,
+        90,
+    )
+    .await;
+
+    let (quiet, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:quiet",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    set_run_state(&fx, &quiet, "completed", None).await;
+
+    // A chat run in the same tenant, and another member's trigger run.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hello"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let other = fx.other_ctx(&["ledger:read"]);
+    let (theirs, _) = new_trigger(
+        &fx,
+        &other,
+        TriggerKind::DailySweep,
+        "agent.run:daily:theirs",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    set_run_state(&fx, &theirs, "failed", Some("internal")).await;
+
+    // Everything of the owner's, trigger-only, newest first.
+    let all = trigger_list(&fx, &ctx, None, None).await;
+    let ids: Vec<_> = all.iter().map(|i| i.run_id).collect();
+    assert_eq!(ids, vec![quiet.id, lapsed.id, failed.id, waiting.id]);
+    assert!(!ids.contains(&theirs.id));
+    assert_eq!(fx.count("ai_runs").await, 6);
+
+    // The other member sees only their own.
+    let theirs_only = trigger_list(&fx, &other, None, None).await;
+    assert_eq!(
+        theirs_only.iter().map(|i| i.run_id).collect::<Vec<_>>(),
+        vec![theirs.id]
+    );
+
+    // awaiting_approval: the pending proposal's headline and expiry ride along.
+    let awaiting = trigger_list(&fx, &ctx, Some(RunStatus::AwaitingApproval), None).await;
+    assert_eq!(awaiting.len(), 1);
+    let item = &awaiting[0];
+    assert_eq!(item.run_id, waiting.id);
+    assert_eq!(item.conversation_id, waiting.conversation_id);
+    assert_eq!(item.kind, TriggerKind::DocumentRegistered);
+    assert_eq!(
+        item.subject,
+        Some(json!({"evidence_id": "e1", "evidence_version_id": "v1", "extraction_run_id": "x1"}))
+    );
+    let proposal = item.proposal.as_ref().expect("pending proposal");
+    assert_eq!(proposal.id, waiting_proposal);
+    assert_eq!(proposal.status, ProposalStatus::Pending);
+    assert_eq!(proposal.headline.as_deref(), Some("Draft a bill for Acme"));
+    let left = (proposal.expires_at.expect("expiry") - chrono::Utc::now()).num_minutes();
+    assert!((118..=120).contains(&left), "expires in {left} minutes");
+
+    // failed: the code is carried, the message is not.
+    let failed_rows = trigger_list(&fx, &ctx, Some(RunStatus::Failed), None).await;
+    assert_eq!(failed_rows.len(), 1);
+    assert_eq!(failed_rows[0].run_id, failed.id);
+    assert_eq!(failed_rows[0].error_code.as_deref(), Some("provider_unavailable"));
+    assert!(failed_rows[0].proposal.is_none());
+    assert!(
+        !serde_json::to_string(&failed_rows[0])
+            .unwrap()
+            .contains("private detail"),
+        "a failed run's message never leaves the server"
+    );
+
+    // completed lists both; narrowed to an expired proposal it is the lapsed one.
+    let completed = trigger_list(&fx, &ctx, Some(RunStatus::Completed), None).await;
+    assert_eq!(
+        completed.iter().map(|i| i.run_id).collect::<Vec<_>>(),
+        vec![quiet.id, lapsed.id]
+    );
+    let expired = trigger_list(
+        &fx,
+        &ctx,
+        Some(RunStatus::Completed),
+        Some(ProposalStatus::Expired),
+    )
+    .await;
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].run_id, lapsed.id);
+    assert_eq!(
+        expired[0].proposal.as_ref().unwrap().headline.as_deref(),
+        Some("Draft a bill for Beta")
+    );
+
+    // `since` drops what last changed before it.
+    let later = store::list_trigger_runs(
+        &fx.registry,
+        &ctx,
+        TriggerRunFilter {
+            since: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
+            ..TriggerRunFilter::default()
+        },
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(later.is_empty());
+
+    // Only the NEWEST proposal counts: a later approved proposal clears the
+    // "expired unreviewed" reading of the same run.
+    give_proposal(&fx, &lapsed, "approved", None, -30, 0).await;
+    let expired_after = trigger_list(
+        &fx,
+        &ctx,
+        Some(RunStatus::Completed),
+        Some(ProposalStatus::Expired),
+    )
+    .await;
+    assert!(expired_after.is_empty());
+    let approved = trigger_list(&fx, &ctx, None, Some(ProposalStatus::Approved)).await;
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].proposal.as_ref().unwrap().headline, None);
+}
+
+// Validates: a tool's preview headline is bounded before it reaches the list,
+// and the page limit is honoured and clamped.
+#[tokio::test]
+async fn trigger_runs_list_bounds_headlines_and_limits_the_page() {
+    let fx = setup("cpr_trigger_list_bound").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+    for i in 0..3 {
+        let (run, _) = new_trigger(
+            &fx,
+            &ctx,
+            TriggerKind::DocumentRegistered,
+            &format!("agent.run:document:{i}"),
+            json!({"evidence_version_id": format!("v{i}")}),
+        )
+        .await;
+        set_run_state(&fx, &run, "awaiting_approval", None).await;
+        give_proposal(
+            &fx,
+            &run,
+            "pending",
+            Some(json!({"headline": format!("  {}  ", "x".repeat(500))})),
+            60,
+            1,
+        )
+        .await;
+    }
+    let page = store::list_trigger_runs(&fx.registry, &ctx, TriggerRunFilter::default(), 2)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 2);
+    for item in &page {
+        let headline = item.proposal.as_ref().unwrap().headline.clone().unwrap();
+        assert_eq!(headline.chars().count(), 200);
+        assert!(headline.chars().all(|c| c == 'x'));
+    }
+    // A zero or negative limit is clamped, not an error.
+    let one = store::list_trigger_runs(&fx.registry, &ctx, TriggerRunFilter::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 1);
+}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useLocalSearchParams } from "expo-router";
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -22,6 +23,7 @@ import {
   Spinner,
   useTheme,
 } from "@finops/ui-native";
+import { triggerMessageText } from "@finops/api-client";
 
 import {
   useCancelRun,
@@ -259,7 +261,17 @@ export function CopilotScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const conversations = useCopilotConversations();
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // Tasks opens the conversation an automatic run lives in with
+  // `/ask?conversation=<id>`.
+  const { conversation: requestedConversation } = useLocalSearchParams<{
+    conversation?: string;
+  }>();
+  const [activeId, setActiveId] = useState<string | null>(
+    requestedConversation ?? null,
+  );
+  useEffect(() => {
+    if (requestedConversation) setActiveId(requestedConversation);
+  }, [requestedConversation]);
   const createConversation = useCreateConversation();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
@@ -514,6 +526,21 @@ export function CopilotScreen(): React.JSX.Element {
               />
             ) : null}
             {messages.map((message) => {
+              // A run the platform started opens with a fixed instruction the
+              // person never typed: say what started it, not their "words".
+              const started = triggerMessageText(message.content);
+              if (started) {
+                return (
+                  <NText
+                    key={message.id}
+                    variant="small"
+                    color={colors.textSecondary}
+                    style={{ textAlign: "center" }}
+                  >
+                    {started}
+                  </NText>
+                );
+              }
               const text = messageText(message.content);
               const role = message.role === "user" ? "user" : "assistant";
               const refs =

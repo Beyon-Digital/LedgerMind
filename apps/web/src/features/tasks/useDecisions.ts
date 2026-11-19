@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { accountingApi } from "../../lib/accounting-api";
+import { copilotApi } from "../../lib/copilot-api";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
@@ -14,6 +15,7 @@ import { listMembers, suiteKeys } from "../suite/api";
 import {
   approvalDecision,
   suggestionDecision,
+  triggerRunDecision,
   useHiddenDecisions,
   type Decision,
 } from "./decisions";
@@ -28,7 +30,7 @@ export interface DecisionsState {
   loading: boolean;
   /** Every list failed. */
   failed: boolean;
-  /** One list failed while the other loaded. */
+  /** Some lists failed while others loaded. */
   partial: boolean;
   error: unknown;
   retry: () => void;
@@ -60,6 +62,11 @@ export function useDecisions(): DecisionsState {
     staleTime: stale.feed,
     queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
   });
+  const triggerRuns = useQuery({
+    queryKey: workspaceKeys.copilotTriggerRuns(tenant),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => copilotApi.triggerRunsNeedingAttention({ signal }),
+  });
   // Names are a nicety: people without the access to list members still see
   // every decision, just "requested by a teammate".
   const members = useQuery({
@@ -71,26 +78,31 @@ export function useDecisions(): DecisionsState {
 
   const approvalItems = approvals.data?.items;
   const suggestionItems = suggestions.data;
+  const triggerItems = triggerRuns.data;
   const memberItems = members.data;
   const decisions = useMemo(() => {
     const now = Date.now();
     return [
       ...(approvalItems ?? []).map((a) => approvalDecision(a, memberItems ?? [], now)),
+      ...(triggerItems ?? []).flatMap((run) => triggerRunDecision(run, now) ?? []),
       ...(suggestionItems ?? []).map((s, i) => suggestionDecision(s, currency, i, now)),
     ].filter((d) => !isHidden(d.key));
-  }, [approvalItems, suggestionItems, memberItems, currency, isHidden]);
+  }, [approvalItems, triggerItems, suggestionItems, memberItems, currency, isHidden]);
 
-  const failed = suggestions.isError && approvals.isError;
-  const partial = !failed && (suggestions.isError || approvals.isError);
+  const failed = suggestions.isError && approvals.isError && triggerRuns.isError;
+  const partial = !failed && (suggestions.isError || approvals.isError || triggerRuns.isError);
   return {
     decisions,
-    loading: (suggestions.isLoading || approvals.isLoading) && decisions.length === 0,
+    loading:
+      (suggestions.isLoading || approvals.isLoading || triggerRuns.isLoading) &&
+      decisions.length === 0,
     failed,
     partial,
-    error: suggestions.error ?? approvals.error,
+    error: suggestions.error ?? approvals.error ?? triggerRuns.error,
     retry: () => {
       if (suggestions.isError) void suggestions.refetch();
       if (approvals.isError) void approvals.refetch();
+      if (triggerRuns.isError) void triggerRuns.refetch();
     },
     currency,
   };

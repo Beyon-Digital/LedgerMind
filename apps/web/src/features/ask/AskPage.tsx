@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button, EmptyState, Icon, Illustration, Spinner } from "@finops/ui";
 import { AIConversation, AIUX_ACTIONS, type AiuxAction, type ContextEntity } from "@finops/ui/aiux";
-import { rawUpload } from "@finops/api-client";
+import { rawUpload, triggerMessageText } from "@finops/api-client";
 import {
   useCancelRun,
   useCopilotConversation,
@@ -311,7 +311,10 @@ function CopilotChat({
       const files = action.payload?.files as ContextEntity["data"] as UploadFile[] | undefined;
       void attach(files ?? []);
     } else if (action.id === AIUX_ACTIONS.errorRetry) {
-      const lastUser = [...messages].reverse().find((message) => message.role === "user");
+      // The instruction an automatic run starts from is not something the person typed.
+      const lastUser = [...messages]
+        .reverse()
+        .find((message) => message.role === "user" && triggerMessageText(message.content) === null);
       if (lastUser) {
         setDraft(messageText(lastUser.content));
         inputRef.current?.focus();

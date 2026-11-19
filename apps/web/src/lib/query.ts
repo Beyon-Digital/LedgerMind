@@ -83,6 +83,9 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>
     [...workspaceKeys.copilotConversations(t), conversationId] as const,
+  /** The caller's own automatic (trigger-started) runs that need a person. */
+  copilotTriggerRuns: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "trigger-runs"] as const,
   copilotRun: (runId: string, t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>

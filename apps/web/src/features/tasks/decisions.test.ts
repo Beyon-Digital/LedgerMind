@@ -1,4 +1,4 @@
-import { ApiError } from "@finops/api-client";
+import { ApiError, type TriggerRun } from "@finops/api-client";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,6 +9,7 @@ import {
   PERMISSION_TEXT,
   relativeWords,
   suggestionDecision,
+  triggerRunDecision,
 } from "./decisions";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z");
@@ -119,6 +120,125 @@ describe("approvalDecision", () => {
     const decision = approvalDecision({ ...base, operation: "projects.wip.recognize" }, [], NOW);
     expect(decision.title).toBe("Approve a change");
     expect(decision.who).toBe("Requested by a teammate");
+  });
+});
+
+describe("triggerRunDecision", () => {
+  const run = (over: Partial<TriggerRun>): TriggerRun => ({
+    run_id: "r1",
+    conversation_id: "c1",
+    kind: "DOCUMENT_REGISTERED",
+    status: "completed",
+    created_at: "2026-11-18T10:00:00Z",
+    updated_at: "2026-11-18T11:00:00Z",
+    error_code: null,
+    proposal: null,
+    ...over,
+  });
+  const proposal = (over: Partial<NonNullable<TriggerRun["proposal"]>>) => ({
+    id: "p1",
+    status: "pending",
+    headline: "Draft a bill for Acme",
+    expires_at: "2026-11-18T17:00:00Z",
+    ...over,
+  });
+
+  it("maps a draft waiting for review, with the time left and the conversation to open", () => {
+    const decision = triggerRunDecision(
+      run({ status: "awaiting_approval", proposal: proposal({}) }),
+      NOW,
+    );
+    expect(decision).toMatchObject({
+      key: "trigger:r1",
+      kind: "trigger",
+      id: "r1",
+      title: "Review what the AI drafted",
+      detail: "Draft a bill for Acme",
+      who: "Started automatically: supplier bill uploaded",
+      when: "Expires in 5 hours",
+      openHref: "/app/ask?conversation=c1",
+      trigger: { state: "awaiting" },
+      approval: null,
+      suggestion: null,
+      amount: null,
+    });
+  });
+
+  it("says a draft past its time has expired, and falls back to when the run started", () => {
+    expect(
+      triggerRunDecision(
+        run({
+          status: "awaiting_approval",
+          proposal: proposal({ expires_at: "2026-11-18T09:00:00Z" }),
+        }),
+        NOW,
+      )?.when,
+    ).toBe("Expired 3 hours ago");
+    expect(
+      triggerRunDecision(
+        run({ status: "awaiting_approval", proposal: proposal({ expires_at: null }) }),
+        NOW,
+      )?.when,
+    ).toBe("Started 2 hours ago");
+  });
+
+  it("maps a failed run to its error in plain words, never the code", () => {
+    const decision = triggerRunDecision(
+      run({ status: "failed", kind: "DAILY_SWEEP", error_code: "budget_exceeded" }),
+      NOW,
+    );
+    expect(decision).toMatchObject({
+      title: "An automatic AI task failed",
+      detail: "The task used up its allowance before it finished.",
+      who: "Started automatically: daily review",
+      when: "Failed 1 hour ago",
+      trigger: { state: "failed" },
+      openHref: "/app/ask?conversation=c1",
+    });
+    expect(triggerRunDecision(run({ status: "failed", error_code: "internal" }), NOW)?.detail).toBe(
+      "Something went wrong, and nothing was changed in your books.",
+    );
+    expect(JSON.stringify(decision)).not.toContain("budget_exceeded");
+  });
+
+  it("maps a completed run whose draft expired, and nothing else that completed", () => {
+    const expired = triggerRunDecision(
+      run({
+        status: "completed",
+        proposal: proposal({ status: "expired", expires_at: "2026-11-18T08:00:00Z" }),
+      }),
+      NOW,
+    );
+    expect(expired).toMatchObject({
+      title: "An AI draft expired unreviewed",
+      detail: "Draft a bill for Acme",
+      when: "Expired 4 hours ago",
+      trigger: { state: "expired" },
+    });
+    // Reviewed, rejected, or never drafted: nothing waits on a person.
+    expect(triggerRunDecision(run({ status: "completed" }), NOW)).toBeNull();
+    expect(
+      triggerRunDecision(
+        run({ status: "completed", proposal: proposal({ status: "approved" }) }),
+        NOW,
+      ),
+    ).toBeNull();
+    // A run still working, or cancelled, is not a decision either.
+    expect(triggerRunDecision(run({ status: "running" }), NOW)).toBeNull();
+    expect(triggerRunDecision(run({ status: "cancelled" }), NOW)).toBeNull();
+    // A parked run with no pending proposal (already decided) is not one to review.
+    expect(
+      triggerRunDecision(
+        run({ status: "awaiting_approval", proposal: proposal({ status: "approved" }) }),
+        NOW,
+      ),
+    ).toBeNull();
+  });
+
+  it("encodes the conversation id in the link", () => {
+    expect(
+      triggerRunDecision(run({ status: "failed", conversation_id: "a b/c" }), NOW)?.openHref,
+    ).toBe("/app/ask?conversation=a%20b%2Fc");
   });
 });
 

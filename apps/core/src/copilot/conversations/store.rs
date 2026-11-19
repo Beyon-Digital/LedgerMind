@@ -1390,6 +1390,113 @@ pub async fn list_runs(
     .await
 }
 
+/// Longest preview headline the review list returns.
+const HEADLINE_MAX_CHARS: usize = 200;
+
+fn trigger_run_item_from(row: &sea_orm::QueryResult) -> Result<TriggerRunItem> {
+    let uuid = |key: &str| -> Result<Uuid> {
+        Uuid::parse_str(&row.try_get::<String>("", key).map_err(db_err)?)
+            .map_err(|e| storage_err(e.to_string()))
+    };
+    let status_raw: String = row.try_get("", "status").map_err(db_err)?;
+    let kind_raw: String = row.try_get("", "trigger_kind").map_err(db_err)?;
+    let proposal = match opt_uuid_col(row, "proposal_id")? {
+        None => None,
+        Some(id) => {
+            let raw: String = row.try_get("", "proposal_status").map_err(db_err)?;
+            Some(TriggerRunProposal {
+                id,
+                status: ProposalStatus::parse(&raw)
+                    .ok_or_else(|| storage_err(format!("unknown proposal status {raw}")))?,
+                headline: row
+                    .try_get::<Option<String>>("", "headline")
+                    .map_err(db_err)?
+                    .map(|h| {
+                        h.trim()
+                            .chars()
+                            .take(HEADLINE_MAX_CHARS)
+                            .collect::<String>()
+                    })
+                    .filter(|h| !h.is_empty()),
+                expires_at: opt_ts_col(row, "proposal_expires_at")?,
+            })
+        }
+    };
+    Ok(TriggerRunItem {
+        run_id: uuid("id")?,
+        conversation_id: uuid("conversation_id")?,
+        kind: TriggerKind::parse(&kind_raw)
+            .ok_or_else(|| storage_err(format!("unknown trigger kind {kind_raw}")))?,
+        subject: opt_json(row, "trigger_subject")?,
+        status: RunStatus::parse(&status_raw)
+            .ok_or_else(|| storage_err(format!("unknown run status {status_raw}")))?,
+        created_at: ts(row, "started_at")?,
+        updated_at: ts(row, "updated_at")?,
+        error_code: opt_json(row, "error")?
+            .and_then(|e| e.get("code").and_then(Value::as_str).map(str::to_string)),
+        proposal,
+    })
+}
+
+/// The caller's own trigger-origin runs, newest first, for the Tasks list.
+///
+/// Owner-scoped in SQL like every conversation read (a run belongs to the
+/// person its trigger acts as, so another member's trigger runs are
+/// indistinguishable from absent), and trigger-only: a chat run is never
+/// listed. The newest proposal of each run rides along (one lateral lookup, so
+/// the statement count does not grow with the page).
+pub async fn list_trigger_runs(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    filter: TriggerRunFilter,
+    limit: i64,
+) -> Result<Vec<TriggerRunItem>> {
+    let owner = owner_uuid(ctx)?;
+    let limit = limit.clamp(1, 100);
+    let status: Option<String> = filter.status.map(|s| s.as_str().to_string());
+    let proposal_status: Option<String> = filter.proposal_status.map(|s| s.as_str().to_string());
+    let since: Option<String> = filter.since.map(|t| t.to_rfc3339());
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let rows = crate::db::observe::query_all(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT r.id::text AS id, r.conversation_id::text AS conversation_id, \
+                            r.status, r.trigger_kind, r.trigger_subject, r.error, \
+                            r.started_at, r.updated_at, \
+                            p.id::text AS proposal_id, p.status AS proposal_status, \
+                            p.target #>> '{preview,headline}' AS headline, \
+                            p.expires_at AS proposal_expires_at \
+                     FROM ai_runs r \
+                     JOIN ai_conversations c ON c.id = r.conversation_id \
+                     LEFT JOIN LATERAL ( \
+                         SELECT lp.id, lp.status, lp.target, lp.expires_at \
+                         FROM ai_write_proposals lp WHERE lp.run_id = r.id \
+                         ORDER BY lp.created_at DESC, lp.id DESC LIMIT 1) p ON TRUE \
+                     WHERE c.owner_user_id = $1::uuid AND r.origin = 'trigger' \
+                       AND ($2::text IS NULL OR r.status = $2::text) \
+                       AND ($3::text IS NULL OR p.status = $3::text) \
+                       AND ($4::timestamptz IS NULL OR r.updated_at >= $4::timestamptz) \
+                     ORDER BY r.started_at DESC, r.id DESC LIMIT $5::int"
+                        .to_string(),
+                    [
+                        owner.to_string().into(),
+                        status.into(),
+                        proposal_status.into(),
+                        since.into(),
+                        limit.into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            rows.iter().map(trigger_run_item_from).collect()
+        })
+    })
+    .await
+}
+
 /// Transition a run's status under a state guard — the WHERE clause admits
 /// only rows in `from`, so terminal runs can never reopen.
 pub async fn transition_run(

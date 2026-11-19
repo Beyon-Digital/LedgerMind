@@ -9,6 +9,7 @@ import {
   type Message,
   type Tool,
 } from "@finops/ui/aiux";
+import { triggerMessageText } from "@finops/api-client";
 import type { ContextRef, CopilotMessage, CopilotRunEvent, RunStatus } from "../../lib/copilot-api";
 
 /** `CopilotMessage.content` is `unknown` JSON on the wire — extract the
@@ -159,7 +160,19 @@ export function toSnapshot(args: {
   // ghost column on multi-tool runs.
   const mapped: Message[] = messages
     .filter((m) => messageText(m.content) !== "" || contextRefsOf(m.context_refs).length > 0)
-    .map((m) => {
+    .map((m): Message => {
+      // A run the platform started opens with a fixed instruction the person
+      // never typed: say what started it, not the instruction as their words.
+      const started = triggerMessageText(m.content);
+      if (started) {
+        return {
+          id: m.id,
+          role: "system",
+          status: "complete",
+          parts: [{ type: "status", id: `${m.id}-started`, text: started, level: "info" }],
+          createdAt: m.created_at,
+        };
+      }
       const parts: AiuxPart[] = [
         { type: "markdown", id: `${m.id}-md`, markdown: messageText(m.content) || "—" },
       ];

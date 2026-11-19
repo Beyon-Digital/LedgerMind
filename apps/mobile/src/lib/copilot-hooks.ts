@@ -155,6 +155,10 @@ export function useResolveProposal(runId: string | null) {
     void queryClient.invalidateQueries({
       queryKey: workspaceKeys.copilotRun(runId ?? "none", t),
     });
+    // A decided draft is no longer waiting in Tasks.
+    void queryClient.invalidateQueries({
+      queryKey: workspaceKeys.copilotTriggerRuns(t),
+    });
   };
   const approve = useMutation({
     mutationFn: (proposalId: string) => copilotApi.approveProposal(proposalId),

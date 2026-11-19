@@ -44,6 +44,10 @@ function approval(over: Record<string, unknown>) {
 interface Server {
   approvals: Array<Record<string, unknown>>;
   suggestions: Array<Record<string, unknown>>;
+  triggerRuns: Array<Record<string, unknown>>;
+  /** The query strings the trigger-run list was asked with. */
+  triggerQueries: URLSearchParams[];
+  failTriggerRuns: boolean;
   baseCurrency: string;
   decide: (operation: string, body: Record<string, unknown>) => Response;
   accept: (id: string) => Response;
@@ -60,6 +64,9 @@ function makeServer(over: Partial<Server> = {}): Server {
   return {
     approvals: [],
     suggestions: [],
+    triggerRuns: [],
+    triggerQueries: [],
+    failTriggerRuns: false,
     baseCurrency: "EUR",
     decide: () => ok({ state: "APPROVED" }),
     accept: () => json({ submitted: true, authorization_denied: false, status: { success: true } }),
@@ -113,6 +120,20 @@ function install(server: Server): void {
       if (path === "/api/v1/copilot/suggestions/pending") {
         if (server.failLists) return json({ error: "down" }, 500);
         return json(server.suggestions);
+      }
+      if (path === "/api/v1/copilot/trigger-runs") {
+        const query = new URL(String(input)).searchParams;
+        server.triggerQueries.push(query);
+        if (server.failLists || server.failTriggerRuns) return json({ error: "down" }, 500);
+        // The server filters; the client only asks.
+        const rows = server.triggerRuns.filter((run) => {
+          const proposal = run["proposal"] as { status?: string } | null;
+          return (
+            (!query.get("status") || run["status"] === query.get("status")) &&
+            (!query.get("proposal_status") || proposal?.status === query.get("proposal_status"))
+          );
+        });
+        return json({ trigger_runs: rows });
       }
       const command = path.match(/\/commands\/([^/]+)$/);
       if (command && command[1]) {
@@ -169,6 +190,23 @@ const journalSuggestion = {
   status: "PENDING",
   created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
 };
+
+const CONVERSATION = "55555555-5555-4555-8555-555555555555";
+
+function triggerRun(over: Record<string, unknown>) {
+  return {
+    run_id: "run-1",
+    conversation_id: CONVERSATION,
+    kind: "DOCUMENT_REGISTERED",
+    subject: { evidence_version_id: "v1" },
+    status: "completed",
+    created_at: hoursFromNow(-2),
+    updated_at: hoursFromNow(-1),
+    error_code: null,
+    proposal: null,
+    ...over,
+  };
+}
 
 beforeEach(() => {
   resetHiddenDecisions();
@@ -385,5 +423,112 @@ describe("Tasks decisions", () => {
     server.approvals = [approval({ approval_id: REOPEN })];
     await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Approve reopening a closed period")).toBeVisible();
+  });
+
+  it("lists what automatic AI runs need from you in words, with text labels and no codes", async () => {
+    const server = makeServer({
+      approvals: [bill()],
+      triggerRuns: [
+        triggerRun({
+          run_id: "run-draft",
+          status: "awaiting_approval",
+          proposal: {
+            id: "p1",
+            status: "pending",
+            headline: "Draft a bill for Acme",
+            expires_at: hoursFromNow(5),
+          },
+        }),
+        triggerRun({
+          run_id: "run-failed",
+          kind: "BANK_IMPORT_COMMITTED",
+          conversation_id: "66666666-6666-4666-8666-666666666666",
+          status: "failed",
+          error_code: "provider_unavailable",
+        }),
+        triggerRun({
+          run_id: "run-lapsed",
+          kind: "DOCUMENT_REGISTERED",
+          conversation_id: "77777777-7777-4777-8777-777777777777",
+          status: "completed",
+          proposal: {
+            id: "p2",
+            status: "expired",
+            headline: "Draft a bill for Beta",
+            expires_at: hoursFromNow(-3),
+          },
+        }),
+        // Finished with nothing to decide: never a row.
+        triggerRun({ run_id: "run-quiet", kind: "DAILY_SWEEP", status: "completed" }),
+      ],
+    });
+    install(server);
+    renderTasks();
+
+    const draft = (await screen.findByText("Review what the AI drafted")).closest(
+      "li",
+    ) as HTMLElement;
+    expect(within(draft).getByText("Draft a bill for Acme")).toBeVisible();
+    expect(within(draft).getByText(/Started automatically: supplier bill uploaded/)).toBeVisible();
+    expect(within(draft).getByText(/Expires in 5 hours/)).toBeVisible();
+    expect(within(draft).getByRole("link", { name: "Review" })).toHaveAttribute(
+      "href",
+      `/app/ask?conversation=${CONVERSATION}`,
+    );
+    // A draft that waits for review expires on its own: nothing to set aside.
+    expect(within(draft).queryByRole("button", { name: "Not now" })).not.toBeInTheDocument();
+
+    const failed = screen.getByText("An automatic AI task failed").closest("li") as HTMLElement;
+    expect(within(failed).getByText("The AI service could not be reached.")).toBeVisible();
+    expect(within(failed).getByText(/Started automatically: bank import/)).toBeVisible();
+    expect(within(failed).getByText(/Failed 1 hour ago/)).toBeVisible();
+    expect(within(failed).getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "/app/ask?conversation=66666666-6666-4666-8666-666666666666",
+    );
+
+    const lapsed = screen.getByText("An AI draft expired unreviewed").closest("li") as HTMLElement;
+    expect(within(lapsed).getByText("Draft a bill for Beta")).toBeVisible();
+    expect(within(lapsed).getByText(/Expired 3 hours ago/)).toBeVisible();
+
+    // The existing approval row is unchanged, and the quiet run is not a row.
+    expect(screen.getByText("Approve a bill")).toBeVisible();
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(document.body.textContent).not.toContain("provider_unavailable");
+
+    // A failed task can be set aside for the session; nothing is sent.
+    await userEvent.click(within(failed).getByRole("button", { name: "Not now" }));
+    expect(screen.queryByText("An automatic AI task failed")).not.toBeInTheDocument();
+    expect(server.calls).toHaveLength(0);
+
+    // The three lists were asked for narrowly: waiting, recently failed, and
+    // lapsed drafts, the last two within the recent past only.
+    const asked = server.triggerQueries.map((q) => Object.fromEntries(q));
+    expect(asked).toHaveLength(3);
+    expect(asked).toContainEqual({ status: "awaiting_approval", limit: "50" });
+    const failedQuery = asked.find((q) => q["status"] === "failed");
+    const lapsedQuery = asked.find((q) => q["proposal_status"] === "expired");
+    expect(lapsedQuery).toMatchObject({ status: "completed", limit: "50" });
+    for (const query of [failedQuery, lapsedQuery]) {
+      const days = (Date.now() - new Date(query?.["since"] ?? "").getTime()) / 86_400_000;
+      expect(days).toBeGreaterThan(6.9);
+      expect(days).toBeLessThan(7.1);
+    }
+  });
+
+  it("shows the other decisions with a retry when only the automatic runs fail to load", async () => {
+    const server = makeServer({ approvals: [bill()], failTriggerRuns: true });
+    install(server);
+    renderTasks();
+    expect(await screen.findByText("Approve a bill")).toBeVisible();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Some decisions couldn’t load/);
+    server.failTriggerRuns = false;
+    server.triggerRuns = [
+      triggerRun({ run_id: "run-failed", status: "failed", error_code: "deadline_exceeded" }),
+    ];
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("An automatic AI task failed")).toBeVisible();
+    expect(screen.getByText("The task took too long and was stopped.")).toBeVisible();
   });
 });

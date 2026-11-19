@@ -12,10 +12,12 @@ import {
 import type { IconName } from "@finops/icons";
 
 import { accountingApi, type Suggestion } from "../../lib/api";
+import { copilotApi } from "../../lib/copilot-api";
 import { listApprovals, type ApprovalRow } from "../../lib/payments";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { triggerTaskRow } from "./trigger-rows";
 
 const TYPE_META: Record<
   string,
@@ -87,8 +89,10 @@ function approvalMeta(a: ApprovalRow): {
 }
 
 /** Tasks — the universal WorkItem list: workflow approvals waiting on a
- * decision plus the copilot suggestions queue (bank matching, drafts,
- * reviews); each row links to its decision surface. */
+ * decision, the copilot suggestions queue (bank matching, drafts, reviews) and
+ * the automatic AI runs that need a person (a draft to review, a task that
+ * failed, a draft that expired unreviewed); each row links to its decision
+ * surface. */
 export function TasksScreen(): React.JSX.Element {
   const router = useRouter();
   const tenant = useActiveTenant();
@@ -102,12 +106,26 @@ export function TasksScreen(): React.JSX.Element {
     queryFn: ({ signal }) => listApprovals("REQUESTED", { signal }),
     staleTime: stale.feed,
   });
+  const triggerRuns = useQuery({
+    queryKey: workspaceKeys.copilotTriggerRuns(tenant),
+    queryFn: ({ signal }) => copilotApi.triggerRunsNeedingAttention({ signal }),
+    staleTime: stale.feed,
+  });
 
   const approvalRows = approvals.data?.items ?? [];
   const suggestionRows = suggestions.data ?? [];
-  const anyError = (suggestions.error ?? approvals.error) as unknown;
-  const empty = approvalRows.length === 0 && suggestionRows.length === 0;
-  const loading = suggestions.isPending || approvals.isPending;
+  const triggerRows = (triggerRuns.data ?? []).flatMap(
+    (run) => triggerTaskRow(run) ?? [],
+  );
+  const anyError = (suggestions.error ??
+    approvals.error ??
+    triggerRuns.error) as unknown;
+  const empty =
+    approvalRows.length === 0 &&
+    suggestionRows.length === 0 &&
+    triggerRows.length === 0;
+  const loading =
+    suggestions.isPending || approvals.isPending || triggerRuns.isPending;
 
   return (
     <ScreenShell title="Tasks">
@@ -121,6 +139,7 @@ export function TasksScreen(): React.JSX.Element {
             onPress={() => {
               void suggestions.refetch();
               void approvals.refetch();
+              void triggerRuns.refetch();
             }}
           >
             Retry tasks
@@ -168,6 +187,16 @@ export function TasksScreen(): React.JSX.Element {
             />
           );
         })}
+        {triggerRows.map((row) => (
+          <TaskRow
+            key={row.key}
+            icon={row.icon}
+            title={row.title}
+            subtitle={row.subtitle}
+            status={row.status}
+            onPress={() => router.push(row.route as never)}
+          />
+        ))}
         {suggestionRows.map((s, i) => {
           const meta = TYPE_META[s.suggestion_type] ?? {
             title: "Review a suggestion",

@@ -20,7 +20,14 @@ import {
   succeeded,
   type Member,
 } from "../suite/api";
-import type { Suggestion } from "@finops/api-client";
+import {
+  TRIGGER_RUN_TITLE,
+  triggerFailureWords,
+  triggerRunAttention,
+  triggerStartedText,
+  type Suggestion,
+  type TriggerRun,
+} from "@finops/api-client";
 
 // ---------------------------------------------------------------------------
 // model
@@ -41,9 +48,9 @@ export interface DescribedField {
 }
 
 export interface Decision {
-  /** Unique across kinds: `approval:<id>` or `suggestion:<id>`. */
+  /** Unique across kinds: `approval:<id>`, `suggestion:<id>` or `trigger:<id>`. */
   key: string;
-  kind: "approval" | "suggestion";
+  kind: "approval" | "suggestion" | "trigger";
   id: string;
   /** What is being asked, in words. */
   title: string;
@@ -61,6 +68,11 @@ export interface Decision {
   openHref: string | null;
   approval: { decider: ApprovalDecider; sourceId: string | null } | null;
   suggestion: { canAccept: boolean; fields: DescribedField[] } | null;
+  /** An automatic AI run that needs a person: what happened to it.
+   * - `awaiting`: it drafted a change that waits for review.
+   * - `failed`: it stopped with an error.
+   * - `expired`: its draft lapsed before anyone reviewed it. */
+  trigger: { state: "awaiting" | "failed" | "expired" } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +259,7 @@ export function approvalDecision(
     openHref: approvalHref(a, decider),
     approval: { decider, sourceId: a.source_id },
     suggestion: null,
+    trigger: null,
   };
 }
 
@@ -316,6 +329,7 @@ export function suggestionDecision(
     currency: baseCurrency,
     openHref: suggestionHref(type, payload),
     approval: null,
+    trigger: null,
     suggestion: {
       canAccept: Boolean(s.id) && ACCEPTABLE.has(type),
       fields: describePayload(
@@ -325,6 +339,66 @@ export function suggestionDecision(
         baseCurrency,
       ),
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// automatic AI runs
+// ---------------------------------------------------------------------------
+
+/** The conversation the run lives in, where its draft is reviewed. */
+function triggerHref(run: TriggerRun): string {
+  return `/app/ask?conversation=${encodeURIComponent(run.conversation_id)}`;
+}
+
+/** An automatic run that needs a person, in words: a draft to review, a task
+ * that failed, or a draft that expired unreviewed. Every other run (finished,
+ * nothing to decide) is not a decision and gives `null`. */
+export function triggerRunDecision(run: TriggerRun, now: number = Date.now()): Decision | null {
+  const state = triggerRunAttention(run);
+  if (!state) return null;
+  const proposal = run.proposal;
+  const base = {
+    key: `trigger:${run.run_id}`,
+    kind: "trigger" as const,
+    id: run.run_id,
+    title: TRIGGER_RUN_TITLE[state],
+    who: triggerStartedText(run.kind),
+    amount: null,
+    currency: null,
+    openHref: triggerHref(run),
+    approval: null,
+    suggestion: null,
+    trigger: { state },
+  };
+  if (state === "awaiting") {
+    const left = relativeWords(proposal?.expires_at, now);
+    const started = relativeWords(run.created_at, now);
+    return {
+      ...base,
+      detail: proposal?.headline ?? null,
+      when: left
+        ? proposal?.expires_at && new Date(proposal.expires_at).getTime() < now
+          ? `Expired ${left}`
+          : `Expires ${left}`
+        : started
+          ? `Started ${started}`
+          : null,
+    };
+  }
+  if (state === "failed") {
+    const failed = relativeWords(run.updated_at, now);
+    return {
+      ...base,
+      detail: triggerFailureWords(run.error_code),
+      when: failed ? `Failed ${failed}` : null,
+    };
+  }
+  const lapsed = relativeWords(proposal?.expires_at ?? run.updated_at, now);
+  return {
+    ...base,
+    detail: proposal?.headline ?? null,
+    when: lapsed ? `Expired ${lapsed}` : null,
   };
 }
 

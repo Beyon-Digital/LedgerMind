@@ -87,7 +87,16 @@ export function DecisionRow({
   const busy = decide.isPending || accept.isPending;
   const currency = decision.currency ?? baseCurrency;
   const canDecide = decision.approval !== null && decision.approval.decider !== "elsewhere";
-  const openLabel = decision.approval?.decider === "elsewhere" ? "Review" : "Open";
+  const openLabel =
+    decision.approval?.decider === "elsewhere" || decision.trigger?.state === "awaiting"
+      ? "Review"
+      : "Open";
+  // A failed or lapsed automatic run has nothing to decide: it can be set aside
+  // for this browser session, like a suggestion.
+  const canSetAside =
+    decision.suggestion !== null ||
+    decision.trigger?.state === "failed" ||
+    decision.trigger?.state === "expired";
 
   return (
     <li className="flex flex-col gap-3 border-b border-border py-4 last:border-b-0">
@@ -129,31 +138,29 @@ export function DecisionRow({
             </Button>
           </>
         ) : null}
-        {decision.suggestion ? (
-          <>
-            {decision.suggestion.canAccept ? (
-              <Button
-                size="compact"
-                aria-describedby={titleId}
-                disabled={busy}
-                onClick={() => {
-                  setError(null);
-                  setConfirming(true);
-                }}
-              >
-                Accept
-              </Button>
-            ) : null}
-            <Button
-              size="compact"
-              variant="ghost"
-              aria-describedby={titleId}
-              disabled={busy}
-              onClick={() => hideDecision(decision.key)}
-            >
-              Not now
-            </Button>
-          </>
+        {decision.suggestion?.canAccept ? (
+          <Button
+            size="compact"
+            aria-describedby={titleId}
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              setConfirming(true);
+            }}
+          >
+            Accept
+          </Button>
+        ) : null}
+        {canSetAside ? (
+          <Button
+            size="compact"
+            variant="ghost"
+            aria-describedby={titleId}
+            disabled={busy}
+            onClick={() => hideDecision(decision.key)}
+          >
+            Not now
+          </Button>
         ) : null}
         {decision.openHref ? (
           <Link

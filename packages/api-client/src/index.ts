@@ -35,6 +35,16 @@ export type {
   StatementSource,
 } from "./documents";
 export { copilotApi } from "./copilot";
+export {
+  triggerKindWords,
+  triggerStartedText,
+  triggerMessageText,
+  triggerFailureWords,
+  triggerRunAttention,
+  TRIGGER_RUN_TITLE,
+  TRIGGER_RUN_WINDOW_DAYS,
+} from "./copilot-triggers";
+export type { TriggerRunAttention } from "./copilot-triggers";
 export { SseFrameParser, subscribeRunEvents } from "./sse";
 export type { RunEventHandlers } from "./sse";
 export {
