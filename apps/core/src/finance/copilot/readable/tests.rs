@@ -227,7 +227,41 @@ fn a_long_journal_is_shortened_with_exact_totals_and_fits_the_approval_row() {
         Some(format!("and {} more lines", 201 - lines.len()).as_str())
     );
     assert!(serde_json::to_string(&change).unwrap().len() <= 15 * 1024);
-    assert!(change.model_text[0].text.chars().count() <= MAX_MODEL_TEXT_CHARS);
+    // The description is shown whole: what is read is what is stored.
+    assert_eq!(change.model_text[0].text, "x".repeat(2000));
+}
+
+#[test]
+fn model_text_is_quoted_whole_up_to_the_largest_a_tool_accepts() {
+    // The memory note's own bound is 4000 characters; the preview shows all of it.
+    let note: String = "n".repeat(4000);
+    let change = ReadableChange::new(
+        "Save a note",
+        Accounts::None {
+            reason: "none".into(),
+        },
+        Tax::None {
+            reason: "none".into(),
+        },
+        "undo",
+    )
+    .with_model_text("Note", &note);
+    assert_eq!(change.model_text[0].text, note);
+    assert!(!change.model_text[0].text.contains('\u{2026}'));
+}
+
+#[test]
+fn a_journal_whose_description_cannot_fit_the_approval_row_is_refused_not_shortened() {
+    let payload = json!({
+        "accounting_date": "2026-06-15",
+        "description": "d".repeat(20_000),
+        "lines": [
+            {"account_number": "1000", "debit": "1.0000", "credit": "0.0000"},
+            {"account_number": "4000", "debit": "0.0000", "credit": "1.0000"},
+        ]
+    });
+    let err = journal(&payload, "INR", &JournalFacts::default()).unwrap_err();
+    assert!(err.0.contains("too large to review"), "{err}");
 }
 
 #[test]
@@ -553,7 +587,7 @@ fn decision_row(outcome: PolicyEffect, fired: &[(&str, PolicyEffect)]) -> Policy
         contract_version: 1,
         target: Value::Null,
         payload_digest: String::new(),
-        channel: None,
+        channel: Some("MCP".into()),
         input_hash: String::new(),
         input_facts: Value::Null,
         outcome,
@@ -686,6 +720,29 @@ proptest! {
         }
         if outcome == PolicyEffect::Allow && !decider_policy {
             prop_assert!(!sentence.contains("Done on its own"), "{sentence}");
+        }
+        // A hold that no rule and no marker explains reads by its set: an empty
+        // set waits for a person on everything; any other set is "outside the
+        // rules that let a change through", never a claim about every action.
+        let rule_requires_approval = with_custom && fire_custom;
+        if outcome == PolicyEffect::RequireApproval
+            && !is_floor_operation(op)
+            && !always
+            && !unverifiable
+            && !rule_requires_approval
+            && !with_routine
+        {
+            if with_closed || with_custom {
+                prop_assert_eq!(
+                    sentence.as_str(),
+                    "Held: outside the rules that let a change through without a person"
+                );
+            } else {
+                prop_assert_eq!(
+                    sentence.as_str(),
+                    "Held: every action waits for a person (Review everything)"
+                );
+            }
         }
         if sentence.starts_with("Done on its own") {
             prop_assert!(decider_policy && outcome == PolicyEffect::Allow && !is_floor_operation(op) && !always);
@@ -827,7 +884,7 @@ fn approval(proposal_ref: Option<&str>, preview: Value, op: &str) -> ApprovalRow
         requester: Value::Null,
         requester_membership_id: None,
         requester_auth_version: None,
-        request_channel: None,
+        request_channel: Some("MCP".into()),
         proposal_ref: proposal_ref.map(str::to_string),
         state: ApprovalState::Requested,
         decided_at: None,
@@ -864,9 +921,73 @@ fn only_an_ai_approval_carries_readable_and_rule() {
     assert_eq!(approval_words(&ai, None, &[]).1, Value::Null);
 }
 
+/// The `copilot:` reference, the decision id and the approver spec are all
+/// supplied by whoever requests an approval, so the words are derived only for an
+/// approval the server recorded on the copilot channel and a decision that judges
+/// the same operation and digest on that channel.
+#[test]
+fn a_requester_cannot_borrow_a_decision_to_make_its_approval_read_as_ai() {
+    let preview = json!({"version": 2, "headline": "Post a journal"});
+    let mut decision = decision_row(PolicyEffect::Allow, &[]);
+    decision.payload_digest = "d1".into();
+    let mut spec_policy = approval(Some("copilot:abc"), preview.clone(), "journal.post");
+    spec_policy.bound_digest = "d1".into();
+    spec_policy.approver_spec =
+        json!({"kind": "any_member", "quorum": 1, "sod": "none", "decider": "policy"});
+    let (_, rule) = approval_words(&spec_policy, Some(&decision), &[]);
+    assert_eq!(rule["outcome_words"], "Done on its own");
+
+    // A person's request on another channel is not an AI write at all.
+    let mut by_a_person = spec_policy.clone();
+    by_a_person.request_channel = Some("REST".into());
+    assert_eq!(
+        approval_words(&by_a_person, Some(&decision), &[]),
+        (Value::Null, Value::Null)
+    );
+    by_a_person.request_channel = None;
+    assert!(!is_ai_approval(&by_a_person));
+
+    // A decision for another operation, another digest or another channel does
+    // not judge this approval: its rule stays absent, its stored preview stays.
+    let mut other_op = decision.clone();
+    other_op.command_type = "payments.release".into();
+    let mut other_digest = decision.clone();
+    other_digest.payload_digest = "d2".into();
+    let mut other_channel = decision.clone();
+    other_channel.channel = Some("REST".into());
+    for stranger in [&other_op, &other_digest, &other_channel] {
+        let (readable, rule) = approval_words(&spec_policy, Some(stranger), &[]);
+        assert_eq!(readable, preview);
+        assert_eq!(rule, Value::Null);
+    }
+}
+
+#[test]
+fn a_held_write_outside_a_custom_sets_allow_rules_does_not_read_as_every_action_waits() {
+    let custom = [rule_row(
+        "custom-cap",
+        "Journals under 100 USD",
+        PolicyEffect::Allow,
+        json!([]),
+    )];
+    let spec = json!({"kind": "any_member", "quorum": 1, "sod": "none"});
+    let held = rule_words(
+        "journal.post",
+        Review::Policy,
+        &decision_row(PolicyEffect::RequireApproval, &[]),
+        &spec,
+        &custom,
+    );
+    assert_eq!(
+        held.sentence(),
+        "Held: outside the rules that let a change through without a person"
+    );
+}
+
 #[test]
 fn a_review_always_tool_reads_as_such_on_its_approval() {
-    let decision = decision_row(PolicyEffect::Allow, &[]);
+    let mut decision = decision_row(PolicyEffect::Allow, &[]);
+    decision.command_type = "agent.memory.record".into();
     let ai = approval(
         Some("copilot:abc"),
         json!({"headline": "Save a note for Copilot"}),

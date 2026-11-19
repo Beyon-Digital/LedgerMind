@@ -47,9 +47,6 @@ const MAX_PREVIEW_JSON_BYTES: usize = 15 * 1024;
 /// Account and party names are cut to this many characters in a preview.
 const MAX_NAME_CHARS: usize = 48;
 
-/// Model-written text is cut to this many characters in a preview.
-const MAX_MODEL_TEXT_CHARS: usize = 300;
-
 /// An exact decimal string with four fractional digits (`format_money`).
 pub type Money4 = String;
 
@@ -212,13 +209,15 @@ impl ReadableChange {
     }
 
     /// Add a model-written text, quoted and labelled by the client. Empty text
-    /// is left out.
+    /// is left out. The text is never shortened: what a person reads is what
+    /// the write stores, and a change too large to read whole is refused by the
+    /// caller's size check instead.
     pub fn with_model_text(mut self, label: &str, text: &str) -> Self {
         let text = text.trim();
         if !text.is_empty() {
             self.model_text.push(ModelText {
                 label: label.to_string(),
-                text: cut_chars(text, MAX_MODEL_TEXT_CHARS),
+                text: text.to_string(),
             });
         }
         self
@@ -534,8 +533,13 @@ pub fn journal(
         let size = serde_json::to_string(&change)
             .map(|s| s.len())
             .unwrap_or(usize::MAX);
-        if size <= MAX_PREVIEW_JSON_BYTES || shown == 0 {
+        if size <= MAX_PREVIEW_JSON_BYTES {
             return Ok(change);
+        }
+        if shown == 0 {
+            return Err(ReadableError(
+                "the journal is too large to review in one step".into(),
+            ));
         }
         shown /= 2;
     }
@@ -617,7 +621,7 @@ pub async fn journal_facts(
         .query_one(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT name FROM fiscal_periods \
-             WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date \
+             WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date > $2::date \
              LIMIT 1",
             vec![
                 book_id.to_string().into(),
@@ -822,7 +826,14 @@ pub fn rule_words(
                         format!("outside what Routine on its own does without a person{cap}"),
                     )
                 }
-                label => words("Held", format!("every action waits for a person ({label})")),
+                "Review everything" => words(
+                    "Held",
+                    "every action waits for a person (Review everything)",
+                ),
+                _ => words(
+                    "Held",
+                    "outside the rules that let a change through without a person",
+                ),
             }
         }
     }
@@ -832,11 +843,29 @@ pub fn rule_words(
 // Approval reads (requirement 3.1, 3.4)
 // ---------------------------------------------------------------------------
 
-/// Is this approval the record of an AI write?
+/// The channel the copilot lane resolves on (`RequestChannel::Mcp`), recorded by
+/// the server on every approval request and policy decision it makes.
+const COPILOT_CHANNEL: &str = "MCP";
+
+/// Is this approval the record of an AI write? The `copilot:` reference is
+/// something a requester writes, so it counts only when the server also
+/// recorded the request on the copilot channel, which a caller cannot choose.
 pub fn is_ai_approval(row: &ApprovalRow) -> bool {
-    row.proposal_ref
-        .as_deref()
-        .is_some_and(|r| r.starts_with("copilot:"))
+    row.request_channel.as_deref() == Some(COPILOT_CHANNEL)
+        && row
+            .proposal_ref
+            .as_deref()
+            .is_some_and(|r| r.starts_with("copilot:"))
+}
+
+/// Does `decision` judge exactly this approval's write? The decision an approval
+/// points at is taken from fields a requester supplies, so the words are derived
+/// only when the decision was recorded on the copilot channel for the same
+/// operation and the same bound digest.
+pub fn decision_binds(row: &ApprovalRow, decision: &PolicyDecisionRow) -> bool {
+    decision.channel.as_deref() == Some(COPILOT_CHANNEL)
+        && decision.command_type == row.operation
+        && decision.payload_digest == row.bound_digest
 }
 
 /// The policy decision an AI approval was judged by, from its `policy_versions`.
@@ -850,7 +879,8 @@ pub fn decision_id_of(row: &ApprovalRow) -> Option<Uuid> {
 /// What `get_approval` and `list_approvals` add to an approval row:
 /// `readable` (its stored preview, when it is a readable change) and `rule` (the
 /// rule in words, from the recorded decision). Both are `null` for an approval
-/// that is not an AI write, and `rule` is `null` when the decision is gone.
+/// that is not an AI write, and `rule` is `null` when the decision is gone or
+/// does not judge this approval's write.
 pub fn approval_words(
     row: &ApprovalRow,
     decision: Option<&PolicyDecisionRow>,
@@ -864,6 +894,7 @@ pub fn approval_words(
         _ => Value::Null,
     };
     let rule = decision
+        .filter(|d| decision_binds(row, d))
         .map(|d| {
             rule_words(
                 &row.operation,

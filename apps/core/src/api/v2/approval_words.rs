@@ -53,3 +53,25 @@ pub async fn annotate(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    /// The two approval reads are generated handlers with one hand-wired call
+    /// each. A regeneration that drops it would serve `readable` and `rule` as
+    /// absent to every client, so the source is checked here.
+    #[test]
+    fn both_approval_reads_pass_their_rows_through_annotate() {
+        let source = include_str!("domains/workflow.rs");
+        for handler in ["r_workflow_get_approval", "r_workflow_list_approvals"] {
+            let start = source
+                .find(&format!("async fn {handler}("))
+                .unwrap_or_else(|| panic!("{handler} is missing"));
+            let body = &source[start..];
+            let end = body[1..].find("\nasync fn ").map_or(body.len(), |i| i + 1);
+            assert!(
+                body[..end].contains("approval_words::annotate("),
+                "{handler} no longer adds readable and rule to its approvals"
+            );
+        }
+    }
+}

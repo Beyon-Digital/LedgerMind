@@ -385,23 +385,12 @@ struct GateVerdict {
     policy_revision: String,
     outcome: PolicyEffect,
     requirements: Option<Value>,
-    fired_rule_keys: Vec<String>,
 }
 
-/// The keys of the rules that fired, from a verdict's `matched_rules` detail.
-fn fired_rule_keys(matched_rules: &Value) -> Vec<String> {
-    matched_rules
-        .as_array()
-        .map(|rules| {
-            rules
-                .iter()
-                .filter(|r| r.get("verdict").and_then(Value::as_str) == Some("fired"))
-                .filter_map(|r| r.get("rule_key").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
+/// The error a policy refusal carries. It names no rule: the error reaches the
+/// tool result a model reads, and the rule stays with the recorded decision
+/// (`policy_decision_id`) for people.
+const POLICY_DENIED: &str = "policy_denied";
 
 impl GateVerdict {
     fn from_evaluation(decision: &PolicyDecisionRow, verdict: &PolicyVerdict) -> Self {
@@ -410,7 +399,6 @@ impl GateVerdict {
             policy_revision: decision.policy_revision.clone(),
             outcome: verdict.outcome,
             requirements: verdict.approval_requirements.clone(),
-            fired_rule_keys: fired_rule_keys(&verdict.matched_rules),
         }
     }
 }
@@ -450,7 +438,7 @@ async fn with_period_fact(
                 .query_one(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT state FROM fiscal_periods \
-                     WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date \
+                     WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date > $2::date \
                      LIMIT 1",
                     vec![book_id.to_string().into(), date.into()],
                 ))
@@ -764,13 +752,7 @@ pub async fn submit_journal(
     let decision_id = verdict.decision_id;
 
     let mut result = if outcome == PolicyEffect::Deny {
-        let keys = verdict.fired_rule_keys.join(",");
-        denied(
-            format!("policy_denied:{keys}"),
-            None,
-            Some(bound_digest),
-            None,
-        )
+        denied(POLICY_DENIED.to_string(), None, Some(bound_digest), None)
     } else {
         drive(
             registry,
@@ -1030,7 +1012,7 @@ pub async fn submit_command(
 
     let mut result = if outcome == PolicyEffect::Deny {
         denied(
-            format!("policy_denied:{}", verdict.fired_rule_keys.join(",")),
+            POLICY_DENIED.to_string(),
             None,
             Some(staged.bound_digest().to_string()),
             None,
@@ -1794,17 +1776,6 @@ mod tests {
 
         let unverifiable = json!({"kind": "any_member", "quorum": 1, "sod": "requester_neq_approver", "reason": "unverifiable_input"});
         assert_eq!(approver_spec_from(Some(&unverifiable)), unverifiable);
-    }
-
-    #[test]
-    fn fired_rule_keys_lists_only_fired_rules() {
-        let matched = json!([
-            {"rule_key": "closed-period", "verdict": "fired", "effect": "DENY"},
-            {"rule_key": "cap", "verdict": "unmatched", "effect": "ALLOW"},
-            {"rule_key": "conf", "verdict": "unknown", "effect": "ALLOW"},
-        ]);
-        assert_eq!(fired_rule_keys(&matched), vec!["closed-period".to_string()]);
-        assert!(fired_rule_keys(&Value::Null).is_empty());
     }
 
     #[test]

@@ -946,8 +946,8 @@ async fn routine_preset_holds_writes_over_the_cap() {
     assert_eq!(journals_written(&fx).await, 0);
 }
 
-/// A write into a period that is not open is refused by policy, with the rule
-/// that refused it, and no approval is minted. A person's click cannot override
+/// A write into a period that is not open is refused by policy, and no approval
+/// is minted. A person's click cannot override
 /// a DENY.
 #[tokio::test]
 async fn closed_period_is_denied_even_with_a_person_click() {
@@ -978,14 +978,9 @@ async fn closed_period_is_denied_even_with_a_person_click() {
         .await
         .unwrap();
         assert_eq!(out.verdict, ActVerdict::Denied, "{origin:?}: {out:?}");
-        assert!(
-            out.error
-                .as_deref()
-                .unwrap_or("")
-                .contains(presets::RULE_CLOSED_PERIOD),
-            "{:?}",
-            out.error
-        );
+        // The refusal says it is a policy refusal and names no rule: the error
+        // reaches the tool result a model reads.
+        assert_eq!(out.error.as_deref(), Some("policy_denied"), "{:?}", out.error);
         assert!(
             out.approval_id.is_none(),
             "a denied write minted an approval"

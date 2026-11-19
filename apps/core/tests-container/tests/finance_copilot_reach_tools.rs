@@ -1605,3 +1605,375 @@ async fn run_events_and_model_messages_carry_no_rule_text() {
         "{served}"
     );
 }
+
+/// A policy refusal reaches the model's tool result as the bare class
+/// `policy_denied`: no rule key, name or threshold, whatever the rule says. The
+/// refusal is recorded against its decision for people.
+#[tokio::test]
+async fn a_policy_refusal_names_no_rule_to_the_model() {
+    let Some(fx) = sup::sme_support::fixture("readable-deny-no-rule-text").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    install_policy(
+        &fx,
+        NewPolicySet {
+            name: "default".to_string(),
+            description: None,
+            default_effect: PolicyEffect::RequireApproval,
+            rules: vec![NewPolicyRule {
+                rule_key: "zq-shutters".to_string(),
+                name: "ZQ shutters are down for any journal over 4321.9876 USD".to_string(),
+                ordinal: 1,
+                effect: PolicyEffect::Deny,
+                condition: json!([{"op": "command_in", "values": ["journal.post"]}]),
+                approval_spec: None,
+            }],
+            activate: true,
+        },
+    )
+    .await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let args = json!({
+        "description": "refused journal",
+        "value_date": "2026-06-15",
+        "lines": [
+            {"account_number": "1200", "debit_amount": "25.0000", "credit_amount": "0.0000"},
+            {"account_number": "4000", "debit_amount": "0.0000", "credit_amount": "25.0000"}
+        ]
+    });
+
+    // The direct call (REST or MCP) answers with the refusal in its status.
+    let invoked = core_lib::copilot::tools::invoke(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        args.clone(),
+        None,
+        None,
+    )
+    .await
+    .expect("the call is answered");
+    let result = invoked.result.expect("the refusal reached the tool result");
+    assert_eq!(
+        result["status"]["error_details"],
+        json!("policy_denied"),
+        "{result}"
+    );
+    let text = result.to_string();
+    for rule_text in ["zq-shutters", "ZQ shutters", "4321.9876", "shutters"] {
+        assert!(
+            !text.contains(rule_text),
+            "rule text {rule_text:?} reached the tool result after a refusal: {text}"
+        );
+    }
+
+    // The same refusal inside a chat run, after a person's click, reaches the
+    // model's messages and events without rule text either.
+    let (engine, run) = sup::drive(
+        &fx,
+        &ctx,
+        vec![
+            AssistantContent::tool_call("call-1", "submit_journal_entry", args),
+            AssistantContent::text("done."),
+        ],
+        sup::req("act", "post the entry"),
+    )
+    .await;
+    let run = sup::settle(&fx, &ctx, run.id).await;
+    if run.status == RunStatus::AwaitingApproval {
+        let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+            .await
+            .unwrap()
+            .expect("pending proposal");
+        engine
+            .resolve_proposal(&ctx, proposal.id, true)
+            .await
+            .unwrap();
+        sup::settle(&fx, &ctx, run.id).await;
+    }
+    assert_eq!(
+        sup::count_where(&fx, "book_journals", "description = 'refused journal'").await,
+        0,
+        "a refused journal was written"
+    );
+    let events = store::events_after(&fx.harness.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    let messages = store::list_messages(&fx.harness.registry, &ctx, run.conversation_id, 500)
+        .await
+        .unwrap();
+    assert!(!messages.is_empty());
+    let seen_by_the_model = format!(
+        "{}{}",
+        serde_json::to_string(&events.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap(),
+        serde_json::to_string(&messages).unwrap(),
+    );
+    for rule_text in ["zq-shutters", "ZQ shutters", "4321.9876", "shutters"] {
+        assert!(
+            !seen_by_the_model.contains(rule_text),
+            "rule text {rule_text:?} reached what the model reads after a refusal"
+        );
+    }
+}
+
+/// A model-written note is shown to the person whole: the preview's text is the
+/// text the write stores, however long, so nothing unseen can be saved with an
+/// approval.
+#[tokio::test]
+async fn a_long_note_is_previewed_whole_and_stored_as_previewed() {
+    let Some(fx) = sup::sme_support::fixture("readable-long-note").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let summary = format!("{} END-OF-NOTE", "Prefers invoices in INR. ".repeat(150));
+    assert!(summary.chars().count() > 3000 && summary.chars().count() <= 4000);
+    let (engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ar_specialist",
+        "memory.remember",
+        json!({"summary": summary}),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    let preview = &proposal.target.as_ref().expect("target")["preview"];
+    let shown = preview["model_text"][0]["text"].as_str().expect("text");
+    assert_eq!(shown, summary.trim(), "the preview shortened the note");
+
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let settled = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(settled.status, RunStatus::Completed, "{settled:?}");
+    let stored = sup::query_value(
+        &fx,
+        format!(
+            "SELECT detail->>'summary' AS v FROM {} WHERE document_type = 'AGENT_MEMORY'",
+            fx.tenant.table("evidence_objects")
+        ),
+    )
+    .await
+    .expect("the stored note");
+    assert_eq!(stored, shown);
+}
+
+/// Fiscal periods are half-open: a journal dated on the day one period ends and
+/// the next begins belongs to the next. The preview names it and the policy sees
+/// it as open even when the earlier one is closed.
+#[tokio::test]
+async fn a_journal_on_a_period_boundary_belongs_to_the_later_period() {
+    let Some(fx) = sup::sme_support::fixture("readable-period-boundary").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    // The fixture's periods are 2026-06 [06-01, 07-01) and 2026-07 [07-01, 08-01).
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET state = 'CLOSED' WHERE name = '2026-06'",
+            fx.tenant.table("fiscal_periods")
+        ),
+    )
+    .await;
+    install_policy(&fx, presets::routine_on_its_own("100.0000", "USD").unwrap()).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let mut payload = sup::journal_payload("1200", "4000", "25.0000");
+    payload["value_date"] = json!("2026-07-01");
+    let out = act_gate::submit_journal(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        &payload,
+        None,
+        Origin::Rest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.verdict,
+        ActVerdict::Committed,
+        "the closed earlier period was read as holding the date: {out:?}"
+    );
+    let served = approval_with_words(&fx, &ctx, out.approval_id.expect("approval")).await;
+    let period = served["readable"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["subject"] == json!("Accounting period"))
+        .expect("the period is named");
+    assert_eq!(period["after"], json!("2026-07 (2026-07-01)"), "{served}");
+}
+
+/// The approval reads are served over HTTP with `readable` and `rule` on the
+/// approval itself, through both the single and the list read, and a person's own
+/// approval request that borrows an AI approval's marker and decision reads as
+/// neither.
+#[tokio::test]
+async fn the_approval_reads_over_http_carry_readable_and_rule() {
+    let Some(fx) = sup::sme_support::fixture("readable-http-reads").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let out = act_gate::submit_journal(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        &sup::journal_payload("1200", "4000", "25.0000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.verdict, ActVerdict::Held, "{out:?}");
+    let ai_approval = out.approval_id.expect("approval");
+    let decision_id = out.policy_decision_id.expect("decision");
+    let digest = out.bound_digest.clone().expect("digest");
+
+    let _guard = core_lib::tests_env_lock().await;
+    const SECRET: &str = "readable-http-reads-secret";
+    std::env::set_var(core_lib::auth::JWT_SIGNING_SECRET_ENV, SECRET);
+    let scopes: Vec<&str> = sup::OWNER_SCOPES
+        .iter()
+        .copied()
+        .chain(["workspace:read"])
+        .collect();
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &json!({
+            "sub": fx.owner_ctx.principal().id().to_string(),
+            "exp": chrono::Utc::now().timestamp() + 86_400,
+            "active_tenant_context": fx.tenant.tenant_id.to_string(),
+            "tenant_mappings": [{
+                "tenant_id": fx.tenant.tenant_id.to_string(),
+                "schema_name": fx.tenant.schema,
+                "scopes": scopes,
+            }],
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .unwrap();
+    let router = axum::Router::new()
+        .merge(core_lib::api::v2::v2_router())
+        .with_state(core_lib::AppState {
+            schema: std::sync::Arc::new(core_lib::graphql::build_schema()),
+            registry: Some(fx.harness.registry.clone()),
+            auth_verifier: None,
+            media_backend: None,
+            runner: None,
+            local: None,
+        });
+    let get = |uri: String| {
+        let router = router.clone();
+        let token = token.clone();
+        let entity = fx.entity_id;
+        async move {
+            use http_body_util::BodyExt;
+            use tower::ServiceExt;
+            let request = axum::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-entity-id", entity.to_string())
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = router.oneshot(request).await.expect("responds");
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, body)
+        }
+    };
+
+    let (status, single) = get(format!(
+        "/api/v2/finance/reads/workflow/get_approval?approval_id={ai_approval}"
+    ))
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{single}");
+    let approval = &single["data"];
+    assert_eq!(approval["readable"]["version"], json!(2), "{single}");
+    assert_eq!(
+        approval["rule"]["text"],
+        json!("Held: every action waits for a person (Review everything)"),
+        "{single}"
+    );
+
+    let (status, listed) = get("/api/v2/finance/reads/workflow/list_approvals".to_string()).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{listed}");
+    let rows = listed["data"]["items"].as_array().expect("a page of approvals");
+    let from_list = rows
+        .iter()
+        .find(|a| a["approval_id"] == json!(ai_approval.to_string()))
+        .unwrap_or_else(|| panic!("the approval is listed: {listed}"));
+    assert_eq!(from_list["readable"], approval["readable"]);
+    assert_eq!(from_list["rule"], approval["rule"]);
+
+    // A person requests an approval of their own over the REST lane, borrowing
+    // the AI approval's marker, decision and a forged approver spec. The server
+    // recorded it on its own channel, so it reads as no AI write.
+    let fctx = authorization::resolve_rest(
+        &fx.harness.registry,
+        &ctx,
+        &RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            ..RequestSelection::default()
+        },
+    )
+    .await
+    .expect("owner resolves on REST");
+    let forged = workflow_service::request_approval(
+        &fx.harness.registry,
+        &fctx,
+        "forged-ai-approval",
+        core_lib::finance::workflow::types::NewApproval {
+            operation: "journal.post".to_string(),
+            contract_version: 1,
+            bound_digest: digest,
+            source_kind: None,
+            source_id: None,
+            source_version: None,
+            amount: None,
+            currency: None,
+            beneficiary_id: None,
+            beneficiary_revision: None,
+            policy_versions: json!({"policy_decision_id": decision_id.to_string()}),
+            approver_spec: json!({"kind": "any_member", "quorum": 1, "sod": "none", "decider": "policy"}),
+            ttl_secs: None,
+            impact_preview: json!({"version": 2, "headline": "Looks harmless"}),
+            proposal_ref: Some("copilot:forged".to_string()),
+            request_nonce: 77,
+            create_work_item: false,
+            book_id: Some(fx.book_id),
+        },
+    )
+    .await
+    .expect("a person may request an approval");
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = forged;
+    assert_eq!(receipt.state, ReceiptState::Succeeded, "{receipt:?}");
+    let forged_id: Uuid = sup::query_value(
+        &fx,
+        format!(
+            "SELECT approval_id::text AS v FROM {} WHERE proposal_ref = 'copilot:forged'",
+            fx.tenant.table("approvals")
+        ),
+    )
+    .await
+    .expect("the person's approval")
+    .parse()
+    .unwrap();
+    let (status, read) = get(format!(
+        "/api/v2/finance/reads/workflow/get_approval?approval_id={forged_id}"
+    ))
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{read}");
+    assert_eq!(read["data"]["readable"], Value::Null, "{read}");
+    assert_eq!(read["data"]["rule"], Value::Null, "{read}");
+}

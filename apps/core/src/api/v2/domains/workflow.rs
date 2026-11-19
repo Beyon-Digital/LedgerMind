@@ -1,4 +1,9 @@
 //! AUTO-GENERATED — HC04 typed v2 surface (generator output; do not edit by hand).
+//!
+//! Two handlers are hand-wired after generation and must be kept when this file
+//! is regenerated: `r_workflow_get_approval` and `r_workflow_list_approvals` pass
+//! their rows through `api::v2::approval_words::annotate`, which adds `readable`
+//! and `rule`. `approval_words::tests` fails if either call is lost.
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
