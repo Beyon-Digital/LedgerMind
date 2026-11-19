@@ -1,17 +1,24 @@
 use anyhow::Result;
 use enum_dispatch::enum_dispatch;
 use reqwest;
+use futures::StreamExt;
 use rig::{
     OneOrMany,
     client::Nothing,
-    completion::{AssistantContent, CompletionError, CompletionRequest, CompletionResponse, Usage},
+    completion::{
+        AssistantContent, CompletionError, CompletionRequest, CompletionResponse, GetTokenUsage,
+        Usage,
+    },
     providers::*,
+    streaming::StreamedAssistantContent,
 };
 use std::{
     borrow::Cow,
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::sync::mpsc::Sender;
 use tracing::{debug, trace, warn};
 
 #[enum_dispatch]
@@ -21,6 +28,87 @@ pub trait CompletionProvider {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse<()>, CompletionError>;
+
+    /// LEDGERMIND PATCH: completion that forwards assistant text to `tx` as it
+    /// arrives. The default runs the non-streaming `completion` and forwards
+    /// its text as one chunk, so only providers that implement streaming
+    /// override it. Returns the same aggregate as `completion`.
+    async fn stream_completion(
+        &self,
+        request: CompletionRequest,
+        tx: &Sender<String>,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        let response = self.completion(request).await?;
+        let mut sink = ChunkSink::new(tx);
+        sink.send(joined_text(&response.choice)).await;
+        Ok(response)
+    }
+}
+
+/// LEDGERMIND PATCH: forwards text chunks with backpressure (`send().await`,
+/// never `try_send`). A closed receiver stops forwarding but not the call, so
+/// the provider's final aggregate and usage are still returned and billed
+/// tokens are still accounted for.
+struct ChunkSink<'a> {
+    tx: &'a Sender<String>,
+    open: bool,
+}
+
+impl<'a> ChunkSink<'a> {
+    fn new(tx: &'a Sender<String>) -> Self {
+        Self { tx, open: true }
+    }
+
+    async fn send(&mut self, chunk: String) {
+        if self.open && !chunk.is_empty() && self.tx.send(chunk).await.is_err() {
+            self.open = false;
+        }
+    }
+}
+
+/// All `Text` items of a response, in order, with no separator. Matches
+/// `classify_choice`, so a forwarded stream always concatenates to the final
+/// text.
+fn joined_text(choice: &OneOrMany<AssistantContent>) -> String {
+    choice
+        .iter()
+        .filter_map(|item| match item {
+            AssistantContent::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// LEDGERMIND PATCH: drive a rig streaming completion, forwarding each text
+/// chunk. Tool-call deltas and reasoning are not forwarded: the caller gets
+/// them, whole, in the aggregated choice. Usage comes from the provider's
+/// final chunk (`include_usage` is set by rig's OpenAI providers).
+async fn stream_rig<M>(
+    model: &M,
+    request: CompletionRequest,
+    tx: &Sender<String>,
+) -> Result<CompletionResponse<()>, CompletionError>
+where
+    M: rig::completion::CompletionModel,
+{
+    let mut stream = rig::completion::CompletionModel::stream(model, request).await?;
+    let mut sink = ChunkSink::new(tx);
+    while let Some(item) = stream.next().await {
+        if let StreamedAssistantContent::Text(text) = item? {
+            sink.send(text.text).await;
+        }
+    }
+    let usage = stream
+        .response
+        .as_ref()
+        .and_then(|response| response.token_usage())
+        .unwrap_or_else(Usage::new);
+    Ok(CompletionResponse {
+        choice: stream.choice,
+        usage,
+        raw_response: (),
+        message_id: stream.message_id,
+    })
 }
 
 fn to_unit_completion_response<T>(response: CompletionResponse<T>) -> CompletionResponse<()> {
@@ -32,39 +120,66 @@ fn to_unit_completion_response<T>(response: CompletionResponse<T>) -> Completion
     }
 }
 
+/// One scripted turn of the test model.
+struct ScriptedTurn {
+    content: AssistantContent,
+    usage: Usage,
+    /// LEDGERMIND PATCH: chunks a streaming call emits, with `delay` before
+    /// each. `None` streams the content's text as a single chunk.
+    chunks: Option<(Vec<String>, Duration)>,
+}
+
 #[derive(Clone, Default)]
 pub struct TestCompletionModel {
-    responses: Arc<Mutex<VecDeque<AssistantContent>>>,
+    // LEDGERMIND PATCH: one queue so a turn's content, usage and streaming
+    // script cannot fall out of step.
+    turns: Arc<Mutex<VecDeque<ScriptedTurn>>>,
     last_request: Arc<Mutex<Option<CompletionRequest>>>,
-    // LEDGERMIND PATCH: scripted usage per response so token budgets are testable.
-    usages: Arc<Mutex<VecDeque<Usage>>>,
 }
 
 impl TestCompletionModel {
     pub fn new(responses: impl IntoIterator<Item = AssistantContent>) -> Self {
-        Self {
-            responses: Arc::new(Mutex::new(responses.into_iter().collect())),
-            last_request: Arc::new(Mutex::new(None)),
-            usages: Arc::new(Mutex::new(VecDeque::new())),
+        let model = Self::default();
+        for response in responses {
+            model.push_response(response);
         }
+        model
     }
 
     /// LEDGERMIND PATCH: queue a response that reports `usage`.
     pub fn push_response_with_usage(&self, response: AssistantContent, usage: Usage) {
-        self.responses.lock().unwrap().push_back(response);
-        let mut usages = self.usages.lock().unwrap();
-        while usages.len() + 1 < self.responses.lock().unwrap().len() {
-            usages.push_back(Usage::new());
-        }
-        usages.push_back(usage);
+        self.turns.lock().unwrap().push_back(ScriptedTurn {
+            content: response,
+            usage,
+            chunks: None,
+        });
     }
 
     pub fn push_response(&self, response: AssistantContent) {
-        self.responses.lock().unwrap().push_back(response);
+        self.push_response_with_usage(response, Usage::new());
+    }
+
+    /// LEDGERMIND PATCH: queue a text turn that a streaming call emits as
+    /// `chunks`, in order, waiting `delay` before each. A non-streaming call
+    /// returns the chunks joined as one `Text` item, so both paths agree.
+    pub fn push_stream(&self, chunks: Vec<String>, delay: Duration, usage: Usage) {
+        let text: String = chunks.concat();
+        self.turns.lock().unwrap().push_back(ScriptedTurn {
+            content: AssistantContent::text(text),
+            usage,
+            chunks: Some((chunks, delay)),
+        });
     }
 
     pub fn last_request(&self) -> Option<CompletionRequest> {
         self.last_request.lock().unwrap().clone()
+    }
+
+    fn next_turn(&self, request: CompletionRequest) -> Result<ScriptedTurn, CompletionError> {
+        *self.last_request.lock().unwrap() = Some(request);
+        self.turns.lock().unwrap().pop_front().ok_or_else(|| {
+            CompletionError::ResponseError("test response queue is empty".to_string())
+        })
     }
 }
 
@@ -73,14 +188,40 @@ impl CompletionProvider for TestCompletionModel {
         &self,
         request: CompletionRequest,
     ) -> Result<CompletionResponse<()>, CompletionError> {
-        *self.last_request.lock().unwrap() = Some(request);
-        let response = self.responses.lock().unwrap().pop_front().ok_or_else(|| {
-            CompletionError::ResponseError("test response queue is empty".to_string())
-        })?;
-        let usage = self.usages.lock().unwrap().pop_front().unwrap_or_else(Usage::new);
+        let turn = self.next_turn(request)?;
         Ok(CompletionResponse {
-            choice: OneOrMany::one(response),
-            usage,
+            choice: OneOrMany::one(turn.content),
+            usage: turn.usage,
+            raw_response: (),
+            message_id: None,
+        })
+    }
+
+    async fn stream_completion(
+        &self,
+        request: CompletionRequest,
+        tx: &Sender<String>,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        let turn = self.next_turn(request)?;
+        let mut sink = ChunkSink::new(tx);
+        match turn.chunks {
+            Some((chunks, delay)) => {
+                for chunk in chunks {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    sink.send(chunk).await;
+                }
+            }
+            None => {
+                if let AssistantContent::Text(text) = &turn.content {
+                    sink.send(text.text.clone()).await;
+                }
+            }
+        }
+        Ok(CompletionResponse {
+            choice: OneOrMany::one(turn.content),
+            usage: turn.usage,
             raw_response: (),
             message_id: None,
         })
@@ -118,6 +259,15 @@ impl CompletionProvider for openai::completion::CompletionModel {
         let response = rig::completion::CompletionModel::completion(self, request).await?;
         // Convert the typed response to unit type
         Ok(to_unit_completion_response(response))
+    }
+
+    // LEDGERMIND PATCH: Chat Completions streaming.
+    async fn stream_completion(
+        &self,
+        request: CompletionRequest,
+        tx: &Sender<String>,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        stream_rig(self, request, tx).await
     }
 }
 
@@ -228,6 +378,15 @@ impl CompletionProvider for openai::responses_api::ResponsesCompletionModel<reqw
     ) -> Result<CompletionResponse<()>, CompletionError> {
         let response = rig::completion::CompletionModel::completion(self, request).await?;
         Ok(to_unit_completion_response(response))
+    }
+
+    // LEDGERMIND PATCH: Responses API streaming.
+    async fn stream_completion(
+        &self,
+        request: CompletionRequest,
+        tx: &Sender<String>,
+    ) -> Result<CompletionResponse<()>, CompletionError> {
+        stream_rig(self, request, tx).await
     }
 }
 

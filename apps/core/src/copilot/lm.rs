@@ -547,47 +547,152 @@ mod tests {
         std::env::remove_var(COPILOT_LM_WIRE_API_ENV);
     }
 
-    /// A local OpenAI-shaped server recording which paths were hit.
-    async fn fake_openai() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use axum::{routing::post, Json, Router};
+    /// What the fake OpenAI server answers: `parts` are the assistant text
+    /// pieces (streamed as one delta each; the non-streaming reply carries the
+    /// same text), `tool` an optional `(name, arguments)` call instead.
+    #[derive(Clone, Default)]
+    struct Script {
+        parts: Vec<String>,
+        tool: Option<(String, String)>,
+    }
+
+    const FAKE_PROMPT_TOKENS: u64 = 7;
+    const FAKE_COMPLETION_TOKENS: u64 = 5;
+
+    fn sse_body(events: Vec<serde_json::Value>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let frames = events
+            .into_iter()
+            .map(|event| Ok::<_, std::convert::Infallible>(format!("data: {event}\n\n")))
+            .chain(std::iter::once(Ok("data: [DONE]\n\n".to_string())));
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            axum::body::Body::from_stream(futures::stream::iter(frames)),
+        )
+            .into_response()
+    }
+
+    fn chat_reply(script: &Script, stream: bool) -> axum::response::Response {
+        use axum::{response::IntoResponse, Json};
         use serde_json::json;
+        let usage = json!({
+            "prompt_tokens": FAKE_PROMPT_TOKENS,
+            "completion_tokens": FAKE_COMPLETION_TOKENS,
+            "total_tokens": FAKE_PROMPT_TOKENS + FAKE_COMPLETION_TOKENS,
+        });
+        if !stream {
+            let message = match &script.tool {
+                Some((name, args)) => json!({"role": "assistant", "content": null,
+                    "tool_calls": [{"id": "call_1", "type": "function",
+                        "function": {"name": name, "arguments": args}}]}),
+                None => json!({"role": "assistant", "content": script.parts.concat()}),
+            };
+            let finish = if script.tool.is_some() {
+                "tool_calls"
+            } else {
+                "stop"
+            };
+            return Json(json!({
+                "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
+                "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+                "usage": usage
+            }))
+            .into_response();
+        }
+        let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+            json!({"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+        };
+        let mut events: Vec<serde_json::Value> = script
+            .parts
+            .iter()
+            .map(|part| chunk(json!({"content": part}), json!(null)))
+            .collect();
+        if let Some((name, args)) = &script.tool {
+            events.push(chunk(
+                json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": name, "arguments": args}}]}),
+                json!(null),
+            ));
+            events.push(chunk(json!({}), json!("tool_calls")));
+        } else {
+            events.push(chunk(json!({}), json!("stop")));
+        }
+        events.push(
+            json!({"id": "c1", "object": "chat.completion.chunk", "created": 1,
+            "model": "m", "choices": [], "usage": usage}),
+        );
+        sse_body(events)
+    }
+
+    fn responses_reply(script: &Script, stream: bool) -> axum::response::Response {
+        use axum::{response::IntoResponse, Json};
+        use serde_json::json;
+        let content: Vec<_> = script
+            .parts
+            .iter()
+            .map(|part| json!({"type": "output_text", "text": part, "annotations": []}))
+            .collect();
+        let response = json!({
+            "id": "resp_1", "object": "response", "created_at": 1,
+            "status": "completed", "error": null, "incomplete_details": null,
+            "instructions": null, "max_output_tokens": null, "model": "m",
+            "usage": {"input_tokens": FAKE_PROMPT_TOKENS, "output_tokens": FAKE_COMPLETION_TOKENS,
+                "total_tokens": FAKE_PROMPT_TOKENS + FAKE_COMPLETION_TOKENS,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": 0}},
+            "output": [{"type": "message", "id": "msg_1", "role": "assistant",
+                "status": "completed", "content": content}],
+            "tools": []
+        });
+        if !stream {
+            return Json(response).into_response();
+        }
+        let mut events: Vec<serde_json::Value> = script
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                json!({"type": "response.output_text.delta", "item_id": "msg_1",
+                    "output_index": 0, "content_index": 0,
+                    "sequence_number": index + 1, "delta": part})
+            })
+            .collect();
+        events.push(json!({"type": "response.completed",
+            "sequence_number": script.parts.len() + 1, "response": response}));
+        sse_body(events)
+    }
+
+    /// A local OpenAI-shaped server recording which paths were hit and
+    /// answering `script` (streaming when the request says `stream: true`).
+    async fn fake_openai_with(
+        script: std::sync::Arc<std::sync::Mutex<Script>>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::{routing::post, Json, Router};
         let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let chat_hits = hits.clone();
         let resp_hits = hits.clone();
+        let chat_script = script.clone();
         let app = Router::new()
             .route(
                 "/v1/chat/completions",
-                post(move |Json(_): Json<serde_json::Value>| {
+                post(move |Json(body): Json<serde_json::Value>| {
                     let hits = chat_hits.clone();
+                    let script = chat_script.lock().unwrap().clone();
                     async move {
                         hits.lock().unwrap().push("/v1/chat/completions".into());
-                        Json(json!({
-                            "id": "c1", "object": "chat.completion", "created": 1, "model": "m",
-                            "choices": [{"index": 0, "finish_reason": "stop",
-                                "message": {"role": "assistant", "content": "ok"}}],
-                            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-                        }))
+                        chat_reply(&script, body["stream"] == true)
                     }
                 }),
             )
             .route(
                 "/v1/responses",
-                post(move |Json(_): Json<serde_json::Value>| {
+                post(move |Json(body): Json<serde_json::Value>| {
                     let hits = resp_hits.clone();
+                    let script = script.lock().unwrap().clone();
                     async move {
                         hits.lock().unwrap().push("/v1/responses".into());
-                        Json(json!({
-                            "id": "resp_1", "object": "response", "created_at": 1,
-                            "status": "completed", "error": null, "incomplete_details": null,
-                            "instructions": null, "max_output_tokens": null, "model": "m",
-                            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2,
-                                "input_tokens_details": {"cached_tokens": 0},
-                                "output_tokens_details": {"reasoning_tokens": 0}},
-                            "output": [{"type": "message", "id": "msg_1", "role": "assistant",
-                                "status": "completed",
-                                "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
-                            "tools": []
-                        }))
+                        responses_reply(&script, body["stream"] == true)
                     }
                 }),
             );
@@ -597,6 +702,14 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         (format!("http://{addr}/v1"), hits)
+    }
+
+    async fn fake_openai() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let script = Script {
+            parts: vec!["ok".to_string()],
+            tool: None,
+        };
+        fake_openai_with(std::sync::Arc::new(std::sync::Mutex::new(script))).await
     }
 
     async fn probe(settings: &LMSettings) -> Result<(), String> {
@@ -638,6 +751,275 @@ mod tests {
         .with_wire_api(WireApi::Responses);
         probe(&azure).await.expect("azure responses probe");
         assert_eq!(hits.lock().unwrap().as_slice(), ["/v1/responses"]);
+    }
+
+    async fn lm_for(base: &str, wire: WireApi) -> dsir::LM {
+        let settings = hosted_settings(format!("{base}/"), "m", "test-key").with_wire_api(wire);
+        build_lm(&settings).await.expect("lm builds")
+    }
+
+    fn one_user_chat() -> dsir::Chat {
+        dsir::Chat::new(vec![dsir::Message::user("ping")])
+    }
+
+    /// Run a streaming call through a capacity-1 channel (so every chunk waits
+    /// for the consumer) and return the chunks in arrival order plus the
+    /// response.
+    async fn stream_collect(lm: &dsir::LM) -> (Vec<String>, Result<dsir::LMResponse, String>) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let consumer = tokio::spawn(async move {
+            let mut chunks = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                chunks.push(chunk);
+            }
+            chunks
+        });
+        let response = lm
+            .stream_with_tool_loop_mode(
+                one_user_chat(),
+                vec![],
+                dsir::ToolLoopMode::CallerManaged,
+                tx,
+            )
+            .await
+            .map_err(|err| err.to_string());
+        (consumer.await.expect("consumer ends"), response)
+    }
+
+    async fn plain_call(lm: &dsir::LM) -> dsir::LMResponse {
+        lm.call_with_tool_loop_mode(one_user_chat(), vec![], dsir::ToolLoopMode::CallerManaged)
+            .await
+            .expect("non-streaming call")
+    }
+
+    fn script_of(parts: &[&str]) -> std::sync::Arc<std::sync::Mutex<Script>> {
+        std::sync::Arc::new(std::sync::Mutex::new(Script {
+            parts: parts.iter().map(|part| part.to_string()).collect(),
+            tool: None,
+        }))
+    }
+
+    #[tokio::test]
+    async fn both_wires_forward_chunks_in_order_and_match_the_non_streaming_result() {
+        let parts = ["Hel", "lo, ", "wor", "ld"];
+        let (base, hits) = fake_openai_with(script_of(&parts)).await;
+        for wire in [WireApi::ChatCompletions, WireApi::Responses] {
+            let lm = lm_for(&base, wire).await;
+            let (chunks, response) = stream_collect(&lm).await;
+            let response = response.expect("streaming call");
+            assert_eq!(chunks, parts, "{wire:?} forwards each delta, in order");
+            assert_eq!(response.output.content(), "Hello, world");
+            assert!(response.tool_calls.is_empty());
+            assert_eq!(
+                response.usage.total_tokens,
+                FAKE_PROMPT_TOKENS + FAKE_COMPLETION_TOKENS,
+                "{wire:?} reports the provider's usage"
+            );
+            assert_eq!(response.usage.prompt_tokens, FAKE_PROMPT_TOKENS);
+
+            let plain = plain_call(&lm).await;
+            assert_eq!(plain.output.content(), response.output.content());
+            assert_eq!(plain.usage.total_tokens, response.usage.total_tokens);
+            assert_eq!(plain.chat.len(), response.chat.len());
+        }
+        assert_eq!(hits.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn two_text_blocks_in_a_non_streaming_response_are_joined_not_last_wins() {
+        let (base, _) = fake_openai_with(script_of(&["first ", "second"])).await;
+        let lm = lm_for(&base, WireApi::Responses).await;
+        let plain = plain_call(&lm).await;
+        assert_eq!(plain.output.content(), "first second");
+    }
+
+    #[tokio::test]
+    async fn tool_call_responses_still_classify_as_tool_calls_and_forward_no_text() {
+        let script = std::sync::Arc::new(std::sync::Mutex::new(Script {
+            parts: Vec::new(),
+            tool: Some(("lookup".to_string(), "{\"id\":42}".to_string())),
+        }));
+        let (base, _) = fake_openai_with(script).await;
+        let lm = lm_for(&base, WireApi::ChatCompletions).await;
+
+        let (chunks, response) = stream_collect(&lm).await;
+        let response = response.expect("streaming call");
+        assert!(
+            chunks.is_empty(),
+            "tool-call deltas are not text: {chunks:?}"
+        );
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].function.name, "lookup");
+        assert_eq!(
+            response.tool_calls[0].function.arguments,
+            serde_json::json!({"id": 42})
+        );
+
+        let plain = plain_call(&lm).await;
+        assert_eq!(plain.tool_calls.len(), 1);
+        assert_eq!(plain.tool_calls[0].function.name, "lookup");
+        assert_eq!(
+            plain.tool_calls[0].function.arguments,
+            response.tool_calls[0].function.arguments
+        );
+    }
+
+    async fn scripted_lm() -> (dsir::LM, dsir::TestCompletionModel) {
+        let model = dsir::TestCompletionModel::new([]);
+        let lm = build_lm(&LMSettings {
+            provider: PROVIDER_MOCK.to_string(),
+            params: BTreeMap::new(),
+        })
+        .await
+        .expect("mock binds")
+        .with_client(dsir::LMClient::Test(model.clone()))
+        .await
+        .expect("client swaps");
+        (lm, model)
+    }
+
+    #[tokio::test]
+    async fn test_model_push_stream_emits_chunks_in_order_with_the_delays() {
+        let (lm, model) = scripted_lm().await;
+        let delay = std::time::Duration::from_millis(30);
+        let usage = {
+            let mut usage = rig::completion::Usage::new();
+            usage.input_tokens = 11;
+            usage.output_tokens = 4;
+            usage.total_tokens = 15;
+            usage
+        };
+        model.push_stream(
+            vec!["a".to_string(), "bc".to_string(), "d".to_string()],
+            delay,
+            usage,
+        );
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let started = std::time::Instant::now();
+        let consumer = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                seen.push((chunk, started.elapsed()));
+            }
+            seen
+        });
+        let response = lm
+            .stream_with_tool_loop_mode(
+                one_user_chat(),
+                vec![],
+                dsir::ToolLoopMode::CallerManaged,
+                tx,
+            )
+            .await
+            .expect("scripted stream");
+        let seen = consumer.await.unwrap();
+
+        let texts: Vec<&str> = seen.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["a", "bc", "d"]);
+        for (index, (_, at)) in seen.iter().enumerate() {
+            assert!(
+                *at >= delay * (index as u32 + 1),
+                "chunk {index} arrived at {at:?}"
+            );
+        }
+        assert_eq!(response.output.content(), "abcd");
+        assert_eq!(response.usage.total_tokens, 15);
+        assert_eq!(response.usage.prompt_tokens, 11);
+
+        // The same script answered without streaming returns the joined text.
+        model.push_stream(
+            vec!["x".to_string(), "y".to_string()],
+            delay,
+            rig::completion::Usage::new(),
+        );
+        assert_eq!(plain_call(&lm).await.output.content(), "xy");
+    }
+
+    #[tokio::test]
+    async fn test_model_push_response_streams_as_a_single_chunk_and_tool_calls_stay_silent() {
+        let (lm, model) = scripted_lm().await;
+        model.push_response(rig::completion::AssistantContent::text("whole answer"));
+        let (chunks, response) = stream_collect(&lm).await;
+        assert_eq!(chunks, ["whole answer"]);
+        assert_eq!(response.unwrap().output.content(), "whole answer");
+
+        model.push_response(rig::completion::AssistantContent::tool_call(
+            "call_1",
+            "lookup",
+            serde_json::json!({"id": 1}),
+        ));
+        let (chunks, response) = stream_collect(&lm).await;
+        assert!(chunks.is_empty());
+        assert_eq!(response.unwrap().tool_calls.len(), 1);
+
+        assert!(
+            stream_collect(&lm).await.1.is_err(),
+            "an empty queue is an error, not a hang"
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_rejects_the_auto_tool_loop_and_survives_a_hung_up_consumer() {
+        let (lm, model) = scripted_lm().await;
+        model.push_response(rig::completion::AssistantContent::text("x"));
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let err = lm
+            .stream_with_tool_loop_mode(one_user_chat(), vec![], dsir::ToolLoopMode::Auto, tx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("CallerManaged"), "{err}");
+
+        // A consumer that has gone away stops the forwarding, not the call.
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        let response = lm
+            .stream_with_tool_loop_mode(
+                one_user_chat(),
+                vec![],
+                dsir::ToolLoopMode::CallerManaged,
+                tx,
+            )
+            .await
+            .expect("call completes");
+        assert_eq!(response.output.content(), "x");
+    }
+
+    // Property 3.4a: streaming preserves text. For any split of any unicode
+    // string into non-empty SSE chunks, the forwarded chunks concatenate to the
+    // original and the final text equals it, on the Chat Completions and the
+    // Responses wire, and equals the non-streaming result.
+    // Validates: Requirements 3.4
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn streamed_chunks_concatenate_to_the_final_text_on_both_wires(
+            parts in proptest::collection::vec("\\PC{1,6}", 1..8),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let original: String = parts.concat();
+                let script = std::sync::Arc::new(std::sync::Mutex::new(Script {
+                    parts: parts.clone(),
+                    tool: None,
+                }));
+                let (base, _) = fake_openai_with(script).await;
+                for wire in [WireApi::ChatCompletions, WireApi::Responses] {
+                    let lm = lm_for(&base, wire).await;
+                    let (chunks, response) = stream_collect(&lm).await;
+                    let response = response.expect("streaming call");
+                    prop_assert_eq!(&chunks.concat(), &original);
+                    prop_assert_eq!(&response.output.content(), &original);
+                    let plain = plain_call(&lm).await;
+                    prop_assert_eq!(&plain.output.content(), &original);
+                }
+                Ok(())
+            })?;
+        }
     }
 
     #[test]

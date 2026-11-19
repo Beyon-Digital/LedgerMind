@@ -70,6 +70,19 @@ Numbered from 8 (Properties 1-7 are recorded in `act_gate.rs`, `reach/tools/comm
 
 (Memory and attachment properties added in 2d are numbered in `design-2cde.md` and in the code that tests them; if their numbers collide with these, shift 2e up by the same offset.)
 
+## 2d. Streaming call (3.4, PR-10)
+
+`LM::stream_with_tool_loop_mode(chat, tools, CallerManaged, tx)` in the vendored dsir (`vendor/dsir/src/core/lm/mod.rs`, every change marked `LEDGERMIND PATCH`):
+
+* The first completion request of a call is built by one private fn shared by the streaming and non-streaming paths, so they cannot drift.
+* `CompletionProvider::stream_completion` forwards assistant text to `tx` with `send().await` (backpressure, never dropped). The Chat Completions and Responses models stream through rig and take usage from the provider's final chunk. Every other client falls back to `completion` and sends its text as one chunk. Tool-call deltas and reasoning are not forwarded: tool calls return whole in the response.
+* The sender is consumed, so the channel closes when the call returns and a consumer can wait for its end. A consumer that hangs up stops the forwarding, not the call, so the provider's usage is still accounted for.
+* `classify_choice` joins every `Text` item in order with no separator, on both paths, so streamed chunks and the final text agree. This changes non-streaming output for providers that return several `Text` blocks (upstream kept only the last).
+* `TestCompletionModel` keeps one queue of scripted turns (content, usage and an optional chunk script). `push_stream(chunks, delay, usage)` waits `delay` before each chunk; a non-streaming call returns the chunks joined. `push_response` streams as one chunk.
+* Azure OpenAI streaming (an OpenAI-compatible endpoint on the same models) is covered by the fake-server tests only; verify it by hand on staging before enabling PR-11.
+
+Property 3.4a (`copilot/lm.rs`): for any split of any unicode string into non-empty SSE chunks, the forwarded chunks concatenate to the original and the final text equals it, on both wires, and equals the non-streaming result. The runner (`message.delta` events, PR-11) is a later slice.
+
 ## Later slices (summary)
 
 * 2b: a generator over `api/v2/ops.rs` emits tool contracts (name, scope, payload schema, preview template); groups live in `copilot/capabilities.rs`; profiles in `finance/copilot/enterprise/` take groups.

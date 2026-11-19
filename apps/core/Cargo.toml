@@ -114,6 +114,12 @@ http-body-util = "0.1.3"
 [patch.crates-io]
 # A second LEDGERMIND PATCH adds TestCompletionModel::push_response_with_usage so
 # token budgets are testable (test model only; no provider behaviour changes).
+# A third adds LM::stream_with_tool_loop_mode (CallerManaged only): the OpenAI
+# Chat Completions and Responses models stream through rig, every other client
+# falls back to its non-streaming completion and one chunk, and
+# TestCompletionModel::push_stream scripts chunks with delays. The same patch
+# makes classify_choice join every Text item (upstream kept the last one), so
+# streamed and non-streamed text agree.
 dsir = { path = "vendor/dsir" }
 
 # Slim debug artifacts — the axum+SeaORM+dsir tree produces ~10GB of

@@ -220,7 +220,10 @@ fn classify_choice(choice: rig::OneOrMany<AssistantContent>) -> ChoiceAction {
                 tool_calls.push(tc.clone());
             }
             AssistantContent::Text(t) => {
-                text = Some(t.text.clone());
+                // LEDGERMIND PATCH: concatenate every Text item, in order with
+                // no separator, so the streamed chunks and the final text agree
+                // (upstream kept only the last Text item).
+                text.get_or_insert_with(String::new).push_str(&t.text);
             }
             AssistantContent::Reasoning(_) | AssistantContent::Image(_) => {}
         }
@@ -464,6 +467,139 @@ impl LM {
         Err(anyhow::anyhow!("Max tool iterations reached"))
     }
 
+    /// LEDGERMIND PATCH: the one place the first completion request of a call
+    /// is built, shared by the streaming and non-streaming paths so they
+    /// cannot drift. Returns the request and the tool definitions it carries.
+    async fn build_completion_request(
+        &self,
+        system_prompt: &str,
+        chat_history: &[rig::message::Message],
+        tools: &[Arc<dyn ToolDyn>],
+    ) -> (
+        rig::completion::CompletionRequest,
+        Vec<rig::completion::ToolDefinition>,
+    ) {
+        use rig::OneOrMany;
+        use rig::completion::CompletionRequest;
+
+        let mut tool_definitions = Vec::new();
+        for tool in tools {
+            tool_definitions.push(tool.definition("".to_string()).await);
+        }
+        trace!(
+            conversation_messages = chat_history.len(),
+            tool_definitions = tool_definitions.len(),
+            "prepared completion request inputs"
+        );
+
+        let request = CompletionRequest {
+            model: None,
+            preamble: Some(system_prompt.to_string()),
+            chat_history: if chat_history.len() == 1 {
+                OneOrMany::one(chat_history[0].clone())
+            } else {
+                OneOrMany::many(chat_history.to_vec()).expect("chat_history should not be empty")
+            },
+            documents: Vec::new(),
+            tools: tool_definitions.clone(),
+            temperature: Some(self.temperature as f64),
+            max_tokens: Some(self.max_tokens as u64),
+            tool_choice: if !tool_definitions.is_empty() {
+                Some(ToolChoice::Auto)
+            } else {
+                None
+            },
+            additional_params: None,
+            output_schema: None,
+        };
+        (request, tool_definitions)
+    }
+
+    /// LEDGERMIND PATCH: `call_with_tool_loop_mode(.., CallerManaged)` that
+    /// forwards assistant text to `tx` while the provider streams it. The
+    /// channel is closed when this returns (the sender is consumed), so a
+    /// consumer can wait for its end. Sending applies backpressure and never
+    /// drops a chunk; a consumer that stops reading stalls the provider
+    /// stream, and one that hangs up only stops the forwarding.
+    ///
+    /// Tool-call and reasoning deltas are not forwarded; tool calls come back
+    /// whole in the response, exactly as from the non-streaming call. The
+    /// forwarded chunks concatenate to the text of `output`. Providers
+    /// without streaming support send their text as one chunk.
+    #[tracing::instrument(
+        name = "dsrs.lm.stream_with_tool_loop_mode",
+        level = "debug",
+        skip(self, messages, tools, tx),
+        fields(
+            model = %self.model,
+            message_count = messages.len(),
+            tool_count = tools.len()
+        )
+    )]
+    pub async fn stream_with_tool_loop_mode(
+        &self,
+        messages: Chat,
+        tools: Vec<Arc<dyn ToolDyn>>,
+        tool_loop_mode: ToolLoopMode,
+        tx: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<LMResponse> {
+        if tool_loop_mode != ToolLoopMode::CallerManaged {
+            return Err(anyhow::anyhow!(
+                "streaming supports ToolLoopMode::CallerManaged only"
+            ));
+        }
+        let system_prompt = messages.system_prompt();
+        let chat_history = messages.to_rig_chat_history();
+        let (request, _) = self
+            .build_completion_request(&system_prompt, &chat_history, &tools)
+            .await;
+
+        let response = self
+            .client
+            .as_ref()
+            .ok_or_else(|| {
+                anyhow::anyhow!("LM client not initialized. Call build() on LMBuilder.")
+            })?
+            .stream_completion(request, &tx)
+            .await?;
+        drop(tx);
+        debug!(
+            prompt_tokens = response.usage.input_tokens,
+            completion_tokens = response.usage.output_tokens,
+            total_tokens = response.usage.total_tokens,
+            "lm streaming completion received"
+        );
+
+        let usage = LmUsage::from(response.usage);
+        let mut full_chat = messages;
+        let (output, tool_calls) = match classify_choice(response.choice) {
+            ChoiceAction::Text(text) => {
+                let output = Message::assistant(&text);
+                full_chat.push_message(output.clone());
+                (output, Vec::new())
+            }
+            ChoiceAction::ToolCalls {
+                calls,
+                full_content,
+                assistant_text,
+            } => {
+                let rig_msg = rig::message::Message::Assistant {
+                    id: None,
+                    content: *full_content,
+                };
+                full_chat.push_message(Message::from(rig_msg));
+                (Message::assistant(assistant_text.unwrap_or_default()), calls)
+            }
+        };
+        Ok(LMResponse {
+            output,
+            usage,
+            chat: full_chat,
+            tool_calls,
+            tool_executions: Vec::new(),
+        })
+    }
+
     pub async fn call(&self, messages: Chat, tools: Vec<Arc<dyn ToolDyn>>) -> Result<LMResponse> {
         self.call_with_tool_loop_mode(messages, tools, ToolLoopMode::Auto)
             .await
@@ -487,41 +623,12 @@ impl LM {
         tools: Vec<Arc<dyn ToolDyn>>,
         tool_loop_mode: ToolLoopMode,
     ) -> Result<LMResponse> {
-        use rig::OneOrMany;
-        use rig::completion::CompletionRequest;
         let system_prompt = messages.system_prompt();
         let chat_history = messages.to_rig_chat_history();
 
-        let mut tool_definitions = Vec::new();
-        for tool in &tools {
-            tool_definitions.push(tool.definition("".to_string()).await);
-        }
-        trace!(
-            conversation_messages = chat_history.len(),
-            tool_definitions = tool_definitions.len(),
-            "prepared completion request inputs"
-        );
-
-        let request = CompletionRequest {
-            model: None,
-            preamble: Some(system_prompt.clone()),
-            chat_history: if chat_history.len() == 1 {
-                OneOrMany::one(chat_history.clone().into_iter().next().unwrap())
-            } else {
-                OneOrMany::many(chat_history.clone()).expect("chat_history should not be empty")
-            },
-            documents: Vec::new(),
-            tools: tool_definitions.clone(),
-            temperature: Some(self.temperature as f64),
-            max_tokens: Some(self.max_tokens as u64),
-            tool_choice: if !tool_definitions.is_empty() {
-                Some(ToolChoice::Auto)
-            } else {
-                None
-            },
-            additional_params: None,
-            output_schema: None,
-        };
+        let (request, tool_definitions) = self
+            .build_completion_request(&system_prompt, &chat_history, &tools)
+            .await;
 
         // Execute the completion using enum dispatch (zero-cost abstraction)
         let response = self
