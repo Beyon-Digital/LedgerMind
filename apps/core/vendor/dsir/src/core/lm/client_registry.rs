@@ -139,6 +139,9 @@ struct ScriptedTurn {
     /// LEDGERMIND PATCH: chunks a streaming call emits, with `delay` before
     /// each. `None` streams the content's text as a single chunk.
     chunks: Option<(Vec<String>, Duration)>,
+    /// LEDGERMIND PATCH: when set, the call fails with this message once its
+    /// chunks (if any) have been emitted — a provider that drops mid-answer.
+    failure: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -164,6 +167,7 @@ impl TestCompletionModel {
             content: OneOrMany::one(response),
             usage,
             chunks: None,
+            failure: None,
         });
     }
 
@@ -180,6 +184,19 @@ impl TestCompletionModel {
             content: OneOrMany::one(AssistantContent::text(text)),
             usage,
             chunks: Some((chunks, delay)),
+            failure: None,
+        });
+    }
+
+    /// LEDGERMIND PATCH: queue a turn that streams `chunks` and then fails
+    /// with `message`, as a provider does when its stream breaks mid-answer.
+    /// A non-streaming call fails with the same message.
+    pub fn push_stream_then_error(&self, chunks: Vec<String>, delay: Duration, message: &str) {
+        self.turns.lock().unwrap().push_back(ScriptedTurn {
+            content: OneOrMany::one(AssistantContent::text(chunks.concat())),
+            usage: Usage::new(),
+            chunks: Some((chunks, delay)),
+            failure: Some(message.to_string()),
         });
     }
 
@@ -198,6 +215,7 @@ impl TestCompletionModel {
             content: OneOrMany::many([text, call]).expect("two items"),
             usage,
             chunks: Some((chunks, delay)),
+            failure: None,
         });
     }
 
@@ -219,6 +237,9 @@ impl CompletionProvider for TestCompletionModel {
         request: CompletionRequest,
     ) -> Result<CompletionResponse<()>, CompletionError> {
         let turn = self.next_turn(request)?;
+        if let Some(message) = turn.failure {
+            return Err(CompletionError::ResponseError(message));
+        }
         Ok(CompletionResponse {
             choice: turn.content,
             usage: turn.usage,
@@ -244,6 +265,9 @@ impl CompletionProvider for TestCompletionModel {
                 }
             }
             None => sink.send(joined_text(&turn.content)).await,
+        }
+        if let Some(message) = turn.failure {
+            return Err(CompletionError::ResponseError(message));
         }
         Ok(CompletionResponse {
             choice: turn.content,

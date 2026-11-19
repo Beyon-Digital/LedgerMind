@@ -2455,24 +2455,19 @@ async fn parked_run_keeps_its_deltas_and_conditional_append_needs_running() {
     .is_none());
 }
 
-// Validates: Requirements 3.4 — cancelling between scripted chunks leaves no
-// delta above run.cancelled, the runner exits, and no answer is persisted.
-#[tokio::test]
-async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
-    let fx = setup("cpr_streamcancel").await;
-    let ctx = fx.ctx(&["copilot:write"]);
-    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
-    model.push_stream(
-        chunks(&["a ", "b ", "c ", "d ", "e ", "f ", "g ", "h "]),
-        std::time::Duration::from_millis(150),
-        rig::completion::Usage::new(),
-    );
-    let convo = store::create_conversation(&fx.registry, &ctx, None)
+/// A fresh conversation holding one queued run (optionally with a deadline)
+/// and its user message, plus the engine that will execute it.
+async fn queued_stream_run(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    deadline: Option<chrono::DateTime<chrono::Utc>>,
+) -> (uuid::Uuid, uuid::Uuid) {
+    let convo = store::create_conversation(&fx.registry, ctx, None)
         .await
         .unwrap();
     let (run, _) = store::create_run_and_message(
         &fx.registry,
-        &ctx,
+        ctx,
         convo.id,
         store::NewRun {
             profile: None,
@@ -2482,7 +2477,7 @@ async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
             step_budget: 16,
             tool_call_budget: 8,
             token_budget: None,
-            deadline: None,
+            deadline,
             idempotency_key: None,
         },
         store::NewMessage {
@@ -2496,48 +2491,225 @@ async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
     )
     .await
     .unwrap();
-    let engine = Arc::new(engine);
-    let runner = {
-        let (engine, ctx) = (Arc::clone(&engine), ctx.clone());
-        let run_id = run.id;
-        tokio::spawn(async move { engine.execute(&ctx, run_id).await })
-    };
+    (convo.id, run.id)
+}
 
-    // Wait until text is flowing, then cancel mid-stream.
-    for _ in 0..200 {
-        let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+/// Poll until the run has written at least one delta; panics when none ever
+/// appears, so a test cannot pass without text having flowed.
+async fn wait_for_first_delta(fx: &Fixture, ctx: &TenantContext, run_id: uuid::Uuid) {
+    for _ in 0..400 {
+        let events = store::events_after(&fx.registry, ctx, run_id, 0, 500)
             .await
             .unwrap();
         if !deltas_of(&events).is_empty() {
-            break;
+            return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let cancelled = match store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap() {
+    panic!("run {run_id} never wrote a message.delta");
+}
+
+/// The run's events once it is terminal: gap-free, ending in `terminal`, with
+/// at least one delta, every delta below that last event, and no assistant
+/// message persisted. Returns the deltas' joined text.
+async fn assert_deltas_end_below_terminal(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+    conversation_id: uuid::Uuid,
+    terminal: &str,
+) -> String {
+    let events = store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let last = events.last().unwrap();
+    assert_eq!(last.event_type, terminal);
+    let deltas = deltas_of(&events);
+    assert!(!deltas.is_empty(), "no delta was ever written");
+    assert!(
+        deltas.iter().all(|(seq, _, _)| *seq < last.sequence),
+        "a delta sorts above {terminal}: {deltas:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| event::is_terminal(&e.event_type))
+            .count(),
+        1,
+        "exactly one terminal event"
+    );
+    let messages = store::list_messages(&fx.registry, ctx, conversation_id, 50)
+        .await
+        .unwrap();
+    assert!(messages.iter().all(|m| m.role != "assistant"));
+    deltas.iter().map(|(_, _, t)| t.as_str()).collect()
+}
+
+fn spawn_execute(
+    engine: RunnerEngine,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+) -> tokio::task::JoinHandle<()> {
+    let ctx = ctx.clone();
+    tokio::spawn(async move { engine.execute(&ctx, run_id).await })
+}
+
+async fn runner_exits(runner: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), runner)
+        .await
+        .expect("runner exits")
+        .unwrap();
+}
+
+const SLOW_CHUNKS: [&str; 8] = ["a ", "b ", "c ", "d ", "e ", "f ", "g ", "h "];
+
+// Validates: Requirements 3.4 — cancelling between scripted chunks leaves no
+// delta above run.cancelled, the runner exits, and no answer is persisted.
+// Text provably flowed before the cancel, and the chunks after it were not
+// written (the running guard discarded them).
+#[tokio::test]
+async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
+    let fx = setup("cpr_streamcancel").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(150),
+        rig::completion::Usage::new(),
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    let runner = spawn_execute(engine, &ctx, run_id);
+
+    wait_for_first_delta(&fx, &ctx, run_id).await;
+    let before = deltas_of(
+        &store::events_after(&fx.registry, &ctx, run_id, 0, 500)
+            .await
+            .unwrap(),
+    );
+    assert!(!before.is_empty(), "text flowed before the cancel");
+    let cancelled = match store::cancel_run(&fx.registry, &ctx, run_id).await.unwrap() {
         store::CancelOutcome::Cancelled(_, event) => event,
         other => panic!("expected Cancelled, got {other:?}"),
     };
     // The runner exits (the scripted stream runs out, and the deltas it
     // could not write were discarded rather than blocking it).
-    tokio::time::timeout(std::time::Duration::from_secs(10), runner)
-        .await
-        .expect("runner exits after the cancel")
-        .unwrap();
+    runner_exits(runner).await;
 
-    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+    let joined = assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_CANCELLED)
+        .await;
+    let events = store::events_after(&fx.registry, &ctx, run_id, 0, 500)
         .await
         .unwrap();
-    assert_gap_free(&events);
-    let last = events.last().unwrap();
-    assert_eq!(last.event_type, event::RUN_CANCELLED);
-    assert_eq!(last.sequence, cancelled.sequence);
-    assert!(deltas_of(&events)
-        .iter()
-        .all(|(seq, _, _)| *seq < cancelled.sequence));
-    let run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(events.last().unwrap().sequence, cancelled.sequence);
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "later chunks were discarded, not written: {joined:?}"
+    );
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
     assert_eq!(run.status, RunStatus::Cancelled);
-    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+}
+
+// Validates: Requirements 3.4 — a provider that fails after partial text:
+// the deltas it produced stay, the run fails provider_unavailable, and every
+// delta sorts below run.failed with no assistant message persisted.
+#[tokio::test]
+async fn provider_error_after_partial_deltas_fails_the_run_above_its_deltas() {
+    let fx = setup("cpr_streamerr").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream_then_error(
+        chunks(&["partial ", "answer "]),
+        std::time::Duration::from_millis(20),
+        "provider dropped the stream",
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    runner_exits(spawn_execute(engine, &ctx, run_id)).await;
+
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("provider_unavailable")
+    );
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    assert_eq!(joined, "partial answer ");
+}
+
+// Validates: Requirements 3.4 — the run deadline drops the call mid-stream:
+// the consumer is still drained, the run fails deadline_exceeded, the runner
+// exits, and every delta sorts below run.failed.
+#[tokio::test]
+async fn deadline_mid_stream_drains_the_consumer_and_fails_above_its_deltas() {
+    let fx = setup("cpr_streamdeadline").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(200),
+        rig::completion::Usage::new(),
+    );
+    let deadline = chrono::Utc::now() + chrono::Duration::milliseconds(700);
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, Some(deadline)).await;
+    runner_exits(spawn_execute(engine, &ctx, run_id)).await;
+
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("deadline_exceeded")
+    );
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "the call was dropped mid-stream: {joined:?}"
+    );
+}
+
+// Validates: Requirements 3.4 — a non-cancel terminal transition by another
+// actor mid-stream (the run is failed from outside): the running guard makes
+// every later delta append a no-op, the runner exits without a second
+// terminal event, and every delta sorts below the external run.failed.
+#[tokio::test]
+async fn external_failure_mid_stream_leaves_no_delta_above_run_failed() {
+    let fx = setup("cpr_streamextfail").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&SLOW_CHUNKS),
+        std::time::Duration::from_millis(150),
+        rig::completion::Usage::new(),
+    );
+    let (convo_id, run_id) = queued_stream_run(&fx, &ctx, None).await;
+    let runner = spawn_execute(engine, &ctx, run_id);
+
+    wait_for_first_delta(&fx, &ctx, run_id).await;
+    let (failed_run, failed_event) =
+        store::fail_run_with_event(&fx.registry, &ctx, run_id, "interrupted", "stopped by ops")
+            .await
+            .unwrap()
+            .expect("a running run can be failed");
+    assert_eq!(failed_run.status, RunStatus::Failed);
+    runner_exits(runner).await;
+
+    let joined =
+        assert_deltas_end_below_terminal(&fx, &ctx, run_id, convo_id, event::RUN_FAILED).await;
+    let events = store::events_after(&fx.registry, &ctx, run_id, 0, 500)
         .await
         .unwrap();
-    assert!(messages.iter().all(|m| m.role != "assistant"));
+    assert_eq!(events.last().unwrap().sequence, failed_event.sequence);
+    let all = SLOW_CHUNKS.concat();
+    assert!(
+        all.starts_with(&joined) && joined.len() < all.len(),
+        "later chunks were discarded, not written: {joined:?}"
+    );
+    let run = store::get_run(&fx.registry, &ctx, run_id).await.unwrap();
+    assert_eq!(
+        run.error.as_ref().and_then(|e| e["code"].as_str()),
+        Some("interrupted")
+    );
 }

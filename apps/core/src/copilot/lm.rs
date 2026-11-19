@@ -1080,6 +1080,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_model_push_stream_then_error_emits_its_chunks_and_then_fails() {
+        let (lm, model) = scripted_lm().await;
+        model.push_stream_then_error(
+            vec!["par".to_string(), "tial".to_string()],
+            std::time::Duration::ZERO,
+            "provider dropped the stream",
+        );
+        let (chunks, response) = stream_collect(&lm).await;
+        assert_eq!(chunks, ["par", "tial"]);
+        let error = response.expect_err("the stream fails after its chunks");
+        assert!(error.contains("provider dropped the stream"), "{error}");
+
+        model.push_stream_then_error(
+            vec!["x".to_string()],
+            std::time::Duration::ZERO,
+            "provider dropped the stream",
+        );
+        let plain = lm
+            .call_with_tool_loop_mode(one_user_chat(), vec![], dsir::ToolLoopMode::CallerManaged)
+            .await;
+        assert!(plain.is_err(), "a non-streaming call fails the same way");
+    }
+
+    #[tokio::test]
     async fn test_model_streams_narration_then_returns_the_tool_call() {
         let (lm, model) = scripted_lm().await;
         model.push_stream_then_tool_call(

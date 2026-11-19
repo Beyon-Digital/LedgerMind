@@ -460,35 +460,29 @@ impl RunnerEngine {
                 dsir::ToolLoopMode::CallerManaged,
                 delta_tx,
             );
-            let outcome = match run.deadline {
-                Some(deadline) => {
-                    let remaining = (deadline - Utc::now())
-                        .to_std()
-                        .unwrap_or(std::time::Duration::ZERO);
-                    tokio::time::timeout(remaining, call).await.ok()
+            let remaining = run.deadline.map(|deadline| {
+                (deadline - Utc::now())
+                    .to_std()
+                    .unwrap_or(std::time::Duration::ZERO)
+            });
+            // Per-turn drain: the consumer's final flush lands BEFORE anything
+            // else is persisted for this turn, so every delta of the turn
+            // sorts below this turn's tool, proposal, completion and terminal
+            // events.
+            let response = match finish_turn(call, remaining, consumer).await {
+                TurnEnd::Finished(result) => result,
+                TurnEnd::ConsumerFailed => {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::PROVIDER_UNAVAILABLE,
+                        "streaming consumer failed",
+                    )
+                    .await;
                 }
-                None => Some(call.await),
-            };
-            // Per-turn drain. The call (finished, failed or dropped on the
-            // deadline) has released its sender, so the channel is closed:
-            // wait for the consumer's final flush BEFORE anything else is
-            // persisted for this turn. Every delta of the turn therefore
-            // sorts below this turn's tool, proposal, completion and
-            // terminal events.
-            if consumer.await.is_err() {
-                return fail_run(
-                    registry,
-                    ctx,
-                    fanout,
-                    run_id,
-                    error_code::PROVIDER_UNAVAILABLE,
-                    "streaming consumer failed",
-                )
-                .await;
-            }
-            let response = match outcome {
-                Some(result) => result,
-                None => {
+                TurnEnd::DeadlineExceeded => {
                     return fail_run(
                         registry,
                         ctx,
@@ -1448,7 +1442,40 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Emit + publish one durable event.
+/// How one streamed provider call ended.
+#[derive(Debug)]
+enum TurnEnd<T> {
+    /// The call returned (its own success or failure) and the consumer drained.
+    Finished(T),
+    /// The run deadline dropped the call mid-stream; the consumer drained.
+    DeadlineExceeded,
+    /// The delta consumer task panicked or was aborted.
+    ConsumerFailed,
+}
+
+/// Await one streamed provider call under the run deadline, then wait for the
+/// delta consumer's final flush. The call owns the channel's sender, so once
+/// it has finished, failed or been dropped on the deadline the channel is
+/// closed and the consumer ends; awaiting it here means every delta of the
+/// turn is persisted before anything else for the turn.
+async fn finish_turn<T>(
+    call: impl std::future::Future<Output = T>,
+    remaining: Option<std::time::Duration>,
+    consumer: tokio::task::JoinHandle<()>,
+) -> TurnEnd<T> {
+    let outcome = match remaining {
+        Some(remaining) => tokio::time::timeout(remaining, call).await.ok(),
+        None => Some(call.await),
+    };
+    if consumer.await.is_err() {
+        return TurnEnd::ConsumerFailed;
+    }
+    match outcome {
+        Some(result) => TurnEnd::Finished(result),
+        None => TurnEnd::DeadlineExceeded,
+    }
+}
+
 /// The consumer's sink for one model turn: append a coalesced batch as a
 /// `message.delta` event, only while the run is still `running`, and publish
 /// it. A batch that cannot be written (the run left `running` under another
@@ -1494,6 +1521,7 @@ fn delta_sink(
     }
 }
 
+/// Emit + publish one durable event.
 async fn emit(
     registry: &Arc<DbRegistry>,
     ctx: &TenantContext,
@@ -2330,5 +2358,88 @@ mod tests {
         let read = recovery_scopes("general_ledger", &[]);
         assert!(!read.iter().any(|s| s.ends_with(":write")));
         assert!(!read.iter().any(|s| s == "invoice:approve"));
+    }
+
+    // Property 3.4c: a streamed turn always drains its consumer before it
+    // reports an end — whether the call finishes, fails or is dropped on the
+    // deadline, every chunk the call sent is seen by the consumer.
+    // Validates: Requirements 3.4
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+        #[test]
+        fn a_turn_drains_every_sent_chunk_before_it_ends(
+            chunks in proptest::collection::vec("[a-z]{1,6}", 0..12),
+            hang_after in proptest::prelude::any::<bool>(),
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let sent = chunks.concat();
+            let (seen, end) = runtime.block_on(async {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+                let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+                let consumer = {
+                    let seen = std::sync::Arc::clone(&seen);
+                    tokio::spawn(async move {
+                        while let Some(chunk) = rx.recv().await {
+                            seen.lock().unwrap().push_str(&chunk);
+                        }
+                    })
+                };
+                let call = async move {
+                    for chunk in chunks {
+                        tx.send(chunk).await.ok();
+                    }
+                    if hang_after {
+                        std::future::pending::<()>().await;
+                    }
+                    7_u8
+                };
+                let remaining = hang_after.then(|| std::time::Duration::from_millis(20));
+                let end = super::finish_turn(call, remaining, consumer).await;
+                let seen = seen.lock().unwrap().clone();
+                (seen, end)
+            });
+            proptest::prop_assert_eq!(seen, sent);
+            if hang_after {
+                proptest::prop_assert!(matches!(end, super::TurnEnd::DeadlineExceeded));
+            } else {
+                proptest::prop_assert!(matches!(end, super::TurnEnd::Finished(7)));
+            }
+        }
+    }
+
+    // A panicking consumer is reported, not swallowed, and it takes
+    // precedence over a call that finished normally.
+    #[tokio::test]
+    async fn a_panicking_consumer_fails_the_turn() {
+        let consumer = tokio::spawn(async { panic!("sink exploded") });
+        let end = super::finish_turn(async { 1_u8 }, None, consumer).await;
+        assert!(matches!(end, super::TurnEnd::ConsumerFailed), "{end:?}");
+
+        let consumer = tokio::spawn(async { panic!("sink exploded") });
+        let end = super::finish_turn(
+            std::future::pending::<u8>(),
+            Some(std::time::Duration::ZERO),
+            consumer,
+        )
+        .await;
+        assert!(matches!(end, super::TurnEnd::ConsumerFailed), "{end:?}");
+    }
+
+    // The deadline drops a hung call, which releases the channel's sender, so
+    // the consumer still drains and `finish_turn` returns instead of waiting.
+    #[tokio::test]
+    async fn the_deadline_drops_the_call_and_still_drains_the_consumer() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+        let consumer = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let call = async move {
+            tx.send("partial".to_string()).await.ok();
+            std::future::pending::<u8>().await
+        };
+        let end =
+            super::finish_turn(call, Some(std::time::Duration::from_millis(50)), consumer).await;
+        assert!(matches!(end, super::TurnEnd::DeadlineExceeded), "{end:?}");
     }
 }
