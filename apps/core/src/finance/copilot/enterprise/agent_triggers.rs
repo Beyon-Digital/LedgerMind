@@ -343,6 +343,53 @@ impl Budget {
 // The daily job
 // ---------------------------------------------------------------------------
 
+/// What a daily-sweep run is about: the UTC day its trigger was due for.
+///
+/// The one builder of the job's dedupe key and input, and the one reader of the
+/// stored subject, so the key depends only on the automation and the day and the
+/// input is byte-identical for every emission of the same day. The date is
+/// always the canonical `YYYY-MM-DD`; nothing else parses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailySubject {
+    pub date: NaiveDate,
+}
+
+impl DailySubject {
+    /// The UTC day a due instant belongs to.
+    pub fn of(due: DateTime<Utc>) -> Self {
+        Self {
+            date: due.date_naive(),
+        }
+    }
+
+    /// One sweep per automation per UTC day, however often the row is
+    /// dispatched for that day.
+    pub fn dedupe_key(&self, automation_id: Uuid) -> String {
+        format!("agent.run:daily:{automation_id}:{}", self.date)
+    }
+
+    /// The job input: the automation, the kind and the day, nothing else.
+    pub fn to_input(self, automation_id: Uuid) -> Value {
+        json!({
+            "automation_id": automation_id.to_string(),
+            "kind": Trigger::DailySweep.as_str(),
+            "date": self.date.to_string(),
+        })
+    }
+
+    /// Read a stored subject back. The only key must be a canonical date, so
+    /// `2026-1-5` and a date with trailing text are refused.
+    pub fn parse(subject: &Value) -> Option<Self> {
+        let obj = subject.as_object()?;
+        if obj.len() != 1 {
+            return None;
+        }
+        let raw = obj.get("date")?.as_str()?;
+        let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
+        (date.to_string() == raw).then_some(Self { date })
+    }
+}
+
 /// The `agent.run` job a due DAILY row emits. It is keyed by the UTC day the
 /// row was due for, so one day can never queue two sweeps, and its input
 /// names the automation and the day: everything else is read from the row.
@@ -350,16 +397,12 @@ pub(super) fn daily_job(row: &AutomationRow) -> Result<NewJob, EnterpriseError> 
     let due = row
         .next_due_at
         .ok_or_else(|| EnterpriseError::dependency("daily_trigger_without_due_time"))?;
-    let date = due.date_naive().to_string();
+    let subject = DailySubject::of(due);
     Ok(NewJob {
         handler: handler::AGENT_RUN.to_string(),
         handler_version: handler::VERSION_V1,
-        dedupe_key: format!("agent.run:daily:{}:{date}", row.automation_id),
-        input: json!({
-            "automation_id": row.automation_id.to_string(),
-            "kind": Trigger::DailySweep.as_str(),
-            "date": date,
-        }),
+        dedupe_key: subject.dedupe_key(row.automation_id),
+        input: subject.to_input(row.automation_id),
         entity_id: row.entity_id,
         book_id: row.book_id,
         command_id: None,
@@ -879,6 +922,42 @@ mod tests {
         assert_eq!(b.judge(day(21), false), Verdict::Exhausted);
         assert_eq!(b.judge(day(21), true), Verdict::Duplicate);
         assert_eq!(b.runs_today, 1);
+    }
+
+    #[test]
+    fn a_daily_subject_names_the_utc_day_and_reads_back_only_a_canonical_one() {
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let automation = Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap();
+        let subject = DailySubject::of(at("2026-11-19T03:00:00Z"));
+        assert_eq!(subject, DailySubject::of(at("2026-11-19T23:59:59Z")));
+        assert_ne!(subject, DailySubject::of(at("2026-11-20T00:00:00Z")));
+        assert_eq!(
+            subject.dedupe_key(automation),
+            "agent.run:daily:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:2026-11-19"
+        );
+        assert_eq!(
+            subject.to_input(automation),
+            json!({
+                "automation_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                "kind": "DAILY_SWEEP",
+                "date": "2026-11-19",
+            })
+        );
+        assert_eq!(
+            DailySubject::parse(&json!({"date": "2026-11-19"})),
+            Some(subject)
+        );
+        for bad in [
+            json!({}),
+            json!({"date": "2026-1-9"}),
+            json!({"date": "2026-11-19T03:00:00Z"}),
+            json!({"date": "2026-11-19 "}),
+            json!({"date": 20261119}),
+            json!({"date": "2026-11-19", "note": "x"}),
+            json!("2026-11-19"),
+        ] {
+            assert_eq!(DailySubject::parse(&bad), None, "{bad}");
+        }
     }
 
     #[test]

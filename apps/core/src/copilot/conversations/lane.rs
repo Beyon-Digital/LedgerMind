@@ -30,6 +30,11 @@
 //! or whose person changed cancels the run, and only a run that is `queued` or
 //! `running` and still authorised executes.
 //!
+//! A daily-sweep job is the one first job that may end with no run: before any
+//! run exists the lane asks the books what is overdue (`sweep::precheck`), and a
+//! day with nothing overdue completes the job (`nothing_due`). A day with
+//! something overdue starts the run and raises its review work item.
+//!
 //! No transaction is held across a model call: the lane's own reads and the
 //! runner's calls are each short, and the long part is a provider request with
 //! nothing open.
@@ -49,13 +54,14 @@ use crate::config::AgentRunSettings;
 use crate::copilot::conversations::dispatch;
 use crate::copilot::conversations::runner::RunnerEngine;
 use crate::copilot::conversations::store;
+use crate::copilot::conversations::sweep::{self, Exceptions, SweepError};
 use crate::copilot::conversations::types::{error_code, Run, RunStatus, TriggerKind};
 use crate::db::routing::{self, Target};
 use crate::db::DbRegistry;
 use crate::finance::authorization::{open_routing_target, ResolvedExecutionContext, ResolvedRoute};
 use crate::finance::context::error as vocab;
 use crate::finance::copilot::act_gate;
-use crate::finance::copilot::enterprise::{self, Trigger};
+use crate::finance::copilot::enterprise::{self, DailySubject, Trigger};
 use crate::finance::jobs::host::{LaneReport, PerEntityLane};
 use crate::finance::jobs::queue::{self, AGENT_RUN_HANDLER};
 use crate::finance::jobs::{ClaimSpec, Failure, FailureClass, JobRow, JobsError, Lease};
@@ -933,7 +939,7 @@ impl Inner {
         // The person must still be a member who can act on this entity. The
         // run's own gate calls re-check on every write; this stops a run whose
         // person has left before it spends a model call.
-        match act_gate::resolve_lane(&self.registry, &ctx).await {
+        let person_ctx = match act_gate::resolve_lane(&self.registry, &ctx).await {
             Err(e) => {
                 tracing::warn!(job_id = %job.job_id, "agent.run authority check failed: {e}");
                 return self
@@ -954,7 +960,51 @@ impl Inner {
                     )
                     .await;
             }
-            Ok(Ok(_)) => {}
+            Ok(Ok(person_ctx)) => person_ctx,
+        };
+
+        // The daily sweep asks the books, not a model, whether there is
+        // anything to say. Nothing overdue ends the job here with no run.
+        let sweep_day = match (kind, first.as_ref()) {
+            (TriggerKind::DailySweep, Some(subject)) => match DailySubject::parse(subject) {
+                Some(day) => Some(day.date),
+                None => {
+                    return JobOutcome::Fail(permanent(vocab::FORBIDDEN, "job_input:date_invalid"))
+                }
+            },
+            _ => None,
+        };
+        let exceptions = match sweep_day {
+            Some(date) => match sweep::precheck(&self.registry, &person_ctx, date).await {
+                Ok(found) => Some(found),
+                Err(SweepError::Forbidden(why)) => {
+                    tracing::warn!(job_id = %job.job_id, "agent.run sweep read refused: {why}");
+                    return self
+                        .unauthorized(
+                            scope,
+                            job,
+                            existing,
+                            first,
+                            automation_id,
+                            kind,
+                            person,
+                            entry,
+                        )
+                        .await;
+                }
+                Err(SweepError::Unavailable(why)) => {
+                    tracing::warn!(job_id = %job.job_id, "agent.run sweep precheck failed: {why}");
+                    return self
+                        .infrastructure_error(scope, existing.as_ref(), kind)
+                        .await;
+                }
+            },
+            None => None,
+        };
+        if let (Some(date), Some(found)) = (sweep_day, exceptions.as_ref()) {
+            if found.is_empty() && existing.is_none() {
+                return JobOutcome::Complete(sweep::nothing_due_result(date));
+            }
         }
 
         let run = match existing {
@@ -977,6 +1027,19 @@ impl Inner {
             owner: person,
             kind,
         });
+
+        // The day's review item, once the run it links to exists. A retried or
+        // reclaimed job finds the item it already made.
+        if let (Some(date), Some(found)) = (sweep_day, exceptions.as_ref()) {
+            if !found.is_empty() {
+                if let Some(outcome) = self
+                    .queue_sweep_item(scope, job, &run, kind, automation_id, date, found)
+                    .await
+                {
+                    return outcome;
+                }
+            }
+        }
 
         // A fresh wall-clock allowance for this segment: the owner's think time
         // and the time the job waited in the queue are not the run's.
@@ -1016,6 +1079,40 @@ impl Inner {
             status = self.status_of(&ctx, run.id).await;
         }
         JobOutcome::Complete(result_of(run.id, &status))
+    }
+
+    /// Raise the sweep's review item. `None` means it exists. A failure retries
+    /// the job; when the retries are spent the run that has no item to go with
+    /// it is ended visibly rather than left `queued` with no job to start it.
+    #[allow(clippy::too_many_arguments)]
+    async fn queue_sweep_item(
+        &self,
+        scope: &Scope,
+        job: &JobRow,
+        run: &Run,
+        kind: TriggerKind,
+        automation_id: Uuid,
+        date: chrono::NaiveDate,
+        found: &Exceptions,
+    ) -> Option<JobOutcome> {
+        let item = sweep::work_item(automation_id, date, found, run.conversation_id);
+        let Err(e) = sweep::queue_for_review(&self.registry, &scope.worker, item).await else {
+            return None;
+        };
+        tracing::warn!(run_id = %run.id, "agent.run could not raise the sweep item: {e}");
+        if job.attempts + 1 >= job.max_attempts && run.status == RunStatus::Queued {
+            let ctx = scope.owner_ctx(run.proposed_by_user_id, kind);
+            let _ = self
+                .runner
+                .fail_run(
+                    &ctx,
+                    run.id,
+                    error_code::INTERNAL,
+                    "the daily review item could not be created",
+                )
+                .await;
+        }
+        Some(JobOutcome::Fail(retryable("sweep_item")))
     }
 
     /// The person the trigger acts as is no longer allowed to: end the run with

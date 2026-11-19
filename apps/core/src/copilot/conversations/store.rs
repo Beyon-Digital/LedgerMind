@@ -1212,7 +1212,7 @@ pub async fn create_trigger_run(
                             sjson(json!({
                                 "type": "trigger",
                                 "kind": kind.as_str(),
-                                "text": dispatch::kind_instruction(kind),
+                                "text": dispatch::kind_text(kind, &new.subject),
                             })),
                             sjson(context_refs),
                         ],

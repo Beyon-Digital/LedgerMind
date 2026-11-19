@@ -31,6 +31,13 @@
 //! reads the unmatched bank lines and the open items and answers in words, is
 //! offered no write tool of any kind, and that even a model that asks for a
 //! write cannot stage one: no proposal, match, approval or journal row appears.
+//!
+//! Phase 2c-7: the daily sweep. Proves that the due-dispatch lane queues one job
+//! per UTC day and a pass before the hour reads no open item, that the lane
+//! asks the books (not a model) whether anything is overdue, that a day with
+//! nothing overdue completes the job with no run and no work item, and that a
+//! day with something overdue runs a read-only briefing and raises exactly one
+//! review work item whose fields are fixed and whose figures are the books'.
 
 mod common;
 mod finance_harness;
@@ -50,9 +57,11 @@ use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::lane::AgentRuns;
 use core_lib::copilot::conversations::runner::RunnerEngine;
 use core_lib::copilot::conversations::store;
+use core_lib::copilot::conversations::sweep;
 use core_lib::copilot::conversations::types::{Run, RunStatus, TriggerKind};
 use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::context::AccountingDate;
 use core_lib::finance::copilot::act_gate;
 use core_lib::finance::copilot::enterprise::{
     activate_automation, admit_event, admit_event_on, cancel_automation, disable_automation,
@@ -61,16 +70,17 @@ use core_lib::finance::copilot::enterprise::{
 };
 use core_lib::finance::copilot::reach::gate as reach_gate;
 use core_lib::finance::evidence::document::PARSER_NAME;
+use core_lib::finance::evidence::extraction;
 use core_lib::finance::evidence::service as ev;
 use core_lib::finance::evidence::triggers as doc_trigger;
 use core_lib::finance::evidence::types::{
     EncryptionStatus, ExtractionStatus, OriginChannel, RecordDocumentInput, RecordExtractionInput,
     RedactInput, RetentionClass,
 };
-use core_lib::finance::evidence::extraction;
-use core_lib::media::MediaBackend;
 use core_lib::finance::jobs::host::{HostConfig, PerEntityLane, WORKER_SCHEMA_EPOCH};
 use core_lib::finance::jobs::{self, queue, ClaimSpec};
+use core_lib::finance::reporting::sme::{self, AgingSpec, ReportSide};
+use core_lib::media::MediaBackend;
 use rig::completion::{AssistantContent, Usage};
 use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
@@ -2267,11 +2277,19 @@ async fn document_trigger_on(fx: &Fx) {
 
 /// What the scripted model was shown last, as text.
 fn history_of(model: &dsir::TestCompletionModel) -> String {
-    format!("{:?}", model.last_request().expect("a model request").chat_history)
+    format!(
+        "{:?}",
+        model.last_request().expect("a model request").chat_history
+    )
 }
 
 async fn only_the_draft_headers(fx: &Fx) -> i64 {
-    sup::count_where(fx, "commercial_headers_v2", "memo = 'lane test' AND status = 'DRAFT'").await
+    sup::count_where(
+        fx,
+        "commercial_headers_v2",
+        "memo = 'lane test' AND status = 'DRAFT'",
+    )
+    .await
 }
 
 /// Registering alone queues nothing; the uploader's own extraction (not AI
@@ -2456,12 +2474,8 @@ async fn a_member_recorded_extraction_starts_no_run_and_never_becomes_the_pinned
     assert_eq!(pinned, parser_run_of(&fx, &doc).await.to_string());
 
     // The real run is shown the parser's document, never the member's text.
-    let (lane, model) = lane_with_script(
-        &fx,
-        vec![AssistantContent::text("Noted.")],
-        limits(2, 1),
-    )
-    .await;
+    let (lane, model) =
+        lane_with_script(&fx, vec![AssistantContent::text("Noted.")], limits(2, 1)).await;
     lane.pass(&fx).await;
     jobs_finished(&fx, 1).await;
     let real_run = run_for_key(&fx, &doc.key()).await;
@@ -2507,16 +2521,14 @@ async fn a_member_recorded_extraction_starts_no_run_and_never_becomes_the_pinned
         history.contains("did not come from the document reader"),
         "{history}"
     );
-    assert!(
-        store::pending_proposal_for_run(
-            &fx.harness.registry,
-            &sup::owner_tctx(&fx, sup::OWNER_SCOPES),
-            done.id
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    assert!(store::pending_proposal_for_run(
+        &fx.harness.registry,
+        &sup::owner_tctx(&fx, sup::OWNER_SCOPES),
+        done.id
+    )
+    .await
+    .unwrap()
+    .is_none());
 }
 
 /// A retry of the extraction (same content or not) never queues a second run,
@@ -2541,9 +2553,12 @@ async fn a_retry_a_failed_extraction_and_an_unsubscribed_kind_start_no_second_ru
     receipts.action = json!({
         "trigger": "DOCUMENT_REGISTERED", "daily_cap": 50, "document_types": ["RECEIPT"]
     });
-    let reg = register(&fx, &fx.owner_ctx, &receipts).await.expect("register");
+    let reg = register(&fx, &fx.owner_ctx, &receipts)
+        .await
+        .expect("register");
     let on = activate(&fx, &fx.owner_ctx, &reg).await.expect("activate");
-    let bill = register_document(&fx, &backend, "bill", "SUPPLIER_BILL", "BILL-NOT-A-RECEIPT").await;
+    let bill =
+        register_document(&fx, &backend, "bill", "SUPPLIER_BILL", "BILL-NOT-A-RECEIPT").await;
     start_extraction(&fx, &bill, false).await;
     assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
     assert_eq!(jobs_for(&fx, "agent.run").await, 0, "filtered by kind");
@@ -2587,7 +2602,10 @@ async fn a_retry_a_failed_extraction_and_an_unsubscribed_kind_start_no_second_ru
             .await
             .expect("offer");
     ht.commit().await.expect("commit");
-    assert!(matches!(offered, Some(Admit::Duplicate { .. })), "{offered:?}");
+    assert!(
+        matches!(offered, Some(Admit::Duplicate { .. })),
+        "{offered:?}"
+    );
     assert_eq!(jobs_for(&fx, "agent.run").await, 1);
 
     // A failed extraction is not an event.
@@ -2611,10 +2629,14 @@ async fn a_retry_a_failed_extraction_and_an_unsubscribed_kind_start_no_second_ru
     )
     .await
     .expect("failed run");
-    let offered =
-        doc_trigger::on_parser_extraction_recorded(&ht.tx, &fx.copilot_ctx, "SUPPLIER_BILL", &failed)
-            .await
-            .expect("offer");
+    let offered = doc_trigger::on_parser_extraction_recorded(
+        &ht.tx,
+        &fx.copilot_ctx,
+        "SUPPLIER_BILL",
+        &failed,
+    )
+    .await
+    .expect("offer");
     ht.commit().await.expect("commit");
     assert!(offered.is_none(), "{offered:?}");
     assert_eq!(jobs_for(&fx, "agent.run").await, 1);
@@ -2662,7 +2684,10 @@ async fn a_retry_after_the_trigger_was_turned_on_queues_the_run_once_pinned_to_t
     let inputs = agent_run_inputs(&fx).await;
     assert_eq!(inputs.len(), 1, "the retry queued the run");
     assert_eq!(inputs[0]["extraction_run_id"], parsed.to_string());
-    assert_eq!(inputs[0]["evidence_version_id"], early.version_id.to_string());
+    assert_eq!(
+        inputs[0]["evidence_version_id"],
+        early.version_id.to_string()
+    );
     assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 1);
 
     // Retrying again spends and queues nothing more.
@@ -2689,7 +2714,8 @@ async fn a_retry_after_the_daily_cap_rolled_over_queues_the_run_the_cap_had_refu
     assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
     assert_eq!(jobs_for(&fx, "agent.run").await, 1);
 
-    let refused = register_document(&fx, &backend, "refused", "SUPPLIER_BILL", "CAP-REFUSED-2").await;
+    let refused =
+        register_document(&fx, &backend, "refused", "SUPPLIER_BILL", "CAP-REFUSED-2").await;
     start_extraction(&fx, &refused, false).await;
     assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
     assert_eq!(jobs_for(&fx, "agent.run").await, 1, "the cap was spent");
@@ -2715,9 +2741,16 @@ async fn a_retry_after_the_daily_cap_rolled_over_queues_the_run_the_cap_had_refu
     start_extraction(&fx, &refused, true).await;
     assert_eq!(run_extraction_jobs(&fx, &backend).await.completed, 1);
     let inputs = agent_run_inputs(&fx).await;
-    assert_eq!(inputs.len(), 2, "the retry queued the refused document's run");
+    assert_eq!(
+        inputs.len(),
+        2,
+        "the retry queued the refused document's run"
+    );
     assert_eq!(inputs[1]["extraction_run_id"], parsed.to_string());
-    assert_eq!(inputs[1]["evidence_version_id"], refused.version_id.to_string());
+    assert_eq!(
+        inputs[1]["evidence_version_id"],
+        refused.version_id.to_string()
+    );
     assert_eq!(reread(&fx, &fx.owner_ctx, &on).await["runs_count"], 2);
 }
 
@@ -2893,11 +2926,27 @@ async fn a_missing_or_redacted_pinned_extraction_is_refused_to_the_model() {
     };
 
     // The pinned run does not exist.
-    queue("doc-missing", Uuid::new_v4(), doc.evidence_id, doc.version_id).await;
+    queue(
+        "doc-missing",
+        Uuid::new_v4(),
+        doc.evidence_id,
+        doc.version_id,
+    )
+    .await;
     expect_refused("doc-missing", "its extraction could not be read").await;
     // The pinned run belongs to another version than the one named.
-    queue("doc-other-version", parser_run, doc.evidence_id, Uuid::new_v4()).await;
-    expect_refused("doc-other-version", "its extraction belongs to another version").await;
+    queue(
+        "doc-other-version",
+        parser_run,
+        doc.evidence_id,
+        Uuid::new_v4(),
+    )
+    .await;
+    expect_refused(
+        "doc-other-version",
+        "its extraction belongs to another version",
+    )
+    .await;
     // The evidence is redacted after the event was queued.
     queue("doc-redacted", parser_run, doc.evidence_id, doc.version_id).await;
     let row_version = sup::query_value(
@@ -3029,12 +3078,18 @@ async fn a_committed_import_runs_a_read_only_review_that_answers_in_words_and_wr
     let run = wait_for_status(&fx, run_id, RunStatus::Completed).await;
     assert_eq!(run.trigger_kind, Some(TriggerKind::BankImportCommitted));
     assert!(run.profile.is_none(), "{run:?}");
-    assert_eq!(run.mode, core_lib::copilot::conversations::types::RunMode::Analyze);
+    assert_eq!(
+        run.mode,
+        core_lib::copilot::conversations::types::RunMode::Analyze
+    );
 
     // Offered reads only: the two it needs, and no write of any kind.
     let request = model.last_request().expect("a model request");
     let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
-    assert!(names.iter().any(|n| n == "sme.unmatched_bank_items"), "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "sme.unmatched_bank_items"),
+        "{names:?}"
+    );
     assert!(names.iter().any(|n| n == "sme.open_items"), "{names:?}");
     let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
         .into_iter()
@@ -3057,7 +3112,10 @@ async fn a_committed_import_runs_a_read_only_review_that_answers_in_words_and_wr
     let history = format!("{:?}", request.chat_history);
     assert!(history.contains("Propose no write"), "{history}");
     assert!(history.contains("Vendor payment"), "{history}");
-    assert!(history.contains("-200.0000") || history.contains("200.0000"), "{history}");
+    assert!(
+        history.contains("-200.0000") || history.contains("200.0000"),
+        "{history}"
+    );
 
     // It answered in words, and nothing else happened.
     let words = sup::query_value(
@@ -3138,8 +3196,12 @@ async fn a_model_that_asks_a_bank_run_to_write_cannot_stage_anything() {
     assert_eq!(ledger_side_effects(&fx).await, before);
     assert_eq!(drafts(&fx).await, 0);
     assert_eq!(
-        sup::count_where(&fx, "policy_decisions", "input_facts->>'agent_channel' = 'TRIGGER'")
-            .await,
+        sup::count_where(
+            &fx,
+            "policy_decisions",
+            "input_facts->>'agent_channel' = 'TRIGGER'"
+        )
+        .await,
         0,
         "no write ever reached the gate"
     );
@@ -3167,9 +3229,594 @@ async fn a_paused_bank_trigger_cancels_the_queued_review() {
     .await;
     lane.pass(&fx).await;
     jobs_finished(&fx, 1).await;
-    assert!(model.last_request().is_none(), "a paused trigger asked the model");
+    assert!(
+        model.last_request().is_none(),
+        "a paused trigger asked the model"
+    );
     assert_eq!(
-        sup::count_where(&fx, "ai_runs", "origin = 'trigger' AND status = 'cancelled'").await,
+        sup::count_where(
+            &fx,
+            "ai_runs",
+            "origin = 'trigger' AND status = 'cancelled'"
+        )
+        .await,
         1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-7: the daily sweep
+// ---------------------------------------------------------------------------
+//
+// The fixture's open items: an invoice of 120.0000 USD due 2026-07-15 and a bill
+// of 200.0000 USD due 2026-07-16. An item is overdue from the day after its due
+// date, so 2026-07-15 has nothing overdue, 2026-07-16 only the invoice and
+// 2026-07-20 both.
+
+async fn active_sweep(fx: &Fx) -> Value {
+    active_trigger(fx, Trigger::DailySweep, "sweep", 1, 1000).await
+}
+
+/// Make the daily trigger due on `day` (a typed API only ever advances it) and
+/// let the due-dispatch lane emit what is due.
+async fn due_on(
+    fx: &Fx,
+    trigger: &Value,
+    day: &str,
+) -> Vec<core_lib::finance::copilot::enterprise::Dispatch> {
+    let id = id_of(&trigger["automation_id"]);
+    exec(
+        fx,
+        format!(
+            "UPDATE {} SET next_due_at = '{day} 03:00:00+00', \
+             row_version = row_version + 1 WHERE automation_id = '{id}'",
+            fx.tenant.table("agent_automations")
+        ),
+    )
+    .await;
+    dispatch_due(&fx.harness.registry, &fx.copilot_ctx, 16)
+        .await
+        .expect("dispatch")
+}
+
+async fn sweep_runs(fx: &Fx) -> i64 {
+    sup::count_where(
+        fx,
+        "ai_runs",
+        "origin = 'trigger' AND trigger_kind = 'DAILY_SWEEP'",
+    )
+    .await
+}
+
+async fn sweep_items(fx: &Fx) -> i64 {
+    sup::count_where(fx, "work_items", "item_type = 'ai.daily_sweep'").await
+}
+
+fn sweep_key(trigger: &Value, day: &str) -> String {
+    format!("agent.run:daily:{}:{day}", id_of(&trigger["automation_id"]))
+}
+
+async fn review_items(fx: &Fx) -> Vec<core_lib::finance::workflow::types::WorkItemRow> {
+    core_lib::finance::workflow::service::list_work_items(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        Some("review".to_string()),
+        None,
+        50,
+    )
+    .await
+    .expect("the review queue")
+}
+
+/// The read-only names a run may be offered.
+fn read_only_tools() -> Vec<&'static str> {
+    core_lib::copilot::tools::tool_specs()
+        .into_iter()
+        .filter(|t| t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly)
+        .map(|t| t.name)
+        .collect()
+}
+
+/// One due day with both items overdue: a read-only briefing in words that is
+/// shown the real aging figures, exactly one review item whose every field is
+/// fixed or the books' own, and no write of any kind.
+#[tokio::test]
+async fn an_overdue_day_runs_a_read_only_briefing_and_raises_one_review_item() {
+    let Some(mut fx) = sup::sme_support::fixture("sweep-e2e").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    sup::activate(&fx).await;
+    let trigger = active_sweep(&fx).await;
+    let before = ledger_side_effects(&fx).await;
+
+    let emitted = due_on(&fx, &trigger, "2026-07-20").await;
+    assert_eq!(emitted.len(), 1);
+    // The emission is only a job: no run and no item exist until the lane claims it.
+    assert_eq!(sweep_runs(&fx).await, 0);
+    assert_eq!(sweep_items(&fx).await, 0);
+
+    let script = vec![
+        AssistantContent::tool_call("call-1", "sme.ar_aging", json!({"as_of": "2026-07-20"})),
+        AssistantContent::tool_call("call-2", "sme.ap_aging", json!({"as_of": "2026-07-20"})),
+        AssistantContent::text(
+            "Overdue: the 120.0000 invoice and the 200.0000 bill need a person.",
+        ),
+    ];
+    let (lane, model) = lane_with_script(&fx, script, limits(2, 1)).await;
+    assert_eq!(lane.pass(&fx).await.processed, 1);
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, &sweep_key(&trigger, "2026-07-20")).await;
+    let run = wait_for_status(&fx, run_id, RunStatus::Completed).await;
+    assert_eq!(run.trigger_kind, Some(TriggerKind::DailySweep));
+    assert!(run.profile.is_none(), "{run:?}");
+    assert_eq!(
+        run.mode,
+        core_lib::copilot::conversations::types::RunMode::Analyze
+    );
+
+    // Read-only tools only, the two aging reads among them, and the model was
+    // shown the platform's date and the books' real figures.
+    let request = model.last_request().expect("a model request");
+    let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+    assert!(names.iter().any(|n| n == "sme.ar_aging"), "{names:?}");
+    assert!(names.iter().any(|n| n == "sme.ap_aging"), "{names:?}");
+    let reads = read_only_tools();
+    for name in &names {
+        assert!(
+            reads.contains(&name.as_str()),
+            "a daily run was offered {name}: {names:?}"
+        );
+    }
+    let history = format!("{:?}", request.chat_history);
+    assert!(
+        history.contains("The briefing date is 2026-07-20."),
+        "{history}"
+    );
+    assert!(history.contains("Write nothing."), "{history}");
+    assert!(history.contains("120.0000"), "{history}");
+    assert!(history.contains("200.0000"), "{history}");
+
+    // Exactly one item, fixed in everything but the books' own figures, linked
+    // to the run's conversation; none of the model's words are in it.
+    let id = id_of(&trigger["automation_id"]);
+    let items = review_items(&fx).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    assert_eq!(item.item_type, "ai.daily_sweep");
+    assert_eq!(item.queue, "review");
+    assert_eq!(item.title_key, "ai.sweep.ready");
+    assert_eq!(item.status.as_str(), "OPEN");
+    assert!(!item.required);
+    assert_eq!(item.available_actions, json!([]));
+    assert_eq!(item.dedupe_key, format!("ai-sweep:{id}:2026-07-20"));
+    assert_eq!(
+        item.due_at.map(|t| t.to_rfc3339()),
+        Some("2026-07-20T23:59:59+00:00".to_string())
+    );
+    assert_eq!(
+        item.safe_parameters,
+        json!({
+            "date": "2026-07-20",
+            "overdue_receivables": {"count": 1, "totals": {"USD": "120.0000"}},
+            "overdue_payables": {"count": 1, "totals": {"USD": "200.0000"}},
+            "conversation_id": run.conversation_id.to_string(),
+        })
+    );
+
+    // It wrote nothing else: no proposal, match, approval, journal or draft.
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(ledger_side_effects(&fx).await, before);
+    assert_eq!(drafts(&fx).await, 0);
+    assert_eq!(
+        sup::count_where(&fx, "ai_write_proposals", &format!("run_id = '{run_id}'")).await,
+        0
+    );
+}
+
+/// Many passes in one day give one job, one run and one item; a pass before the
+/// hour reads no open item at all (proved by holding the open-item tables
+/// locked: any aging query would block); and the next day gives a new set.
+#[tokio::test]
+async fn one_day_is_one_job_one_run_one_item_and_a_pass_before_the_hour_reads_nothing() {
+    let Some(mut fx) = sup::sme_support::fixture("sweep-once").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    sup::activate(&fx).await;
+    let trigger = active_sweep(&fx).await;
+    let (lane, _model) = lane_with_script(
+        &fx,
+        vec![
+            AssistantContent::text("Briefing for the first day."),
+            AssistantContent::text("Briefing for the second day."),
+        ],
+        limits(2, 1),
+    )
+    .await;
+
+    // Before the hour: hold both open-item tables so an aging read would block.
+    let held = fx.harness.begin_tx(&fx.tenant).await;
+    for table in ["ar_open_items", "ap_open_items"] {
+        held.exec(&format!(
+            "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
+            fx.tenant.table(table)
+        ))
+        .await
+        .expect("lock");
+    }
+    let control = tokio::time::timeout(
+        StdDuration::from_millis(1500),
+        sme::overdue_summary(
+            &fx.harness.registry,
+            &fx.owner_ctx,
+            ReportSide::Receivable,
+            AccountingDate::parse("2026-07-20").unwrap(),
+        ),
+    )
+    .await;
+    assert!(control.is_err(), "the lock must block an aging read");
+    tokio::time::timeout(StdDuration::from_secs(20), async {
+        for _ in 0..3 {
+            assert!(dispatch_due(&fx.harness.registry, &fx.copilot_ctx, 16)
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(lane.pass(&fx).await.processed, 0);
+        }
+    })
+    .await
+    .expect("a pass before the hour must not read the open items");
+    held.commit().await.expect("release the locks");
+    assert_eq!(jobs_for(&fx, "agent.run").await, 0);
+
+    // The hour arrives: one job, one run, one item.
+    assert_eq!(due_on(&fx, &trigger, "2026-07-20").await.len(), 1);
+    assert_eq!(lane.pass(&fx).await.processed, 1);
+    jobs_finished(&fx, 1).await;
+    let first_run = run_for_key(&fx, &sweep_key(&trigger, "2026-07-20")).await;
+    wait_for_status(&fx, first_run, RunStatus::Completed).await;
+
+    // The rest of the day: the row is not due again, and even forced due for the
+    // same day the emission is the same job and nothing new is made.
+    for _ in 0..3 {
+        assert!(dispatch_due(&fx.harness.registry, &fx.copilot_ctx, 16)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(lane.pass(&fx).await.processed, 0);
+    }
+    let again = due_on(&fx, &trigger, "2026-07-20").await;
+    assert_eq!(again.len(), 1);
+    assert!(again[0].deduplicated, "the same day is the same job");
+    assert_eq!(lane.pass(&fx).await.processed, 0);
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+    assert_eq!(sweep_runs(&fx).await, 1);
+    assert_eq!(sweep_items(&fx).await, 1);
+    assert_eq!(
+        reread(&fx, &fx.owner_ctx, &trigger).await["runs_count"],
+        1,
+        "a deduplicated emission spends nothing"
+    );
+
+    // The next day gives a new job, a new conversation and a new item.
+    assert_eq!(due_on(&fx, &trigger, "2026-07-21").await.len(), 1);
+    assert_eq!(lane.pass(&fx).await.processed, 1);
+    jobs_finished(&fx, 2).await;
+    let second_run = run_for_key(&fx, &sweep_key(&trigger, "2026-07-21")).await;
+    assert_ne!(second_run, first_run);
+    wait_for_status(&fx, second_run, RunStatus::Completed).await;
+    assert_eq!(sweep_runs(&fx).await, 2);
+    assert_eq!(sweep_items(&fx).await, 2);
+    let id = id_of(&trigger["automation_id"]);
+    let mut keys: Vec<String> = review_items(&fx)
+        .await
+        .into_iter()
+        .map(|i| i.dedupe_key)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            format!("ai-sweep:{id}:2026-07-20"),
+            format!("ai-sweep:{id}:2026-07-21")
+        ]
+    );
+}
+
+/// A day with nothing overdue completes the job as `nothing_due`: no run, no
+/// conversation, no item and no model turn, and that completed job is the day's
+/// marker. An item is not overdue on its due date, so the invoice only counts
+/// from the day after; the figures then name only that side.
+#[tokio::test]
+async fn a_day_with_nothing_overdue_makes_no_run_and_no_item_and_the_next_day_counts_only_what_is()
+{
+    let Some(mut fx) = sup::sme_support::fixture("sweep-nothing").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    sup::activate(&fx).await;
+    let trigger = active_sweep(&fx).await;
+    let (lane, model) = lane_with_script(
+        &fx,
+        vec![AssistantContent::text("The invoice is a day overdue.")],
+        limits(2, 1),
+    )
+    .await;
+
+    assert_eq!(due_on(&fx, &trigger, "2026-07-15").await.len(), 1);
+    assert_eq!(lane.pass(&fx).await.processed, 1);
+    jobs_finished(&fx, 1).await;
+    let key = sweep_key(&trigger, "2026-07-15");
+    let result = sup::query_value(
+        &fx,
+        format!(
+            "SELECT result::text AS v FROM {} WHERE dedupe_key = '{key}'",
+            fx.tenant.table("jobs")
+        ),
+    )
+    .await
+    .expect("the job's result");
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["nothing_due"], true);
+    assert_eq!(result["date"], "2026-07-15");
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 1);
+    assert_eq!(sweep_runs(&fx).await, 0);
+    assert_eq!(sweep_items(&fx).await, 0);
+    assert_eq!(sup::count_where(&fx, "ai_conversations", "TRUE").await, 0);
+    assert!(
+        model.last_request().is_none(),
+        "no model turn for an empty day"
+    );
+
+    // The next day only the invoice is past due.
+    assert_eq!(due_on(&fx, &trigger, "2026-07-16").await.len(), 1);
+    assert_eq!(lane.pass(&fx).await.processed, 1);
+    jobs_finished(&fx, 2).await;
+    let run_id = run_for_key(&fx, &sweep_key(&trigger, "2026-07-16")).await;
+    wait_for_status(&fx, run_id, RunStatus::Completed).await;
+    let items = review_items(&fx).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].safe_parameters["overdue_receivables"],
+        json!({"count": 1, "totals": {"USD": "120.0000"}})
+    );
+    assert_eq!(
+        items[0].safe_parameters["overdue_payables"],
+        json!({"count": 0, "totals": {}})
+    );
+}
+
+/// A suspended trigger gives nothing: it emits no job, resuming it does not
+/// catch up the hours it missed, and a job already queued when it is paused ends
+/// as a cancelled run with no briefing and no item.
+#[tokio::test]
+async fn a_paused_sweep_gives_nothing_and_resuming_does_not_catch_up() {
+    let Some(fx) = sup::sme_support::fixture("sweep-paused").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = active_sweep(&fx).await;
+    let paused = suspend(&fx, &fx.owner_ctx, &trigger).await.expect("pause");
+    assert!(
+        due_on(&fx, &paused, "2026-07-20").await.is_empty(),
+        "a suspended trigger is never due"
+    );
+    assert_eq!(jobs_for(&fx, "agent.run").await, 0);
+
+    // Resuming moves it to its next hour, however long it was paused.
+    let resumed = activate(
+        &fx,
+        &fx.owner_ctx,
+        &reread(&fx, &fx.owner_ctx, &paused).await,
+    )
+    .await
+    .expect("resume");
+    let next = chrono::DateTime::parse_from_rfc3339(resumed["next_due_at"].as_str().unwrap())
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(next > Utc::now());
+    assert!(dispatch_due(&fx.harness.registry, &fx.copilot_ctx, 16)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // A job queued before the pause: the lane cancels it before any briefing.
+    assert_eq!(due_on(&fx, &resumed, "2026-07-20").await.len(), 1);
+    let latest = reread(&fx, &fx.owner_ctx, &resumed).await;
+    suspend(&fx, &fx.owner_ctx, &latest)
+        .await
+        .expect("pause again");
+    let (lane, model) = lane_with_script(
+        &fx,
+        vec![AssistantContent::text("should never be asked")],
+        limits(2, 1),
+    )
+    .await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    assert!(
+        model.last_request().is_none(),
+        "a paused sweep asked the model"
+    );
+    assert_eq!(
+        sup::count_where(
+            &fx,
+            "ai_runs",
+            "origin = 'trigger' AND status = 'cancelled'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(sweep_items(&fx).await, 0);
+}
+
+/// The person the sweep acts as has left: the run ends unauthorised before the
+/// books are read, with no briefing and no item.
+#[tokio::test]
+async fn a_sweep_whose_person_has_left_ends_unauthorized_with_no_item() {
+    let Some(fx) = sup::sme_support::fixture("sweep-revoked").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let (person, mgr) = manager(&fx).await;
+    let reg = register(
+        &fx,
+        &mgr,
+        &trigger_row(Trigger::DailySweep, "sweep", 1, 1000),
+    )
+    .await
+    .unwrap();
+    let trigger = activate(&fx, &mgr, &reg).await.unwrap();
+    assert_eq!(due_on(&fx, &trigger, "2026-07-20").await.len(), 1);
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.entity_memberships \
+             SET status = 'ENDED', authorization_version = authorization_version + 1 \
+             WHERE user_id = '{person}'"
+        ))
+        .await
+        .unwrap();
+
+    let (lane, model) = lane_with_script(
+        &fx,
+        vec![AssistantContent::text("should never be asked")],
+        limits(2, 1),
+    )
+    .await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, &sweep_key(&trigger, "2026-07-20")).await;
+    let ended = store::get_run(&fx.harness.registry, &trigger_tctx(&fx, person), run_id)
+        .await
+        .unwrap();
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "trigger_owner_unauthorized");
+    assert!(model.last_request().is_none(), "no model turn");
+    assert_eq!(sweep_items(&fx).await, 0);
+}
+
+/// The precheck's overdue figures are the aging report's own: for several
+/// cutoffs, the count and per-currency sum equal what the `sme.aging` rows past
+/// their due date add up to.
+#[tokio::test]
+async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
+    let Some(mut fx) = sup::sme_support::fixture("sweep-parity").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    for day in [
+        "2026-07-10",
+        "2026-07-15",
+        "2026-07-16",
+        "2026-07-17",
+        "2026-09-01",
+    ] {
+        let as_of = AccountingDate::parse(day).unwrap();
+        for side in [ReportSide::Receivable, ReportSide::Payable] {
+            let spec = AgingSpec {
+                as_of,
+                party_id: None,
+                book_id: None,
+                currency: None,
+                bucket_days: None,
+                limit: 200,
+                cursor: None,
+            };
+            let report = match side {
+                ReportSide::Receivable => {
+                    sme::ar_aging(&fx.harness.registry, &fx.owner_ctx, spec).await
+                }
+                ReportSide::Payable => {
+                    sme::ap_aging(&fx.harness.registry, &fx.owner_ctx, spec).await
+                }
+            }
+            .expect("aging");
+            let mut expected_items = 0i64;
+            let mut expected: std::collections::BTreeMap<String, rust_decimal::Decimal> =
+                Default::default();
+            for row in report["rows"].as_array().expect("rows") {
+                if row["days_overdue"].as_i64().unwrap() > 0 {
+                    expected_items += 1;
+                    let residual: rust_decimal::Decimal =
+                        row["residual_as_of"].as_str().unwrap().parse().unwrap();
+                    *expected
+                        .entry(row["currency"].as_str().unwrap().to_string())
+                        .or_default() += residual;
+                }
+            }
+            let summary = sme::overdue_summary(&fx.harness.registry, &fx.owner_ctx, side, as_of)
+                .await
+                .expect("overdue summary");
+            assert_eq!(summary.items, expected_items, "{day} {side:?}");
+            assert_eq!(summary.totals, expected, "{day} {side:?}");
+        }
+    }
+    // And the concrete figures at two cutoffs.
+    let at = |day: &str| AccountingDate::parse(day).unwrap();
+    let invoice = sme::overdue_summary(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        ReportSide::Receivable,
+        at("2026-07-16"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(invoice.items, 1);
+    assert_eq!(invoice.totals["USD"].to_string(), "120.0000");
+    let bill = sme::overdue_summary(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        ReportSide::Payable,
+        at("2026-07-17"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bill.items, 1);
+    assert_eq!(bill.totals["USD"].to_string(), "200.0000");
+}
+
+/// Raising the item is idempotent: a retried or reclaimed job asks again and
+/// still finds one item, with the figures it was first made with.
+#[tokio::test]
+async fn raising_the_review_item_twice_still_leaves_one_item() {
+    let Some(fx) = sup::sme_support::fixture("sweep-idem").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let automation = Uuid::new_v4();
+    let date = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+    let conversation = Uuid::new_v4();
+    let first = sweep::Exceptions {
+        receivables: sme::OverdueSummary {
+            items: 1,
+            totals: [("USD".to_string(), "120.0000".parse().unwrap())].into(),
+        },
+        payables: sme::OverdueSummary::default(),
+    };
+    let item = sweep::work_item(automation, date, &first, conversation);
+    sweep::queue_for_review(&fx.harness.registry, &fx.copilot_ctx, item)
+        .await
+        .expect("first");
+
+    // A second ask with other figures (a payment landed meanwhile) is the same item.
+    let changed = sweep::Exceptions::default();
+    let again = sweep::work_item(automation, date, &changed, conversation);
+    sweep::queue_for_review(&fx.harness.registry, &fx.copilot_ctx, again)
+        .await
+        .expect("second");
+    let items = review_items(&fx).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0].safe_parameters["overdue_receivables"]["count"], 1,
+        "the figures it was first made with"
     );
 }

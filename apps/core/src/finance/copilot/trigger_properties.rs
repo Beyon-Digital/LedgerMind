@@ -9,10 +9,11 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::enterprise::{
-    activation_run_as, handler, next_daily_after, parse_action, trigger_profile, Budget, Trigger,
-    Verdict,
+    activation_run_as, handler, next_daily_after, parse_action, trigger_profile, Budget,
+    DailySubject, Trigger, Verdict,
 };
 use crate::copilot::conversations::dispatch;
+use crate::copilot::conversations::lane::{parse_input, JobInput};
 use crate::copilot::conversations::types::TriggerKind;
 use crate::finance::authorization::{capability, Principal};
 
@@ -147,6 +148,65 @@ proptest! {
         prop_assert_eq!(next.hour(), hour);
         prop_assert_eq!(next.minute(), 0);
         prop_assert_eq!(next.second(), 0);
+    }
+
+    // Property 4.3a: the daily sweep's job is a function of the automation and
+    // the UTC day alone. Whatever instant a daily trigger falls due at, every
+    // due instant of the same UTC day yields the identical dedupe key and the
+    // byte-identical input; another automation or another day yields another
+    // key; the input names the automation, the kind and the canonical day and
+    // nothing else, and the lane reads the day back exactly.
+    // Validates: Requirements 4.3
+    #[test]
+    fn the_daily_job_depends_only_on_the_automation_and_the_utc_day(
+        automation in any::<u128>(),
+        other in any::<u128>(),
+        secs in 1_577_836_800i64..2_208_988_800i64,
+        hour in 0u32..24,
+        within in 0i64..86_400,
+    ) {
+        let automation = Uuid::from_u128(automation);
+        let now: DateTime<Utc> = Utc.timestamp_opt(secs, 0).unwrap();
+        let due = next_daily_after(now, hour);
+        prop_assert_eq!(due.hour(), hour);
+        let subject = DailySubject::of(due);
+        prop_assert_eq!(subject.date, due.date_naive());
+
+        // Any other instant of the same UTC day is the same sweep.
+        let midnight = due.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let same_day = DailySubject::of(midnight + chrono::Duration::seconds(within));
+        prop_assert_eq!(same_day, subject);
+        prop_assert_eq!(same_day.dedupe_key(automation), subject.dedupe_key(automation));
+        prop_assert_eq!(
+            same_day.to_input(automation).to_string(),
+            subject.to_input(automation).to_string()
+        );
+
+        // Another automation, or another day, is another sweep.
+        let other = Uuid::from_u128(other);
+        if other != automation {
+            prop_assert_ne!(subject.dedupe_key(other), subject.dedupe_key(automation));
+        }
+        let tomorrow = DailySubject::of(due + chrono::Duration::days(1));
+        prop_assert_ne!(tomorrow.dedupe_key(automation), subject.dedupe_key(automation));
+
+        // The input carries exactly the automation, the kind and the day, and
+        // the lane's reader and the subject's own reader agree on the day.
+        let input = subject.to_input(automation);
+        prop_assert_eq!(input.as_object().map(|o| o.len()), Some(3));
+        prop_assert_eq!(&input["kind"], &json!(Trigger::DailySweep.as_str()));
+        prop_assert_eq!(
+            subject.dedupe_key(automation),
+            format!("agent.run:daily:{automation}:{}", subject.date)
+        );
+        match parse_input(&input) {
+            Ok(JobInput::First { automation_id, kind, subject: pinned }) => {
+                prop_assert_eq!(automation_id, automation);
+                prop_assert_eq!(kind, TriggerKind::DailySweep);
+                prop_assert_eq!(DailySubject::parse(&pinned), Some(subject));
+            }
+            unexpected => prop_assert!(false, "not a first job: {:?}", unexpected),
+        }
     }
 }
 

@@ -11,7 +11,8 @@
 //! enqueued for the worker (trigger); `lane` is that worker lane, which claims
 //! `agent.run` jobs and runs every model turn of a trigger run;
 //! `trigger_context` shows a document trigger run the one document it was
-//! started for, as quoted data.
+//! started for, as quoted data; `sweep` is the daily sweep's deterministic
+//! precheck and its review work item.
 
 pub mod attachments;
 pub mod context;
@@ -22,5 +23,6 @@ pub mod prompt;
 pub mod runner;
 pub mod store;
 pub mod stream;
+pub mod sweep;
 pub mod trigger_context;
 pub mod types;

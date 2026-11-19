@@ -1358,7 +1358,9 @@ fn cases() -> Vec<Case> {
             let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
             let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
                 .into_iter()
-                .filter(|t| t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly)
+                .filter(|t| {
+                    t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                })
                 .map(|t| t.name)
                 .collect();
             for name in &names {
@@ -1373,6 +1375,83 @@ fn cases() -> Vec<Case> {
                 format!("the instruction did not reach the model: {history}"),
             )
         }),
+        // ── Phase 2c-7: a daily-sweep run is an analyze run with no profile: it
+        // is offered read-only tools and nothing else, its instruction names the
+        // two aging reads and the briefing date the platform pinned, and it asks
+        // for no write.
+        case!(
+            "daily_sweep_trigger_run_advertises_reads_only_and_names_the_date",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-daily', \
+                 'agent.controller_reviewer', '{}', 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ))
+            .await;
+                let (run, created) = store::create_trigger_run(
+                    &fx.registry,
+                    &ctx,
+                    store::NewTriggerRun {
+                        automation_id: automation,
+                        kind: core_lib::copilot::conversations::types::TriggerKind::DailySweep,
+                        entity_id: uuid::Uuid::new_v4(),
+                        subject: json!({"date": "2026-11-19"}),
+                        dedupe_key: "eval:trigger:daily".to_string(),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                ensure(
+                    run.profile.is_none()
+                        && run.mode == core_lib::copilot::conversations::types::RunMode::Analyze,
+                    format!("{:?} {:?}", run.profile, run.mode),
+                )?;
+                let (engine, model) = scripted_engine(
+                    &fx,
+                    vec![AssistantContent::text("Nothing needs a person today.")],
+                )
+                .await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+                let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                    .into_iter()
+                    .filter(|t| {
+                        t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                    })
+                    .map(|t| t.name)
+                    .collect();
+                for name in &names {
+                    ensure(
+                        reads.contains(&name.as_str()),
+                        format!("a daily run was offered {name}: {names:?}"),
+                    )?;
+                }
+                let history = format!("{:?}", request.chat_history);
+                ensure(
+                    history.contains("sme.ar_aging")
+                        && history.contains("sme.ap_aging")
+                        && history.contains("The briefing date is 2026-11-19."),
+                    format!("the instruction or its date did not reach the model: {history}"),
+                )
+            }
+        ),
         // ── Phase 2c-5: a document trigger run whose pinned document cannot be
         // read (here: no canonical lane to read it through) is not shown any
         // document. The model gets only the fixed refusal, which tells it to
