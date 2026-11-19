@@ -52,5 +52,8 @@ macro_rules! container_case {
 container_case!(p1_stamp_fidelity, "taxdet-p1");
 container_case!(p2_jurisdiction_width, "taxdet-p2");
 container_case!(p3_forward_only_migration, "taxdet-p3");
+container_case!(p4_report_reconciles_with_document_tax, "taxdet-p4");
 container_case!(p15_exact_money_end_to_end, "taxdet-p15");
 container_case!(void_mirror_negates_the_marker, "taxdet-void");
+container_case!(copilot_tax_report_tool_nets_credit_notes, "taxdet-tool");
+container_case!(report_reads_tax_postings_before_activation, "taxdet-legacy");

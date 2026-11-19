@@ -2505,3 +2505,63 @@ async fn v2_triggers_are_turned_on_and_paused_through_the_public_surface() {
         "SUSPENDED"
     );
 }
+
+/// The tax report read is mounted, gated by `tax:read`, validates its range and
+/// filters, and renders money as four-decimal strings. Its numbers (signs,
+/// dates, registrations, jurisdictions) are proven against real documents in
+/// `tax_determination.rs`.
+#[tokio::test]
+async fn v2_tax_report_read_is_mounted_gated_and_validated() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2-tax-report").await else {
+        return;
+    };
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    assert!(
+        caps["reads"].as_array().unwrap().iter().any(|r| {
+            r["domain"] == "tax"
+                && r["name"] == "report"
+                && r["route"] == "/api/v2/finance/reads/tax/report"
+                && r["mounted"] == true
+        }),
+        "tax/report is advertised"
+    );
+
+    let base = "/api/v2/finance/reads/tax/report";
+    let (status, empty) = get(&fx, &format!("{base}?start=2026-04-01&end=2026-04-30")).await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["data"]["rows"], json!([]));
+    assert_eq!(empty["data"]["total_collected"], "0.0000");
+    assert_eq!(empty["data"]["total_paid"], "0.0000");
+    assert_eq!(empty["data"]["total_net_payable"], "0.0000");
+    assert_eq!(empty["data"]["start"], "2026-04-01");
+
+    for uri in [
+        format!("{base}?end=2026-04-30"),
+        format!("{base}?start=2026-04-01"),
+        format!("{base}?start=01-04-2026&end=2026-04-30"),
+        format!("{base}?start=2026-04-30&end=2026-04-01"),
+        format!("{base}?start=2026-04-01&end=2026-04-30&registration_id=not-a-uuid"),
+    ] {
+        let (status, body) = get(&fx, &uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+    }
+    let (status, filtered) = get(
+        &fx,
+        &format!(
+            "{base}?start=2026-04-01&end=2026-04-30&jurisdiction=IN&registration_id={}",
+            Uuid::new_v4()
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert_eq!(filtered["data"]["rows"], json!([]));
+
+    // Without the tax read scope the report is refused.
+    fx.harness.catalog_exec(&format!(
+        "UPDATE global_catalog.entity_memberships SET granted_scopes=ARRAY['ledger:read']::text[], authorization_version=authorization_version+1 WHERE entity_id='{}' AND user_id='{}'",
+        fx.entity_id, fx.owner)).await;
+    let (status, denied) = get(&fx, &format!("{base}?start=2026-04-01&end=2026-04-30")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+}

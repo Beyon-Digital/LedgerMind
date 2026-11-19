@@ -37,8 +37,8 @@ pub use registrations::{
 };
 pub use service::{
     compute, create_tax_code, deactivate_tax_code, expand_taxed_entry, get_tax_code,
-    list_tax_codes, tax_report, validate_tax_code, TaxError, TaxReport, TaxReportRow,
-    TaxedEntrySpec, TaxedLineSpec,
+    list_tax_codes, tax_report, tax_report_tx, validate_tax_code, TaxError, TaxReport,
+    TaxReportFilters, TaxReportRow, TaxedEntrySpec, TaxedLineSpec,
 };
 pub use types::{
     TaxCode, TaxCodeSpec, TaxComponentAmount, TaxComponentSpec, TaxComputation, TaxDirection,

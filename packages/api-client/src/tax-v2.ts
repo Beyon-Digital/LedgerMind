@@ -180,6 +180,38 @@ export interface TaxPreviewResult {
   };
 }
 
+/** Query for the tax report. Both dates are inclusive `YYYY-MM-DD` accounting dates. */
+export interface TaxReportQuery {
+  start: string;
+  end: string;
+  /** Only tax attributed to this tax registration. */
+  registration_id?: string;
+  /** Only tax in this jurisdiction (for example `IN` or `US-CA`). */
+  jurisdiction?: string;
+}
+
+/** One tax code's totals. Every amount is an exact four-decimal string, and a
+ * credit note, a debit note or a void reduces the totals, so they can be negative. */
+export interface TaxReportRow {
+  tax_code: string;
+  /** Null when no jurisdiction is recorded for the code. */
+  jurisdiction: string | null;
+  taxable_base: string;
+  tax_collected: string;
+  tax_paid: string;
+  /** `tax_collected` minus `tax_paid`. */
+  net_payable: string;
+}
+
+export interface TaxReport {
+  start: string | null;
+  end: string | null;
+  rows: TaxReportRow[];
+  total_collected: string;
+  total_paid: string;
+  total_net_payable: string;
+}
+
 function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -253,6 +285,15 @@ export const taxV2Api = {
       `/api/v2/finance/reads/tax/registrations${query({
         include_inactive: params.include_inactive ? "true" : undefined,
       })}`,
+      options,
+    ),
+
+  /** Tax collected and paid per tax code over a date range, net of credit
+   * notes, debit notes and voids; optionally for one registration or one
+   * jurisdiction. Read-only. */
+  taxReport: (params: TaxReportQuery, options: CallOptions = {}) =>
+    read<TaxReport>(
+      `/api/v2/finance/reads/tax/report${query({ ...params })}`,
       options,
     ),
 

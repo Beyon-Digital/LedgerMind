@@ -75,6 +75,9 @@ export type {
   TaxPack,
   TaxRegistration,
   EnableTaxRegistrationInput,
+  TaxReportQuery,
+  TaxReportRow,
+  TaxReport,
 } from "./tax-v2";
 export type {
   CommandReceipt,

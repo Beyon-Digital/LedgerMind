@@ -477,6 +477,18 @@ pub async fn issue(
     version: i64,
     rate_version_id: Option<Uuid>,
 ) -> Json {
+    issue_on(reg, t, header_id, version, rate_version_id, POST_DATE).await
+}
+
+/// Issue a draft with the accounting date `on` (`YYYY-MM-DD`).
+pub async fn issue_on(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    version: i64,
+    rate_version_id: Option<Uuid>,
+    on: &str,
+) -> Json {
     committed(
         service::issue_document(
             reg,
@@ -487,7 +499,7 @@ pub async fn issue(
                 expected_version: version,
                 series_id: None,
                 book_id: Some(t.book_id),
-                accounting_date: date(POST_DATE),
+                accounting_date: date(on),
                 issue_date: None,
                 approval_id: None,
                 rate_version_id,
@@ -510,6 +522,11 @@ async fn header_version(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> i64 {
 
 /// Correct an issued invoice or bill with a full credit or debit note.
 async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
+    correct_on(reg, t, original, POST_DATE).await
+}
+
+/// [`correct`] with the note's accounting date `on` (`YYYY-MM-DD`).
+async fn correct_on(reg: &DbRegistry, t: &Tenant, original: Uuid, on: &str) -> Uuid {
     let version = header_version(reg, t, original).await;
     let out = committed(
         service::correct_document(
@@ -521,7 +538,7 @@ async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
                 expected_original_version: Some(version),
                 series_id: None,
                 reason: None,
-                accounting_date: date(POST_DATE),
+                accounting_date: date(on),
                 issue_date: None,
                 lines: None,
                 party_id: None,
@@ -547,6 +564,11 @@ async fn correct(reg: &DbRegistry, t: &Tenant, original: Uuid) -> Uuid {
 }
 
 async fn void(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
+    void_on(reg, t, header_id, POST_DATE).await
+}
+
+/// [`void`] with the void journal's accounting date `on` (`YYYY-MM-DD`).
+async fn void_on(reg: &DbRegistry, t: &Tenant, header_id: Uuid, on: &str) {
     let version = header_version(reg, t, header_id).await;
     committed(
         service::void_document(
@@ -557,7 +579,7 @@ async fn void(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
                 header_id,
                 expected_version: version,
                 reason: "tax provenance void".into(),
-                accounting_date: date(POST_DATE),
+                accounting_date: date(on),
                 book_id: Some(t.book_id),
                 approval_id: None,
             },
@@ -1521,4 +1543,759 @@ pub async fn void_mirror_negates_the_marker(reg: &DbRegistry, t: &Tenant) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Property 4: the tax report reconciles with document tax
+// ---------------------------------------------------------------------------
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
+
+/// `YYYY-MM-DD` for the day `offset` days after 2026-06-01. Offsets stay
+/// inside 2026, the tenant's one open fiscal period.
+fn p4_day(offset: u32) -> String {
+    const MONTHS: [(u32, u32); 7] = [
+        (6, 30),
+        (7, 31),
+        (8, 31),
+        (9, 30),
+        (10, 31),
+        (11, 30),
+        (12, 31),
+    ];
+    let mut left = offset;
+    for (month, days) in MONTHS {
+        if left < days {
+            return format!("2026-{month:02}-{:02}", left + 1);
+        }
+        left -= days;
+    }
+    panic!("day offset {offset} is past 2026");
+}
+
+/// A credit or debit note that corrects a generated document.
+#[derive(Debug, Clone)]
+struct P4Note {
+    /// Days after the document's accounting date.
+    after: u32,
+    /// Posted with the metadata shape that predates this phase.
+    pre_phase: bool,
+    /// Voided this many days after the note's date.
+    void_after: Option<u32>,
+}
+
+/// One generated invoice or bill with what happens to it afterwards.
+#[derive(Debug, Clone)]
+struct P4Doc {
+    bill: bool,
+    /// A USD document under the second registration, posted in INR.
+    foreign: bool,
+    day: u32,
+    lines: Vec<LineGen>,
+    /// Posted with the metadata shape that predates this phase.
+    pre_phase: bool,
+    note: Option<P4Note>,
+    /// Voided this many days after its accounting date.
+    void_after: Option<u32>,
+}
+
+fn p4_doc_strategy() -> impl Strategy<Value = P4Doc> {
+    (
+        any::<bool>(),
+        prop::bool::weighted(0.3),
+        0u32..=60,
+        lines_strategy(4),
+        prop::bool::weighted(0.4),
+        proptest::option::of((0u32..=20, any::<bool>(), proptest::option::of(0u32..=20))),
+        proptest::option::of(0u32..=20),
+    )
+        .prop_map(
+            |(bill, foreign, day, lines, pre_phase, note, void_after)| P4Doc {
+                bill,
+                foreign,
+                day,
+                lines,
+                pre_phase,
+                note: note.map(|(after, pre_phase, void_after)| P4Note {
+                    after,
+                    pre_phase,
+                    void_after,
+                }),
+                void_after,
+            },
+        )
+}
+
+/// One tax component's contribution to the report, from the document's own
+/// line-tax rows: signed, dated by the accounting date of the document (or of
+/// its void), attributed the way its journal line is.
+#[derive(Debug, Clone)]
+struct P4Entry {
+    code: String,
+    registration: Option<String>,
+    jurisdiction: String,
+    direction: String,
+    day: u32,
+    tax: Decimal,
+    /// The line's taxable base, on the line's first component only; none for
+    /// a foreign document, whose rows hold no book base.
+    base: Option<Decimal>,
+    /// The tax comes from a foreign-currency document.
+    foreign: bool,
+}
+
+/// The contributions of one issued document (`sign` 1 forward, -1 reversing),
+/// read from its line-tax rows: the book amount of every component and, once
+/// per taxed line, the line's net amount. `attributed` is false for a
+/// document whose journal has lost its registration (pre-phase shape).
+async fn p4_entries(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    sign: i64,
+    day: u32,
+    attributed: bool,
+    foreign: bool,
+) -> Vec<P4Entry> {
+    let rows = column(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT json_build_object('line', lt.line_id, 'code', lt.tax_code, \
+                    'registration', lt.registration_id, 'jurisdiction', lt.jurisdiction, \
+                    'direction', lt.direction, 'book', lt.book_tax_amount::text, \
+                    'net', l.net_amount::text)::text AS v \
+             FROM commercial_line_taxes lt JOIN commercial_lines_v2 l ON l.line_id = lt.line_id \
+             WHERE lt.header_id = '{header_id}' ORDER BY l.ordinal, lt.component_ordinal"
+        ),
+    )
+    .await;
+    let sign = Decimal::from(sign);
+    let mut seen_lines = HashSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let row: Json = serde_json::from_str(&row.expect("json row")).expect("json");
+        let text = |key: &str| row[key].as_str().map(str::to_string);
+        let first_of_line = seen_lines.insert(text("line").expect("line"));
+        let net: Decimal = text("net").expect("net").parse().expect("net");
+        out.push(P4Entry {
+            code: text("code").expect("code"),
+            registration: if attributed {
+                text("registration")
+            } else {
+                None
+            },
+            jurisdiction: text("jurisdiction").expect("jurisdiction"),
+            direction: text("direction").expect("direction"),
+            day,
+            tax: sign
+                * text("book")
+                    .expect("book")
+                    .parse::<Decimal>()
+                    .expect("book"),
+            base: (first_of_line && !foreign).then_some(sign * net),
+            foreign,
+        });
+    }
+    out
+}
+
+/// Put one issued document's tax journal lines back in the shape they had
+/// before this phase: no marker, registration, jurisdiction, provenance or
+/// determination keys.
+async fn p4_strip_to_pre_phase(reg: &DbRegistry, t: &Tenant, header_id: Uuid) {
+    let journal = header_journal(reg, t, header_id, "journal_id").await;
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE book_journal_lines SET tax_snapshot = tax_snapshot - ARRAY[ \
+             'reverses','jurisdiction','registration_id','code_id','pack_id', \
+             'pack_version','supply','place_of_supply','tax_source'] \
+             WHERE journal_id = '{journal}' AND tax_snapshot IS NOT NULL"
+        ),
+    )
+    .await;
+}
+
+/// The report reads the canonical lane only once the tenant's profile is
+/// activated; flip it the way the cutover does.
+async fn activate_canonical_lane(reg: &DbRegistry, t: &Tenant) {
+    exec(
+        reg,
+        &t.schema,
+        "UPDATE legal_entity_profile SET migration_state = 'ACTIVE'",
+    )
+    .await;
+}
+
+/// What the report should show for one code.
+#[derive(Debug, Default)]
+struct P4Expected {
+    jurisdiction: String,
+    base: Decimal,
+    collected: Decimal,
+    paid: Decimal,
+    /// Some contribution comes from a foreign document, so the base is not
+    /// comparable.
+    foreign: bool,
+}
+
+fn p4_expected(
+    entries: &[P4Entry],
+    from: u32,
+    to: u32,
+    registration: Option<&str>,
+    jurisdiction: Option<&str>,
+) -> BTreeMap<String, P4Expected> {
+    let mut rows: BTreeMap<String, P4Expected> = BTreeMap::new();
+    for e in entries {
+        if e.day < from || e.day > to {
+            continue;
+        }
+        if registration.is_some() && e.registration.as_deref() != registration {
+            continue;
+        }
+        if jurisdiction.is_some() && Some(e.jurisdiction.as_str()) != jurisdiction {
+            continue;
+        }
+        let row = rows.entry(e.code.clone()).or_default();
+        row.jurisdiction = e.jurisdiction.clone();
+        match e.direction.as_str() {
+            "OUTPUT" => row.collected += e.tax,
+            _ => row.paid += e.tax,
+        }
+        row.base += e.base.unwrap_or(Decimal::ZERO);
+        row.foreign |= e.foreign;
+    }
+    rows
+}
+
+/// One report row as the read returns it.
+#[derive(Debug, Clone, PartialEq)]
+struct P4Actual {
+    jurisdiction: Option<String>,
+    base: Decimal,
+    collected: Decimal,
+    paid: Decimal,
+}
+
+/// One read-only transaction over the tenant's schema, in which every report
+/// of a generated case runs, so a case opens one connection instead of one per
+/// report.
+struct P4Reader {
+    _conn: sea_orm::DatabaseConnection,
+    tx: sea_orm::DatabaseTransaction,
+}
+
+impl P4Reader {
+    async fn open(reg: &DbRegistry, t: &Tenant) -> P4Reader {
+        let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+        let tx = conn.begin().await.expect("begin");
+        tx.execute_unprepared(&format!(
+            "SET LOCAL search_path TO \"{}\", public",
+            t.schema
+        ))
+        .await
+        .expect("search_path");
+        P4Reader { _conn: conn, tx }
+    }
+
+    async fn report(
+        &self,
+        from: &str,
+        to: &str,
+        registration: Option<&str>,
+        jurisdiction: Option<&str>,
+    ) -> Result<BTreeMap<String, P4Actual>, String> {
+        let report = core_lib::tax::tax_report_tx(
+            &self.tx,
+            &core_lib::accounting::ReportRange {
+                start: Some(from.to_string()),
+                end: Some(to.to_string()),
+            },
+            &core_lib::tax::TaxReportFilters {
+                registration_id: registration,
+                jurisdiction,
+            },
+        )
+        .await
+        .map_err(|e| e.message())?;
+        let money = |label: &str, s: &str| -> Result<Decimal, String> {
+            if !is_four_decimals(s) {
+                return Err(format!("{label} {s} is not a four-decimal string"));
+            }
+            s.parse::<Decimal>()
+                .map_err(|e| format!("{label} {s}: {e}"))
+        };
+        let mut rows = BTreeMap::new();
+        let (mut collected, mut paid) = (Decimal::ZERO, Decimal::ZERO);
+        for r in &report.rows {
+            let row = P4Actual {
+                jurisdiction: r.jurisdiction.clone(),
+                base: money("taxable_base", &r.taxable_base)?,
+                collected: money("tax_collected", &r.tax_collected)?,
+                paid: money("tax_paid", &r.tax_paid)?,
+            };
+            if money("net_payable", &r.net_payable)? != row.collected - row.paid {
+                return Err(format!(
+                    "{}: net payable is not collected - paid",
+                    r.tax_code
+                ));
+            }
+            collected += row.collected;
+            paid += row.paid;
+            if rows.insert(r.tax_code.clone(), row).is_some() {
+                return Err(format!("{}: the code has two rows", r.tax_code));
+            }
+        }
+        if money("total_collected", &report.total_collected)? != collected
+            || money("total_paid", &report.total_paid)? != paid
+            || money("total_net_payable", &report.total_net_payable)? != collected - paid
+        {
+            return Err("a total differs from the sum of its rows".to_string());
+        }
+        Ok(rows)
+    }
+}
+
+/// One report against the entries recorded so far.
+async fn p4_compare(
+    reader: &P4Reader,
+    entries: &[P4Entry],
+    (from, to): (u32, u32),
+    registration: Option<&str>,
+    jurisdiction: Option<&str>,
+) -> Result<BTreeMap<String, P4Actual>, String> {
+    let label =
+        format!("days {from}..{to}, registration {registration:?}, jurisdiction {jurisdiction:?}");
+    let actual = reader
+        .report(&p4_day(from), &p4_day(to), registration, jurisdiction)
+        .await
+        .map_err(|e| format!("{label}: {e}"))?;
+    let expected = p4_expected(entries, from, to, registration, jurisdiction);
+    if !actual.keys().eq(expected.keys()) {
+        return Err(format!(
+            "{label}: the report has codes {:?}, expected {:?}",
+            actual.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        ));
+    }
+    for (code, want) in &expected {
+        let got = &actual[code];
+        if got.collected != want.collected || got.paid != want.paid {
+            return Err(format!(
+                "{label}: {code} collected {} paid {}, expected {} and {}",
+                got.collected, got.paid, want.collected, want.paid
+            ));
+        }
+        if !want.foreign && got.base != want.base {
+            return Err(format!(
+                "{label}: {code} taxable base {}, expected {}",
+                got.base, want.base
+            ));
+        }
+        if got.jurisdiction.as_deref() != Some(want.jurisdiction.as_str()) {
+            return Err(format!(
+                "{label}: {code} jurisdiction {:?}, expected {}",
+                got.jurisdiction, want.jurisdiction
+            ));
+        }
+    }
+    Ok(actual)
+}
+
+async fn p4_enable(
+    reg: &DbRegistry,
+    t: &Tenant,
+    pack: &str,
+    jurisdiction: &str,
+    number: &str,
+) -> String {
+    let enabled = committed(
+        tax_cmd::enable(
+            reg,
+            &t.ctx,
+            &format!("p4-enable-{pack}"),
+            EnableRequest {
+                pack_id: pack.into(),
+                jurisdiction: jurisdiction.into(),
+                registration_number: number.into(),
+                account_map: Default::default(),
+            },
+        )
+        .await
+        .expect("enable registration"),
+        "enable registration",
+    );
+    enabled["registration"]["registration"]["id"]
+        .as_str()
+        .expect("registration id")
+        .to_string()
+}
+
+/// Property 4: Report reconciles with document tax.
+/// Validates: Requirements 7.2, 7.3, 7.4, 5.5.
+///
+/// For any generated sequence of invoices, bills, credit notes, debit notes
+/// and voids (including invoices and notes whose journal carries the
+/// pre-phase metadata shape and that are voided after it), in the functional
+/// currency and in a foreign one, under two registrations, and any date
+/// range, the report's collected and paid tax per code equal the expected
+/// values of requirement 7.4 exactly: each document contributes the sum of its
+/// line-tax book amounts on its accounting date, positive for an invoice or a
+/// bill and negative for a credit or debit note, and each void contributes the
+/// negation on the void's accounting date. The taxable base follows the same
+/// signs. The registration filter keeps exactly the tax attributed to that
+/// registration, and the jurisdiction filter partitions the unfiltered rows.
+pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let r1 = p4_enable(reg, t, "in-gst", "IN", "27AAPFU0939F1ZV").await;
+    let r2 = p4_enable(reg, t, "uk-vat", "GB", "GB123456789").await;
+    // Hand-made codes under each registration, so the documents are in force
+    // on every generated date.
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO tax_codes (code, name, jurisdiction, inclusive, components, is_active, registration_id) VALUES \
+             ('P4R1A','P4 IN 18','IN',false,'[{{\"name\":\"CGST\",\"rate\":\"9\",\"account_number\":\"2300\"}},{{\"name\":\"SGST\",\"rate\":\"9\",\"account_number\":\"2300\"}}]',true,'{r1}'), \
+             ('P4R1B','P4 IN 5 inclusive','IN',true,'[{{\"name\":\"GST\",\"rate\":\"5\",\"account_number\":\"2300\"}}]',true,'{r1}'), \
+             ('P4R2A','P4 GB 20','GB',false,'[{{\"name\":\"VAT\",\"rate\":\"20\",\"account_number\":\"2300\"}}]',true,'{r2}'), \
+             ('P4R2B','P4 GB 5','GB',false,'[{{\"name\":\"VAT\",\"rate\":\"2.5\",\"account_number\":\"2300\"}},{{\"name\":\"LEVY\",\"rate\":\"2.5\",\"account_number\":\"2300\"}}]',true,'{r2}')"
+        ),
+    )
+    .await;
+    let codes: Vec<String> = ["P4R1A", "P4R1B", "P4R2A", "P4R2B"]
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let model: Mutex<Vec<P4Entry>> = Mutex::new(Vec::new());
+    let strategy = (
+        prop::collection::vec(p4_doc_strategy(), 1..=3),
+        0u32..=100,
+        0u32..=100,
+        5_000u32..2_000_000,
+    );
+    check(
+        100,
+        strategy,
+        |(docs, start, length, rate_ten_thousandths)| {
+            let codes = codes.clone();
+            let model = &model;
+            let (r1, r2) = (r1.clone(), r2.clone());
+            async move {
+                let rate_version: Option<Uuid> = if docs.iter().any(|d| d.foreign) {
+                    let out = committed(
+                        fx_service::publish_manual_rate(
+                            reg,
+                            &t.ctx,
+                            &key("rate"),
+                            ManualRateSpec {
+                                version_label: format!("p4-{}", Uuid::new_v4().simple()),
+                                base_currency: "USD".into(),
+                                quote_currency: "INR".into(),
+                                rate: Decimal::new(rate_ten_thousandths as i64, 4),
+                                effective_date: date("2026-06-01"),
+                                note: "tax report property".into(),
+                            },
+                        )
+                        .await
+                        .expect("manual rate"),
+                        "manual rate",
+                    );
+                    Some(out["rate_version_id"].as_str().unwrap().parse().unwrap())
+                } else {
+                    None
+                };
+                for doc in &docs {
+                    let kind = if doc.bill {
+                        DocumentKind::Bill
+                    } else {
+                        DocumentKind::Invoice
+                    };
+                    let specs: Vec<DraftLineSpec> = doc
+                        .lines
+                        .iter()
+                        .map(|g| {
+                            let mut g = g.clone();
+                            if doc.foreign {
+                                // Foreign documents use the second registration's
+                                // codes, or none.
+                                g.code = 2 + g.code % 3;
+                            }
+                            line_spec(t, &codes, &g)
+                        })
+                        .collect();
+                    let currency = if doc.foreign { "USD" } else { "INR" };
+                    let (header, version) =
+                        draft(reg, t, draft_spec(t, kind, currency, specs)).await;
+                    issue_on(
+                        reg,
+                        t,
+                        header,
+                        version,
+                        rate_version.filter(|_| doc.foreign),
+                        &p4_day(doc.day),
+                    )
+                    .await;
+                    let forward =
+                        p4_entries(reg, t, header, 1, doc.day, !doc.pre_phase, doc.foreign).await;
+                    let mut recorded = forward.clone();
+                    if doc.pre_phase {
+                        p4_strip_to_pre_phase(reg, t, header).await;
+                    }
+                    if let Some(note) = &doc.note {
+                        let note_day = doc.day + note.after;
+                        let note_header = correct_on(reg, t, header, &p4_day(note_day)).await;
+                        let note_entries = p4_entries(
+                            reg,
+                            t,
+                            note_header,
+                            -1,
+                            note_day,
+                            !note.pre_phase,
+                            doc.foreign,
+                        )
+                        .await;
+                        if note.pre_phase {
+                            p4_strip_to_pre_phase(reg, t, note_header).await;
+                        }
+                        recorded.extend(note_entries.iter().cloned());
+                        if let Some(after) = note.void_after {
+                            let void_day = note_day + after;
+                            void_on(reg, t, note_header, &p4_day(void_day)).await;
+                            recorded.extend(note_entries.into_iter().map(|e| P4Entry {
+                                day: void_day,
+                                tax: -e.tax,
+                                base: e.base.map(|b| -b),
+                                ..e
+                            }));
+                        }
+                    }
+                    if let Some(after) = doc.void_after {
+                        let void_day = doc.day + after;
+                        void_on(reg, t, header, &p4_day(void_day)).await;
+                        recorded.extend(forward.into_iter().map(|e| P4Entry {
+                            day: void_day,
+                            tax: -e.tax,
+                            base: e.base.map(|b| -b),
+                            ..e
+                        }));
+                    }
+                    model.lock().expect("model").extend(recorded);
+                }
+
+                let entries = model.lock().expect("model").clone();
+                let reader = P4Reader::open(reg, t).await;
+                let range = (start, start + length);
+                let everything = (0, 200);
+                let mut unfiltered = None;
+                for (days, registration, jurisdiction) in [
+                    (range, None, None),
+                    (everything, None, None),
+                    (range, Some(r1.as_str()), None),
+                    (range, Some(r2.as_str()), None),
+                    (everything, Some(r1.as_str()), None),
+                    (range, None, Some("IN")),
+                    (range, None, Some("GB")),
+                    (range, Some(r1.as_str()), Some("GB")),
+                    (range, None, Some("XX")),
+                ] {
+                    let rows =
+                        p4_compare(&reader, &entries, days, registration, jurisdiction).await?;
+                    if days == range && registration.is_none() && jurisdiction.is_none() {
+                        unfiltered = Some(rows);
+                    }
+                }
+                // The jurisdiction filter partitions the unfiltered rows: every
+                // code is in exactly one of the two, with the same numbers.
+                let unfiltered = unfiltered.expect("unfiltered report");
+                let in_rows = reader
+                    .report(&p4_day(range.0), &p4_day(range.1), None, Some("IN"))
+                    .await?;
+                let gb_rows = reader
+                    .report(&p4_day(range.0), &p4_day(range.1), None, Some("GB"))
+                    .await?;
+                for (code, row) in &unfiltered {
+                    match (in_rows.get(code), gb_rows.get(code)) {
+                        (Some(part), None) | (None, Some(part)) if part == row => {}
+                        other => {
+                            return Err(format!(
+                            "{code} is not partitioned by jurisdiction: {row:?} against {other:?}"
+                        ))
+                        }
+                    }
+                }
+                if in_rows.len() + gb_rows.len() != unfiltered.len() {
+                    return Err(
+                        "the jurisdiction filter returned a code the report lacks".to_string()
+                    );
+                }
+                Ok(())
+            }
+        },
+    );
+}
+
+/// The Copilot `tax_report` tool, over the same read: its output keeps its
+/// shape, gains each row's jurisdiction, and a credit note reduces what an
+/// invoice collected.
+///
+/// Validates: Requirements 7.1, 7.3.
+pub async fn copilot_tax_report_tool_nets_credit_notes(reg: &DbRegistry, t: &Tenant) {
+    activate_canonical_lane(reg, t).await;
+    let codes = vec!["HA18".to_string()];
+    let line = LineGen {
+        quantity: 10,
+        price_cents: 10_000,
+        code: 0,
+        item: None,
+    };
+    let (invoice, version) = draft(
+        reg,
+        t,
+        draft_spec(
+            t,
+            DocumentKind::Invoice,
+            "INR",
+            vec![line_spec(t, &codes, &line)],
+        ),
+    )
+    .await;
+    issue_on(reg, t, invoice, version, None, "2026-07-10").await;
+    let run = |args: Json| async move {
+        core_lib::copilot::tools::invoke(reg, &t.tctx, "tax_report", args, None, None)
+            .await
+            .expect("tax_report tool")
+    };
+    let row_of = |result: &Json| {
+        result["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no rows in {result}"))
+            .iter()
+            .find(|r| r["tax_code"] == "HA18")
+            .cloned()
+            .unwrap_or_else(|| panic!("no HA18 row in {result}"))
+    };
+    let args = serde_json::json!({"start": "2026-07-01", "end": "2026-07-31"});
+    let before = run(args.clone()).await;
+    assert!(before.invoked, "{before:?}");
+    let result = before.result.expect("result");
+    let row = row_of(&result);
+    assert_eq!(row["jurisdiction"], "IN");
+    assert_eq!(row["taxable_base"], "1000.0000");
+    assert_eq!(row["tax_collected"], "180.0000");
+    assert_eq!(row["tax_paid"], "0.0000");
+    assert_eq!(row["net_payable"], "180.0000");
+    assert_eq!(result["total_collected"], "180.0000");
+
+    let note = correct_on(reg, t, invoice, "2026-07-20").await;
+    let after = run(args.clone()).await.result.expect("result");
+    let row = row_of(&after);
+    assert_eq!(row["taxable_base"], "0.0000", "{after}");
+    assert_eq!(row["tax_collected"], "0.0000", "{after}");
+    assert_eq!(after["total_net_payable"], "0.0000");
+
+    // The note alone, in a range that holds only its date, is negative.
+    let only_note = run(serde_json::json!({"start": "2026-07-15", "end": "2026-07-31"}))
+        .await
+        .result
+        .expect("result");
+    let row = row_of(&only_note);
+    assert_eq!(row["taxable_base"], "-1000.0000", "{only_note}");
+    assert_eq!(row["tax_collected"], "-180.0000", "{only_note}");
+
+    // Voiding the note on a later date puts the tax back from that date.
+    void_on(reg, t, note, "2026-07-25").await;
+    let voided = run(serde_json::json!({"start": "2026-07-21", "end": "2026-07-31"}))
+        .await
+        .result
+        .expect("result");
+    let row = row_of(&voided);
+    assert_eq!(row["tax_collected"], "180.0000", "{voided}");
+
+    // A registration that holds no tax gives an empty report, and a bad range
+    // is refused.
+    let none = run(serde_json::json!({
+        "start": "2026-07-01", "end": "2026-07-31",
+        "registration_id": Uuid::new_v4().to_string()
+    }))
+    .await
+    .result
+    .expect("result");
+    assert_eq!(none["rows"], serde_json::json!([]));
+    assert_eq!(none["total_collected"], "0.0000");
+    assert!(core_lib::copilot::tools::invoke(
+        reg,
+        &t.tctx,
+        "tax_report",
+        serde_json::json!({"start": "2026-07-31", "end": "2026-07-01"}),
+        None,
+        None,
+    )
+    .await
+    .is_err());
+}
+
+/// Before activation the report still reads `tax_postings`: every row there is
+/// a forward entry, dated by its posting time, and the registration and
+/// jurisdiction filters apply to its columns.
+///
+/// Validates: Requirements 7.1.
+pub async fn report_reads_tax_postings_before_activation(reg: &DbRegistry, t: &Tenant) {
+    let registration = Uuid::new_v4();
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "INSERT INTO tax_postings (source_event_id, journal_entry_id, tax_code, \
+             component_name, direction, taxed_line_seq, base_amount, tax_amount, posted_at, \
+             registration_id, jurisdiction) VALUES \
+             ('{e1}', '{j1}', 'LEG18', 'GST', 'OUTPUT', 1, 1000, 180, '2026-07-10T10:00:00Z', '{registration}', 'IN'), \
+             ('{e2}', '{j2}', 'LEG18', 'GST', 'OUTPUT', 1, 500, 90, '2026-07-31T23:59:59Z', NULL, ''), \
+             ('{e3}', '{j3}', 'LEG7', 'VAT', 'INPUT', 1, 200, 15, '2026-08-01T00:00:00Z', NULL, 'GB')",
+            e1 = Uuid::new_v4(),
+            e2 = Uuid::new_v4(),
+            e3 = Uuid::new_v4(),
+            j1 = Uuid::new_v4(),
+            j2 = Uuid::new_v4(),
+            j3 = Uuid::new_v4(),
+        ),
+    )
+    .await;
+    let reader = P4Reader::open(reg, t).await;
+    let july = reader
+        .report("2026-07-01", "2026-07-31", None, None)
+        .await
+        .expect("july report");
+    assert_eq!(july.keys().collect::<Vec<_>>(), vec!["LEG18"]);
+    let row = &july["LEG18"];
+    assert_eq!(
+        (row.base, row.collected, row.paid),
+        (Decimal::new(1500, 0), Decimal::new(270, 0), Decimal::ZERO)
+    );
+    assert_eq!(row.jurisdiction.as_deref(), Some("IN"));
+    let august = reader
+        .report("2026-08-01", "2026-08-01", None, None)
+        .await
+        .expect("august report");
+    assert_eq!(august["LEG7"].paid, Decimal::new(15, 0));
+    let attributed = reader
+        .report(
+            "2026-07-01",
+            "2026-08-31",
+            Some(&registration.to_string()),
+            None,
+        )
+        .await
+        .expect("registration report");
+    assert_eq!(attributed.keys().collect::<Vec<_>>(), vec!["LEG18"]);
+    assert_eq!(attributed["LEG18"].collected, Decimal::new(180, 0));
+    let gb = reader
+        .report("2026-07-01", "2026-08-31", None, Some("GB"))
+        .await
+        .expect("jurisdiction report");
+    assert_eq!(gb.keys().collect::<Vec<_>>(), vec!["LEG7"]);
 }

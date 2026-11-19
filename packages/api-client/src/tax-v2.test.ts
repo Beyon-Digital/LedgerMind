@@ -68,6 +68,56 @@ describe("canonical tax client", () => {
     expect(url.searchParams.get("profile_version")).toBe("7");
   });
 
+  it("reads the tax report with its range and filters and keeps every amount a string", async () => {
+    const report = {
+      start: "2026-04-01",
+      end: "2026-04-30",
+      rows: [
+        {
+          tax_code: "GST18",
+          jurisdiction: "IN",
+          taxable_base: "-12345678901234567890123.4567",
+          tax_collected: "-2222222222222222222222.2222",
+          tax_paid: "0.0000",
+          net_payable: "-2222222222222222222222.2222",
+        },
+      ],
+      total_collected: "-2222222222222222222222.2222",
+      total_paid: "0.0000",
+      total_net_payable: "-2222222222222222222222.2222",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => response({ ok: true, data: report }));
+    configureClientEnvironment({
+      apiBaseUrl: "http://test.local",
+      getAccessToken: () => "t",
+      getTenantId: () => "tenant-a",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const result = await taxV2Api.taxReport({
+      start: "2026-04-01",
+      end: "2026-04-30",
+      registration_id: "5b1c1f1e-5a53-4b7c-9d3b-0d2b3c1a2b3c",
+      jurisdiction: "US-CA",
+    });
+    expect(result).toEqual(report);
+    expect(typeof result.rows[0]?.tax_collected).toBe("string");
+    const url = new URL(fetchMock.mock.calls[0]?.[0] as string);
+    expect(url.pathname).toBe("/api/v2/finance/reads/tax/report");
+    expect(url.searchParams.get("start")).toBe("2026-04-01");
+    expect(url.searchParams.get("end")).toBe("2026-04-30");
+    expect(url.searchParams.get("registration_id")).toBe(
+      "5b1c1f1e-5a53-4b7c-9d3b-0d2b3c1a2b3c",
+    );
+    expect(url.searchParams.get("jurisdiction")).toBe("US-CA");
+
+    await taxV2Api.taxReport({ start: "2026-04-01", end: "2026-04-30" });
+    const bare = new URL(fetchMock.mock.calls[1]?.[0] as string);
+    expect(bare.searchParams.has("registration_id")).toBe(false);
+    expect(bare.searchParams.has("jurisdiction")).toBe(false);
+  });
+
   it("retries profile saves with the same body and idempotency key after a disconnect", async () => {
     const fetchMock = vi
       .fn()
