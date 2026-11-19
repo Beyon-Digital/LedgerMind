@@ -99,9 +99,15 @@ export type {
   JournalRead,
   WatermarkRead,
 } from "./finance-v2";
-export { readableChangeV2, ruleWords, approvalWords } from "./readable";
+export {
+  readableChangeV2,
+  readableView,
+  ruleWords,
+  approvalWords,
+} from "./readable";
 export type {
   ReadableChangeV2,
+  ReadableView,
   ReadableChangeEntry,
   ReadableAccounts,
   ReadableAccountLine,

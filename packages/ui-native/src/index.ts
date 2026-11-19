@@ -62,6 +62,7 @@ export {
   DataCard,
   FinancialReport,
   PageHeader,
+  ReadableChange,
 } from "./organisms";
 export type { DataCardFilter, ReportRow } from "./organisms";
 export { THEME_STORAGE_KEY, ThemeProvider, useTheme } from "./theme";

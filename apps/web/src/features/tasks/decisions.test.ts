@@ -116,6 +116,41 @@ describe("approvalDecision", () => {
     expect(decision.detail).toBe("Reopen October");
     expect(decision.approval?.decider).toBe("workflow");
   });
+  it("carries the readable change and the rule in words when the server recorded them", () => {
+    const decision = approvalDecision(
+      {
+        ...base,
+        readable: {
+          version: 2,
+          headline: "Draft invoice for Acme Ltd",
+          amount: "236.0000",
+          currency: "INR",
+          changes: [],
+          accounts: { kind: "none", reason: "No ledger entry until a person issues it." },
+          tax: { kind: "none", reason: "No tax is recorded." },
+          lines: [],
+          model_text: [],
+          undo: "A person can discard the draft.",
+        },
+        rule: {
+          outcome_words: "Held",
+          rule_words: "this kind of change always needs a person",
+          text: "Held: this kind of change always needs a person",
+        },
+      },
+      [],
+      NOW,
+    );
+    expect(decision.detail).toBe("Draft invoice for Acme Ltd");
+    expect(decision.readable?.amount).toBe("236.0000");
+    expect(decision.rule?.text).toBe("Held: this kind of change always needs a person");
+  });
+  it("has no readable change or rule for an approval the server did not annotate", () => {
+    const decision = approvalDecision({ ...base, readable: null, rule: null }, [], NOW);
+    expect(decision.readable).toBeNull();
+    expect(decision.rule).toBeNull();
+    expect(approvalDecision(base, [], NOW).readable).toBeNull();
+  });
   it("never shows an operation identifier", () => {
     const decision = approvalDecision({ ...base, operation: "projects.wip.recognize" }, [], NOW);
     expect(decision.title).toBe("Approve a change");

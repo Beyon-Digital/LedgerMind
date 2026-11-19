@@ -258,6 +258,88 @@ export function readableChangeV2(raw: unknown): ReadableChangeV2 | null {
   };
 }
 
+/** What a client renders. A v2 change as the server built it, or an older v1
+ * preview (stored on approvals made before v2) upgraded to the same shape. The
+ * fields the older shape could not carry are `null`, never invented. */
+export interface ReadableView {
+  /** The shape the preview arrived in. */
+  version: 1 | 2;
+  headline: string;
+  amount: MoneyString | null;
+  currency: string | null;
+  changes: ReadableChangeEntry[];
+  /** `null` when an older preview did not say. */
+  accounts: ReadableAccounts | null;
+  /** `null` when an older preview did not say. */
+  tax: ReadableTax | null;
+  lines: ReadableLineV2[];
+  model_text: ReadableModelText[];
+  /** A sentence about the effect; only older previews carry one. */
+  effect: string | null;
+  undo: string | null;
+}
+
+function v1Line(v: unknown): ReadableLineV2 | null {
+  if (!isObj(v)) return null;
+  const description = nonEmpty(v.description);
+  if (description === null) return null;
+  return {
+    description,
+    quantity: text(v.quantity) ?? "",
+    unit_price: text(v.unit_price) ?? "",
+    discount_percent: nonEmpty(v.discount_percent),
+    tax_code: nonEmpty(v.tax_code),
+  };
+}
+
+/** The older preview: a headline plus whatever amounts, text and lines it
+ * carried. Anything that is not a string is dropped. */
+function readableChangeV1(raw: Obj): ReadableView | null {
+  const headline = nonEmpty(raw.headline);
+  if (headline === null) return null;
+  const amount = money(raw.amount);
+  const net = money(raw.net);
+  const taxAmount = money(raw.tax);
+  const model_text: ReadableModelText[] = [];
+  const reason = nonEmpty(raw.reason);
+  const memo = nonEmpty(raw.memo);
+  if (reason !== null) model_text.push({ label: "Reason", text: reason });
+  if (memo !== null) model_text.push({ label: "Note", text: memo });
+  return {
+    version: 1,
+    headline,
+    amount,
+    currency: nonEmpty(raw.currency),
+    changes: [],
+    accounts: null,
+    tax:
+      amount !== null && net !== null && taxAmount !== null
+        ? {
+            kind: "effect",
+            net,
+            tax: taxAmount,
+            total: amount,
+            by_code: [],
+          }
+        : null,
+    lines: Array.isArray(raw.lines)
+      ? raw.lines.flatMap((l) => v1Line(l) ?? [])
+      : [],
+    model_text,
+    effect: nonEmpty(raw.effect),
+    undo: nonEmpty(raw.undo),
+  };
+}
+
+/** Parse an untrusted preview for display: a v2 change, else an older v1
+ * preview, else `null` (then say it cannot be shown in words). */
+export function readableView(raw: unknown): ReadableView | null {
+  const v2 = readableChangeV2(raw);
+  if (v2 !== null) return { ...v2, version: 2, effect: null };
+  if (!isObj(raw) || raw.version === 2) return null;
+  return readableChangeV1(raw);
+}
+
 /** Parse the rule words an approval read carries; `null` when absent. */
 export function ruleWords(raw: unknown): RuleWords | null {
   if (!isObj(raw)) return null;

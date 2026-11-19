@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { JsonRecord } from "./finance-v2";
-import { approvalWords, readableChangeV2, ruleWords } from "./readable";
+import {
+  approvalWords,
+  readableChangeV2,
+  readableView,
+  ruleWords,
+} from "./readable";
 
 const journal = {
   version: 2,
@@ -143,5 +148,70 @@ describe("rule words", () => {
       readable: null,
       rule: null,
     });
+  });
+});
+
+describe("readable view", () => {
+  const v1 = {
+    headline: "Draft invoice for Acme Ltd",
+    amount: "236.0000",
+    currency: "INR",
+    net: "200.0000",
+    tax: "36.0000",
+    memo: "March consulting",
+    reason: "Wrong quantity",
+    lines: [
+      null,
+      { description: 7 },
+      { description: "Consulting", quantity: "2", unit_price: "100" },
+    ],
+    effect: "Creates a draft invoice only.",
+    undo: "A person can discard the draft.",
+    posts: false,
+  };
+
+  it("passes a v2 change through unchanged", () => {
+    const view = readableView(journal);
+    expect(view?.version).toBe(2);
+    expect(view?.effect).toBeNull();
+    expect(view?.accounts?.kind).toBe("touched");
+    expect(view?.undo).toBe(journal.undo);
+  });
+
+  it("upgrades an older preview, leaving what it could not say as null", () => {
+    const view = readableView(v1);
+    expect(view?.version).toBe(1);
+    expect(view?.headline).toBe("Draft invoice for Acme Ltd");
+    expect(view?.accounts).toBeNull();
+    expect(view?.tax).toEqual({
+      kind: "effect",
+      net: "200.0000",
+      tax: "36.0000",
+      total: "236.0000",
+      by_code: [],
+    });
+    expect(view?.model_text).toEqual([
+      { label: "Reason", text: "Wrong quantity" },
+      { label: "Note", text: "March consulting" },
+    ]);
+    expect(view?.lines).toHaveLength(1);
+    expect(view?.lines[0]?.unit_price).toBe("100");
+    expect(view?.effect).toBe("Creates a draft invoice only.");
+  });
+
+  it("keeps a missing or non-string amount out of the view", () => {
+    expect(readableView({ ...v1, amount: 5 })?.amount).toBeNull();
+    expect(readableView({ ...v1, amount: 5 })?.tax).toBeNull();
+    expect(readableView({ headline: "Dispute INV-0001" })?.amount).toBeNull();
+  });
+
+  it("returns null for no preview, an empty one, or a malformed v2", () => {
+    expect(readableView(null)).toBeNull();
+    expect(readableView(undefined)).toBeNull();
+    expect(readableView({})).toBeNull();
+    expect(readableView("text")).toBeNull();
+    expect(readableView([v1])).toBeNull();
+    expect(readableView({ amount: "1.0000" })).toBeNull();
+    expect(readableView({ ...journal, undo: "" })).toBeNull();
   });
 });

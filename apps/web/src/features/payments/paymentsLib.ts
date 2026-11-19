@@ -94,6 +94,10 @@ export interface ApprovalRow {
   approver_spec: JsonValue;
   expires_at: string | null;
   impact_preview: JsonValue;
+  /** The readable change and the rule in words; the server adds both to an AI
+   * approval it recorded and leaves them null or absent on any other. */
+  readable?: JsonValue;
+  rule?: JsonValue;
   requester: JsonValue;
   state: string;
   decided_at: string | null;

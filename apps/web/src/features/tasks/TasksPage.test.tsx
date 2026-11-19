@@ -249,6 +249,69 @@ describe("Tasks decisions", () => {
     expect(document.body.textContent).not.toContain("₹");
   });
 
+  it("shows an AI approval as its readable change and the rule, with the payload closed", async () => {
+    const server = makeServer({
+      approvals: [
+        approval({
+          approval_id: BILL,
+          operation: "ledger.journal.post",
+          impact_preview: { version: 2, headline: "Post a journal of 25.0000 USD" },
+          readable: {
+            version: 2,
+            headline: "Post a journal of 25.0000 USD dated 2026-06-15",
+            amount: "25.0000",
+            currency: "USD",
+            changes: [
+              {
+                subject: "1400 Tax receivable",
+                field: "Balance (debits less credits)",
+                before: "0.0000",
+                after: "25.0000",
+              },
+            ],
+            accounts: {
+              kind: "touched",
+              lines: [
+                {
+                  number: "1400",
+                  name: "Tax receivable",
+                  debit: "25.0000",
+                  credit: "0.0000",
+                  tax_role: "TAX_RECEIVABLE",
+                },
+              ],
+              total_debit: "25.0000",
+              total_credit: "25.0000",
+              more: null,
+            },
+            tax: { kind: "none", reason: "No tax is recorded on this journal." },
+            lines: [],
+            model_text: [{ label: "Description", text: "copilot gate journal" }],
+            undo: "A person can undo it by posting a reversing journal.",
+          },
+          rule: {
+            outcome_words: "Held",
+            rule_words: "every action waits for a person (Review everything)",
+            text: "Held: every action waits for a person (Review everything)",
+          },
+        }),
+      ],
+    });
+    install(server);
+    renderTasks();
+
+    expect(await screen.findByText("Post a journal of 25.0000 USD dated 2026-06-15")).toBeVisible();
+    expect(
+      screen.getByText("Held: every action waits for a person (Review everything)"),
+    ).toBeVisible();
+    expect(screen.getByRole("table", { name: "Accounts touched" })).toBeVisible();
+    expect(screen.getByRole("table", { name: "Before and after" })).toBeVisible();
+    expect(screen.getByText("Tax receivable account")).toBeVisible();
+    expect(screen.getByText("“copilot gate journal”")).toBeVisible();
+    expect(document.querySelector("pre")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeVisible();
+  });
+
   it("takes the currency from preferences, not a fixed symbol", async () => {
     const server = makeServer({ baseCurrency: "JPY", suggestions: [journalSuggestion] });
     install(server);

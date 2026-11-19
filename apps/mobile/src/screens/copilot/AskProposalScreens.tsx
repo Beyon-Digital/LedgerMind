@@ -15,10 +15,11 @@ import {
   Kv,
   NText,
   Notice,
+  ReadableChange,
   RowSkeleton,
   useTheme,
 } from "@finops/ui-native";
-import type { CopilotRunEvent } from "@finops/api-client";
+import { readableView, type CopilotRunEvent } from "@finops/api-client";
 
 import {
   TERMINAL_RUN_STATUSES,
@@ -28,9 +29,7 @@ import {
 } from "../../lib/copilot-hooks";
 import { ScreenShell } from "../../components/shell";
 
-function proposalFromEvent(
-  event: CopilotRunEvent,
-): {
+function proposalFromEvent(event: CopilotRunEvent): {
   proposalId: string;
   tool: string;
   toolCallId: string | null;
@@ -70,7 +69,6 @@ function pendingProposal(events: CopilotRunEvent[]) {
 }
 
 export function AskProposalScreen(): React.JSX.Element {
-  const { colors } = useTheme();
   const router = useRouter();
   const { run: runId } = useLocalSearchParams<{ run?: string }>();
   const run = useCopilotRun(runId ?? null);
@@ -80,6 +78,10 @@ export function AskProposalScreen(): React.JSX.Element {
   const pending = useMemo(
     () => pendingProposal(stream.events),
     [stream.events],
+  );
+  const readable = useMemo(
+    () => readableView(pending?.preview ?? null),
+    [pending],
   );
 
   return (
@@ -101,22 +103,20 @@ export function AskProposalScreen(): React.JSX.Element {
             </Notice>
           ) : null}
           <CardShell
-            title={pending.tool}
+            title={readable?.headline ?? pending.tool}
             subtitle="Staged — it does not run until you approve it."
           >
             <Kv label="Proposal" value={pending.proposalId} />
             {pending.toolCallId ? (
               <Kv label="Tool call" value={pending.toolCallId} />
             ) : null}
-            {pending.preview != null ? (
-              <NText
-                variant="small"
-                color={colors.textSecondary}
-                style={{ marginTop: 10, fontFamily: "monospace" }}
-              >
-                {JSON.stringify(pending.preview, null, 2)}
-              </NText>
-            ) : null}
+            <View style={{ marginTop: 12 }}>
+              <ReadableChange
+                change={readable}
+                technical={pending.preview}
+                showHeadline={false}
+              />
+            </View>
           </CardShell>
           <View style={{ flexDirection: "row", gap: 10 }}>
             <View style={{ flex: 1 }}>

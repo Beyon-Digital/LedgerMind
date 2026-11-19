@@ -15,6 +15,7 @@ import {
 } from "@finops/ui/primitives";
 
 import { workspaceKeys } from "../../lib/query";
+import { ReadablePreview } from "../ask/ReadablePreview";
 import { Link } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import type { PagedItems, ApprovalRow } from "../payments/paymentsLib";
@@ -116,6 +117,12 @@ export function DecisionRow({
           </p>
         ) : null}
       </div>
+
+      {decision.readable ? (
+        <ReadablePreview preview={decision.readable} rule={decision.rule} showHeadline={false} />
+      ) : decision.rule ? (
+        <p className="m-0 text-sm font-medium text-text">{decision.rule.text}</p>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
         {canDecide ? (

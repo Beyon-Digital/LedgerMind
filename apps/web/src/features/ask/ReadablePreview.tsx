@@ -1,68 +1,23 @@
 /**
- * The readable form of a staged AI write (Phase 2b): what changes, for whom,
- * how much, and how to undo it. The server builds this from the staged payload
- * and its facts; the card shows it instead of raw JSON. Technical details stay
- * behind a disclosure.
+ * The readable form of an AI write: what changes, for whom, how much, which
+ * ledger accounts it touches, the tax effect, the rule that decided it and how
+ * to undo it. The server builds this (v2); an older stored preview (v1) is
+ * upgraded to the same shape by `readableView`. The raw payload never shows
+ * unless a person opens the closed "Technical details".
+ *
+ * Money is an exact string end to end: every amount is displayed as the digits
+ * the server sent, with the currency code, and is never converted to a number.
  */
 import * as React from "react";
+import type { ReadableView, RuleWords } from "@finops/api-client";
 
-export interface ReadablePreviewLine {
-  description?: string;
-  quantity?: string;
-  unit_price?: string;
-  discount_percent?: string | null;
-  tax_code?: string | null;
-}
+export { readableView } from "@finops/api-client";
+export type { ReadableView } from "@finops/api-client";
 
-export interface ReadablePreviewData {
-  headline: string;
-  amount?: string | null;
-  currency?: string | null;
-  net?: string | null;
-  tax?: string | null;
-  memo?: string | null;
-  reason?: string | null;
-  lines?: ReadablePreviewLine[];
-  effect?: string | null;
-  undo?: string | null;
-  posts?: boolean;
-}
-
-function str(v: unknown): string | null {
-  return typeof v === "string" && v.trim() ? v : null;
-}
-
-/** Parse an untrusted preview; `null` when it is not a readable preview. */
-export function readablePreview(raw: unknown): ReadablePreviewData | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const o = raw as Record<string, unknown>;
-  const headline = str(o.headline);
-  if (!headline) return null;
-  const lines = Array.isArray(o.lines)
-    ? o.lines
-        .filter((l): l is Record<string, unknown> => !!l && typeof l === "object")
-        .map((l) => ({
-          description: str(l.description) ?? undefined,
-          quantity: str(l.quantity) ?? undefined,
-          unit_price: str(l.unit_price) ?? undefined,
-          discount_percent: str(l.discount_percent),
-          tax_code: str(l.tax_code),
-        }))
-    : undefined;
-  return {
-    headline,
-    amount: str(o.amount),
-    currency: str(o.currency),
-    net: str(o.net),
-    tax: str(o.tax),
-    memo: str(o.memo),
-    reason: str(o.reason),
-    lines,
-    effect: str(o.effect),
-    undo: str(o.undo),
-    posts: o.posts === true,
-  };
-}
+const TAX_ROLE_WORDS = {
+  TAX_PAYABLE: "Tax payable account",
+  TAX_RECEIVABLE: "Tax receivable account",
+} as const;
 
 function Money({ value, currency }: { value: string; currency?: string | null }) {
   return (
@@ -73,104 +28,277 @@ function Money({ value, currency }: { value: string; currency?: string | null })
   );
 }
 
+function Empty() {
+  return (
+    <>
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">empty</span>
+    </>
+  );
+}
+
+/** A heading above one block of the change. */
+function BlockTitle({ children }: { children: React.ReactNode }) {
+  return <h4 className="m-0 text-sm font-medium text-text">{children}</h4>;
+}
+
 export function ReadablePreview({
   preview,
+  rule,
   technical,
+  showHeadline = true,
 }: {
-  preview: ReadablePreviewData;
+  preview: ReadableView;
+  /** The rule that allowed, held or refused the write; people only. */
+  rule?: RuleWords | null;
   /** The staged payload, shown only on request. */
   technical?: unknown;
+  /** A list row that already names the change leaves the heading out. */
+  showHeadline?: boolean;
 }): React.JSX.Element {
-  const assistantText = preview.reason ?? preview.memo;
+  const { currency, tax, accounts } = preview;
+  const unit = currency ? ` (${currency})` : "";
+  const hasAmounts = tax?.kind === "effect" || preview.amount !== null;
   return (
     <section aria-label="What this change does" className="flex flex-col gap-4">
-      <h3 className="m-0 text-xl font-semibold text-text">{preview.headline}</h3>
+      {showHeadline ? (
+        <h3 className="m-0 text-xl font-semibold text-text">{preview.headline}</h3>
+      ) : null}
 
-      {preview.amount ? (
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:max-w-reading">
-          {preview.net ? (
+      {rule ? <p className="m-0 text-sm font-medium text-text">{rule.text}</p> : null}
+
+      {hasAmounts ? (
+        <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:max-w-reading">
+          {tax?.kind === "effect" ? (
             <>
               <dt className="text-text-2">Before tax</dt>
               <dd className="m-0 text-right text-text">
-                <Money value={preview.net} currency={preview.currency} />
+                <Money value={tax.net} currency={currency} />
               </dd>
-            </>
-          ) : null}
-          {preview.tax ? (
-            <>
               <dt className="text-text-2">Tax</dt>
               <dd className="m-0 text-right text-text">
-                <Money value={preview.tax} currency={preview.currency} />
+                <Money value={tax.tax} currency={currency} />
+              </dd>
+              {tax.by_code.map((entry) => (
+                <React.Fragment key={entry.code}>
+                  <dt className="pl-3 text-xs text-text-3">
+                    {entry.rate ? `${entry.code} at ${entry.rate}%` : entry.code}
+                  </dt>
+                  <dd className="m-0 text-right text-xs text-text-2">
+                    <Money value={entry.tax} currency={currency} />
+                  </dd>
+                </React.Fragment>
+              ))}
+              <dt className="font-medium text-text">Total</dt>
+              <dd className="m-0 text-right font-medium text-text">
+                <Money value={tax.total} currency={currency} />
+              </dd>
+            </>
+          ) : preview.amount !== null ? (
+            <>
+              <dt className="font-medium text-text">Total</dt>
+              <dd className="m-0 text-right font-medium text-text">
+                <Money value={preview.amount} currency={currency} />
               </dd>
             </>
           ) : null}
-          <dt className="font-medium text-text">Total</dt>
-          <dd className="m-0 text-right font-medium text-text">
-            <Money value={preview.amount} currency={preview.currency} />
-          </dd>
         </dl>
       ) : null}
 
-      {preview.lines && preview.lines.length > 0 ? (
-        <table className="w-full border-collapse text-sm">
-          <caption className="sr-only">Lines</caption>
-          <thead>
-            <tr className="border-b border-border text-left text-text-2">
-              <th scope="col" className="py-2 font-medium">
-                Description
-              </th>
-              <th scope="col" className="py-2 text-right font-medium">
-                Quantity
-              </th>
-              <th scope="col" className="py-2 text-right font-medium">
-                Unit price
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {preview.lines.map((line, i) => (
-              <tr key={i} className="border-b border-border text-text">
-                <td className="py-2">
-                  {line.description}
-                  {line.tax_code ? (
-                    <span className="block text-xs text-text-3">Tax code {line.tax_code}</span>
-                  ) : null}
-                  {line.discount_percent ? (
-                    <span className="block text-xs text-text-3">
-                      {line.discount_percent}% discount
-                    </span>
-                  ) : null}
-                </td>
-                <td className="py-2 text-right tabular-nums">{line.quantity}</td>
-                <td className="py-2 text-right tabular-nums">{line.unit_price}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : null}
+      {tax?.kind === "none" ? <p className="m-0 text-sm text-text-2">{tax.reason}</p> : null}
 
-      {assistantText ? (
-        <div className="flex flex-col gap-1">
-          <p className="m-0 text-xs text-text-3">
-            {preview.reason ? "Reason" : "Note"} written by the assistant, not verified
-          </p>
-          <p className="m-0 text-sm text-text">{assistantText}</p>
+      {preview.changes.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <BlockTitle>What changes</BlockTitle>
+          <table className="w-full border-collapse text-sm">
+            <caption className="sr-only">Before and after</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-text-2">
+                <th scope="col" className="py-2 pr-2 font-medium">
+                  Item
+                </th>
+                <th scope="col" className="py-2 pr-2 text-right font-medium">
+                  Before
+                </th>
+                <th scope="col" className="py-2 text-right font-medium">
+                  After
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.changes.map((change, i) => (
+                <tr key={i} className="border-b border-border align-top text-text">
+                  <th scope="row" className="py-2 pr-2 text-left font-normal">
+                    {change.subject}
+                    <span className="block text-xs text-text-3">{change.field}</span>
+                  </th>
+                  <td className="py-2 pr-2 text-right tabular-nums">
+                    {change.before === null ? <Empty /> : change.before}
+                  </td>
+                  <td className="py-2 text-right tabular-nums">
+                    {change.after === null ? <Empty /> : change.after}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       ) : null}
 
-      <div className="flex flex-col gap-1 text-sm">
-        {preview.effect ? <p className="m-0 text-text">{preview.effect}</p> : null}
-        {preview.undo ? <p className="m-0 text-text-2">{preview.undo}</p> : null}
-      </div>
+      {accounts?.kind === "none" ? (
+        <p className="m-0 text-sm text-text-2">{accounts.reason}</p>
+      ) : null}
+      {accounts?.kind === "touched" ? (
+        <div className="flex flex-col gap-2">
+          <BlockTitle>Ledger accounts</BlockTitle>
+          <table className="w-full border-collapse text-sm">
+            <caption className="sr-only">Accounts touched</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-text-2">
+                <th scope="col" className="py-2 pr-2 font-medium">
+                  Account
+                </th>
+                <th scope="col" className="py-2 pr-2 text-right font-medium">
+                  {`Debit${unit}`}
+                </th>
+                <th scope="col" className="py-2 text-right font-medium">
+                  {`Credit${unit}`}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {accounts.lines.map((line, i) => (
+                <tr key={i} className="border-b border-border align-top text-text">
+                  <th scope="row" className="py-2 pr-2 text-left font-normal">
+                    {line.number} {line.name}
+                    {line.tax_role ? (
+                      <span className="block text-xs text-text-3">
+                        {TAX_ROLE_WORDS[line.tax_role]}
+                      </span>
+                    ) : null}
+                  </th>
+                  <td className="py-2 pr-2 text-right tabular-nums">{line.debit}</td>
+                  <td className="py-2 text-right tabular-nums">{line.credit}</td>
+                </tr>
+              ))}
+              {accounts.more ? (
+                <tr className="border-b border-border text-text-2">
+                  <td colSpan={3} className="py-2">
+                    {accounts.more}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+            <tfoot>
+              <tr className="font-medium text-text">
+                <th scope="row" className="py-2 pr-2 text-left font-medium">
+                  Total
+                </th>
+                <td className="py-2 pr-2 text-right tabular-nums">{accounts.total_debit}</td>
+                <td className="py-2 text-right tabular-nums">{accounts.total_credit}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      ) : null}
+
+      {preview.lines.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <BlockTitle>Lines</BlockTitle>
+          <table className="w-full border-collapse text-sm">
+            <caption className="sr-only">Lines</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-text-2">
+                <th scope="col" className="py-2 pr-2 font-medium">
+                  Description
+                </th>
+                <th scope="col" className="py-2 pr-2 text-right font-medium">
+                  Quantity
+                </th>
+                <th scope="col" className="py-2 text-right font-medium">
+                  {`Unit price${unit}`}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.lines.map((line, i) => (
+                <tr key={i} className="border-b border-border align-top text-text">
+                  <td className="py-2 pr-2 break-words">
+                    {line.description}
+                    {line.tax_code ? (
+                      <span className="block text-xs text-text-3">Tax code {line.tax_code}</span>
+                    ) : null}
+                    {line.discount_percent ? (
+                      <span className="block text-xs text-text-3">
+                        {line.discount_percent}% discount
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="py-2 pr-2 text-right tabular-nums">{line.quantity}</td>
+                  <td className="py-2 text-right tabular-nums">{line.unit_price}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      {preview.model_text.map((entry, i) => (
+        <figure key={i} className="m-0 flex flex-col gap-1">
+          <figcaption className="text-xs text-text-3">{entry.label} written by Copilot</figcaption>
+          <blockquote className="m-0 border-l-2 border-border-strong pl-3 text-sm text-text whitespace-pre-wrap break-words">
+            {`“${entry.text}”`}
+          </blockquote>
+        </figure>
+      ))}
+
+      {preview.effect || preview.undo ? (
+        <div className="flex flex-col gap-1 text-sm">
+          {preview.effect ? <p className="m-0 text-text">{preview.effect}</p> : null}
+          {preview.undo ? <p className="m-0 text-text-2">{preview.undo}</p> : null}
+        </div>
+      ) : null}
 
       {technical !== undefined && technical !== null ? (
-        <details className="text-sm text-text-2">
-          <summary className="cursor-pointer">Show technical details</summary>
-          <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs text-text">
-            {JSON.stringify(technical, null, 2)}
-          </pre>
-        </details>
+        <TechnicalDetails value={technical} />
       ) : null}
+    </section>
+  );
+}
+
+/** The raw staged payload behind a closed disclosure. */
+export function TechnicalDetails({ value }: { value: unknown }): React.JSX.Element | null {
+  const json = stringify(value);
+  if (json === null) return null;
+  return (
+    <details className="text-sm text-text-2">
+      <summary className="cursor-pointer">Technical details</summary>
+      <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-surface-2 p-3 font-mono text-xs text-text">
+        {json}
+      </pre>
+    </details>
+  );
+}
+
+function stringify(value: unknown): string | null {
+  try {
+    return JSON.stringify(value, null, 2) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** What to show when a write has no readable change: one sentence, with the
+ * staged payload (when there is one) behind the closed disclosure. */
+export function NoReadableChange({ technical }: { technical?: unknown }): React.JSX.Element {
+  const hasPayload =
+    technical !== undefined &&
+    technical !== null &&
+    !(typeof technical === "object" && Object.keys(technical as object).length === 0);
+  return (
+    <section aria-label="What this change does" className="flex flex-col gap-3">
+      <p className="m-0 text-sm text-text">This change cannot be shown in words.</p>
+      {hasPayload ? <TechnicalDetails value={technical} /> : null}
     </section>
   );
 }

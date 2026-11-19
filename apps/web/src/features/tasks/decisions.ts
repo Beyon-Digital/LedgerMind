@@ -21,10 +21,14 @@ import {
   type Member,
 } from "../suite/api";
 import {
+  readableView,
+  ruleWords,
   TRIGGER_RUN_TITLE,
   triggerFailureWords,
   triggerRunAttention,
   triggerStartedText,
+  type ReadableView,
+  type RuleWords,
   type Suggestion,
   type TriggerRun,
 } from "@finops/api-client";
@@ -67,6 +71,10 @@ export interface Decision {
   /** Where the underlying record lives, when a route exists. */
   openHref: string | null;
   approval: { decider: ApprovalDecider; sourceId: string | null } | null;
+  /** What an AI write changes, in words, when the server recorded it. */
+  readable: ReadableView | null;
+  /** The rule that held, allowed or refused it, in words. */
+  rule: RuleWords | null;
   suggestion: { canAccept: boolean; fields: DescribedField[] } | null;
   /** An automatic AI run that needs a person: what happened to it.
    * - `awaiting`: it drafted a change that waits for review.
@@ -242,12 +250,13 @@ export function approvalDecision(
 ): Decision {
   const { title, decider } = approvalKind(a);
   const expires = relativeWords(a.expires_at, now);
+  const readable = readableView(a.readable ?? null);
   return {
     key: `approval:${a.approval_id}`,
     kind: "approval",
     id: a.approval_id,
     title,
-    detail: previewText(a.impact_preview),
+    detail: readable?.headline ?? previewText(a.impact_preview),
     who: requesterWords(a.requester, members),
     when: expires
       ? a.expires_at && new Date(a.expires_at).getTime() < now
@@ -258,6 +267,8 @@ export function approvalDecision(
     currency: a.currency,
     openHref: approvalHref(a, decider),
     approval: { decider, sourceId: a.source_id },
+    readable,
+    rule: ruleWords(a.rule ?? null),
     suggestion: null,
     trigger: null,
   };
@@ -329,6 +340,8 @@ export function suggestionDecision(
     currency: baseCurrency,
     openHref: suggestionHref(type, payload),
     approval: null,
+    readable: null,
+    rule: null,
     trigger: null,
     suggestion: {
       canAccept: Boolean(s.id) && ACCEPTABLE.has(type),
@@ -368,6 +381,8 @@ export function triggerRunDecision(run: TriggerRun, now: number = Date.now()): D
     currency: null,
     openHref: triggerHref(run),
     approval: null,
+    readable: null,
+    rule: null,
     suggestion: null,
     trigger: { state },
   };
