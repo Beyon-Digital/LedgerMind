@@ -6,8 +6,8 @@ LedgerMind ships four binaries from `apps/core` plus static/client artifacts. Th
 
 | package | artifact | build |
 |---|---|---|
-| API server | `core` binary | `cargo build --release --bin core` (CI: `.github/workflows/rust-release.yml`, x86_64-unknown-linux-gnu; image: `apps/core/Dockerfile` → `debian:trixie-slim`, `EXPOSE 8000`) |
-| Finance worker | `core-worker` binary | `cargo build --release --bin core-worker` — ships in `apps/core/Dockerfile` and `docker-compose.yml` (`core-worker` service) since HC10-D; deploy as its own supervised unit |
+| API server | `core` binary | `cargo build --release --bin core` (CI: `.github/workflows/rust-release.yml`, x86_64-unknown-linux-gnu; image: `apps/core/Dockerfile` → `debian:trixie-slim`, `EXPOSE 8000`, built with `--features ocr`; run `scripts/fetch-ocr-models.sh` before `docker compose build` or the build stops at its model guard) |
+| Finance worker | `core-worker` binary | `cargo build --release --bin core-worker` — ships in `apps/core/Dockerfile` and `docker-compose.yml` (`core-worker` service) since HC10-D; deploy as its own supervised unit; same image, same `ocr` build |
 | Web SPA | `apps/web/dist` | `npm --prefix apps/web run build` |
 | Mobile app | EAS builds | `apps/mobile/eas.json` channels `development`/`preview`/`production` |
 | Desktop app | Tauri bundle | `scripts/prepare-desktop.sh` then `npm --prefix apps/desktop run tauri -- build` |

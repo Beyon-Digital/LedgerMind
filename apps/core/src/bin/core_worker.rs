@@ -269,6 +269,8 @@ async fn run() {
         )
         .init();
 
+    core_lib::ocr::log_boot_status("core-worker");
+
     // Optional AI field suggestions use the same configured dsir provider.
     let _ = core_lib::copilot::lm::bind_from_env_lenient().await;
 

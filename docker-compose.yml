@@ -10,6 +10,9 @@
 # own db index in its URL. LedgerMind uses db 1.
 services:
   core:
+    # The image is built with the `ocr` feature and embeds the pinned models in
+    # apps/core/models/. Fetch them before building or the build stops at its
+    # model guard:  scripts/fetch-ocr-models.sh && docker compose build
     build:
       context: ./apps/core
       dockerfile: Dockerfile

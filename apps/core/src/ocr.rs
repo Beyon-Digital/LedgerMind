@@ -203,6 +203,22 @@ pub fn available() -> bool {
     }
 }
 
+/// Log once at process start whether image and scanned-PDF extraction can run,
+/// so an image built without the pinned models is visible in the first lines
+/// of the log instead of only on the first upload (`OCR_MODELS_UNAVAILABLE`).
+pub fn log_boot_status(process: &str) {
+    let compiled = cfg!(feature = "ocr");
+    if available() {
+        tracing::info!(process, ocr_compiled = compiled, "OCR models available");
+    } else {
+        tracing::warn!(
+            process,
+            ocr_compiled = compiled,
+            "OCR models unavailable: image and scanned-PDF extraction will report OCR_MODELS_UNAVAILABLE"
+        );
+    }
+}
+
 #[cfg(feature = "ocr")]
 static ENGINE: OnceLock<ocrs::OcrEngine> = OnceLock::new();
 
@@ -901,6 +917,38 @@ mod tests {
         let document = extract_document_bytes(None, "application/pdf", scanned).unwrap();
         assert_eq!(document.pages[0].method, "ocr");
         assert!(document.text.contains("1200"), "{}", document.text);
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn boot_status_log_names_the_process_and_matches_availability() {
+        let log = CapturedLog::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || log_boot_status("core-worker"));
+        let line = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.contains("process=\"core-worker\""), "{line}");
+        if available() {
+            assert!(line.contains("INFO") && line.contains("OCR models available"));
+        } else {
+            assert!(line.contains("WARN") && line.contains("OCR_MODELS_UNAVAILABLE"));
+        }
     }
 
     #[cfg(not(feature = "ocr"))]

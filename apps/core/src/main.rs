@@ -47,6 +47,8 @@ async fn run() {
         )
         .init();
 
+    core_lib::ocr::log_boot_status("core");
+
     // Fail-fast configuration: both DB targets validated before any pool opens
     // (Requirement 1.2/1.3). A misconfigured process refuses to start.
     let settings = Settings::from_env().unwrap_or_else(|e| panic!("configuration error: {e}"));
