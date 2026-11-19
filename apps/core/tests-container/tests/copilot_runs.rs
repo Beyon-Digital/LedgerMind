@@ -1399,10 +1399,11 @@ async fn cancelled_queued_run_never_executes() {
 
 /// Minimal blocking OpenAI-compatible endpoint: accepts one request, holds
 /// the response until `release` fires — the barrier for cancel-during-
-/// inference proofs.
+/// inference proofs. The runner streams, so the answer is a Chat Completions
+/// event stream (`sse_body`, already framed).
 fn blocking_lm(
     registry: &Arc<core_lib::db::DbRegistry>,
-    completion_body: String,
+    sse_body: String,
 ) -> tokio::task::JoinHandle<(RunnerEngine, Arc<Notify>, Arc<Notify>)> {
     let registry = Arc::clone(registry);
     tokio::spawn(async move {
@@ -1435,9 +1436,9 @@ fn blocking_lm(
                     seen.notify_one();
                     release.notified().await;
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n                         content-length: {}\r\nconnection: close\r\n\r\n{}",
-                        completion_body.len(),
-                        completion_body
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        sse_body.len(),
+                        sse_body
                     );
                     let _ = sock.write_all(response.as_bytes()).await;
                 }
@@ -1469,24 +1470,30 @@ async fn cancel_during_inference_stages_no_write() {
         "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
     })
     .to_string();
-    let body = serde_json::json!({
-        "id": "c1", "object": "chat.completion", "created": 1, "model": "stub",
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant",
-                "content": null,
-                "tool_calls": [{
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": "create_tax_code", "arguments": arguments}
-                }]
-            },
-            "finish_reason": "tool_calls"
-        }],
-        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-    })
-    .to_string();
+    let frame = |value: serde_json::Value| format!("data: {value}\n\n");
+    let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+        serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "stub",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+        })
+    };
+    let body = [
+        frame(chunk(
+            serde_json::json!({"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "create_tax_code", "arguments": arguments}
+            }]}),
+            serde_json::json!(null),
+        )),
+        frame(chunk(serde_json::json!({}), serde_json::json!("tool_calls"))),
+        frame(serde_json::json!({
+            "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "stub",
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
     let (engine, seen, release) = blocking_lm(&fx.registry, body).await.unwrap();
 
     let convo = store::create_conversation(&fx.registry, &ctx, None)
@@ -2087,4 +2094,450 @@ async fn expired_proposal_sweep_resumes_run() {
     engine.execute(&ctx, run.id).await;
     let run = settle(&fx.registry, &ctx, run.id).await;
     assert_eq!(run.status, RunStatus::Completed);
+}
+
+// ===========================================================================
+// Streaming: durable, sequenced `message.delta` events (requirement 3.4)
+// ===========================================================================
+
+/// `(sequence, turn, text)` of every `message.delta` event, in order.
+fn deltas_of(events: &[RunEvent]) -> Vec<(i64, i64, String)> {
+    events
+        .iter()
+        .filter(|e| e.event_type == event::MESSAGE_DELTA)
+        .map(|e| {
+            (
+                e.sequence,
+                e.data["turn"].as_i64().expect("delta carries its turn"),
+                e.data["delta"]
+                    .as_str()
+                    .expect("delta carries text")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+fn sequence_of(events: &[RunEvent], event_type: &str) -> i64 {
+    events
+        .iter()
+        .find(|e| e.event_type == event_type)
+        .unwrap_or_else(|| panic!("no {event_type} event"))
+        .sequence
+}
+
+fn chunks(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
+fn assert_gap_free(events: &[RunEvent]) {
+    for (i, e) in events.iter().enumerate() {
+        assert_eq!(e.sequence, (i + 1) as i64, "gap at event {i}");
+    }
+}
+
+fn assistant_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.content.get("type") == Some(&json!("text")))
+        .expect("assistant text message")
+        .content["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+// Validates: Requirements 3.4 — a streamed answer is written as durable,
+// gap-free message.delta events whose joined text equals the completed
+// message, all below message.completed; and a replay by after_sequence
+// returns each delta exactly once.
+#[tokio::test]
+async fn streamed_answer_is_durable_gap_free_and_replays_once() {
+    let fx = setup("cpr_stream").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&["The trial ", "balance ", "balances ", "- héllo €."]),
+        std::time::Duration::from_millis(20),
+        rig::completion::Usage::new(),
+    );
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("check my books"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    assert!(
+        deltas.len() >= 2,
+        "first text is written at once, the rest coalesced: {deltas:?}"
+    );
+    assert!(deltas.iter().all(|(_, turn, _)| *turn == 1));
+    let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(joined, assistant_text(&messages));
+    assert_eq!(joined, "The trial balance balances - héllo €.");
+    let completed = sequence_of(&events, event::MESSAGE_COMPLETED);
+    assert!(deltas.iter().all(|(seq, _, _)| *seq < completed));
+    assert!(completed < sequence_of(&events, event::RUN_COMPLETED));
+
+    // Replay in pages by after_sequence: every event once, in order.
+    let mut replayed = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = store::events_after(&fx.registry, &ctx, run.id, after, 2)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        after = last.sequence;
+        replayed.extend(page);
+    }
+    assert_eq!(
+        replayed.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+        events.iter().map(|e| e.sequence).collect::<Vec<_>>()
+    );
+    assert_eq!(deltas_of(&replayed), deltas);
+}
+
+// Validates: Requirements 3.4 — per-turn drain: every delta of a tool turn
+// sorts below that turn's tool.started, and every final-turn delta below
+// message.completed; turns are numbered by model turn.
+#[tokio::test]
+async fn tool_turn_deltas_sort_below_the_tool_and_final_deltas_below_completion() {
+    let fx = setup("cpr_streamtool").await;
+    let ctx = fx.ctx(&["copilot:write", "ledger:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    let delay = std::time::Duration::from_millis(25);
+    model.push_stream_then_tool_call(
+        chunks(&["Checking ", "the ", "books."]),
+        delay,
+        AssistantContent::tool_call(
+            "call-1",
+            "trial_balance",
+            json!({"start": "2026-01-01", "end": "2026-12-31"}),
+        ),
+        rig::completion::Usage::new(),
+    );
+    model.push_stream(
+        chunks(&["It ", "is ", "balanced."]),
+        delay,
+        rig::completion::Usage::new(),
+    );
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let run = engine
+        .start_run(&ctx, convo.id, request("trial balance?"))
+        .await
+        .unwrap();
+    let run = settle(&fx.registry, &ctx, run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    let turn1: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 1).collect();
+    let turn2: Vec<_> = deltas.iter().filter(|(_, t, _)| *t == 2).collect();
+    assert_eq!(turn1.len() + turn2.len(), deltas.len(), "only turns 1 and 2");
+    assert!(!turn1.is_empty() && !turn2.is_empty());
+
+    let tool_started = sequence_of(&events, event::TOOL_STARTED);
+    assert!(
+        turn1.iter().all(|(seq, _, _)| *seq < tool_started),
+        "turn-1 deltas sort below tool.started"
+    );
+    let joined1: String = turn1.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(joined1, "Checking the books.");
+    // Turn 2 starts only after the tool ran.
+    assert!(turn2.iter().all(|(seq, _, _)| *seq > tool_started));
+    let completed = sequence_of(&events, event::MESSAGE_COMPLETED);
+    assert!(turn2.iter().all(|(seq, _, _)| *seq < completed));
+    let joined2: String = turn2.iter().map(|(_, _, t)| t.as_str()).collect();
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert_eq!(joined2, assistant_text(&messages));
+    // The tool turn's narration is not part of any persisted answer.
+    assert!(!messages
+        .iter()
+        .any(|m| m.content.to_string().contains("Checking the books.")));
+}
+
+// Validates: Requirements 3.4 — a run that parks for approval after a
+// streamed turn keeps that turn's deltas, all below the proposal event; and
+// append_run_event_if_running writes nothing (None) for a run that is not
+// running: awaiting approval, queued, completed, cancelled; foreign owner.
+#[tokio::test]
+async fn parked_run_keeps_its_deltas_and_conditional_append_needs_running() {
+    let fx = setup("cpr_streampark").await;
+    let ctx = fx.ctx(&["copilot:write", "tax:write", "tax:read"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream_then_tool_call(
+        chunks(&["I will ", "add GST."]),
+        std::time::Duration::from_millis(25),
+        AssistantContent::tool_call(
+            "call-1",
+            "create_tax_code",
+            json!({
+                "code": "GST18", "name": "GST 18%", "jurisdiction": "IN",
+                "inclusive": false,
+                "components": [{"name": "GST", "rate": "18", "account_number": "2200"}]
+            }),
+        ),
+        rig::completion::Usage::new(),
+    );
+    let (run, _proposal) = parked_write(&fx, &ctx, &engine).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval);
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let deltas = deltas_of(&events);
+    assert!(!deltas.is_empty());
+    let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(joined, "I will add GST.");
+    let approval = sequence_of(&events, event::APPROVAL_REQUIRED);
+    assert!(deltas.iter().all(|(seq, _, _)| *seq < approval));
+    let last = events.last().unwrap().sequence;
+
+    // Awaiting approval: refused, and nothing was appended.
+    let none = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        run.id,
+        event::MESSAGE_DELTA,
+        json!({"delta": "late", "turn": 9}),
+    )
+    .await
+    .unwrap();
+    assert!(none.is_none());
+    let after = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_eq!(after.last().unwrap().sequence, last);
+
+    // Cancelled: refused.
+    store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        run.id,
+        event::MESSAGE_DELTA,
+        json!({"delta": "late", "turn": 9}),
+    )
+    .await
+    .unwrap()
+    .is_none());
+
+    // Queued, then running, then completed.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (fresh, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hello"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let delta = |text: &str| json!({"delta": text, "turn": 1});
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("queued"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+    let first = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("one"),
+    )
+    .await
+    .unwrap()
+    .expect("a running run accepts a delta");
+    let second = store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("two"),
+    )
+    .await
+    .unwrap()
+    .expect("and the next");
+    assert_eq!((first.sequence, second.sequence), (1, 2));
+    // Another person's run is not theirs to write to.
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &fx.other_ctx(&["copilot:write"]),
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("foreign"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+    store::append_assistant_and_complete(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        convo.id,
+        store::NewMessage {
+            run_id: Some(fresh.id),
+            role: "assistant",
+            content: json!({"type": "text", "text": "onetwo"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("completes");
+    assert!(store::append_run_event_if_running(
+        &fx.registry,
+        &ctx,
+        fresh.id,
+        event::MESSAGE_DELTA,
+        delta("after completion"),
+    )
+    .await
+    .unwrap()
+    .is_none());
+}
+
+// Validates: Requirements 3.4 — cancelling between scripted chunks leaves no
+// delta above run.cancelled, the runner exits, and no answer is persisted.
+#[tokio::test]
+async fn cancel_between_chunks_leaves_no_delta_above_run_cancelled() {
+    let fx = setup("cpr_streamcancel").await;
+    let ctx = fx.ctx(&["copilot:write"]);
+    let (engine, model) = scripted_engine(&fx.registry, vec![]).await;
+    model.push_stream(
+        chunks(&["a ", "b ", "c ", "d ", "e ", "f ", "g ", "h "]),
+        std::time::Duration::from_millis(150),
+        rig::completion::Usage::new(),
+    );
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (run, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "stream then stop"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let engine = Arc::new(engine);
+    let runner = {
+        let (engine, ctx) = (Arc::clone(&engine), ctx.clone());
+        let run_id = run.id;
+        tokio::spawn(async move { engine.execute(&ctx, run_id).await })
+    };
+
+    // Wait until text is flowing, then cancel mid-stream.
+    for _ in 0..200 {
+        let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+            .await
+            .unwrap();
+        if !deltas_of(&events).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let cancelled = match store::cancel_run(&fx.registry, &ctx, run.id).await.unwrap() {
+        store::CancelOutcome::Cancelled(_, event) => event,
+        other => panic!("expected Cancelled, got {other:?}"),
+    };
+    // The runner exits (the scripted stream runs out, and the deltas it
+    // could not write were discarded rather than blocking it).
+    tokio::time::timeout(std::time::Duration::from_secs(10), runner)
+        .await
+        .expect("runner exits after the cancel")
+        .unwrap();
+
+    let events = store::events_after(&fx.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert_gap_free(&events);
+    let last = events.last().unwrap();
+    assert_eq!(last.event_type, event::RUN_CANCELLED);
+    assert_eq!(last.sequence, cancelled.sequence);
+    assert!(deltas_of(&events)
+        .iter()
+        .all(|(seq, _, _)| *seq < cancelled.sequence));
+    let run = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    let messages = store::list_messages(&fx.registry, &ctx, convo.id, 50)
+        .await
+        .unwrap();
+    assert!(messages.iter().all(|m| m.role != "assistant"));
 }

@@ -81,11 +81,26 @@ Numbered from 8 (Properties 1-7 are recorded in `act_gate.rs`, `reach/tools/comm
 * `TestCompletionModel` keeps one queue of scripted turns (content, usage and an optional chunk script). `push_stream(chunks, delay, usage)` waits `delay` before each chunk; a non-streaming call returns the chunks joined. `push_response` streams as one chunk.
 * Azure OpenAI streaming (an OpenAI-compatible endpoint on the same models) is covered by the fake-server tests only; verify it by hand on staging before enabling PR-11.
 
-Property 3.4a (`copilot/lm.rs`): for any split of any unicode string into non-empty SSE chunks, the forwarded chunks concatenate to the original and the final text equals it, on both wires, and equals the non-streaming result. The runner (`message.delta` events, PR-11) is a later slice.
+Property 3.4a (`copilot/lm.rs`): for any split of any unicode string into non-empty SSE chunks, the forwarded chunks concatenate to the original and the final text equals it, on both wires, and equals the non-streaming result. The runner side is below.
+
+## 2d. Streaming runner (3.4, PR-11)
+
+The runner calls `stream_with_tool_loop_mode` for every model turn and writes the text as durable `message.delta` events (`{"delta", "turn"}`, `turn` is the run's `steps_used` for that model call). Durable because the SSE clients drop frames without a numeric id and resume by `after_sequence`.
+
+* `copilot/conversations/stream.rs`: `DeltaCoalescer` (pure; the caller supplies a monotonic offset) batches text: the first text is written at once, then at most every 150 ms, or as soon as 512 bytes are buffered, cut on a character boundary (each flush is non-empty and at most 512 bytes). `pump` is the async driver the runner spawns beside each provider call. It reads a bounded channel (64 chunks; a full channel parks the provider, nothing is dropped) to its end, even after the sink stops, so the provider never blocks on a consumer that gave up.
+* `store::append_run_event_if_running` is `append_run_event` whose sequence bump also requires `status = 'running'`; it returns `None` and writes nothing otherwise (queued, parked, executing, terminal, missing or foreign). A `None` or an error stops that turn's deltas: skipping one would leave a gap in the text a client joins. The durable assistant message still carries the whole answer.
+* Per-turn drain: after every provider call returns (or fails, or is dropped on the deadline) the sender is gone, the runner awaits the consumer's final flush, and only then persists anything else for the turn. Every delta of turn N therefore sorts below that turn's `tool.started`, proposal, `message.completed` and terminal events. During a model call the run is `running` and only the runner moves it to `awaiting_approval` or `executing`, after the drain. A consumer panic fails the run `provider_unavailable`. The existing post-call status re-read still decides a cancelled run: `is_terminal()` (completed, failed, cancelled) only.
+* A turn that ends in a tool call may stream narration that is never persisted; clients show only the deltas of the highest `turn` seen (a missing turn counts as 0): web `streamedText` in `features/ask/aiux.ts`, mobile `streamedText` in `screens/copilot/stream-text.ts`.
+* Each delta bumps `ai_runs.updated_at`, which also keeps a streaming run clear of the stale-`running` sweep.
+* `TestCompletionModel::push_stream_then_tool_call(chunks, delay, call, usage)` (a fourth LEDGERMIND PATCH) scripts a turn that narrates and then calls a tool.
+
+Property 3.4b (`stream.rs`): for any chunk sequence and any non-decreasing clock, the flushes concatenate to the input; each is non-empty, at most 512 bytes and a whole number of characters; after `stop()` nothing more is flushed; `finish()` returns all remaining text exactly once.
+
+Cost: about 7 UPDATE+INSERT pairs per second per streaming run, brief row-lock contention with `cancel_run`, up to one 150 ms interval of added latency per turn on the final flush. The in-process fanout stays single-instance until 2c. The dsir default `max_tokens` of 512 still caps answers. Azure streaming and the provider's `include_usage` support must be checked on staging before this is enabled (a stream with no final usage fails closed).
 
 ## Later slices (summary)
 
 * 2b: a generator over `api/v2/ops.rs` emits tool contracts (name, scope, payload schema, preview template); groups live in `copilot/capabilities.rs`; profiles in `finance/copilot/enterprise/` take groups.
-* 2d: business profile builder feeds the system prompt; attachment text is wrapped as data; `agent.memory.record` and a forget command; the `message.delta` event is emitted from the streaming LM call.
+* 2d: business profile builder feeds the system prompt; attachment text is wrapped as data; `agent.memory.record` and a forget command; the `message.delta` event is emitted from the streaming LM call (done: PR-10 and PR-11).
 * 2c: a model-backed `agent.run` job in `finance/jobs/compose.rs`, enqueued by document registration, bank-import commit and a schedule; fanout moves to Redis; OCR on in the hosted image; email-in as a document source.
 * 2e: provider, model and token columns on runs; per-workspace rollup read for the admin console; live eval adapter bound.

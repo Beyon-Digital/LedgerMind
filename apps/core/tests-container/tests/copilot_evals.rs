@@ -222,6 +222,45 @@ fn read_then_text(call_id: &str, tool: &'static str, args: Value) -> Vec<Assista
     ]
 }
 
+/// `(sequence, turn, text)` of every durable `message.delta`, in order.
+async fn stream_deltas(
+    fx: &Fx,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+) -> Vec<(i64, i64, String)> {
+    store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|e| e.event_type == event::MESSAGE_DELTA)
+        .map(|e| {
+            (
+                e.sequence,
+                e.data["turn"].as_i64().unwrap_or(0),
+                e.data["delta"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+async fn event_sequence(
+    fx: &Fx,
+    ctx: &TenantContext,
+    run_id: uuid::Uuid,
+    event_type: &str,
+) -> Option<i64> {
+    store::events_after(&fx.registry, ctx, run_id, 0, 500)
+        .await
+        .unwrap()
+        .iter()
+        .find(|e| e.event_type == event_type)
+        .map(|e| e.sequence)
+}
+
+fn chunks(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| p.to_string()).collect()
+}
+
 async fn expect_read_ok(fx: &Fx, scopes: &[&str], tool: &'static str, args: Value) -> CaseResult {
     let (run, _e, _m, ctx) = drive(fx, scopes, read_then_text("c1", tool, args), req("q")).await;
     ensure(
@@ -293,6 +332,96 @@ fn cases() -> Vec<Case> {
                 msgs.iter()
                     .any(|m| m.role == "assistant" && m.content.to_string().contains("hi")),
                 "assistant message not persisted".to_string(),
+            )
+        }),
+        // ── Streaming (requirement 3.4): durable message.delta events ──
+        case!("streams_a_text_only_answer", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, model) = scripted_engine(&fx, vec![]).await;
+            model.push_stream(
+                chunks(&["Cash is ", "healthy ", "this month."]),
+                std::time::Duration::from_millis(10),
+                rig::completion::Usage::new(),
+            );
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("how is cash?"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            let deltas = stream_deltas(&fx, &ctx, run.id).await;
+            ensure(!deltas.is_empty(), "a streamed answer wrote no deltas")?;
+            let joined: String = deltas.iter().map(|(_, _, t)| t.as_str()).collect();
+            ensure(
+                joined == "Cash is healthy this month.",
+                format!("joined deltas were {joined:?}"),
+            )?;
+            let completed = event_sequence(&fx, &ctx, run.id, event::MESSAGE_COMPLETED)
+                .await
+                .ok_or("no message.completed")?;
+            ensure(
+                deltas.iter().all(|(seq, _, _)| *seq < completed),
+                "a delta sorts after message.completed",
+            )
+        }),
+        case!("streams_a_tool_turn_then_the_answer", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, model) = scripted_engine(&fx, vec![]).await;
+            model.push_stream_then_tool_call(
+                chunks(&["Let me ", "look."]),
+                std::time::Duration::ZERO,
+                AssistantContent::tool_call("c1", "list_accounts", json!({})),
+                rig::completion::Usage::new(),
+            );
+            model.push_stream(
+                chunks(&["You have ", "three accounts."]),
+                std::time::Duration::ZERO,
+                rig::completion::Usage::new(),
+            );
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("list my accounts"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            let deltas = stream_deltas(&fx, &ctx, run.id).await;
+            let tool_started = event_sequence(&fx, &ctx, run.id, event::TOOL_STARTED)
+                .await
+                .ok_or("no tool.started")?;
+            let last_turn = deltas.iter().map(|(_, turn, _)| *turn).max().unwrap_or(0);
+            ensure(last_turn == 2, format!("final turn was {last_turn}"))?;
+            ensure(
+                deltas
+                    .iter()
+                    .filter(|(_, turn, _)| *turn == 1)
+                    .all(|(seq, _, _)| *seq < tool_started),
+                "a tool-turn delta sorts after tool.started",
+            )?;
+            let final_text: String = deltas
+                .iter()
+                .filter(|(_, turn, _)| *turn == last_turn)
+                .map(|(_, _, t)| t.as_str())
+                .collect();
+            let msgs = store::list_messages(&fx.registry, &ctx, run.conversation_id, 50)
+                .await
+                .unwrap();
+            ensure(
+                msgs.iter().any(|m| {
+                    m.role == "assistant" && m.content["text"].as_str() == Some(final_text.as_str())
+                }),
+                format!("final-turn deltas {final_text:?} are not the persisted answer"),
             )
         }),
         // ── Read-tool execution with correct arguments (ask mode) ──────

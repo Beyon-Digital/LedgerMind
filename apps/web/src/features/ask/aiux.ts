@@ -88,6 +88,25 @@ export function pendingProposalId(events: CopilotRunEvent[]): string | null {
   return null;
 }
 
+/** The model turn a streamed delta belongs to. Events written before turns
+ * existed carry none, which counts as turn 0. */
+function deltaTurn(event: CopilotRunEvent): number {
+  const turn = (event.data as Record<string, unknown> | undefined)?.turn;
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : 0;
+}
+
+/** Text streamed so far for the live answer: the deltas of the highest turn
+ * seen. A turn that ends in a tool call streams text that is never saved as
+ * an answer, so once a later turn starts, the earlier turn's text drops. */
+export function streamedText(events: CopilotRunEvent[]): string {
+  const deltas = events.filter((e) => /delta|token/i.test(e.event_type));
+  const latest = deltas.reduce((turn, e) => Math.max(turn, deltaTurn(e)), 0);
+  return deltas
+    .filter((e) => deltaTurn(e) === latest)
+    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
+    .join("");
+}
+
 export function contextRefsOf(raw: unknown): ContextRef[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(
@@ -196,10 +215,7 @@ export function toSnapshot(args: {
         }
       : {}),
   }));
-  const streamText = streamEvents
-    .filter((e) => /delta|token/i.test(e.event_type))
-    .map((e) => messageText((e.data as Record<string, unknown> | undefined)?.delta ?? e.data))
-    .join("");
+  const streamText = streamedText(streamEvents);
 
   const cancelled = runStatus === "cancelled";
   const failed = runStatus === "failed";

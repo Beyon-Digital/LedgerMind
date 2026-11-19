@@ -134,7 +134,7 @@ fn to_unit_completion_response<T>(response: CompletionResponse<T>) -> Completion
 
 /// One scripted turn of the test model.
 struct ScriptedTurn {
-    content: AssistantContent,
+    content: OneOrMany<AssistantContent>,
     usage: Usage,
     /// LEDGERMIND PATCH: chunks a streaming call emits, with `delay` before
     /// each. `None` streams the content's text as a single chunk.
@@ -161,7 +161,7 @@ impl TestCompletionModel {
     /// LEDGERMIND PATCH: queue a response that reports `usage`.
     pub fn push_response_with_usage(&self, response: AssistantContent, usage: Usage) {
         self.turns.lock().unwrap().push_back(ScriptedTurn {
-            content: response,
+            content: OneOrMany::one(response),
             usage,
             chunks: None,
         });
@@ -177,7 +177,25 @@ impl TestCompletionModel {
     pub fn push_stream(&self, chunks: Vec<String>, delay: Duration, usage: Usage) {
         let text: String = chunks.concat();
         self.turns.lock().unwrap().push_back(ScriptedTurn {
-            content: AssistantContent::text(text),
+            content: OneOrMany::one(AssistantContent::text(text)),
+            usage,
+            chunks: Some((chunks, delay)),
+        });
+    }
+
+    /// LEDGERMIND PATCH: queue a turn whose text streams as `chunks` and
+    /// which then ends in `call`, as a provider does when it narrates before
+    /// a tool call. The aggregate holds the joined text, then the call.
+    pub fn push_stream_then_tool_call(
+        &self,
+        chunks: Vec<String>,
+        delay: Duration,
+        call: AssistantContent,
+        usage: Usage,
+    ) {
+        let text = AssistantContent::text(chunks.concat());
+        self.turns.lock().unwrap().push_back(ScriptedTurn {
+            content: OneOrMany::many([text, call]).expect("two items"),
             usage,
             chunks: Some((chunks, delay)),
         });
@@ -202,7 +220,7 @@ impl CompletionProvider for TestCompletionModel {
     ) -> Result<CompletionResponse<()>, CompletionError> {
         let turn = self.next_turn(request)?;
         Ok(CompletionResponse {
-            choice: OneOrMany::one(turn.content),
+            choice: turn.content,
             usage: turn.usage,
             raw_response: (),
             message_id: None,
@@ -225,14 +243,10 @@ impl CompletionProvider for TestCompletionModel {
                     sink.send(chunk).await;
                 }
             }
-            None => {
-                if let AssistantContent::Text(text) = &turn.content {
-                    sink.send(text.text.clone()).await;
-                }
-            }
+            None => sink.send(joined_text(&turn.content)).await,
         }
         Ok(CompletionResponse {
-            choice: OneOrMany::one(turn.content),
+            choice: turn.content,
             usage: turn.usage,
             raw_response: (),
             message_id: None,

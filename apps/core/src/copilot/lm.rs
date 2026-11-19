@@ -1080,6 +1080,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_model_streams_narration_then_returns_the_tool_call() {
+        let (lm, model) = scripted_lm().await;
+        model.push_stream_then_tool_call(
+            vec!["Let me ".to_string(), "check.".to_string()],
+            std::time::Duration::ZERO,
+            rig::completion::AssistantContent::tool_call(
+                "call_1",
+                "lookup",
+                serde_json::json!({"id": 1}),
+            ),
+            rig::completion::Usage::new(),
+        );
+        let (chunks, response) = stream_collect(&lm).await;
+        assert_eq!(chunks, ["Let me ", "check."]);
+        let response = response.unwrap();
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].function.name, "lookup");
+    }
+
+    #[tokio::test]
     async fn streaming_rejects_the_auto_tool_loop_and_survives_a_hung_up_consumer() {
         let (lm, model) = scripted_lm().await;
         model.push_response(rig::completion::AssistantContent::text("x"));

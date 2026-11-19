@@ -1573,25 +1573,64 @@ pub async fn append_run_event(
     event_type: &str,
     data: Value,
 ) -> Result<RunEvent> {
+    append_run_event_inner(registry, ctx, run_id, event_type, data, false)
+        .await?
+        .ok_or_else(|| not_found(format!("run {run_id}")))
+}
+
+/// Like [`append_run_event`], but the sequence bump only matches a run that
+/// is still `running`; it returns `None` (and writes nothing) otherwise.
+///
+/// Streamed `message.delta` events use this so a late delta can never land
+/// above a terminal event or past a state change another actor made
+/// (cancel, expiry, park): a `None` tells the caller to stop emitting. A
+/// run that is missing or not the caller's also yields `None`.
+pub async fn append_run_event_if_running(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    event_type: &str,
+    data: Value,
+) -> Result<Option<RunEvent>> {
+    append_run_event_inner(registry, ctx, run_id, event_type, data, true).await
+}
+
+async fn append_run_event_inner(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    event_type: &str,
+    data: Value,
+    only_running: bool,
+) -> Result<Option<RunEvent>> {
     let owner = owner_uuid(ctx)?;
     let event_type = event_type.to_string();
+    let running_guard = if only_running {
+        " AND status = 'running'"
+    } else {
+        ""
+    };
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
-            let seq_row = crate::db::observe::query_one(
+            let Some(seq_row) = crate::db::observe::query_one(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "UPDATE ai_runs SET last_sequence = last_sequence + 1, updated_at = NOW() \
-                     WHERE id = $1::uuid \
-                     AND conversation_id IN (SELECT id FROM ai_conversations \
-                         WHERE owner_user_id = $2::uuid) \
-                     RETURNING last_sequence::bigint AS last_sequence",
+                    format!(
+                        "UPDATE ai_runs SET last_sequence = last_sequence + 1, updated_at = NOW() \
+                         WHERE id = $1::uuid \
+                         AND conversation_id IN (SELECT id FROM ai_conversations \
+                             WHERE owner_user_id = $2::uuid){running_guard} \
+                         RETURNING last_sequence::bigint AS last_sequence"
+                    ),
                     [run_id.to_string().into(), owner.to_string().into()],
                 ),
             )
             .await
             .map_err(db_err)?
-            .ok_or_else(|| not_found(format!("run {run_id}")))?;
+            else {
+                return Ok(None);
+            };
             let sequence: i64 = seq_row
                 .try_get::<i64>("", "last_sequence")
                 .or_else(|_| seq_row.try_get::<i32>("", "last_sequence").map(i64::from))
@@ -1615,7 +1654,7 @@ pub async fn append_run_event(
             .await
             .map_err(db_err)?
             .ok_or_else(|| storage_err("event insert returned no row"))?;
-            event_from(&row)
+            event_from(&row).map(Some)
         })
     })
     .await

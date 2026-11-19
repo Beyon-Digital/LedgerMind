@@ -33,6 +33,7 @@ use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
 use crate::copilot::conversations::fanout::Fanout;
 use crate::copilot::conversations::store;
+use crate::copilot::conversations::stream;
 use crate::copilot::conversations::types::{error_code, event, *};
 use crate::copilot::errors::CopilotStoreError;
 use crate::copilot::{lm, tools};
@@ -442,33 +443,62 @@ impl RunnerEngine {
             }
 
             // The deadline bounds EACH provider call, not just the pre-loop
-            // check — a hung or slow call can't outlive it.
-            let call = lm.call_with_tool_loop_mode(
+            // check — a hung or slow call can't outlive it. The call streams:
+            // text goes to a consumer that writes coalesced `message.delta`
+            // events (durable, sequenced) while the call is in flight.
+            let (delta_tx, delta_rx) =
+                tokio::sync::mpsc::channel::<String>(stream::CHANNEL_CAPACITY);
+            let consumer = tokio::spawn(stream::pump(
+                delta_rx,
+                stream::FLUSH_INTERVAL,
+                stream::FLUSH_BYTES,
+                delta_sink(registry, ctx, fanout, run_id, steps),
+            ));
+            let call = lm.stream_with_tool_loop_mode(
                 chat.clone(),
                 adapters.clone(),
                 dsir::ToolLoopMode::CallerManaged,
+                delta_tx,
             );
-            let response = match run.deadline {
+            let outcome = match run.deadline {
                 Some(deadline) => {
                     let remaining = (deadline - Utc::now())
                         .to_std()
                         .unwrap_or(std::time::Duration::ZERO);
-                    match tokio::time::timeout(remaining, call).await {
-                        Ok(result) => result,
-                        Err(_) => {
-                            return fail_run(
-                                registry,
-                                ctx,
-                                fanout,
-                                run_id,
-                                error_code::DEADLINE_EXCEEDED,
-                                "run deadline exceeded",
-                            )
-                            .await;
-                        }
-                    }
+                    tokio::time::timeout(remaining, call).await.ok()
                 }
-                None => call.await,
+                None => Some(call.await),
+            };
+            // Per-turn drain. The call (finished, failed or dropped on the
+            // deadline) has released its sender, so the channel is closed:
+            // wait for the consumer's final flush BEFORE anything else is
+            // persisted for this turn. Every delta of the turn therefore
+            // sorts below this turn's tool, proposal, completion and
+            // terminal events.
+            if consumer.await.is_err() {
+                return fail_run(
+                    registry,
+                    ctx,
+                    fanout,
+                    run_id,
+                    error_code::PROVIDER_UNAVAILABLE,
+                    "streaming consumer failed",
+                )
+                .await;
+            }
+            let response = match outcome {
+                Some(result) => result,
+                None => {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::DEADLINE_EXCEEDED,
+                        "run deadline exceeded",
+                    )
+                    .await;
+                }
             }
             .map_err(|e| {
                 RunError::new(
@@ -1419,6 +1449,51 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 /// Emit + publish one durable event.
+/// The consumer's sink for one model turn: append a coalesced batch as a
+/// `message.delta` event, only while the run is still `running`, and publish
+/// it. A batch that cannot be written (the run left `running` under another
+/// actor, or the write failed) stops the turn's deltas: skipping one would
+/// leave a gap in the text a client joins. The durable assistant message
+/// still carries the whole answer.
+fn delta_sink(
+    registry: &Arc<DbRegistry>,
+    ctx: &TenantContext,
+    fanout: &Fanout,
+    run_id: Uuid,
+    turn: i32,
+) -> impl FnMut(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = stream::Flush> + Send>>
+{
+    let registry = Arc::clone(registry);
+    let ctx = ctx.clone();
+    let fanout = fanout.clone();
+    move |delta: String| {
+        let registry = Arc::clone(&registry);
+        let ctx = ctx.clone();
+        let fanout = fanout.clone();
+        Box::pin(async move {
+            match store::append_run_event_if_running(
+                &registry,
+                &ctx,
+                run_id,
+                event::MESSAGE_DELTA,
+                json!({"delta": delta, "turn": turn}),
+            )
+            .await
+            {
+                Ok(Some(event)) => {
+                    fanout.publish(&event);
+                    stream::Flush::Continue
+                }
+                Ok(None) => stream::Flush::Stop,
+                Err(e) => {
+                    tracing::warn!(%run_id, error = %e, "message.delta append failed; streaming stops for this turn");
+                    stream::Flush::Stop
+                }
+            }
+        })
+    }
+}
+
 async fn emit(
     registry: &Arc<DbRegistry>,
     ctx: &TenantContext,

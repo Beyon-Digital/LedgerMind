@@ -46,18 +46,7 @@ import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (content && typeof content === "object") {
-    const record = content as Record<string, unknown>;
-    for (const key of ["text", "body", "content", "message"]) {
-      const value = record[key];
-      if (typeof value === "string") return value;
-    }
-  }
-  return "";
-}
+import { messageText, streamedText } from "./stream-text";
 
 function runErrorText(error: unknown): string {
   if (error && typeof error === "object") {
@@ -439,14 +428,7 @@ export function CopilotScreen(): React.JSX.Element {
   }, [settled, selectedId, queryClient]);
   const running = !!liveRunId && !settled;
   const busy = send.isPending || running;
-  const streamText = stream.events
-    .filter((e) => /delta|token/i.test(e.event_type))
-    .map((e) =>
-      messageText(
-        (e.data as Record<string, unknown> | undefined)?.delta ?? e.data,
-      ),
-    )
-    .join("");
+  const streamText = streamedText(stream.events);
 
   const activeTitle =
     items.find((i) => i.id === selectedId)?.title ?? "New conversation";

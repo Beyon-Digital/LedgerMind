@@ -119,7 +119,9 @@ http-body-util = "0.1.3"
 # falls back to its non-streaming completion and one chunk, and
 # TestCompletionModel::push_stream scripts chunks with delays. The same patch
 # makes classify_choice join every Text item (upstream kept the last one), so
-# streamed and non-streamed text agree.
+# streamed and non-streamed text agree. A fourth adds
+# TestCompletionModel::push_stream_then_tool_call (a streamed text turn that
+# ends in a tool call), so the runner's per-turn delta ordering is testable.
 dsir = { path = "vendor/dsir" }
 
 # Slim debug artifacts — the axum+SeaORM+dsir tree produces ~10GB of

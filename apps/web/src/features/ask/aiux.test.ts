@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toSnapshot } from "./aiux";
+import { streamedText, toSnapshot } from "./aiux";
 
 const base: Parameters<typeof toSnapshot>[0] = {
   conversationId: "conversation-1",
@@ -79,5 +79,85 @@ describe("Copilot outcome rendering", () => {
       .join(" ");
     expect(text).toContain("recorded outcome");
     expect(text).not.toMatch(/nothing (was )?(written|posted)|before it changed anything/i);
+  });
+});
+
+describe("Streamed answer text", () => {
+  const delta = (sequence: number, text: string, turn?: number) => ({
+    sequence,
+    event_type: "message.delta",
+    data: turn === undefined ? { delta: text } : { delta: text, turn },
+  });
+
+  it("joins the deltas of a single turn in order", () => {
+    expect(
+      streamedText([delta(2, "Your ", 1), delta(3, "books ", 1), delta(4, "balance.", 1)]),
+    ).toBe("Your books balance.");
+  });
+
+  it("hides the text of an earlier turn once a later turn starts", () => {
+    const events = [
+      delta(2, "Let me check ", 1),
+      delta(3, "the books.", 1),
+      { sequence: 4, event_type: "tool.started", data: { name: "trial_balance" } },
+      delta(5, "They ", 2),
+      delta(6, "balance.", 2),
+    ];
+    expect(streamedText(events.slice(0, 3))).toBe("Let me check the books.");
+    expect(streamedText(events)).toBe("They balance.");
+  });
+
+  it("still joins deltas that carry no turn", () => {
+    expect(streamedText([delta(2, "Hel"), delta(3, "lo")])).toBe("Hello");
+    expect(
+      streamedText([{ sequence: 2, event_type: "message.delta", data: { text: "Hello" } }]),
+    ).toBe("Hello");
+  });
+
+  it("counts a missing turn as turn 0", () => {
+    expect(streamedText([delta(2, "old ", undefined), delta(3, "new", 1)])).toBe("new");
+  });
+
+  it("ignores events that are not deltas", () => {
+    expect(
+      streamedText([
+        { sequence: 1, event_type: "run.started", data: { mode: "ask" } },
+        delta(2, "Hi", 1),
+      ]),
+    ).toBe("Hi");
+  });
+
+  it("lets cancelled and failed runs override the streamed text", () => {
+    const streamEvents = [delta(2, "Partial answer", 1)];
+    const textOf = (snapshot: ReturnType<typeof toSnapshot>) =>
+      snapshot.messages
+        ?.flatMap((message) => message.parts ?? [])
+        .filter((part) => part.type === "markdown")
+        .map((part) => part.markdown)
+        .join(" ");
+    const running = toSnapshot({ ...base, streamEvents });
+    expect(textOf(running)).toBe("Partial answer");
+    expect(running.messages?.[0]?.status).toBe("streaming");
+
+    const cancelled = toSnapshot({
+      ...base,
+      streamEvents,
+      runStatus: "cancelled",
+      running: false,
+      streamTerminal: true,
+    });
+    expect(textOf(cancelled)).toContain("Response stopped");
+    expect(textOf(cancelled)).not.toContain("Partial answer");
+
+    const failed = toSnapshot({
+      ...base,
+      streamEvents,
+      runStatus: "failed",
+      runError: { message: "provider timed out" },
+      running: false,
+      streamTerminal: true,
+    });
+    expect(textOf(failed)).toContain("provider timed out");
+    expect(textOf(failed)).not.toContain("Partial answer");
   });
 });
