@@ -29,20 +29,68 @@ pub fn docker_tests_disabled() -> bool {
 }
 
 /// Start one PostgreSQL 16 container and return (container, base URL).
+///
+/// A container can report started before its host port is mapped, or accept its
+/// first connection late. Retry the whole start a few times (dropping the
+/// failed container) instead of failing a suite run on that race.
 pub async fn start_postgres() -> (ContainerAsync<Postgres>, String, String, String) {
+    let mut last = String::new();
+    for attempt in 1..=5u32 {
+        match try_start_postgres().await {
+            Ok(started) => return started,
+            Err(e) => {
+                eprintln!("postgres container start attempt {attempt} failed: {e}");
+                last = e;
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+    }
+    panic!("postgres container did not start after 5 attempts: {last}");
+}
+
+async fn try_start_postgres() -> Result<(ContainerAsync<Postgres>, String, String, String), String>
+{
     let container = Postgres::default()
         .start()
         .await
-        .expect("postgres container starts");
-    let host = container.get_host().await.expect("host");
-    let port = container.get_host_port_ipv4(5432).await.expect("port");
+        .map_err(|e| format!("start: {e}"))?;
+    let host = container
+        .get_host()
+        .await
+        .map_err(|e| format!("host: {e}"))?;
+    // The port mapping can lag the started signal; poll it briefly.
+    let mut port = None;
+    for _ in 0..40 {
+        match container.get_host_port_ipv4(5432).await {
+            Ok(p) => {
+                port = Some(p);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(250)).await,
+        }
+    }
+    let port = port.ok_or_else(|| "port 5432 was never mapped".to_string())?;
     let url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-    (container, url.clone(), host.to_string(), port.to_string())
+    Ok((container, url.clone(), host.to_string(), port.to_string()))
 }
 
 /// Create an empty database over the admin connection.
 pub async fn create_database(base_url: &str, name: &str) {
-    let conn = Database::connect(base_url).await.expect("admin connect");
+    // A freshly started container can accept the first connection a moment
+    // after it reports ready (the init server restarts); retry briefly instead
+    // of failing a whole suite run on that race.
+    let mut attempt = 0u32;
+    let conn = loop {
+        match Database::connect(base_url).await {
+            Ok(conn) => break conn,
+            Err(e) if attempt < 40 => {
+                attempt += 1;
+                eprintln!("admin connect attempt {attempt} failed: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(e) => panic!("admin connect failed after {attempt} retries: {e}"),
+        }
+    };
     conn.execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
         .await
         .expect("create database");
