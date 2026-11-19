@@ -42,6 +42,9 @@ fn item_from_row(row: sea_orm::QueryResult) -> Result<CatalogItem, MasterDataErr
         uom_code: rowutil::opt_str(&row, "uom_code")?,
         status: CatalogItemStatus::parse(&rowutil::req_str(&row, "status")?)
             .ok_or_else(|| MasterDataError::dependency("item_status_decode"))?,
+        hsn_sac: rowutil::opt_str(&row, "hsn_sac")?,
+        tax_category: rowutil::opt_str(&row, "tax_category")?,
+        inv_item_id: rowutil::opt_uuid(rowutil::opt_str(&row, "inv_item_id")?, "inv_item_id")?,
         created_at: rowutil::ts(&row, "created_at")
             .ok_or_else(|| MasterDataError::dependency("created_at_missing"))?,
         updated_at: rowutil::ts(&row, "updated_at")
@@ -52,7 +55,8 @@ fn item_from_row(row: sea_orm::QueryResult) -> Result<CatalogItem, MasterDataErr
 
 const ITEM_SELECT: &str =
     "SELECT catalog_item_id::text, entity_id::text, sku, label, description, item_kind, \
-     uom_code, status, created_at, updated_at, row_version::text FROM catalog_items";
+     uom_code, status, hsn_sac, tax_category, inv_item_id::text, created_at, updated_at, \
+     row_version::text FROM catalog_items";
 
 /// Fetch a catalog item by (entity, sku) — the business key.
 pub async fn get_item(
@@ -153,6 +157,27 @@ pub async fn upsert_item(
     {
         return Err(MasterDataError::forbidden("invalid_catalog_item"));
     }
+    // HSN/SAC is 4, 6 or 8 digits and a tax category is a lowercase slug; an
+    // empty string clears the stored value (requirement 5.1).
+    if let Some(h) = &spec.hsn_sac {
+        let ok =
+            h.is_empty() || (matches!(h.len(), 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_digit()));
+        if !ok {
+            return Err(MasterDataError::forbidden("invalid_hsn_sac"));
+        }
+    }
+    if let Some(c) = &spec.tax_category {
+        let b = c.as_bytes();
+        let ok = c.is_empty()
+            || (b.len() <= 31
+                && b[0].is_ascii_lowercase()
+                && b.iter().all(|x| {
+                    x.is_ascii_lowercase() || x.is_ascii_digit() || matches!(x, b'_' | b'-')
+                }));
+        if !ok {
+            return Err(MasterDataError::forbidden("invalid_tax_category"));
+        }
+    }
     let entity_id = inv.context.entity_id();
     if let Some(uom) = &spec.uom {
         ensure_uom(tx, inv, uom).await?;
@@ -162,11 +187,16 @@ pub async fn upsert_item(
 
     tx.execute(rowutil::stmt(
         "INSERT INTO catalog_items (catalog_item_id, entity_id, sku, label, description, \
-         item_kind, uom_code, status) \
-         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'ACTIVE') \
+         item_kind, uom_code, status, hsn_sac, tax_category) \
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'ACTIVE', NULLIF($8::text, ''), \
+                 NULLIF($9::text, '')) \
          ON CONFLICT (entity_id, sku) DO UPDATE SET \
             label = EXCLUDED.label, description = EXCLUDED.description, \
             item_kind = EXCLUDED.item_kind, uom_code = EXCLUDED.uom_code, \
+            hsn_sac = CASE WHEN $8::text IS NULL THEN catalog_items.hsn_sac \
+                           ELSE NULLIF($8::text, '') END, \
+            tax_category = CASE WHEN $9::text IS NULL THEN catalog_items.tax_category \
+                                ELSE NULLIF($9::text, '') END, \
             updated_at = NOW(), row_version = catalog_items.row_version + 1",
         vec![
             item_id.to_string().into(),
@@ -176,6 +206,8 @@ pub async fn upsert_item(
             spec.description.clone().into(),
             spec.item_kind.as_str().into(),
             uom_code.into(),
+            spec.hsn_sac.clone().into(),
+            spec.tax_category.clone().into(),
         ],
     ))
     .await?;
@@ -269,4 +301,81 @@ pub async fn get_price(
         })
     })
     .transpose()
+}
+
+/// `commercial.catalog.link_stock` — link a catalog item to the one stock item it
+/// is tracked as, or unlink it. The stock item must exist in this entity, carry
+/// the same SKU, and not be linked to another catalog item; a service cannot be
+/// linked to stock (requirement 5.2).
+pub async fn link_stock(
+    tx: &DatabaseTransaction,
+    inv: &Invocation,
+    spec: &super::types::CatalogLinkSpec,
+) -> Result<CatalogItem, MasterDataError> {
+    let entity_id = inv.context.entity_id();
+    let locked = tx
+        .query_one(rowutil::stmt(
+            "SELECT catalog_item_id::text AS id FROM catalog_items \
+             WHERE catalog_item_id = $1::uuid AND entity_id = $2::uuid FOR UPDATE",
+            vec![
+                spec.catalog_item_id.to_string().into(),
+                entity_id.to_string().into(),
+            ],
+        ))
+        .await?;
+    if locked.is_none() {
+        return Err(MasterDataError::not_found(
+            "catalog_items",
+            spec.catalog_item_id,
+        ));
+    }
+    let item = get_item_by_id(tx, spec.catalog_item_id)
+        .await?
+        .ok_or_else(|| MasterDataError::not_found("catalog_items", spec.catalog_item_id))?;
+    if item.row_version != spec.expected_version {
+        return Err(MasterDataError::version_conflict(
+            "catalog_items",
+            spec.catalog_item_id,
+        ));
+    }
+    if let Some(stock_id) = spec.inv_item_id {
+        if item.item_kind != CatalogItemKind::Good {
+            return Err(MasterDataError::forbidden("service_cannot_have_stock"));
+        }
+        let stock = tx
+            .query_one(rowutil::stmt(
+                "SELECT sku FROM inv_items WHERE item_id = $1::uuid AND entity_id = $2::uuid",
+                vec![stock_id.to_string().into(), entity_id.to_string().into()],
+            ))
+            .await?
+            .ok_or_else(|| MasterDataError::not_found("inv_items", stock_id))?;
+        if rowutil::req_str(&stock, "sku")? != item.sku {
+            return Err(MasterDataError::forbidden("stock_sku_mismatch"));
+        }
+        let other = tx
+            .query_one(rowutil::stmt(
+                "SELECT 1 AS x FROM catalog_items \
+                 WHERE inv_item_id = $1::uuid AND catalog_item_id <> $2::uuid",
+                vec![
+                    stock_id.to_string().into(),
+                    spec.catalog_item_id.to_string().into(),
+                ],
+            ))
+            .await?;
+        if other.is_some() {
+            return Err(MasterDataError::forbidden("stock_already_linked"));
+        }
+    }
+    tx.execute(rowutil::stmt(
+        "UPDATE catalog_items SET inv_item_id = $2::uuid, updated_at = NOW(), \
+         row_version = row_version + 1 WHERE catalog_item_id = $1::uuid",
+        vec![
+            spec.catalog_item_id.to_string().into(),
+            spec.inv_item_id.map(|u| u.to_string()).into(),
+        ],
+    ))
+    .await?;
+    get_item_by_id(tx, spec.catalog_item_id)
+        .await?
+        .ok_or_else(|| MasterDataError::dependency("catalog_item_readback"))
 }

@@ -22,6 +22,7 @@ caller's resolved context, returning `{ok, data}`. Lists return
 | `commercial/search_parties` | `q`, `role` (CUSTOMER, VENDOR, PAYEE), `status` (ACTIVE default, INACTIVE, ANY), `limit`, `cursor` | `party:read`, `party:write` |
 | `commercial/get_party` | `party_id` | same |
 | `commercial/find_party_duplicates` | `name`, `email`, `tax_id`, `exclude_party_id` | `party:read`, `party:write` |
+| `commercial/preview_party_import` | POST body `{rows}` (up to 500 parsed CSV rows) | `party:read`, `party:write` |
 | `commercial/list_beneficiaries` | `party_id`, `status` | same |
 | `commercial/list_payment_terms` | none | same |
 | `commercial/list_headers` | `kind`, `status` (DRAFT, ISSUED, VOID), `party_id`, `from`, `to`, `q`, `limit`, `cursor` | `party:read`, `invoice:draft`, `bill:draft`, `report:export` |
@@ -84,6 +85,39 @@ already held by another live party is refused as `FORBIDDEN` `duplicate_party:<i
 unless `acknowledge_duplicates` is true (also on `commercial.party.create`); similar
 names and emails only add `duplicate_name` / `duplicate_email` entries to the result's
 `warnings`.
+
+### `commercial.party.import_rows` and `commercial.party.bulk_update` (`party:write`)
+
+`preview_party_import` takes `{rows: [{row, name, roles, email?, phone?, tax_country?,
+tax_type?, tax_number?, address_line1?, address_city?, address_region?,
+address_postal_code?, address_country?, payment_terms?, credit_limit?,
+default_currency?, tax_treatment?, notes?}]}` and answers
+`{items: [{row, name, action, party_id, row_version, matched_name, changes, errors,
+warnings}], counts}` with `action` one of `create`, `update`, `duplicate`, `invalid`.
+It writes nothing. `import_rows` takes the rows a person confirmed, each with
+`action` (`create` or `update`) and, for updates, `party_id` and `expected_version`
+from the preview, and applies them in one transaction: a failing row (reason
+`import_row:<row>:<reason>`) fails the whole command. Blank cells never overwrite
+stored values and an import never renames a record. `bulk_update` takes
+`{parties: [{party_id, expected_version}], status?, add_roles?, remove_roles?,
+default_payment_terms_id?, default_currency?, tax_treatment?}` and returns
+`{updated, skipped: [{party_id, reason}]}`; a stale, merged or role-less-after-change
+party is skipped and the rest apply.
+
+### Item master: `commercial.catalog.upsert` additions and `commercial.catalog.link_stock` (`party:write`)
+
+`catalog.upsert` takes optional `hsn_sac` (4, 6 or 8 digits) and `tax_category` (a
+lowercase slug of at most 31 characters); an absent field leaves the stored value, an
+empty string clears it, and a malformed one is `FORBIDDEN` (`invalid_hsn_sac`,
+`invalid_tax_category`). `list_catalog_items` returns `hsn_sac`, `tax_category`,
+`inv_item_id`, `stock_name` and `prices` (the current BASE-list price per currency, as
+exact decimal text); `inventory/list_items` returns the reverse `catalog_item_id`.
+`link_stock` is `{catalog_item_id, inv_item_id | null, expected_version}`: it links or
+unlinks the stock item an item is tracked as. The stock item must exist in the entity,
+carry the same SKU, and not be linked to another catalog item (the database enforces
+one catalog item per stock item); a service cannot be linked. Editing an item never
+changes a document line: lines keep their own description and price and the id of the
+item they were entered from.
 
 ### `commercial.party.merge` (`party:write`)
 

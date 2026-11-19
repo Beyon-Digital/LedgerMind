@@ -58,6 +58,7 @@ commercial.account_role.map	EXCLUDE
 commercial.bank_detail.store	EXCLUDE
 commercial.beneficiary.register	EXCLUDE
 commercial.beneficiary.revise	EXCLUDE
+commercial.catalog.link_stock	ALWAYS
 commercial.catalog.upsert	ALWAYS
 commercial.contact.map	EXCLUDE
 commercial.contacts.import	EXCLUDE
@@ -70,7 +71,9 @@ commercial.document.issue	ALWAYS
 commercial.document.update	PLANNED
 commercial.document.void	ALWAYS
 commercial.document_series.upsert	EXCLUDE
+commercial.party.bulk_update	ALWAYS
 commercial.party.create	ALWAYS
+commercial.party.import_rows	ALWAYS
 commercial.party.merge	ALWAYS
 commercial.party.update	ALWAYS
 commercial.terms.upsert	ALWAYS

@@ -473,7 +473,13 @@ export async function draftInvoice(
     due_date: string | null;
     memo: string;
     source_channel: string;
-    lines: { description: string; quantity: string; unit_price: string }[];
+    lines: {
+      description: string;
+      quantity: string;
+      unit_price: string;
+      catalog_item_id?: string | null;
+      uom_code?: string | null;
+    }[];
   },
   options: CallOptions = {},
 ): Promise<ExecutionResult> {
@@ -492,11 +498,11 @@ export async function draftInvoice(
     memo: input.memo,
     source_channel: input.source_channel,
     lines: input.lines.map((line) => ({
-      catalog_item_id: null,
+      catalog_item_id: line.catalog_item_id ?? null,
       description: line.description,
       quantity: line.quantity,
       unit_price: line.unit_price,
-      uom_code: null,
+      uom_code: line.uom_code ?? null,
       discount_percent: null,
       tax_code: null,
       tax_mode: null,
@@ -524,7 +530,13 @@ export async function updateInvoiceDraft(
     currency: string;
     due_date: string | null;
     memo: string;
-    lines: { description: string; quantity: string; unit_price: string }[];
+    lines: {
+      description: string;
+      quantity: string;
+      unit_price: string;
+      catalog_item_id?: string | null;
+      uom_code?: string | null;
+    }[];
   },
   bookId: string | null,
   options: CallOptions = {},
@@ -541,11 +553,11 @@ export async function updateInvoiceDraft(
     doc_discount_amount: null,
     memo: input.memo,
     lines: input.lines.map((line) => ({
-      catalog_item_id: null,
+      catalog_item_id: line.catalog_item_id ?? null,
       description: line.description,
       quantity: line.quantity,
       unit_price: line.unit_price,
-      uom_code: null,
+      uom_code: line.uom_code ?? null,
       discount_percent: null,
       tax_code: null,
       tax_mode: null,

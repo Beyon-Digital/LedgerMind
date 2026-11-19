@@ -174,6 +174,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "commercial.beneficiary.revise",
         p(&["party:write"], false, &["WORK_ITEM"]),
     ),
+    (
+        "commercial.catalog.link_stock",
+        p(&["party:write"], false, &[]),
+    ),
     ("commercial.catalog.upsert", p(&["party:write"], false, &[])),
     ("commercial.contact.map", p(&["party:write"], false, &[])),
     (
@@ -216,7 +220,15 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "commercial.document_series.upsert",
         p(&["policy:manage"], false, &[]),
     ),
+    (
+        "commercial.party.bulk_update",
+        p(&["party:write"], false, &[]),
+    ),
     ("commercial.party.create", p(&["party:write"], false, &[])),
+    (
+        "commercial.party.import_rows",
+        p(&["party:write"], false, &[]),
+    ),
     (
         "commercial.party.merge",
         p(&["party:write"], false, &["PARTY_ALIAS"]),

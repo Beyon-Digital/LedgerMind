@@ -200,6 +200,15 @@ export const TOOL_ENTRIES: ToolEntry[] = [
     group: "records",
   },
   {
+    id: "items",
+    label: "Items",
+    href: "/app/tools/items",
+    icon: "inventory",
+    blurb: "What you sell and buy, with its tax code",
+    roles: ["owner", "accountant"],
+    group: "records",
+  },
+  {
     id: "customers",
     label: "Customers",
     href: "/app/tools/customers",

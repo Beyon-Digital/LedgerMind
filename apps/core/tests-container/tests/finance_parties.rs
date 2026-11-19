@@ -76,6 +76,9 @@ mod digest;
 #[path = "../../src/finance/commercial/master_data/error.rs"]
 mod error;
 #[allow(dead_code)]
+#[path = "../../src/finance/commercial/master_data/import.rs"]
+mod import;
+#[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/merge.rs"]
 mod merge;
 #[allow(dead_code)]
@@ -1529,6 +1532,8 @@ async fn catalog_terms_and_account_roles() {
                 valid_from: "2026-01-01".to_string(),
                 valid_to: None,
             }),
+            hsn_sac: None,
+            tax_category: None,
         },
     )
     .await;

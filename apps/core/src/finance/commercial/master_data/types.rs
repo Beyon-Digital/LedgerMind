@@ -399,6 +399,12 @@ pub struct CatalogItem {
     pub item_kind: CatalogItemKind,
     pub uom_code: Option<String>,
     pub status: CatalogItemStatus,
+    /// HSN (goods) or SAC (services): 4, 6 or 8 digits.
+    pub hsn_sac: Option<String>,
+    /// Lowercase slug the tax packs' determination rules match on.
+    pub tax_category: Option<String>,
+    /// The stock item this item is tracked as (`inv_items`), if any.
+    pub inv_item_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub row_version: i64,
@@ -805,6 +811,20 @@ pub struct CatalogItemSpec {
     /// Optional price row — upserted under (item, list, currency,
     /// valid_from) when provided.
     pub price: Option<PriceInput>,
+    /// `None` leaves the stored value, `Some("")` clears it, `Some(code)` sets
+    /// it (4, 6 or 8 digits).
+    pub hsn_sac: Option<String>,
+    /// `None` leaves the stored value, `Some("")` clears it, `Some(slug)` sets it.
+    pub tax_category: Option<String>,
+}
+
+/// `commercial.catalog.link_stock` input: link (or, with `None`, unlink) the
+/// stock item a catalog item is tracked as.
+#[derive(Debug, Clone)]
+pub struct CatalogLinkSpec {
+    pub catalog_item_id: Uuid,
+    pub inv_item_id: Option<Uuid>,
+    pub expected_version: i64,
 }
 
 /// A unit-of-measure ensure alongside a catalog upsert.

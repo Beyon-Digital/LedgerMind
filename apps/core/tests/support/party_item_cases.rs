@@ -11,11 +11,14 @@ use core_lib::auth::TenantContext;
 use core_lib::db::DbRegistry;
 use core_lib::finance::authorization::ResolvedExecutionContext;
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::master_data::import::{
+    BulkPatch, CommitRow, ImportRow, PreviewItem,
+};
 use core_lib::finance::commercial::master_data::service as md;
 use core_lib::finance::commercial::master_data::types::{
-    AddressInput, AddressKind, ChannelInput, ChannelKind, PartyClearField, PartyCreateSpec,
-    PartyKind, PartyMergeSpec, PartyRoleKind, PartyStatus, PartyUpdateSpec, TaxIdentityInput,
-    TaxIdentityKey, TaxTreatment, TermsSpec,
+    AddressInput, AddressKind, CatalogItemKind, CatalogItemSpec, CatalogLinkSpec, ChannelInput,
+    ChannelKind, PartyClearField, PartyCreateSpec, PartyKind, PartyMergeSpec, PartyRoleKind,
+    PartyStatus, PartyUpdateSpec, TaxIdentityInput, TaxIdentityKey, TaxTreatment, TermsSpec,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
 use serde_json::Value as Json;
@@ -1263,4 +1266,670 @@ pub async fn p11_reactivating_restores_the_same_party(reg: &DbRegistry, t: &Tena
     let p = get_party(reg, t, &id.to_string()).await;
     assert_eq!(p["channels"].as_array().unwrap().len(), 1, "history intact");
     assert_eq!(p["row_version"], v + 2);
+}
+
+// ---------------------------------------------------------------------------
+// P12 — the import preview writes nothing; the commit applies exactly the
+// previewed create and update rows; a re-import creates nothing.
+// ---------------------------------------------------------------------------
+async fn preview_rows(reg: &DbRegistry, t: &Tenant, rows: &[ImportRow]) -> Vec<PreviewItem> {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let out =
+        core_lib::finance::commercial::master_data::import::preview(&tx, t.ctx.entity_id(), rows)
+            .await
+            .expect("preview");
+    tx.rollback().await.ok();
+    out
+}
+
+fn irow(row: i64, name: &str) -> ImportRow {
+    ImportRow {
+        row,
+        name: name.into(),
+        roles: vec!["CUSTOMER".into()],
+        ..Default::default()
+    }
+}
+
+fn commit_rows(rows: &[ImportRow], items: &[PreviewItem]) -> Vec<CommitRow> {
+    items
+        .iter()
+        .filter(|i| i.action == "create" || (i.action == "update" && !i.changes.is_empty()))
+        .map(|i| CommitRow {
+            row: rows.iter().find(|r| r.row == i.row).unwrap().clone(),
+            create: i.action == "create",
+            party_id: i.party_id,
+            expected_version: i.row_version,
+        })
+        .collect()
+}
+
+pub async fn p12_import_previews_without_writing_and_commits_exactly_the_preview(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    make_terms(reg, t, "NET30", 30).await;
+    let mut acme = spec("Acme Traders");
+    acme.tax_identities = vec![tax("IN", "GSTIN", "27AAPFU0939F1ZV")];
+    make_party(reg, t, "p12-acme", acme).await;
+    make_party(reg, t, "p12-bright", spec("Bright Supplies")).await;
+
+    let mut new = irow(2, "Cobalt Works");
+    new.email = Some("hello@cobalt.test".into());
+    new.tax_number = Some("06AAACM5586C1ZL".into());
+    new.payment_terms = Some("NET30".into());
+    new.credit_limit = Some("1000".into());
+    new.address_line1 = Some("4 Forge Lane".into());
+    new.address_region = Some("Karnataka".into());
+    let mut by_tax = irow(3, "Acme Traders Pvt Ltd");
+    by_tax.tax_number = Some("27AAPFU0939F1ZV".into());
+    by_tax.email = Some("ap@acme.test".into());
+    let mut by_name = irow(4, "BRIGHT supplies");
+    by_name.phone = Some("+91 80 5550103".into());
+    let no_name = irow(5, "");
+    let repeat = {
+        let mut r = irow(6, "Cobalt Works");
+        r.tax_number = Some("06AAACM5586C1ZL".into());
+        r
+    };
+    let mut bad_terms = irow(7, "Delta Co");
+    bad_terms.payment_terms = Some("NET99".into());
+    let rows = vec![new, by_tax, by_name, no_name, repeat, bad_terms];
+
+    let parties_before = count(reg, t, "SELECT count(*) AS n FROM parties").await;
+    let first = preview_rows(reg, t, &rows).await;
+    let second = preview_rows(reg, t, &rows).await;
+    assert_eq!(first, second, "the same file previews the same way");
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before,
+        "preview writes nothing"
+    );
+    let actions: Vec<_> = first.iter().map(|i| i.action).collect();
+    assert_eq!(
+        actions,
+        vec![
+            "create",
+            "update",
+            "update",
+            "invalid",
+            "duplicate",
+            "invalid"
+        ],
+        "{first:#?}"
+    );
+    assert_eq!(
+        first[1].changes,
+        vec!["email"],
+        "matched by tax number; only the email differs"
+    );
+    assert_eq!(
+        first[2].changes,
+        vec!["phone"],
+        "matched by normalized name"
+    );
+    assert!(first[3].errors[0].contains("Name is required"));
+    assert!(
+        first[4].errors[0].contains("row 2"),
+        "repeat in the file points at the first row"
+    );
+    assert!(first[5].errors[0].contains("NET99"));
+
+    // Commit exactly the previewed create and update rows.
+    let chosen = commit_rows(&rows, &first);
+    assert_eq!(chosen.len(), 3);
+    let echo = serde_json::json!({"rows": chosen.iter().map(|c| c.row.row).collect::<Vec<_>>()});
+    let out = committed(
+        md::import_party_rows(reg, &t.ctx, "p12-import", echo.clone(), chosen.clone())
+            .await
+            .expect("import"),
+        "import",
+    );
+    assert_eq!(
+        (out["created"].as_i64(), out["updated"].as_i64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before + 1
+    );
+    let cobalt = count(reg, t, "SELECT count(*) AS n FROM parties p JOIN party_addresses a USING (party_id) JOIN party_contact_channels c USING (party_id) JOIN party_tax_identities x USING (party_id) WHERE p.display_name = 'Cobalt Works' AND p.credit_limit = 1000 AND p.default_payment_terms_id IS NOT NULL").await;
+    assert_eq!(cobalt, 1, "the new record carries every imported cell");
+
+    // The same file again: nothing is new, nothing changes.
+    let again = preview_rows(reg, t, &rows).await;
+    let actions: Vec<_> = again.iter().map(|i| i.action).collect();
+    assert_eq!(actions[..3], ["update", "update", "update"], "{again:#?}");
+    assert!(
+        again[..3].iter().all(|i| i.changes.is_empty()),
+        "already up to date: {again:#?}"
+    );
+    assert!(
+        commit_rows(&rows, &again).is_empty(),
+        "there is nothing left to import"
+    );
+    // Replaying the first commit returns its receipt and does not import twice.
+    let replay = md::import_party_rows(reg, &t.ctx, "p12-import", echo, chosen)
+        .await
+        .expect("replay");
+    assert!(matches!(replay, Execution::Replay { .. }));
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        parties_before + 1
+    );
+
+    // Atomic: one bad row among good ones imports none of them.
+    let (_, version) = make_party(reg, t, "p12-edge", spec("Edge Co")).await;
+    let mut good = irow(2, "Fresh Co One");
+    good.email = Some("one@fresh.test".into());
+    let mut stale = irow(3, "Edge Co");
+    stale.phone = Some("+91 11 5550104".into());
+    let before = count(reg, t, "SELECT count(*) AS n FROM parties").await;
+    let all_or_nothing = vec![
+        CommitRow {
+            row: good,
+            create: true,
+            party_id: None,
+            expected_version: None,
+        },
+        CommitRow {
+            row: stale,
+            create: false,
+            party_id: Some(
+                uuid::Uuid::parse_str(
+                    &text_of(
+                        reg,
+                        t,
+                        "SELECT party_id::text AS v FROM parties WHERE display_name = 'Edge Co'",
+                    )
+                    .await,
+                )
+                .unwrap(),
+            ),
+            expected_version: Some(version + 9),
+        },
+    ];
+    assert!(refused(
+        &md::import_party_rows(
+            reg,
+            &t.ctx,
+            "p12-atomic",
+            serde_json::json!({}),
+            all_or_nothing
+        )
+        .await
+    ));
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM parties").await,
+        before,
+        "nothing was imported"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P13 — bulk edit applies to every current party and skips, rather than fails on, the rest.
+// ---------------------------------------------------------------------------
+pub async fn p13_bulk_update_applies_and_reports_skipped_parties(reg: &DbRegistry, t: &Tenant) {
+    let (a, av) = make_party(reg, t, "p13-a", spec("Bulk A")).await;
+    let (b, bv) = make_party(reg, t, "p13-b", spec("Bulk B")).await;
+    let (c, cv) = make_party(reg, t, "p13-c", spec("Bulk C")).await;
+    // C moves on after the list was read.
+    let mut u = update(c, cv);
+    u.notes = Some("changed elsewhere".into());
+    committed(
+        md::update_party(reg, &t.ctx, "p13-move", u).await.unwrap(),
+        "move",
+    );
+
+    let patch = BulkPatch {
+        status: Some(PartyStatus::Inactive),
+        add_roles: vec![PartyRoleKind::Payee],
+        ..Default::default()
+    };
+    let out = committed(
+        md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-bulk",
+            serde_json::json!({}),
+            vec![(a, av), (b, bv), (c, cv)],
+            patch,
+        )
+        .await
+        .expect("bulk"),
+        "bulk",
+    );
+    assert_eq!(out["updated"].as_array().unwrap().len(), 2);
+    let skipped = out["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["party_id"], c.to_string());
+    assert!(
+        skipped[0]["reason"].as_str().unwrap().contains("parties"),
+        "{skipped:?}"
+    );
+    for id in [a, b] {
+        let p = get_party(reg, t, &id.to_string()).await;
+        assert_eq!(p["status"], "INACTIVE");
+        assert_eq!(p["roles"], serde_json::json!(["CUSTOMER", "PAYEE"]));
+    }
+    let untouched = get_party(reg, t, &c.to_string()).await;
+    assert_eq!(
+        untouched["status"], "ACTIVE",
+        "a skipped party is left exactly as it was"
+    );
+    assert_eq!(untouched["row_version"], cv + 1);
+
+    // Removing a party's only role is skipped, not applied halfway.
+    let (d, dv) = make_party(reg, t, "p13-d", spec("Bulk D")).await;
+    let out = committed(
+        md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-roles",
+            serde_json::json!({"n": 2}),
+            vec![(d, dv)],
+            BulkPatch {
+                remove_roles: vec![PartyRoleKind::Customer],
+                status: Some(PartyStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap(),
+        "roles",
+    );
+    assert_eq!(out["updated"].as_array().unwrap().len(), 0);
+    assert!(out["skipped"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("party_needs_at_least_one_role"));
+    let d_after = get_party(reg, t, &d.to_string()).await;
+    assert_eq!(
+        (d_after["status"].as_str(), d_after["row_version"].as_i64()),
+        (Some("ACTIVE"), Some(dv))
+    );
+
+    // An empty patch is refused.
+    assert!(refused(
+        &md::bulk_update_parties(
+            reg,
+            &t.ctx,
+            "p13-empty",
+            serde_json::json!({"n": 3}),
+            vec![(d, dv)],
+            BulkPatch::default()
+        )
+        .await
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// P14 + P15 — one item master: HSN/SAC and tax category on the item, at most one
+// stock item per catalog item, and editing an item never rewrites a document line.
+// ---------------------------------------------------------------------------
+fn item_spec(
+    sku: &str,
+    label: &str,
+    kind: CatalogItemKind,
+    hsn: Option<&str>,
+    category: Option<&str>,
+) -> CatalogItemSpec {
+    CatalogItemSpec {
+        sku: sku.into(),
+        label: label.into(),
+        description: String::new(),
+        item_kind: kind,
+        uom: None,
+        price: None,
+        hsn_sac: hsn.map(str::to_string),
+        tax_category: category.map(str::to_string),
+    }
+}
+
+async fn catalog_rows(reg: &DbRegistry, t: &Tenant) -> Vec<Json> {
+    read(
+        reg,
+        t,
+        "list_catalog_items",
+        vec![
+            text(&t.ctx.entity_id().to_string()),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::BigInt(Some(50)),
+        ],
+    )
+    .await
+}
+
+pub async fn p14_item_master_links_codes_and_stock(reg: &DbRegistry, t: &Tenant) {
+    let entity = t.ctx.entity_id();
+    let up = |key: &str, spec: CatalogItemSpec| {
+        let key = key.to_string();
+        async move { md::upsert_catalog_item(reg, &t.ctx, &key, spec).await }
+    };
+
+    // HSN/SAC is 4, 6 or 8 digits; a category is a lowercase slug. Nothing is stored on refusal.
+    for (i, bad) in ["847", "84711", "847112345", "84A1", " 8471"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            refused(
+                &up(
+                    &format!("p14-hsn-{i}"),
+                    item_spec("BAD-1", "Bad", CatalogItemKind::Good, Some(bad), None)
+                )
+                .await
+            ),
+            "{bad}"
+        );
+    }
+    for (i, bad) in ["Goods", "1goods", "has space", "x".repeat(32).as_str()]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            refused(
+                &up(
+                    &format!("p14-cat-{i}"),
+                    item_spec("BAD-2", "Bad", CatalogItemKind::Good, None, Some(bad))
+                )
+                .await
+            ),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        count(reg, t, "SELECT count(*) AS n FROM catalog_items").await,
+        0,
+        "refusals store nothing"
+    );
+
+    // Stored, left alone when absent, cleared by an empty string.
+    let out = committed(
+        up(
+            "p14-1",
+            item_spec(
+                "WID-1",
+                "Widget",
+                CatalogItemKind::Good,
+                Some("8471"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "create",
+    );
+    let item_id: uuid::Uuid = out["catalog_item_id"].as_str().unwrap().parse().unwrap();
+    let rows = catalog_rows(reg, t).await;
+    assert_eq!(
+        (
+            rows[0]["hsn_sac"].as_str(),
+            rows[0]["tax_category"].as_str()
+        ),
+        (Some("8471"), Some("goods"))
+    );
+    committed(
+        up(
+            "p14-2",
+            item_spec("WID-1", "Widget renamed", CatalogItemKind::Good, None, None),
+        )
+        .await
+        .unwrap(),
+        "rename keeps codes",
+    );
+    let rows = catalog_rows(reg, t).await;
+    assert_eq!(rows[0]["label"], "Widget renamed");
+    assert_eq!(
+        rows[0]["hsn_sac"], "8471",
+        "an absent value leaves the stored one"
+    );
+    let out = committed(
+        up(
+            "p14-3",
+            item_spec(
+                "WID-1",
+                "Widget renamed",
+                CatalogItemKind::Good,
+                Some(""),
+                Some(""),
+            ),
+        )
+        .await
+        .unwrap(),
+        "clear",
+    );
+    let rows = catalog_rows(reg, t).await;
+    assert!(rows[0]["hsn_sac"].is_null() && rows[0]["tax_category"].is_null());
+    let mut version = out["row_version"].as_i64().unwrap();
+    committed(
+        up(
+            "p14-4",
+            item_spec(
+                "WID-1",
+                "Widget renamed",
+                CatalogItemKind::Good,
+                Some("847130"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "restore",
+    );
+    version += 1;
+
+    // Stock items to link to.
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO chart_of_accounts(account_number, account_name, account_type) VALUES \
+              ('1200','Inventory','ASSET'),('5000','Cost of goods sold','EXPENSE'),('5100','Stock adjustments','EXPENSE'); \
+             INSERT INTO inv_items(item_id, entity_id, sku, name, base_uom, stock_policy, inventory_account_id, cogs_account_id, adjustment_account_id, created_command_id) \
+              SELECT v.id::uuid, '{entity}', v.sku, v.name, 'EA', 'NON_NEGATIVE', \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '1200'), \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '5000'), \
+                     (SELECT id FROM chart_of_accounts WHERE account_number = '5100'), \
+                     'cccccccc-0000-0000-0000-000000000001' \
+              FROM (VALUES ('aaaaaaaa-1111-0000-0000-000000000001','WID-1','Widget stock'), \
+                           ('aaaaaaaa-1111-0000-0000-000000000002','OTHER-1','Other stock')) AS v(id, sku, name);"
+        ),
+    )
+    .await;
+    let stock = uuid::Uuid::parse_str("aaaaaaaa-1111-0000-0000-000000000001").unwrap();
+    let other = uuid::Uuid::parse_str("aaaaaaaa-1111-0000-0000-000000000002").unwrap();
+    let link = |key: &str, inv: Option<uuid::Uuid>, v: i64| {
+        let key = key.to_string();
+        async move {
+            md::link_catalog_stock(
+                reg,
+                &t.ctx,
+                &key,
+                CatalogLinkSpec {
+                    catalog_item_id: item_id,
+                    inv_item_id: inv,
+                    expected_version: v,
+                },
+            )
+            .await
+        }
+    };
+    assert!(
+        refused(&link("p14-l1", Some(other), version).await),
+        "a stock item with another SKU is refused"
+    );
+    assert!(
+        refused(&link("p14-l2", Some(stock), version + 7).await),
+        "a stale version is refused"
+    );
+    assert!(
+        refused(&link("p14-l3", Some(uuid::Uuid::new_v4()), version).await),
+        "an unknown stock item is refused"
+    );
+    // A service cannot be tracked in stock.
+    let svc = committed(
+        up(
+            "p14-svc",
+            item_spec(
+                "SVC-1",
+                "Consulting",
+                CatalogItemKind::Service,
+                Some("998314"),
+                Some("services"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "service",
+    );
+    let svc_id: uuid::Uuid = svc["catalog_item_id"].as_str().unwrap().parse().unwrap();
+    assert!(refused(
+        &md::link_catalog_stock(
+            reg,
+            &t.ctx,
+            "p14-l4",
+            CatalogLinkSpec {
+                catalog_item_id: svc_id,
+                inv_item_id: Some(stock),
+                expected_version: svc["row_version"].as_i64().unwrap()
+            },
+        )
+        .await
+    ));
+
+    let out = committed(
+        link("p14-link", Some(stock), version).await.unwrap(),
+        "link",
+    );
+    assert_eq!(out["inv_item_id"], stock.to_string());
+    let rows = catalog_rows(reg, t).await;
+    let widget = rows.iter().find(|r| r["sku"] == "WID-1").unwrap();
+    assert_eq!(widget["inv_item_id"], stock.to_string());
+    assert_eq!(widget["stock_name"], "Widget stock");
+    // A stock item belongs to at most one catalog item, even past the command checks.
+    let direct = reg.dedicated_tenant_pool_connection().await.unwrap();
+    let tx = direct.begin().await.unwrap();
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .unwrap();
+    let dup = tx
+        .execute_unprepared(&format!(
+            "UPDATE catalog_items SET inv_item_id = '{stock}' WHERE sku = 'SVC-1'"
+        ))
+        .await;
+    assert!(
+        dup.is_err(),
+        "the database refuses a second catalog item for one stock item"
+    );
+    tx.rollback().await.ok();
+    // The reverse link shows on the stock list.
+    let stock_rows = read(
+        reg,
+        t,
+        "list_items",
+        vec![
+            text(&entity.to_string()),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::String(None),
+            Value::BigInt(Some(50)),
+        ],
+    )
+    .await;
+    let s = stock_rows.iter().find(|r| r["sku"] == "WID-1").unwrap();
+    assert_eq!(s["catalog_item_id"], item_id.to_string());
+    assert!(
+        stock_rows.iter().find(|r| r["sku"] == "OTHER-1").unwrap()["catalog_item_id"].is_null()
+    );
+
+    // Unlink.
+    let out = committed(
+        link("p14-unlink", None, version + 1).await.unwrap(),
+        "unlink",
+    );
+    assert!(out["inv_item_id"].is_null());
+}
+
+pub async fn p15_editing_an_item_never_rewrites_a_document_line(reg: &DbRegistry, t: &Tenant) {
+    let entity = t.ctx.entity_id();
+    let out = committed(
+        md::upsert_catalog_item(
+            reg,
+            &t.ctx,
+            "p15-item",
+            item_spec(
+                "LINE-1",
+                "Line item",
+                CatalogItemKind::Good,
+                Some("8471"),
+                Some("goods"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "item",
+    );
+    let item_id = out["catalog_item_id"].as_str().unwrap().to_string();
+    let (party, _) = make_party(reg, t, "p15-party", spec("Line Customer")).await;
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO commercial_headers_v2(header_id, entity_id, document_kind, status, party_id, temporary_ref, currency, created_command_id, created_by_kind, created_by_id) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000c1','{entity}','INVOICE','DRAFT','{party}','DRAFT-P15','INR','cccccccc-0000-0000-0000-000000000002','USER','dddddddd-0000-0000-0000-000000000001'); \
+             INSERT INTO commercial_lines_v2(line_id, header_id, entity_id, ordinal, description, catalog_item_id, uom_code, quantity, unit_price, extended, tax_base, net_amount, tax_amount, gross_amount) \
+              VALUES ('eeeeeeee-0000-0000-0000-0000000000d1','eeeeeeee-0000-0000-0000-0000000000c1','{entity}',1,'Line item as typed','{item_id}',NULL,2,100,200,200,200,36,236);"
+        ),
+    )
+    .await;
+    let fingerprint = "SELECT md5(l::text) AS v FROM commercial_lines_v2 l WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'";
+    let before = text_of(reg, t, fingerprint).await;
+    // Change everything about the item.
+    committed(
+        md::upsert_catalog_item(
+            reg,
+            &t.ctx,
+            "p15-edit",
+            item_spec(
+                "LINE-1",
+                "Renamed completely",
+                CatalogItemKind::Good,
+                Some("998314"),
+                Some("services"),
+            ),
+        )
+        .await
+        .unwrap(),
+        "edit",
+    );
+    assert_eq!(
+        text_of(reg, t, fingerprint).await,
+        before,
+        "the line is byte-identical after the item changed"
+    );
+    assert_eq!(
+        text_of(reg, t, "SELECT catalog_item_id::text AS v FROM commercial_lines_v2 WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'").await,
+        item_id,
+        "the line still names its item"
+    );
+    assert_eq!(
+        text_of(reg, t, "SELECT description AS v FROM commercial_lines_v2 WHERE line_id = 'eeeeeeee-0000-0000-0000-0000000000d1'").await,
+        "Line item as typed"
+    );
 }

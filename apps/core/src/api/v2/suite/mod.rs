@@ -24,6 +24,9 @@ pub static OPS: &[&str] = &[
     "close.period.request_reopen",
     "close.fiscal_year.open",
     crate::finance::commercial::master_data::OP_PARTY_MERGE,
+    crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
+    crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
+    crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
 ];
 /// Reads live in [`reads::READS`]; this alias keeps the capability report's
 /// `suite::READS` chain simple.
@@ -83,6 +86,147 @@ async fn merge_party(State(state): State<AppState>, headers: HeaderMap, body: By
                     expected_target_version: c.i64("expected_target_version")?,
                 };
                 Ok(crate::finance::commercial::master_data::merge_parties(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `commercial.party.import_rows` — the confirmed rows of a CSV import.
+async fn import_party_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{CommitRow, MAX_ROWS};
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_PARTY_IMPORT_ROWS,
+        |c| {
+            Box::pin(async move {
+                let items = c
+                    .payload
+                    .get("rows")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| ApiErr::invalid_field("rows", "expected_array"))?;
+                if items.is_empty() || items.len() > MAX_ROWS {
+                    return Err(ApiErr::invalid_field("rows", "batch_size"));
+                }
+                let rows = items
+                    .iter()
+                    .map(CommitRow::from_json)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| ApiErr::invalid_field("rows", e))?;
+                Ok(crate::finance::commercial::master_data::import_party_rows(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    c.payload.clone(),
+                    rows,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
+/// `commercial.party.bulk_update` — one patch for many parties.
+async fn bulk_update_parties(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{BulkPatch, MAX_ROWS};
+    use crate::finance::commercial::master_data::types::{
+        PartyRoleKind, PartyStatus, TaxTreatment,
+    };
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_PARTY_BULK_UPDATE,
+        |c| {
+            Box::pin(async move {
+                let list = c
+                    .payload
+                    .get("parties")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(|| ApiErr::invalid_field("parties", "expected_array"))?;
+                if list.is_empty() || list.len() > MAX_ROWS {
+                    return Err(ApiErr::invalid_field("parties", "batch_size"));
+                }
+                let targets = list
+                    .iter()
+                    .map(|p| {
+                        Ok((
+                            wire::uuid_field(p, "party_id")?,
+                            wire::i64_field(p, "expected_version")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, ApiErr>>()?;
+                let roles = |field: &str| -> Result<Vec<PartyRoleKind>, ApiErr> {
+                    wire::opt_list_field(c.payload, field, wire::enum_v::<PartyRoleKind>)
+                        .map(Option::unwrap_or_default)
+                };
+                let patch = BulkPatch {
+                    status: wire::opt_enum_field::<PartyStatus>(c.payload, "status")?,
+                    add_roles: roles("add_roles")?,
+                    remove_roles: roles("remove_roles")?,
+                    default_payment_terms_id: wire::opt_uuid_field(
+                        c.payload,
+                        "default_payment_terms_id",
+                    )?,
+                    default_currency: wire::opt_string_field(c.payload, "default_currency")?,
+                    tax_treatment: wire::opt_enum_field::<TaxTreatment>(
+                        c.payload,
+                        "tax_treatment",
+                    )?,
+                };
+                Ok(
+                    crate::finance::commercial::master_data::bulk_update_parties(
+                        c.registry,
+                        c.ctx,
+                        c.key(),
+                        c.payload.clone(),
+                        targets,
+                        patch,
+                    )
+                    .await?,
+                )
+            })
+        },
+    )
+    .await
+}
+
+/// `commercial.catalog.link_stock` — link a catalog item to its stock item.
+async fn link_catalog_stock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        crate::finance::commercial::master_data::OP_CATALOG_LINK_STOCK,
+        |c| {
+            Box::pin(async move {
+                let spec = crate::finance::commercial::master_data::CatalogLinkSpec {
+                    catalog_item_id: c.uuid("catalog_item_id")?,
+                    inv_item_id: wire::opt_uuid_field(c.payload, "inv_item_id")?,
+                    expected_version: c.i64("expected_version")?,
+                };
+                Ok(crate::finance::commercial::master_data::link_catalog_stock(
                     c.registry,
                     c.ctx,
                     c.key(),
@@ -160,5 +304,17 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/commercial.party.merge",
             post(merge_party),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.import_rows",
+            post(import_party_rows),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.party.bulk_update",
+            post(bulk_update_parties),
+        )
+        .route(
+            "/api/v2/finance/commands/commercial.catalog.link_stock",
+            post(link_catalog_stock),
         )
 }

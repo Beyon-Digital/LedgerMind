@@ -75,11 +75,11 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 5.2 A catalog item MAY be linked to exactly one stock item (`inv_items`), and a stock item SHALL be linked to at most one catalog item. WHEN linked, the stock item's SKU SHALL equal the catalog SKU, and the link SHALL be refused otherwise.
 
-5.3 WHEN a catalog item of kind `GOOD` is created with a request to track stock THEN the system SHALL create the stock item and the link in the same command; a `SERVICE` SHALL never be linked to stock.
+5.3 A person SHALL be able to link a catalog item of kind `GOOD` to an existing stock item from the item screen, and to unlink it. A `SERVICE` SHALL never be linked to stock. Creating the stock item itself (warehouses, accounts, opening stock) belongs to the inventory screens of roadmap Phase 6, so the link command takes an existing stock item and does not create one.
 
 5.4 WHEN an invoice or bill line is entered THEN a person SHALL be able to pick a catalog item through the searchable picker, which SHALL fill description, unit of measure, default price (for the document currency, where one exists), HSN/SAC and tax category. The line SHALL keep `catalog_item_id`, and issued documents SHALL keep it unchanged.
 
-5.5 An item change SHALL never rewrite a posted line: a document line SHALL keep its own description, price, HSN/SAC and tax category as issued.
+5.5 An item change SHALL never rewrite a posted or draft line: a document line keeps the description, quantity, price and item reference it was entered with. The HSN/SAC and tax category in force when a document is issued are stamped on its tax rows by the tax determination of roadmap Phase 5c, which reads them from the item.
 
 ## 6. Authorization and audit
 

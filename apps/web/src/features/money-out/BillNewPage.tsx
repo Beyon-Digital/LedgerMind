@@ -28,6 +28,8 @@ import { navigate } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { PayeePicker, type PayeeOption } from "../suite/PayeePicker";
 import { failureMessage, succeeded } from "../suite/api";
+import { priceFor, trimPrice } from "../items/itemModel";
+import { ItemPicker } from "../suite/ItemPicker";
 import { AddVendorDialog } from "./AddVendorDialog";
 import {
   draftHeaderId,
@@ -86,6 +88,7 @@ export function BillNewPage(): React.JSX.Element {
     quantity: "1",
     unitPrice: "",
     account: null,
+    catalogItem: null,
   });
 
   const [vendor, setVendor] = useState<PickerItem | null>(null);
@@ -390,6 +393,20 @@ export function BillNewPage(): React.JSX.Element {
                   aria-label={`Line ${index + 1}`}
                   className="flex flex-col gap-3 border-b border-border py-4 first:pt-0"
                 >
+                  <ItemPicker
+                    value={line.catalogItem ?? null}
+                    disabled={disabled || locked}
+                    onChange={(choice) => {
+                      const price = choice && currency ? priceFor(choice.item, currency) : null;
+                      updateLine(line.rowId, {
+                        catalogItem: choice,
+                        ...(choice && !line.description.trim()
+                          ? { description: choice.item.label }
+                          : {}),
+                        ...(price && !line.unitPrice.trim() ? { unitPrice: trimPrice(price) } : {}),
+                      });
+                    }}
+                  />
                   <div className="flex items-end gap-2">
                     <Field
                       label="Description"

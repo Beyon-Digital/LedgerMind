@@ -11,10 +11,11 @@
 //! Rows are produced by Postgres (`to_jsonb`) so the response keys are the SQL
 //! column aliases written below.
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::Router;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, Value as DbValue};
@@ -34,6 +35,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "commercial",
         "get_party",
         "/api/v2/finance/reads/commercial/get_party",
+    ),
+    (
+        "commercial",
+        "preview_party_import",
+        "/api/v2/finance/reads/commercial/preview_party_import",
     ),
     (
         "commercial",
@@ -257,14 +263,25 @@ LIMIT $10
 pub const Q_LIST_CATALOG_ITEMS: ReadSql = ReadSql {
     name: "list_catalog_items",
     sql: r#"
-SELECT catalog_item_id::text AS catalog_item_id, sku, label, description,
-       item_kind, uom_code, status, row_version
-FROM catalog_items
-WHERE entity_id = $1::uuid
-  AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR item_kind = $3::text)
-  AND ($4::text IS NULL OR sku ILIKE $4::text OR label ILIKE $4::text)
-  AND ($5::text IS NULL OR (sku, catalog_item_id::text) > ($5::text, $6::text))
+SELECT c.catalog_item_id::text AS catalog_item_id, c.sku, c.label, c.description,
+       c.item_kind, c.uom_code, c.status, c.row_version,
+       c.hsn_sac, c.tax_category, c.inv_item_id::text AS inv_item_id,
+       (SELECT i.name FROM inv_items i WHERE i.item_id = c.inv_item_id) AS stock_name,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'currency', x.currency, 'unit_price', x.unit_price::text)
+                 ORDER BY x.currency)
+                 FROM (SELECT DISTINCT ON (p.currency) p.currency, p.unit_price
+                         FROM prices p
+                        WHERE p.catalog_item_id = c.catalog_item_id AND p.price_list = 'BASE'
+                          AND p.valid_from <= CURRENT_DATE
+                          AND (p.valid_to IS NULL OR p.valid_to >= CURRENT_DATE)
+                        ORDER BY p.currency, p.valid_from DESC) x), '[]'::jsonb) AS prices
+FROM catalog_items c
+WHERE c.entity_id = $1::uuid
+  AND ($2::text IS NULL OR c.status = $2::text)
+  AND ($3::text IS NULL OR c.item_kind = $3::text)
+  AND ($4::text IS NULL OR c.sku ILIKE $4::text OR c.label ILIKE $4::text)
+  AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
 LIMIT $7
 "#,
     order: "sku, catalog_item_id",
@@ -310,6 +327,8 @@ pub const Q_LIST_ITEMS: ReadSql = ReadSql {
     name: "list_items",
     sql: r#"
 SELECT i.item_id::text AS item_id, i.sku, i.name, i.base_uom, i.lifecycle, i.row_version,
+       (SELECT c.catalog_item_id::text FROM catalog_items c
+         WHERE c.inv_item_id = i.item_id) AS catalog_item_id,
        COALESCE((SELECT SUM(b.qty_physical) FROM inv_stock_balances b
                   WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS qty_on_hand,
        COALESCE((SELECT SUM(b.qty_reserved) FROM inv_stock_balances b
@@ -668,6 +687,55 @@ async fn find_party_duplicates(
                 found.iter().map(duplicate_json).collect(),
                 None,
             ))
+        })
+    })
+    .await
+}
+
+/// `commercial/preview_party_import` — classify the rows of a CSV import
+/// WITHOUT writing: `create`, `update` (with the fields that would change),
+/// `duplicate` or `invalid`. A read, so it runs in a read-only transaction; the
+/// parsed rows travel in a POST body because they do not fit a query string.
+async fn preview_party_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{self, ImportRow, MAX_ROWS};
+    let rows: Result<Vec<ImportRow>, ApiErr> = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| ApiErr::invalid_field("body", "expected_json"))
+        .and_then(|v| {
+            let items = v
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ApiErr::invalid_field("rows", "expected_array"))?;
+            if items.is_empty() || items.len() > MAX_ROWS {
+                return Err(ApiErr::invalid_field("rows", "batch_size"));
+            }
+            items
+                .iter()
+                .map(ImportRow::from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ApiErr::invalid_field("rows", e))
+        });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let items = import::preview(tx, r.entity(), &rows).await?;
+            let count = |action: &str| items.iter().filter(|i| i.action == action).count();
+            Ok(json!({
+                "items": items.iter().map(import::PreviewItem::to_json).collect::<Vec<_>>(),
+                "counts": {
+                    "create": count("create"),
+                    "update": count("update"),
+                    "duplicate": count("duplicate"),
+                    "invalid": count("invalid"),
+                },
+            }))
         })
     })
     .await
@@ -1187,6 +1255,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/commercial/find_party_duplicates",
             get(find_party_duplicates),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/preview_party_import",
+            post(preview_party_import),
         )
         .route(
             "/api/v2/finance/reads/commercial/list_beneficiaries",
