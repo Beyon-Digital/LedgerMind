@@ -9,7 +9,9 @@
 //! subscribes to after replaying durable events from SQL; `dispatch` decides,
 //! by run origin, whether a continuation is spawned by the API (chat) or
 //! enqueued for the worker (trigger); `lane` is that worker lane, which claims
-//! `agent.run` jobs and runs every model turn of a trigger run.
+//! `agent.run` jobs and runs every model turn of a trigger run;
+//! `trigger_context` shows a document trigger run the one document it was
+//! started for, as quoted data.
 
 pub mod attachments;
 pub mod context;
@@ -20,4 +22,5 @@ pub mod prompt;
 pub mod runner;
 pub mod store;
 pub mod stream;
+pub mod trigger_context;
 pub mod types;

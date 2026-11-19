@@ -1732,6 +1732,11 @@ async fn build_chat(
     }) {
         messages.push(dsir::Message::user(turn));
     }
+    // A document trigger run is shown the one document it was started for, as
+    // quoted data, before its fixed instruction. Other runs get nothing here.
+    if let Some(document) = super::trigger_context::render(registry, ctx, run).await {
+        messages.push(document);
+    }
     let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
         .await
         .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;

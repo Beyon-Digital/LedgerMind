@@ -21,6 +21,9 @@
 //! - **`lifecycle`** — legal hold + the one-way redaction tombstone (the
 //!   only mutable columns); deleting evidence is not an API.
 //! - **`provenance`** — bounded ancestors/descendants walks over the edges.
+//! - **`triggers`** — the document-trigger hook: the parser job offers its
+//!   own usable extraction to the workspace's document trigger in the same
+//!   transaction (never from the member-callable `extraction.record`).
 //! - **`service`** — the public entrypoints: writes execute inside
 //!   `uow::execute` as `evidence.*`/`extraction.*` commands (receipts,
 //!   effects, audit); reads route through the tenant connection with the
@@ -43,6 +46,7 @@ pub mod provenance;
 pub mod refs;
 pub mod resolver;
 pub mod service;
+pub mod triggers;
 pub mod types;
 pub mod versions;
 

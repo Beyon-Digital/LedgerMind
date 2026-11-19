@@ -1303,6 +1303,78 @@ fn cases() -> Vec<Case> {
                 )
             }
         ),
+        // ── Phase 2c-5: a document trigger run whose pinned document cannot be
+        // read (here: no canonical lane to read it through) is not shown any
+        // document. The model gets only the fixed refusal, which tells it to
+        // write nothing, and none of the document's data block exists.
+        case!(
+            "document_trigger_run_without_a_readable_document_is_told_to_write_nothing",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                    "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-doc', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                    fx.schema,
+                    fx.tenant,
+                    uuid::Uuid::new_v4(),
+                    uuid::Uuid::new_v4()
+                ))
+                .await;
+                let (run, created) = store::create_trigger_run(
+                    &fx.registry,
+                    &ctx,
+                    store::NewTriggerRun {
+                        automation_id: automation,
+                        kind: core_lib::copilot::conversations::types::TriggerKind::DocumentRegistered,
+                        entity_id: uuid::Uuid::new_v4(),
+                        subject: json!({
+                            "evidence_id": uuid::Uuid::new_v4().to_string(),
+                            "evidence_version_id": uuid::Uuid::new_v4().to_string(),
+                            "extraction_run_id": uuid::Uuid::new_v4().to_string(),
+                        }),
+                        dedupe_key: "eval:trigger:document:unreadable".to_string(),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                let (engine, model) = scripted_engine(
+                    &fx,
+                    vec![AssistantContent::text("The document could not be read.")],
+                )
+                .await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let history = format!("{:?}", request.chat_history);
+                ensure(
+                    history.contains("could not be shown")
+                        && history.contains("Do not propose any write"),
+                    format!("the refusal did not reach the model: {history}"),
+                )?;
+                ensure(
+                    !history.contains("<uploaded_document"),
+                    format!("a document block reached the model: {history}"),
+                )?;
+                ensure(
+                    !request
+                        .preamble
+                        .unwrap_or_default()
+                        .contains("could not be shown"),
+                    "the refusal got system weight".to_string(),
+                )
+            }
+        ),
         case!("tax_profile_tools_absent_on_legacy_lane", |fx| {
             let specs = core_lib::copilot::capabilities::tools_for(
                 &fx.registry,
