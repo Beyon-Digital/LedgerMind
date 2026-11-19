@@ -61,6 +61,8 @@ use core_lib::copilot::conversations::sweep;
 use core_lib::copilot::conversations::types::{Run, RunStatus, TriggerKind};
 use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::commercial::documents::service as docs;
+use core_lib::finance::commercial::documents::types as dty;
 use core_lib::finance::context::AccountingDate;
 use core_lib::finance::copilot::act_gate;
 use core_lib::finance::copilot::enterprise::{
@@ -80,6 +82,8 @@ use core_lib::finance::evidence::types::{
 use core_lib::finance::jobs::host::{HostConfig, PerEntityLane, WORKER_SCHEMA_EPOCH};
 use core_lib::finance::jobs::{self, queue, ClaimSpec};
 use core_lib::finance::reporting::sme::{self, AgingSpec, ReportSide};
+use core_lib::finance::settlements::service as payments;
+use core_lib::finance::settlements::types as sty;
 use core_lib::media::MediaBackend;
 use rig::completion::{AssistantContent, Usage};
 use sea_orm::ConnectionTrait;
@@ -3574,6 +3578,11 @@ async fn a_day_with_nothing_overdue_makes_no_run_and_no_item_and_the_next_day_co
         model.last_request().is_none(),
         "no model turn for an empty day"
     );
+    // The day was still a sweep queued, so it spent one of the trigger's
+    // lifetime runs: the budget counts sweeps, not briefings.
+    let spent = reread(&fx, &fx.owner_ctx, &trigger).await;
+    assert_eq!(spent["runs_count"], 1);
+    assert_eq!(spent["state"], "ACTIVE");
 
     // The next day only the invoice is past due.
     assert_eq!(due_on(&fx, &trigger, "2026-07-16").await.len(), 1);
@@ -3590,6 +3599,10 @@ async fn a_day_with_nothing_overdue_makes_no_run_and_no_item_and_the_next_day_co
     assert_eq!(
         items[0].safe_parameters["overdue_payables"],
         json!({"count": 0, "totals": {}})
+    );
+    assert_eq!(
+        reread(&fx, &fx.owner_ctx, &trigger).await["runs_count"],
+        2
     );
 }
 
@@ -3704,22 +3717,11 @@ async fn a_sweep_whose_person_has_left_ends_unauthorized_with_no_item() {
     assert_eq!(sweep_items(&fx).await, 0);
 }
 
-/// The precheck's overdue figures are the aging report's own: for several
-/// cutoffs, the count and per-currency sum equal what the `sme.aging` rows past
-/// their due date add up to.
-#[tokio::test]
-async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
-    let Some(mut fx) = sup::sme_support::fixture("sweep-parity").await else {
-        return;
-    };
-    sup::sme_support::seed_domain(&mut fx).await;
-    for day in [
-        "2026-07-10",
-        "2026-07-15",
-        "2026-07-16",
-        "2026-07-17",
-        "2026-09-01",
-    ] {
+/// For each cutoff and side, the overdue summary's count and per-currency sum
+/// equal what the `sme.aging` rows past their due date (with something still
+/// owed) add up to.
+async fn assert_summary_matches_aging(fx: &Fx, days: &[&str]) {
+    for day in days {
         let as_of = AccountingDate::parse(day).unwrap();
         for side in [ReportSide::Receivable, ReportSide::Payable] {
             let spec = AgingSpec {
@@ -3744,10 +3746,11 @@ async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
             let mut expected: std::collections::BTreeMap<String, rust_decimal::Decimal> =
                 Default::default();
             for row in report["rows"].as_array().expect("rows") {
-                if row["days_overdue"].as_i64().unwrap() > 0 {
+                let residual: rust_decimal::Decimal =
+                    row["residual_as_of"].as_str().unwrap().parse().unwrap();
+                if row["days_overdue"].as_i64().unwrap() > 0 && residual > rust_decimal::Decimal::ZERO
+                {
                     expected_items += 1;
-                    let residual: rust_decimal::Decimal =
-                        row["residual_as_of"].as_str().unwrap().parse().unwrap();
                     *expected
                         .entry(row["currency"].as_str().unwrap().to_string())
                         .or_default() += residual;
@@ -3760,6 +3763,28 @@ async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
             assert_eq!(summary.totals, expected, "{day} {side:?}");
         }
     }
+}
+
+/// The precheck's overdue figures are the aging report's own: for several
+/// cutoffs, the count and per-currency sum equal what the `sme.aging` rows past
+/// their due date add up to.
+#[tokio::test]
+async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
+    let Some(mut fx) = sup::sme_support::fixture("sweep-parity").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    assert_summary_matches_aging(
+        &fx,
+        &[
+            "2026-07-10",
+            "2026-07-15",
+            "2026-07-16",
+            "2026-07-17",
+            "2026-09-01",
+        ],
+    )
+    .await;
     // And the concrete figures at two cutoffs.
     let at = |day: &str| AccountingDate::parse(day).unwrap();
     let invoice = sme::overdue_summary(
@@ -3782,6 +3807,351 @@ async fn the_overdue_summary_equals_the_aging_reports_past_due_rows() {
     .unwrap();
     assert_eq!(bill.items, 1);
     assert_eq!(bill.totals["USD"].to_string(), "200.0000");
+}
+
+/// A receipt or payment of `amount` on `day` against one open item; returns the
+/// allocation it made.
+async fn settle(
+    fx: &Fx,
+    side: ReportSide,
+    key: &str,
+    amount: &str,
+    day: &str,
+    item: Uuid,
+) -> Uuid {
+    let amount = rust_decimal::Decimal::from_str_exact(amount).unwrap();
+    let spec = sty::RecordSpec {
+        source_ref: format!("SR-{key}"),
+        amount,
+        currency: "USD".into(),
+        party_id: match side {
+            ReportSide::Receivable => fx.customer_id,
+            ReportSide::Payable => fx.vendor_id,
+        },
+        book_id: fx.book_id,
+        funding_account_id: fx.bank_gl_id,
+        accounting_date: AccountingDate::parse(day).unwrap(),
+        channel: sty::PaymentChannel::Api,
+        evidence_id: None,
+        provider_source: None,
+        beneficiary_id: None,
+        targets: vec![sty::PaymentTarget {
+            open_item_id: item,
+            amount,
+        }],
+    };
+    let exec = match side {
+        ReportSide::Receivable => {
+            payments::record_receipt(&fx.harness.registry, &fx.owner_ctx, key, spec).await
+        }
+        ReportSide::Payable => {
+            payments::record_payment(&fx.harness.registry, &fx.owner_ctx, key, spec).await
+        }
+    }
+    .expect("settlement");
+    sup::sme_support::committed(&exec)["allocations"][0]["allocation_id"]
+        .as_str()
+        .expect("allocation id")
+        .parse()
+        .unwrap()
+}
+
+/// Reverse one allocation, reopening what it settled.
+async fn reverse_allocation(fx: &Fx, key: &str, allocation_id: Uuid, day: &str) {
+    let exec = payments::reverse_allocation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        key,
+        sty::ReverseSpec {
+            allocation_id,
+            book_id: fx.book_id,
+            accounting_date: AccountingDate::parse(day).unwrap(),
+        },
+    )
+    .await
+    .expect("reverse allocation");
+    sup::sme_support::committed(&exec);
+}
+
+/// A EUR receivable. Issued postings are functional-currency only, so the EUR
+/// item is planted the way the aging tests plant theirs: a real draft header, an
+/// issue journal and the open item.
+async fn plant_eur_invoice(fx: &Fx, tag: &str, amount: &str, posted: &str, due: &str) -> Uuid {
+    let date = |day: &str| AccountingDate::parse(day).unwrap();
+    let exec = docs::draft_document(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &format!("d-eur-{tag}"),
+        dty::DraftSpec {
+            kind: dty::DocumentKind::Invoice,
+            party_id: fx.customer_id,
+            book_id: fx.book_id,
+            series_id: None,
+            currency: "EUR".into(),
+            payment_terms_id: None,
+            due_date: Some(date(due)),
+            original_header_id: None,
+            independent_credit_reason: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            memo: "eur item".into(),
+            source_channel: "API".into(),
+            lines: vec![dty::DraftLineSpec {
+                catalog_item_id: None,
+                description: "SVC".into(),
+                quantity: "1.00000000".into(),
+                unit_price: amount.into(),
+                uom_code: None,
+                discount_percent: None,
+                tax_code: None,
+                tax_mode: None,
+                account_id: None,
+                dimension_set_id: None,
+                source_line_ref: None,
+            }],
+        },
+    )
+    .await
+    .expect("eur draft");
+    let header: Uuid = sup::sme_support::committed(&exec)["header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let period = sup::query_value(
+        fx,
+        format!(
+            "SELECT id::text AS v FROM {} WHERE name = '2026-06'",
+            fx.tenant.table("fiscal_periods")
+        ),
+    )
+    .await
+    .expect("the June period");
+    let journal = Uuid::new_v4();
+    sup::exec_sql(
+        fx,
+        format!(
+            "INSERT INTO {journals} (id, book_id, entity_id, fiscal_period_id, head_seq, \
+             accounting_date, description, source_event_id, command_id) \
+             SELECT '{journal}', '{book}', '{entity}', '{period}'::uuid, \
+                    COALESCE(MAX(head_seq),0)+1, '{posted}', 'eur issue', '{ev}', '{cmd}' \
+             FROM {journals}",
+            journals = fx.tenant.table("book_journals"),
+            book = fx.book_id,
+            entity = fx.entity_id,
+            ev = Uuid::new_v4(),
+            cmd = Uuid::new_v4(),
+        ),
+    )
+    .await;
+    let item = Uuid::new_v4();
+    sup::exec_sql(
+        fx,
+        format!(
+            "INSERT INTO {items} (open_item_id, entity_id, origin_header_id, party_id, \
+             book_id, document_number, currency, original_amount, posted_date, due_date, \
+             control_account_id, control_account_number, issue_journal_id, snapshot_digest, \
+             lifecycle, open_amount, created_command_id) \
+             SELECT '{item}', '{entity}', '{header}', '{party}', '{book}', 'EUR-{tag}', 'EUR', \
+                    {amount}, '{posted}', '{due}', a.id, a.account_number, '{journal}', \
+                    'planted-eur', 'OPEN', {amount}, '{cmd}' \
+             FROM {chart} a WHERE a.account_number = '1200'",
+            items = fx.tenant.table("ar_open_items"),
+            chart = fx.tenant.table("chart_of_accounts"),
+            entity = fx.entity_id,
+            party = fx.customer_id,
+            book = fx.book_id,
+            cmd = Uuid::new_v4(),
+        ),
+    )
+    .await;
+    item
+}
+
+/// The residual gate, the net-of-allocations residual and the per-currency
+/// grouping all matter once items have been paid, partly paid, reversed or are
+/// in another currency. The summary must agree with the aging report at every
+/// cutoff, and with figures worked out by hand: a fully paid item is not
+/// overdue, a part-paid one counts only what is left, a reversed allocation
+/// reopens its item, a receipt dated after the cutoff is not yet applied, and a
+/// second currency is its own total.
+#[tokio::test]
+async fn the_overdue_summary_counts_what_is_still_owed_after_payments_reversals_and_a_second_currency(
+) {
+    let Some(mut fx) = sup::sme_support::fixture("sweep-parity-paid").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut fx).await;
+    let usd_invoice = |tag: &'static str, amount: &'static str, due: &'static str| {
+        let fx = &fx;
+        async move {
+            sup::sme_support::issued_invoice(
+                fx,
+                tag,
+                fx.customer_id,
+                amount,
+                "USD",
+                "2026-06-15",
+                due,
+            )
+            .await
+            .1
+        }
+    };
+
+    // Receivables, all issued 2026-06-15. The seeded 120.0000 invoice (due
+    // 2026-07-15) stays open.
+    let paid = usd_invoice("pd-paid", "100.0000", "2026-07-15").await;
+    settle(
+        &fx,
+        ReportSide::Receivable,
+        "pd-paid",
+        "100.0000",
+        "2026-06-20",
+        paid,
+    )
+    .await;
+    let part = usd_invoice("pd-part", "90.0000", "2026-07-15").await;
+    settle(
+        &fx,
+        ReportSide::Receivable,
+        "pd-part",
+        "30.0000",
+        "2026-06-20",
+        part,
+    )
+    .await;
+    let reopened = usd_invoice("pd-rev", "50.0000", "2026-07-15").await;
+    let allocation = settle(
+        &fx,
+        ReportSide::Receivable,
+        "pd-rev",
+        "50.0000",
+        "2026-06-20",
+        reopened,
+    )
+    .await;
+    reverse_allocation(&fx, "pd-rev-undo", allocation, "2026-06-21").await;
+    // Due 2026-07-01 and paid on 2026-07-16: owed until that day.
+    let late = usd_invoice("pd-late", "40.0000", "2026-07-01").await;
+    settle(
+        &fx,
+        ReportSide::Receivable,
+        "pd-late",
+        "40.0000",
+        "2026-07-16",
+        late,
+    )
+    .await;
+
+    // Payables, all posted 2026-06-16 and due 2026-07-16. The seeded 200.0000
+    // bill stays open.
+    let bill = |tag: &'static str, amount: &'static str| {
+        let fx = &fx;
+        async move {
+            sup::sme_support::posted_bill(fx, tag, amount, "USD", "2026-06-16", &fx.approver_ctx)
+                .await
+                .2
+        }
+    };
+    let paid_bill = bill("pd-bpaid", "80.0000").await;
+    settle(
+        &fx,
+        ReportSide::Payable,
+        "pd-bpaid",
+        "80.0000",
+        "2026-06-20",
+        paid_bill,
+    )
+    .await;
+    let part_bill = bill("pd-bpart", "100.0000").await;
+    settle(
+        &fx,
+        ReportSide::Payable,
+        "pd-bpart",
+        "40.0000",
+        "2026-06-20",
+        part_bill,
+    )
+    .await;
+    let reopened_bill = bill("pd-brev", "30.0000").await;
+    let allocation = settle(
+        &fx,
+        ReportSide::Payable,
+        "pd-brev",
+        "30.0000",
+        "2026-06-20",
+        reopened_bill,
+    )
+    .await;
+    reverse_allocation(&fx, "pd-brev-undo", allocation, "2026-06-21").await;
+
+    // Planted last: it takes the next journal sequence by hand, which a later
+    // real posting would collide with.
+    plant_eur_invoice(&fx, "pd-eur", "70.0000", "2026-06-15", "2026-07-15").await;
+
+    assert_summary_matches_aging(
+        &fx,
+        &[
+            "2026-07-10",
+            "2026-07-15",
+            "2026-07-16",
+            "2026-07-17",
+            "2026-09-01",
+        ],
+    )
+    .await;
+
+    let summary = |side: ReportSide, day: &'static str| {
+        let fx = &fx;
+        async move {
+            sme::overdue_summary(
+                &fx.harness.registry,
+                &fx.owner_ctx,
+                side,
+                AccountingDate::parse(day).unwrap(),
+            )
+            .await
+            .expect("overdue summary")
+        }
+    };
+    let totals = |s: &sme::OverdueSummary| {
+        s.totals
+            .iter()
+            .map(|(currency, total)| (currency.clone(), total.to_string()))
+            .collect::<Vec<_>>()
+    };
+
+    // Before the due dates only the 2026-07-01 invoice is late, and its payment
+    // (dated 2026-07-16) has not happened yet.
+    let early = summary(ReportSide::Receivable, "2026-07-10").await;
+    assert_eq!(early.items, 1);
+    assert_eq!(totals(&early), vec![("USD".to_string(), "40.0000".to_string())]);
+    assert_eq!(summary(ReportSide::Payable, "2026-07-10").await.items, 0);
+
+    // Once the 2026-07-15 invoices are past due: the open 120, the part-paid 60,
+    // the reopened 50 and the 70 EUR; the fully paid and the paid-on-the-16th
+    // invoices are not owed.
+    let late_ar = summary(ReportSide::Receivable, "2026-07-16").await;
+    assert_eq!(late_ar.items, 4);
+    assert_eq!(
+        totals(&late_ar),
+        vec![
+            ("EUR".to_string(), "70.0000".to_string()),
+            ("USD".to_string(), "230.0000".to_string()),
+        ]
+    );
+    assert_eq!(summary(ReportSide::Receivable, "2026-09-01").await.items, 4);
+
+    // Bills fall due on 2026-07-16: the open 200, the part-paid 60 and the
+    // reopened 30; the fully paid bill is not owed.
+    assert_eq!(summary(ReportSide::Payable, "2026-07-16").await.items, 0);
+    let late_ap = summary(ReportSide::Payable, "2026-07-17").await;
+    assert_eq!(late_ap.items, 3);
+    assert_eq!(
+        totals(&late_ap),
+        vec![("USD".to_string(), "290.0000".to_string())]
+    );
 }
 
 /// Raising the item is idempotent: a retried or reclaimed job asks again and
