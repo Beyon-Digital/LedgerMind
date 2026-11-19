@@ -22,6 +22,13 @@
 //! - a journal posted together with journals in other books
 //!   (`journal_has_secondary_legs`): the bridge writes the primary book only,
 //!   so a primary-only reversal would leave the secondary books standing;
+//! - a journal that no `journal.post` command posted
+//!   (`journal_not_directly_posted`): documents, expenses, stock, assets,
+//!   revenue, FX and books batches post their journals through the same bridge
+//!   under a synthetic command, and own their void and correction paths, which
+//!   write their own mirror without a `reversal_of` link. The reversal-once
+//!   index cannot see such a mirror, so reversing the journal here would leave
+//!   the document open and let a later void reverse it a second time;
 //! - a journal whose lines are not in the functional currency with equal
 //!   functional amounts (`journal_not_mirrorable`): the bridge derives
 //!   functional amounts from the line, so it cannot reproduce a converted one;
@@ -45,7 +52,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
-use crate::finance::authorization::{mint_claim, ClaimBinding, ResolvedExecutionContext};
+use crate::finance::authorization::{
+    mint_claim, ClaimBinding, Principal, ResolvedExecutionContext,
+};
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::{self, Execution};
@@ -131,6 +140,16 @@ impl ReverseJournal {
     }
 }
 
+/// The command is a person's undo: a service principal (a worker or an
+/// integration), even one whose role grants `journal:adjust`, is refused here
+/// because the AI gate's exclusion only runs inside the gate, not on the route.
+fn require_person(ctx: &ResolvedExecutionContext) -> Result<(), CommandError> {
+    match ctx.principal() {
+        Principal::User(_) => Ok(()),
+        Principal::ServicePrincipal(_) => Err(CommandError::forbidden("person_required")),
+    }
+}
+
 /// Reverse one posted journal in one unit of work, as the person the context
 /// resolves (`journal:adjust`, a claim minted here as the `journal.post` route
 /// does). Every refusal happens before any write; a retry with the same key
@@ -140,6 +159,7 @@ pub async fn reverse_journal(
     ctx: &ResolvedExecutionContext,
     input: ReverseJournal,
 ) -> Result<Execution, CommandError> {
+    require_person(ctx)?;
     let book_id = ctx
         .book_id()
         .ok_or_else(|| CommandError::from(PostingError::forbidden("book_unresolved")))?;
@@ -266,6 +286,13 @@ pub(super) async fn load(
             context::error::FORBIDDEN,
             "journal_has_secondary_legs",
             "this journal was posted to more than one book; correct each book's journal separately",
+        ));
+    }
+    if !rows::command_receipt_exists(tx, original.command_id, super::service::JOURNAL_POST).await? {
+        return Err(PostingError::new(
+            context::error::FORBIDDEN,
+            "journal_not_directly_posted",
+            "this journal belongs to a document or another module; undo it there, not as a plain journal",
         ));
     }
     let date = match request.accounting_date {

@@ -133,6 +133,8 @@ macro_rules! db_case {
 db_case!(the_index_is_unique_and_partial_and_refuses_a_second_reversal_row);
 db_case!(two_concurrent_reversals_commit_exactly_one);
 db_case!(a_member_without_journal_adjust_is_refused);
+db_case!(a_service_principal_is_refused);
+db_case!(a_journal_a_module_posted_is_refused);
 db_case!(unknown_journals_and_changed_requests_are_refused);
 db_case!(a_refused_date_can_be_retried_with_a_new_key);
 db_case!(post_and_reversal_leave_every_account_at_zero);

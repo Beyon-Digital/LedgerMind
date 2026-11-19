@@ -1095,6 +1095,114 @@ pub async fn a_member_without_journal_adjust_is_refused(reg: &DbRegistry, env: &
     assert_eq!(counts(reg, env).await, before);
 }
 
+/// A service principal is refused as a non-person, nothing written, even when
+/// its membership would grant the capability: the command is a person's undo.
+pub async fn a_service_principal_is_refused(reg: &DbRegistry, env: &Env) {
+    let entries = [Entry {
+        debit: 0,
+        credit: 4,
+        units: 43,
+        dim: 0,
+    }];
+    let original = post(reg, env, &entries, false, date(OPEN_A), "worker").await;
+    let principal = identity::register_service_principal(
+        reg,
+        env.ctx.principal().id(),
+        env.entity_id,
+        "reverse-worker",
+        &["ledger:read".into(), "ledger:write".into()],
+        "vault://kv/test/reverse-worker",
+        None,
+    )
+    .await
+    .expect("service principal");
+    let worker = authorization::adapters::resolve_worker(
+        reg,
+        principal.id,
+        env.ctx.tenant_id(),
+        &authorization::RequestSelection {
+            entity_id: Some(env.entity_id),
+            book_id: Some(env.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("worker resolves");
+    assert!(matches!(
+        worker.principal(),
+        authorization::Principal::ServicePrincipal(_)
+    ));
+    let before = counts(reg, env).await;
+    let err = reverse(reg, &worker, &unique("worker"), original, None, None)
+        .await
+        .expect_err("a service principal cannot reverse");
+    assert_eq!(err.code(), "FORBIDDEN", "{err:?}");
+    assert_eq!(err.reason(), "person_required", "{err:?}");
+    assert_eq!(counts(reg, env).await, before);
+}
+
+/// A journal a module posted through the bridge (its command identity is a
+/// synthetic one with no `journal.post` receipt) is refused with nothing
+/// written, whether or not anything reversed it; the same journal as a person
+/// posted it is reversed.
+pub async fn a_journal_a_module_posted_is_refused(reg: &DbRegistry, env: &Env) {
+    let entries = [
+        Entry {
+            debit: 1,
+            credit: 0,
+            units: 55,
+            dim: 0,
+        },
+        Entry {
+            debit: 0,
+            credit: 4,
+            units: 55,
+            dim: 0,
+        },
+    ];
+    let person = post(reg, env, &entries, false, date(OPEN_A), "person journal").await;
+    let module = Uuid::new_v4();
+    let book = env.book_id;
+    let s = &env.schema;
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "INSERT INTO \"{s}\".book_journals \
+               (id, book_id, entity_id, fiscal_period_id, head_seq, accounting_date, \
+                description, source_event_id, command_id, reversal_of) \
+             SELECT '{module}', book_id, entity_id, fiscal_period_id, \
+                    (SELECT head + 1 FROM \"{s}\".book_heads h WHERE h.book_id = j.book_id), accounting_date, \
+                    'document issue', public.uuid_generate_v4(), public.uuid_generate_v4(), NULL \
+             FROM \"{s}\".book_journals j WHERE id = '{person}'; \
+             UPDATE \"{s}\".book_heads SET head = head + 1, last_journal_id = '{module}' \
+             WHERE book_id = '{book}'; \
+             INSERT INTO \"{s}\".book_journal_lines \
+               (id, journal_id, book_id, ordinal, account_id, account_number, accounting_date, \
+                debit_amount, credit_amount, currency, functional_debit, functional_credit, \
+                functional_currency, dimension_set_id, tax_snapshot, source_event_id) \
+             SELECT public.uuid_generate_v4(), '{module}', book_id, ordinal, account_id, account_number, \
+                    accounting_date, debit_amount, credit_amount, currency, functional_debit, \
+                    functional_credit, functional_currency, dimension_set_id, NULL, \
+                    public.uuid_generate_v4() \
+             FROM \"{s}\".book_journal_lines WHERE journal_id = '{person}'"
+        ))
+        .await
+        .expect("a module-posted journal");
+    let before = counts(reg, env).await;
+    let err = reverse(reg, &env.ctx, &unique("module"), module, None, None)
+        .await
+        .expect_err("a module's journal is not reversed here");
+    assert_eq!(err.code(), "FORBIDDEN", "{err:?}");
+    assert_eq!(err.reason(), "journal_not_directly_posted", "{err:?}");
+    assert_eq!(counts(reg, env).await, before);
+    let _ = committed(
+        reverse(reg, &env.ctx, &unique("person"), person, None, None)
+            .await
+            .expect("the person's journal is reversed"),
+        "person journal",
+    );
+}
+
 /// Unknown journals and bad requests are refused before any write.
 pub async fn unknown_journals_and_changed_requests_are_refused(reg: &DbRegistry, env: &Env) {
     let before = counts(reg, env).await;

@@ -174,6 +174,30 @@ pub async fn reversal_for(
     row.map(|r| parse_uuid(&row_text(&r, "id")?)).transpose()
 }
 
+/// Whether `command_id` is a recorded `operation` command receipt. A journal a
+/// person (or Copilot) posted with `journal.post` carries its own command's
+/// receipt; a journal a sub-ledger module (document, expense, stock, asset,
+/// revenue, FX, books batch) posts through the bridge carries a synthetic
+/// command identity derived from the module's command, which has no receipt of
+/// its own.
+pub async fn command_receipt_exists(
+    tx: &DatabaseTransaction,
+    command_id: Uuid,
+    operation: &str,
+) -> Result<bool, PostingError> {
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT 1 AS found FROM command_receipts \
+             WHERE command_id = $1::uuid AND operation = $2 LIMIT 1",
+            [command_id.to_string().into(), operation.into()],
+        ),
+    )
+    .await?;
+    Ok(row.is_some())
+}
+
 /// Whether `journal_id` was posted in the same command as journals in other
 /// books (`book_effect_sources` shares one command identity across a batch's
 /// legs). Such a journal has secondary-book legs that a primary-only reversal

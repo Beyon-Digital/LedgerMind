@@ -52,6 +52,8 @@ async fn reversal_examples_hold_against_real_postgres() {
     cases::the_index_is_unique_and_partial_and_refuses_a_second_reversal_row(reg, &env).await;
     cases::two_concurrent_reversals_commit_exactly_one(reg, &env).await;
     cases::a_member_without_journal_adjust_is_refused(reg, &env).await;
+    cases::a_service_principal_is_refused(reg, &env).await;
+    cases::a_journal_a_module_posted_is_refused(reg, &env).await;
     cases::unknown_journals_and_changed_requests_are_refused(reg, &env).await;
     cases::a_refused_date_can_be_retried_with_a_new_key(reg, &env).await;
     cases::post_and_reversal_leave_every_account_at_zero(reg, &env).await;
