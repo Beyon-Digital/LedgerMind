@@ -106,6 +106,34 @@ pub async fn extract_document_with_host(
     bytes: Vec<u8>,
     trusted_host: PathBuf,
 ) -> Result<DocumentText, OcrError> {
+    run_extraction(data_dir, content_type, bytes, trusted_host, true).await
+}
+
+/// Is an extraction slot free right now? A hint for callers that must not
+/// queue; the claim itself is made by [`extract_document_nowait`].
+pub fn has_free_slot() -> bool {
+    PROCESS_SLOTS.available_permits() > 0
+}
+
+/// Like [`extract_document`], but never waits for a free slot: with both slots
+/// busy it answers `Busy` at once. For callers (a chat turn) that must not queue
+/// behind the media routes and durable jobs, which keep the waiting path.
+pub async fn extract_document_nowait(
+    data_dir: Option<PathBuf>,
+    content_type: String,
+    bytes: Vec<u8>,
+) -> Result<DocumentText, OcrError> {
+    let host = std::env::current_exe().map_err(|_| process_error())?;
+    run_extraction(data_dir, content_type, bytes, host, false).await
+}
+
+async fn run_extraction(
+    data_dir: Option<PathBuf>,
+    content_type: String,
+    bytes: Vec<u8>,
+    trusted_host: PathBuf,
+    wait_for_slot: bool,
+) -> Result<DocumentText, OcrError> {
     let deadline = Instant::now() + PROCESSING_DEADLINE;
     let header = RequestHeader {
         parser_version: ocr::PARSER_VERSION.into(),
@@ -117,7 +145,11 @@ pub async fn extract_document_with_host(
     if !trusted_host.is_absolute() || !trusted_host.is_file() {
         return Err(process_error());
     }
-    let permit = acquire_slot(deadline).await?;
+    let permit = if wait_for_slot {
+        acquire_slot(deadline).await?
+    } else {
+        PROCESS_SLOTS.try_acquire().map_err(|_| busy_error())?
+    };
     if Instant::now() >= deadline {
         return Err(busy_error());
     }
@@ -482,7 +514,14 @@ mod tests {
             acquire_slot(Instant::now() + Duration::from_millis(30)).await,
             Err(OcrError::Busy(_))
         ));
+        // The no-wait path (a chat turn) answers Busy at once and never queues.
+        assert!(!has_free_slot());
+        let started = Instant::now();
+        let busy = extract_document_nowait(None, "text/plain".into(), b"hello".to_vec()).await;
+        assert!(matches!(busy, Err(OcrError::Busy(_))), "{busy:?}");
+        assert!(started.elapsed() < Duration::from_millis(500));
         drop(held);
+        assert!(has_free_slot());
         assert!(acquire_slot(Instant::now() + Duration::from_secs(1))
             .await
             .is_ok());

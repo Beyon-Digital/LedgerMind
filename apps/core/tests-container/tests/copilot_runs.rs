@@ -828,9 +828,18 @@ async fn oversized_ref_lists_are_rejected() {
         id: id.to_string(),
         label: None,
     }]);
-    ok.attachment_ids = Some(vec![id]);
+    // `context_refs` stay audit-only, so an unknown id is stored as given.
     let outcome = engine.start_run(&ctx, convo.id, ok).await;
     assert!(outcome.is_ok());
+    // An attachment must be real media the caller can read: an unknown id is
+    // refused before any run exists (attachments are read into the prompt now).
+    let mut with_attachment = request("hi again");
+    with_attachment.attachment_ids = Some(vec![id]);
+    let outcome = engine.start_run(&ctx, convo.id, with_attachment).await;
+    assert!(matches!(
+        outcome,
+        Err(core_lib::copilot::conversations::runner::StartError::Invalid(_))
+    ));
 }
 
 // Validates: a different owner's resolve attempt can never transition an

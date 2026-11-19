@@ -280,8 +280,42 @@ pub async fn extract_media_text(
     media_id: &str,
     data_dir: Option<&Path>,
 ) -> Result<Extraction, OcrError> {
-    let object = media::get_object(registry, ctx, media_id).await?;
+    extract_media_text_inner(registry, ctx, backend, media_id, data_dir, true).await
+}
 
+/// [`extract_media_text`] that never queues for an extraction slot: a cached
+/// text is returned, otherwise a busy pool answers `Busy` at once. Used by chat
+/// turns, which must not wait behind the media routes. A successful run still
+/// writes the sidecar, so the next read is a cache hit.
+pub async fn extract_media_text_nowait(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    backend: &MediaBackend,
+    media_id: &str,
+    data_dir: Option<&Path>,
+) -> Result<Extraction, OcrError> {
+    extract_media_text_inner(registry, ctx, backend, media_id, data_dir, false).await
+}
+
+/// The cached text for a media object, if a current sidecar exists. Reads only
+/// the sidecar (same checksum and parser-version checks as extraction) and never
+/// runs the extractor.
+pub async fn cached_media_text(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    backend: &MediaBackend,
+    media_id: &str,
+) -> Result<Option<Extraction>, OcrError> {
+    let object = media::get_object(registry, ctx, media_id).await?;
+    Ok(read_sidecar(ctx, backend, object).await.ok())
+}
+
+/// A current sidecar as an [`Extraction`], or the object back when there is none.
+async fn read_sidecar(
+    ctx: &TenantContext,
+    backend: &MediaBackend,
+    object: media::MediaObject,
+) -> Result<Extraction, media::MediaObject> {
     // Sidecar read: same tenant-scoped key namespace as the media bytes.
     let cache_key = sidecar_key(&ctx.tenant_id, &object.id);
     if let Ok(Some(cached)) = backend.get(&cache_key, 16 * 1024 * 1024).await {
@@ -301,12 +335,41 @@ pub async fn extract_media_text(
             }
         }
     }
+    Err(object)
+}
 
+async fn extract_media_text_inner(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    backend: &MediaBackend,
+    media_id: &str,
+    data_dir: Option<&Path>,
+    wait_for_slot: bool,
+) -> Result<Extraction, OcrError> {
+    let object = media::get_object(registry, ctx, media_id).await?;
+    let object = match read_sidecar(ctx, backend, object).await {
+        Ok(hit) => return Ok(hit),
+        Err(object) => object,
+    };
+    let cache_key = sidecar_key(&ctx.tenant_id, &object.id);
+
+    // A caller that must not queue checks for a free slot BEFORE pulling the
+    // bytes (up to 25 MiB) from storage; `extract_document_nowait` then makes
+    // the authoritative claim.
+    if !wait_for_slot && !crate::document_process::has_free_slot() {
+        return Err(OcrError::Busy(
+            "Document processing is at capacity; try again shortly.".into(),
+        ));
+    }
     let (object, bytes) = media::download(registry, ctx, backend, media_id).await?;
     let content_type =
         extraction_content_type(&object.content_type, object.original_filename.as_deref());
     let data_dir = data_dir.map(Path::to_path_buf);
-    let document = crate::document_process::extract_document(data_dir, content_type, bytes).await?;
+    let document = if wait_for_slot {
+        crate::document_process::extract_document(data_dir, content_type, bytes).await?
+    } else {
+        crate::document_process::extract_document_nowait(data_dir, content_type, bytes).await?
+    };
     let text = document.text;
     let sidecar = Sidecar {
         engine: document.engine.clone(),
