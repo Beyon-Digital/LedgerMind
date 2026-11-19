@@ -148,6 +148,7 @@ pub static OPS: &[&str] = &[
     "inventory.transfer.receive",
     "inventory.warehouse.create",
     "journal.post",
+    "journal.reverse",
     "migration.activate",
     "migration.approve",
     "migration.backup",
@@ -1722,6 +1723,13 @@ pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
         "posting",
         "mounted_command",
         "/api/v2/finance/commands/journal.post",
+        "",
+    ),
+    (
+        "journal.reverse",
+        "posting",
+        "mounted_command",
+        "/api/v2/finance/commands/journal.reverse",
         "",
     ),
     (

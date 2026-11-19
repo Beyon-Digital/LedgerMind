@@ -176,6 +176,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "inventory.transfer.receive", decision: Decision::Always, reason: "Asserts physical arrival and changes the destination weighted average. There is no un-receive; undoing means a new re..." },
     Row { op: "inventory.warehouse.create", decision: Decision::Always, reason: "No money and no ledger effect, but there is no warehouse deactivate or delete command in the OPS list, so a mistaken ..." },
     Row { op: "journal.post", decision: Decision::GateNative, reason: "journal writes already go through act_gate::submit_journal" },
+    Row { op: "journal.reverse", decision: Decision::Exclude, reason: "A person's undo, not a model decision; it mirrors one posted journal. Not offered this phase." },
     Row { op: "migration.activate", decision: Decision::Exclude, reason: "Operator plane: needs the migration:operate scope, which owner scopes do not include (service.rs:69-86). Rollback ref..." },
     Row { op: "migration.approve", decision: Decision::Exclude, reason: "Operator plane (migration:operate scope, service.rs:1024). It is an approval decision." },
     Row { op: "migration.backfill.batch", decision: Decision::NotForModel, reason: "internal worker or event op" },

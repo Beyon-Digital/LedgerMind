@@ -118,6 +118,8 @@ pub fn excluded_reason(operation: &str) -> Option<&'static str> {
         Some("forgetting memory needs a person")
     } else if operation.starts_with("evidence.inbound.") {
         Some("email-in senders and addresses are set by a person")
+    } else if operation == "journal.reverse" {
+        Some("reversing a journal is a person's undo")
     } else {
         None
     }
@@ -1744,6 +1746,7 @@ mod tests {
         assert!(excluded_reason("evidence.inbound.route.rotate").is_some());
         assert!(excluded_reason("agent.memory.record").is_none());
         assert!(excluded_reason("journal.post").is_none());
+        assert!(excluded_reason("journal.reverse").is_some());
         assert!(excluded_reason("workflow.approval.request").is_none());
     }
 

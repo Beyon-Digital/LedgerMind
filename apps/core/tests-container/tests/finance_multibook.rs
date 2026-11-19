@@ -1402,3 +1402,157 @@ async fn adjustment_gate_requires_active_secondary() {
     assert_eq!(err.code(), "FORBIDDEN");
     assert!(err.reason().contains("adjustment_primary_book"));
 }
+
+/// Phase 3c, secondary legs: `journal.reverse` writes the primary book only,
+/// and the books lane's secondary legs are separate journals that no ledger
+/// event of the reversal reaches. So a primary journal posted together with
+/// secondary-book journals is refused (nothing written in any book), while a
+/// plain `journal.post` in the same workspace reverses and leaves every
+/// secondary book alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_journal_with_secondary_legs_is_refused_and_a_plain_one_reverses() {
+    use core_lib::finance::posting::{
+        post_journal, reverse_journal, JournalPosting, PostingLine, ReverseJournal,
+    };
+    let Some(f) = fixture("mb_reverse").await else {
+        return;
+    };
+    let eur = initialized_secondary(&f, "IFRS", "EUR").await;
+    publish_usd_eur(&f, "0.9000").await;
+    activate_map(
+        &f,
+        "MANUAL_JOURNAL",
+        1,
+        vec![
+            rule(f.primary_book, 1, "MIRROR", &[]),
+            rule(eur, 2, "MIRROR", &[]),
+        ],
+    )
+    .await;
+    post_batch(
+        &f,
+        batch_spec(
+            &format!("INV-{}", Uuid::new_v4()),
+            vec![
+                src_line(AR, "100.0000", "0"),
+                src_line(REVENUE, "0", "100.0000"),
+            ],
+        ),
+    )
+    .await
+    .expect("batch posts a journal in each book");
+    assert_eq!(journal_count(&f, f.primary_book).await, 1);
+    assert_eq!(journal_count(&f, eur).await, 1);
+
+    let primary_journal = q1(
+        &f,
+        &format!(
+            "SELECT id::text AS id FROM {} WHERE book_id = '{}'",
+            f.tenant.table("book_journals"),
+            f.primary_book
+        ),
+    )
+    .await
+    .and_then(|r| r.try_get::<String>("", "id").ok())
+    .map(|s| Uuid::parse_str(&s).unwrap())
+    .expect("the primary leg");
+    let reverse = |journal_id: Uuid, label: &str| {
+        let registry = &f.harness.registry;
+        let ctx = &f.owner_ctx;
+        let key = key(label);
+        async move {
+            reverse_journal(
+                registry,
+                ctx,
+                ReverseJournal {
+                    idempotency_key: key,
+                    journal_id,
+                    accounting_date: None,
+                    description: None,
+                    correlation_id: None,
+                    causation_id: None,
+                },
+            )
+            .await
+        }
+    };
+    let events_before = event_count(&f, "BOOK_JOURNAL_ENTRY").await;
+    let err = reverse(primary_journal, "rev-batch")
+        .await
+        .expect_err("a journal with secondary legs is not reversed alone");
+    assert_eq!(err.code(), "FORBIDDEN", "{err:?}");
+    assert!(
+        err.reason().contains("journal_has_secondary_legs"),
+        "{err:?}"
+    );
+    assert_eq!(journal_count(&f, f.primary_book).await, 1);
+    assert_eq!(journal_count(&f, eur).await, 1);
+    assert_eq!(event_count(&f, "BOOK_JOURNAL_ENTRY").await, events_before);
+
+    // A plain posting in the same workspace reverses; the secondary book is
+    // untouched and still balances.
+    let mut input = JournalPosting {
+        idempotency_key: key("plain-post"),
+        book_id: Some(f.primary_book),
+        accounting_date: date(POST_DATE),
+        description: "plain journal".into(),
+        lines: vec![
+            PostingLine {
+                account_number: BANK.into(),
+                debit: "40.0000".into(),
+                credit: "0.0000".into(),
+                currency: None,
+                dimension_set_id: None,
+                tax: None,
+            },
+            PostingLine {
+                account_number: REVENUE.into(),
+                debit: "0.0000".into(),
+                credit: "40.0000".into(),
+                currency: None,
+                dimension_set_id: None,
+                tax: None,
+            },
+        ],
+        source_refs: vec![],
+        correlation_id: None,
+        causation_id: None,
+        claim_id: None,
+    };
+    let binding = input.claim_binding(&f.owner_ctx, f.primary_book);
+    input.claim_id = Some(
+        authorization::mint_claim(&f.harness.registry, &f.owner_ctx, &binding)
+            .await
+            .expect("claim")
+            .id,
+    );
+    let posted = match post_journal(&f.harness.registry, &f.owner_ctx, input)
+        .await
+        .expect("plain post")
+    {
+        Execution::Committed { receipt, .. } => receipt.result.expect("result"),
+        _ => panic!("plain post should commit"),
+    };
+    let plain_journal = Uuid::parse_str(posted["journal_id"].as_str().unwrap()).unwrap();
+    let reversed = match reverse(plain_journal, "rev-plain")
+        .await
+        .expect("a plain journal reverses")
+    {
+        Execution::Committed { receipt, .. } => receipt.result.expect("result"),
+        _ => panic!("reversal should commit"),
+    };
+    assert_eq!(
+        reversed["reversal_of"],
+        serde_json::json!(plain_journal.to_string())
+    );
+    assert_eq!(journal_count(&f, f.primary_book).await, 3);
+    assert_eq!(
+        journal_count(&f, eur).await,
+        1,
+        "no secondary leg was added"
+    );
+    for book in [f.primary_book, eur] {
+        let (deb, cred) = book_balance(&f, book).await;
+        assert_eq!(deb, cred, "book {book} still balances");
+    }
+}

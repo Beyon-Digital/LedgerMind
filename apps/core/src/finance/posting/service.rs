@@ -22,6 +22,9 @@ use super::plan::JournalPosting;
 
 /// The operation the receipt binds (`command_type` / uniqueness key).
 pub const JOURNAL_POST: &str = "journal.post";
+/// The reversal operation (`journal.reverse`): the bridge posts the exact
+/// mirror of an existing journal and links it through `reversal_of`.
+pub const JOURNAL_REVERSE: &str = "journal.reverse";
 /// Effect kind for the appended ledger event row (`events`).
 pub const LEDGER_EVENT_KIND: &str = "LEDGER_EVENT";
 /// Effect kind for the produced book journal (`book_journals`).

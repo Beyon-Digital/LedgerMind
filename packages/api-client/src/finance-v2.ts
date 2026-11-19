@@ -179,6 +179,18 @@ export interface JournalPostInput {
   causation_id?: string | null;
 }
 
+/** journal.reverse — the exact mirror of one posted journal, reversed at most
+ * once (requirement 1.4). A journal carrying tax is refused ("undo it with
+ * Correct"). `accounting_date` must fall in an open period; left out, the server
+ * uses the original's date when its period is open, else today. The server
+ * mints the claim; the client supplies the idempotency key, and a retry after a
+ * refused date uses a new one. */
+export interface JournalReverseInput {
+  journal_id: UuidString;
+  accounting_date?: string | null;
+  description?: string | null;
+}
+
 export const financeV2Api = {
   /** POST /commands/journal.post — claim-minted server-side. */
   journalPost: (
@@ -188,6 +200,24 @@ export const financeV2Api = {
   ) =>
     requestJson<ExecutionResult>(
       "/api/v2/finance/commands/journal.post",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/journal.reverse — claim-minted server-side (`journal:adjust`). */
+  journalReverse: (
+    input: JournalReverseInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/journal.reverse",
       {
         method: "POST",
         body: JSON.stringify({

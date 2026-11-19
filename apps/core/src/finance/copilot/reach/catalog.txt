@@ -166,6 +166,7 @@ inventory.transfer.dispatch	PLANNED
 inventory.transfer.receive	ALWAYS
 inventory.warehouse.create	ALWAYS
 journal.post	GATE_NATIVE
+journal.reverse	EXCLUDE
 migration.activate	EXCLUDE
 migration.approve	EXCLUDE
 migration.backfill.batch	NOT_FOR_MODEL

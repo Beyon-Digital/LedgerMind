@@ -537,6 +537,21 @@ pub fn decode_journalposting_v(
     })
 }
 
+/// `journal.reverse` payload: the journal, and optionally a date in an open
+/// period and a description. The command's idempotency key is the request's.
+pub fn decode_journal_reverse(
+    c: &wire::Cmd<'_>,
+) -> Result<crate::finance::posting::ReverseJournal, ApiErr> {
+    Ok(crate::finance::posting::ReverseJournal {
+        idempotency_key: c.key().to_string(),
+        journal_id: c.uuid("journal_id")?,
+        accounting_date: c.opt_date("accounting_date")?,
+        description: c.opt_string("description")?,
+        correlation_id: None,
+        causation_id: None,
+    })
+}
+
 pub fn decode_newautomation_v(
     v: &Value,
 ) -> Result<crate::finance::copilot::enterprise::NewAutomation, ApiErr> {

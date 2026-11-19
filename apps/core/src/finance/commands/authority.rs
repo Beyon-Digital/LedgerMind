@@ -520,6 +520,7 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         p(&["entity:manage"], false, &[]),
     ),
     ("journal.post", pa(&["journal:post"], true, &[])),
+    ("journal.reverse", p(&["journal:adjust"], true, &[])),
     ("migration.activate", p(&[], false, &[])),
     ("migration.approve", p(&[], false, &[])),
     ("migration.backfill.batch", p(&[], false, &[])),
@@ -1176,5 +1177,16 @@ mod tests {
         assert!(policy.capabilities.contains(&"journal:post"));
         assert!(policy.claim_required);
         assert!(policy.approval_bound);
+    }
+
+    /// The reversal is a person's adjustment: `journal:adjust` plus a mandatory
+    /// claim, and no approval-bound path (an approval can never stand in for the
+    /// capability).
+    #[test]
+    fn journal_reverse_requires_adjust_and_a_claim_and_is_not_approval_bound() {
+        let policy = policy_for("journal.reverse").expect("journal.reverse mapped");
+        assert_eq!(policy.capabilities, &["journal:adjust"]);
+        assert!(policy.claim_required);
+        assert!(!policy.approval_bound);
     }
 }

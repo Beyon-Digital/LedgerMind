@@ -77,11 +77,31 @@ async fn c_journal_post(
     .await
 }
 
+/// journal.reverse — the second claim-minting op: `reverse_journal` mints the
+/// claim for the request, then posts the exact mirror of one journal.
+async fn c_journal_reverse(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(state, headers, body, "journal.reverse", |c| {
+        Box::pin(async move {
+            let input = specs::decode_journal_reverse(c)?;
+            Ok(crate::finance::posting::reverse::reverse_journal(c.registry, c.ctx, input).await?)
+        })
+    })
+    .await
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v2/finance/commands/journal.post",
             post(c_journal_post),
+        )
+        .route(
+            "/api/v2/finance/commands/journal.reverse",
+            post(c_journal_reverse),
         )
         .route(
             "/api/v2/finance/reads/posting/get_journal",

@@ -72,10 +72,34 @@ describe("finance-v2 typed client", () => {
     });
   });
 
+  it("posts journal.reverse with the journal and an optional date, key owned by the caller", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, EXECUTION));
+    wire(fetchMock as unknown as typeof fetch);
+
+    const input = {
+      journal_id: "55555555-5555-4555-8555-555555555555",
+      accounting_date: "2026-10-06",
+    };
+    await financeV2Api.journalReverse(input, "undo-1");
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe(`${BASE}/api/v2/finance/commands/journal.reverse`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({
+      idempotency_key: "undo-1",
+      payload: input,
+    });
+  });
+
   it("covers the mounted command surface mechanically (one method per op)", () => {
-    // 298 mounted generated ops + the journal.post claim-mint handler.
+    // 298 mounted generated ops + the journal.post and journal.reverse
+    // claim-mint handlers.
     expect(Object.keys(financeV2.commands).length).toBe(298);
     expect(typeof financeV2Api.journalPost).toBe("function");
+    expect(typeof financeV2Api.journalReverse).toBe("function");
     expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
   });
 

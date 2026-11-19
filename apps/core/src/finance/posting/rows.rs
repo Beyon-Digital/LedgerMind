@@ -110,6 +110,21 @@ pub async fn advance_book_head(
         .map_err(|_| PostingError::retryable("head_decode"))
 }
 
+/// The name of the partial unique index that makes a reversal happen at most
+/// once (`book_journals (book_id, reversal_of) WHERE reversal_of IS NOT NULL`).
+pub const REVERSAL_ONCE_INDEX: &str = "book_journals_reversal_once";
+
+/// Map an insert failure: a second reversal of one journal loses at the index
+/// and is reported as the same refusal the command's own pre-check gives; any
+/// other failure stays a storage error.
+fn insert_error(e: sea_orm::DbErr) -> PostingError {
+    if e.to_string().contains(REVERSAL_ONCE_INDEX) {
+        super::reverse::already_reversed()
+    } else {
+        PostingError::storage(e)
+    }
+}
+
 /// Insert the posted journal header.
 pub async fn insert_journal(tx: &DatabaseTransaction, j: &BookJournal) -> Result<(), PostingError> {
     observe::execute(
@@ -135,8 +150,72 @@ pub async fn insert_journal(tx: &DatabaseTransaction, j: &BookJournal) -> Result
             ],
         ),
     )
-    .await?;
+    .await
+    .map_err(insert_error)?;
     Ok(())
+}
+
+/// The journal that reverses `journal_id` in `book_id`, if one is posted.
+pub async fn reversal_for(
+    tx: &DatabaseTransaction,
+    book_id: Uuid,
+    journal_id: Uuid,
+) -> Result<Option<Uuid>, PostingError> {
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT id::text FROM book_journals \
+             WHERE book_id = $1::uuid AND reversal_of = $2::uuid",
+            [book_id.to_string().into(), journal_id.to_string().into()],
+        ),
+    )
+    .await?;
+    row.map(|r| parse_uuid(&row_text(&r, "id")?)).transpose()
+}
+
+/// Whether `journal_id` was posted in the same command as journals in other
+/// books (`book_effect_sources` shares one command identity across a batch's
+/// legs). Such a journal has secondary-book legs that a primary-only reversal
+/// would leave standing.
+pub async fn has_secondary_legs(
+    tx: &DatabaseTransaction,
+    journal_id: Uuid,
+) -> Result<bool, PostingError> {
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT 1 AS found FROM book_effect_sources s \
+             JOIN book_effect_sources o \
+               ON o.command_id = s.command_id AND o.book_id <> s.book_id \
+             WHERE s.journal_id = $1::uuid LIMIT 1",
+            [journal_id.to_string().into()],
+        ),
+    )
+    .await?;
+    Ok(row.is_some())
+}
+
+/// The state of the period holding `date` in `book_id` (half-open
+/// `start <= date < end`), without locking it.
+pub async fn period_state_on(
+    tx: &DatabaseTransaction,
+    book_id: Uuid,
+    date: AccountingDate,
+) -> Result<Option<String>, PostingError> {
+    let row = observe::query_one(
+        tx,
+        Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT state FROM fiscal_periods \
+             WHERE book_id = $1::uuid AND start_date <= $2::date AND end_date > $2::date \
+             LIMIT 1",
+            [book_id.to_string().into(), date.to_db_string().into()],
+        ),
+    )
+    .await?;
+    row.map(|r| row_text(&r, "state")).transpose()
 }
 
 /// Insert one posted journal line — the single-line specialization of

@@ -97,6 +97,7 @@ export type {
   FiscalPeriodRead,
   AccountRead,
   JournalRead,
+  JournalReverseInput,
   WatermarkRead,
 } from "./finance-v2";
 export {

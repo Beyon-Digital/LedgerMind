@@ -336,6 +336,143 @@ async fn fixture(label: &str) -> Option<Fx> {
 // typed_public_contracts
 // ---------------------------------------------------------------------------
 
+/// Phase 3c over HTTP: `journal.reverse` is advertised, posts the exact mirror
+/// with `reversal_of`, replays on the same key, refuses a second key and a
+/// taxed journal with typed errors, and needs `journal:adjust`.
+#[tokio::test]
+async fn v2_journal_reverse_is_mounted_typed_and_capability_gated() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2reverse").await else {
+        return;
+    };
+    let posting = |description: &str, tax: bool| {
+        let mut debit = json!({"account_number": "1000", "debit": "1200.0000", "credit": "0.0000"});
+        if tax {
+            debit["tax"] = json!({"code": "GST18"});
+        }
+        json!({
+            "accounting_date": "2026-06-15",
+            "description": description,
+            "lines": [
+                debit,
+                {"account_number": "6000", "debit": "0.0000", "credit": "1200.0000"}
+            ]
+        })
+    };
+    let (status, body) = cmd(&fx, "journal.post", "rev-orig", posting("capital", false)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let original = bid(&body, "journal").expect("journal id");
+    let (status, body) = cmd(&fx, "journal.post", "rev-taxed", posting("taxed", true)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let taxed = bid(&body, "journal").expect("journal id");
+
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    let advertised = caps["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == "journal.reverse")
+        .expect("journal.reverse advertised");
+    assert_eq!(advertised["claim_required"], true, "{advertised}");
+    assert_eq!(advertised["available"], true, "{advertised}");
+
+    // A malformed request is a typed 400 naming the field.
+    let (status, body) = cmd(
+        &fx,
+        "journal.reverse",
+        "rev-bad",
+        json!({"journal_id": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_REQUEST");
+    assert_eq!(body["error"]["field"], "journal_id");
+
+    let request = json!({"journal_id": original});
+    let (status, body) = cmd(&fx, "journal.reverse", "rev-1", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "journal.reverse");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED");
+    assert_eq!(body["receipt"]["result"]["reversal_of"], original.as_str());
+    let reversal = bid(&body, "journal").expect("reversal journal id");
+    assert_eq!(
+        bid(&body, "reversal_of").as_deref(),
+        Some(original.as_str())
+    );
+
+    let (status, read) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/posting/get_journal?id={reversal}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let data = if read["data"].is_object() {
+        &read["data"]
+    } else {
+        &read
+    };
+    assert_eq!(data["reversal_of"], original.as_str(), "{read}");
+
+    let (status, replay) = cmd(&fx, "journal.reverse", "rev-1", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    assert_eq!(
+        replay["receipt"]["command_id"],
+        body["receipt"]["command_id"]
+    );
+
+    let (status, body) = cmd(&fx, "journal.reverse", "rev-2", request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "FORBIDDEN");
+    assert_eq!(body["error"]["reason"], "journal_already_reversed");
+
+    let (status, body) = cmd(
+        &fx,
+        "journal.reverse",
+        "rev-tax",
+        json!({"journal_id": taxed}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["reason"], "journal_carries_tax");
+
+    // A date in a period that does not exist is refused with the period code.
+    let (status, body) = cmd(
+        &fx,
+        "journal.reverse",
+        "rev-date",
+        json!({"journal_id": taxed, "accounting_date": "2019-01-01"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Without journal:adjust the command is forbidden.
+    fx.harness
+        .catalog_exec(&format!(
+            "UPDATE global_catalog.entity_memberships SET role='DATA_ENTRY', \
+             authorization_version=authorization_version+1 \
+             WHERE entity_id='{}' AND user_id='{}'",
+            fx.entity_id, fx.owner
+        ))
+        .await;
+    let (status, body) = cmd(
+        &fx,
+        "journal.reverse",
+        "rev-denied",
+        json!({"journal_id": original}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("capability:journal:adjust"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn v2_typed_contracts_recovery_and_isolation() {
     let Some(fx) = fixture("v2contracts").await else {
