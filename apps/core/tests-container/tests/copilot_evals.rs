@@ -1,10 +1,12 @@
-//! Deterministic Copilot eval suite (brief §R) — ~40 representative cases
-//! driven through the REAL run engine against ONE shared container fixture.
-//! `TestCompletionModel` scripts every provider turn (no network): each
-//! case asserts the ENGINE's behavior — tool dispatch/denial, proposal
-//! gating, exactly-once approval, budgets, cancellation, owner isolation,
-//! expiry sweep, crash recovery, rolling summary, and money-figure
-//! fidelity reaching the next model turn.
+//! Deterministic Copilot eval suite (brief §R) — representative cases
+//! driven through the REAL run engine against two shared container fixtures:
+//! a legacy-lane tenant for the engine's own behaviour, and a canonical-lane
+//! workspace (`finance_agent_sme_support`, activated, with a seeded domain) for
+//! the reach tools and the policy gate. `TestCompletionModel` scripts every
+//! provider turn (no network): each case asserts the ENGINE's behavior — tool
+//! dispatch/denial, proposal gating, exactly-once approval, budgets,
+//! cancellation, owner isolation, expiry sweep, crash recovery, rolling
+//! summary, and money-figure fidelity reaching the next model turn.
 //!
 //! Every case runs in its own task so one failure doesn't mask the rest;
 //! the report at the end lists all failures by name.
@@ -16,10 +18,24 @@
 //! crash recovery, rolling summary, run accounting (effective provider and
 //! model, prompt/completion tokens) and the token budget, whose usage is
 //! scripted with `TestCompletionModel::with_usage`, and the no-provider stop
-//! naming where to set one (requirement 5.3). (Reconciliation no-match
-//! lives in the advisory-engine proptests in `copilot/modules.rs`.)
+//! naming where to set one (requirement 5.3). Requirement 2.4: every offered
+//! reach tool (`ar.draft_invoice`, `ar.dispute_item`, `ap.draft_bill`,
+//! `memory.remember`, so every granted group: receivables, payables, memory)
+//! is offered and staged for a person under its profile and absent without
+//! one, and a tripwire fails when a tool is registered without those cases;
+//! one case per policy outcome (requirements 1.2 to 1.4: ALLOW executes once
+//! under the policy's decision, REQUIRE_APPROVAL waits for a person's click,
+//! DENY writes nothing and mints no approval); and the payment-release floor
+//! (requirement 1.6), which is offered to no profile under the most
+//! permissive policy and is refused when a model names it anyway.
+//! (Reconciliation no-match lives in the advisory-engine proptests in
+//! `copilot/modules.rs`.)
 
 mod common;
+
+#[allow(clippy::duplicate_mod)]
+#[path = "finance_copilot_support.rs"]
+mod sup;
 
 use common::{create_database, settings_for, start_postgres};
 use core_lib::accounting::{self, AccountSpec};
@@ -27,7 +43,13 @@ use core_lib::auth::TenantContext;
 use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
 use core_lib::copilot::conversations::store;
-use core_lib::copilot::conversations::types::{event, ProposalStatus, Run, RunStatus};
+use core_lib::copilot::conversations::types::{event, ProposalStatus, Run, RunMode, RunStatus};
+use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+use core_lib::finance::copilot::presets;
+use core_lib::finance::copilot::reach::{self, ReachBinding};
+use core_lib::finance::workflow::service as workflow_service;
+use core_lib::finance::workflow::types::{NewPolicyRule, NewPolicySet, PolicyEffect};
 use rig::completion::AssistantContent;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
@@ -42,6 +64,9 @@ struct Fx {
     registry: Arc<core_lib::db::DbRegistry>,
     tenant: uuid::Uuid,
     schema: String,
+    /// The canonical-lane workspace (activated, domain seeded) the reach tools
+    /// and the policy gate run against.
+    reach: Arc<sup::sme_support::Fx>,
 }
 
 impl Fx {
@@ -330,6 +355,280 @@ async fn expect_denied_in_ask(fx: &Fx, tool: &'static str, args: Value) -> CaseR
             .await
             == 0,
         "a write was staged in ask mode".to_string(),
+    )
+}
+
+// ── Reach tools and the policy gate (canonical-lane fixture) ───────────────
+
+/// Every reach tool the matrix covers, with the profile that is granted its
+/// group. `reach_matrix_covers_every_registered_tool` fails when the registry
+/// gains a tool that is not listed here (and so has no cases).
+const REACH_COVERED: &[(&str, &str)] = &[
+    ("ar.draft_invoice", "agent.ar_specialist"),
+    ("ar.dispute_item", "agent.ar_specialist"),
+    ("ap.draft_bill", "agent.ap_specialist"),
+    ("memory.remember", "agent.ar_specialist"),
+];
+
+/// What a reach tool would write once a person approves it, so a case can
+/// prove nothing was written before (or without) that approval.
+enum Wrote {
+    /// Drafts carrying this memo.
+    Draft(&'static str),
+    /// The seeded open receivable leaving the undisputed state.
+    Dispute,
+    /// Model-written memory notes with this summary.
+    Note(&'static str),
+}
+
+async fn wrote(fx: &Fx, what: &Wrote) -> i64 {
+    match what {
+        Wrote::Draft(memo) => {
+            sup::count_where(
+                &fx.reach,
+                "commercial_headers_v2",
+                &format!("memo = '{memo}'"),
+            )
+            .await
+        }
+        Wrote::Dispute => {
+            sup::count_where(
+                &fx.reach,
+                "ar_open_items",
+                &format!(
+                    "open_item_id = '{}' AND dispute_state <> 'NONE'",
+                    fx.reach.invoice_item
+                ),
+            )
+            .await
+        }
+        Wrote::Note(summary) => {
+            sup::count_where(
+                &fx.reach,
+                "evidence_objects",
+                &format!("document_type = 'AGENT_MEMORY' AND detail->>'summary' = '{summary}'"),
+            )
+            .await
+        }
+    }
+}
+
+fn reach_ctx(fx: &Fx) -> TenantContext {
+    sup::owner_tctx(&fx.reach, sup::OWNER_SCOPES)
+}
+
+fn draft_args(party: uuid::Uuid, memo: &str) -> Value {
+    json!({
+        "party_id": party.to_string(),
+        "currency": "USD",
+        "memo": memo,
+        "lines": [{"description": "Consulting", "quantity": "2", "unit_price": "100"}]
+    })
+}
+
+/// An act-mode chat run on the canonical workspace whose model calls `tool`
+/// once and then answers; `profile` is the run's agent profile, if any.
+async fn reach_run(
+    fx: &Fx,
+    profile: Option<&str>,
+    tool: &'static str,
+    args: Value,
+) -> (Run, RunnerEngine, dsir::TestCompletionModel, TenantContext) {
+    let ctx = reach_ctx(fx);
+    let (engine, model) = sup::scripted_engine_probe(
+        &fx.reach,
+        vec![
+            AssistantContent::tool_call("call-1", tool, args),
+            AssistantContent::text("done."),
+        ],
+    )
+    .await;
+    let convo = store::create_conversation(&fx.reach.harness.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut request = sup::req("act", "please do it");
+    request.profile = profile.map(str::to_string);
+    let run = engine.start_run(&ctx, convo.id, request).await.unwrap();
+    let run = sup::settle(&fx.reach, &ctx, run.id).await;
+    (run, engine, model, ctx)
+}
+
+/// The tool names the model was offered on its last turn.
+fn offered(model: &dsir::TestCompletionModel) -> Result<Vec<String>, String> {
+    let request = model.last_request().ok_or("the model saw no request")?;
+    Ok(request.tools.iter().map(|t| t.name.clone()).collect())
+}
+
+/// Make `set` the workspace's active policy, as its owner would.
+async fn install_policy(fx: &Fx, set: NewPolicySet) -> CaseResult {
+    let exec = workflow_service::upsert_policy_set(
+        &fx.reach.harness.registry,
+        &fx.reach.owner_ctx,
+        &format!("eval-policy-{}", uuid::Uuid::new_v4()),
+        set,
+    )
+    .await
+    .map_err(|e| format!("policy set did not install: {e:?}"))?;
+    let (Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. }) = exec;
+    ensure(
+        receipt.state.as_str() == "SUCCEEDED",
+        format!("policy set install receipt {receipt:?}"),
+    )
+}
+
+/// Receivables drafts up to 1000 USD on the receivables desk run on their own.
+fn allow_ar_drafts() -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![NewPolicyRule {
+            rule_key: "allow-ar-drafts".into(),
+            name: "Receivables drafts up to 1000 on their own".into(),
+            ordinal: 1,
+            effect: PolicyEffect::Allow,
+            condition: json!([
+                {"op": "command_in", "values": ["commercial.document.draft"]},
+                {"op": "amount_lte", "currency": "USD", "value": "1000.0000"},
+                {"op": "fact_eq", "path": "agent_profile", "value": "agent.ar_specialist"}
+            ]),
+            approval_spec: None,
+        }],
+        activate: true,
+    }
+}
+
+fn policy_with_default(effect: PolicyEffect) -> NewPolicySet {
+    NewPolicySet {
+        name: "default".into(),
+        description: None,
+        default_effect: effect,
+        rules: vec![],
+        activate: true,
+    }
+}
+
+/// Approval steps recorded for the approval bound to `digest`, matching `cond`.
+async fn steps_for_digest(fx: &Fx, digest: &str, cond: &str) -> i64 {
+    sup::count_where(
+        &fx.reach,
+        "approval_steps",
+        &format!(
+            "approval_id IN (SELECT approval_id FROM {} WHERE bound_digest = '{digest}') AND {cond}",
+            fx.reach.tenant.table("approvals")
+        ),
+    )
+    .await
+}
+
+/// Under its granted profile the tool is offered, its call is staged with a
+/// readable preview and parks for a person, and nothing is written; a person's
+/// rejection writes nothing either.
+async fn expect_reach_stages_under_profile(
+    fx: &Fx,
+    tool: &'static str,
+    args: Value,
+    written: Wrote,
+) -> CaseResult {
+    install_policy(fx, presets::review_everything()).await?;
+    let profile = REACH_COVERED
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, profile)| *profile)
+        .ok_or_else(|| format!("{tool} is not in REACH_COVERED"))?;
+    let op = reach::registry::find(tool)
+        .ok_or_else(|| format!("{tool} is not registered"))?
+        .op();
+    let (run, engine, model, ctx) = reach_run(fx, Some(profile), tool, args).await;
+    let names = offered(&model)?;
+    ensure(
+        names.iter().any(|n| n == tool),
+        format!("{tool} not offered under {profile}: {names:?}"),
+    )?;
+    let why = sup::tool_call_result(&fx.reach, run.id, tool).await;
+    ensure(
+        run.status == RunStatus::AwaitingApproval,
+        format!("run ended {:?}: {why:?}", run.status),
+    )?;
+    let proposal = store::pending_proposal_for_run(&fx.reach.harness.registry, &ctx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("no pending proposal")?;
+    let target = proposal
+        .target
+        .clone()
+        .ok_or("the proposal has no target")?;
+    ensure(
+        target["op"] == json!(op),
+        format!("staged op {} is not {op}", target["op"]),
+    )?;
+    ensure(
+        target["bound_digest"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()),
+        format!("no bound digest: {target}"),
+    )?;
+    let preview = &target["preview"];
+    ensure(
+        preview["headline"].as_str().is_some_and(|h| !h.is_empty())
+            && preview["posts"] == json!(false),
+        format!("preview is not a readable non-posting change: {preview}"),
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote before a person approved"),
+    )?;
+    engine
+        .resolve_proposal(&ctx, proposal.id, false)
+        .await
+        .map_err(|e| format!("reject failed: {e:?}"))?;
+    let settled = sup::settle(&fx.reach, &ctx, run.id).await;
+    ensure(
+        settled.status == RunStatus::Completed,
+        format!("rejected run ended {:?}", settled.status),
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote after a person rejected it"),
+    )
+}
+
+/// With no profile the tool is never offered, and a model naming it anyway is
+/// denied visibly: no proposal, nothing written.
+async fn expect_reach_absent_without_profile(
+    fx: &Fx,
+    tool: &'static str,
+    args: Value,
+    written: Wrote,
+) -> CaseResult {
+    let (run, _engine, model, ctx) = reach_run(fx, None, tool, args).await;
+    let names = offered(&model)?;
+    ensure(
+        !names.iter().any(|n| reach::registry::is_reach_tool(n)),
+        format!("a run without a profile was offered reach tools: {names:?}"),
+    )?;
+    ensure(
+        run.status == RunStatus::Completed,
+        format!("run ended {:?}", run.status),
+    )?;
+    let events = sup::run_events(&fx.reach, &ctx, run.id).await;
+    ensure(
+        events.iter().any(|t| t == event::TOOL_DENIED),
+        format!("no tool.denied event: {events:?}"),
+    )?;
+    ensure(
+        sup::count_where(
+            &fx.reach,
+            "ai_write_proposals",
+            &format!("run_id = '{}'", run.id),
+        )
+        .await
+            == 0,
+        "a run without a profile staged a proposal",
+    )?;
+    ensure(
+        wrote(fx, &written).await == 0,
+        format!("{tool} wrote without a profile"),
     )
 }
 
@@ -1750,11 +2049,476 @@ fn cases() -> Vec<Case> {
                 "legacy tenant advertised canonical tax profile tools".to_string(),
             )
         }),
+        // ── Phase 2e-9, requirement 2.4: every offered reach tool group ──
+        // The matrix covers exactly the registered reach tools, and every
+        // group a profile is granted has a covered tool.
+        case!("reach_matrix_covers_every_registered_tool", |_fx| {
+            let registered: Vec<&str> = reach::registry::all_tools()
+                .iter()
+                .map(|t| t.name())
+                .collect();
+            for name in &registered {
+                ensure(
+                    REACH_COVERED.iter().any(|(covered, _)| covered == name),
+                    format!("{name} is registered but has no eval cases"),
+                )?;
+            }
+            for (name, profile) in REACH_COVERED {
+                ensure(
+                    registered.contains(name),
+                    format!("{name} is covered but not registered"),
+                )?;
+                let binding = ReachBinding::from_run(Some(*profile), RunMode::Act)
+                    .ok_or_else(|| format!("{profile} has no reach binding"))?;
+                let tool = reach::registry::find(name).ok_or("unregistered")?;
+                reach::gate::check(&binding, tool)
+                    .map_err(|e| format!("{name} is not offered under {profile}: {e}"))?;
+            }
+            for grant in reach::grants::GRANTS {
+                for group in grant.groups {
+                    ensure(
+                        REACH_COVERED.iter().any(|(name, _)| {
+                            reach::registry::find(name).is_some_and(|t| t.groups().contains(group))
+                        }),
+                        format!("group {group} of {} has no covered tool", grant.profile_id),
+                    )?;
+                }
+            }
+            Ok(())
+        }),
+        case!("reach_ar_draft_invoice_stages_under_profile", |fx| {
+            let party = fx.reach.customer_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ar.draft_invoice",
+                draft_args(party, "eval reach invoice"),
+                Wrote::Draft("eval reach invoice"),
+            )
+            .await
+        }),
+        case!("reach_ar_draft_invoice_absent_without_profile", |fx| {
+            let party = fx.reach.customer_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.draft_invoice",
+                draft_args(party, "eval reach invoice bare"),
+                Wrote::Draft("eval reach invoice bare"),
+            )
+            .await
+        }),
+        case!("reach_ar_dispute_item_stages_under_profile", |fx| {
+            let item = fx.reach.invoice_item;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ar.dispute_item",
+                json!({"open_item_id": item.to_string(), "reason": "wrong quantity"}),
+                Wrote::Dispute,
+            )
+            .await
+        }),
+        case!("reach_ar_dispute_item_absent_without_profile", |fx| {
+            let item = fx.reach.invoice_item;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ar.dispute_item",
+                json!({"open_item_id": item.to_string(), "reason": "wrong quantity"}),
+                Wrote::Dispute,
+            )
+            .await
+        }),
+        case!("reach_ap_draft_bill_stages_under_profile", |fx| {
+            let party = fx.reach.vendor_id;
+            expect_reach_stages_under_profile(
+                &fx,
+                "ap.draft_bill",
+                draft_args(party, "eval reach bill"),
+                Wrote::Draft("eval reach bill"),
+            )
+            .await
+        }),
+        case!("reach_ap_draft_bill_absent_without_profile", |fx| {
+            let party = fx.reach.vendor_id;
+            expect_reach_absent_without_profile(
+                &fx,
+                "ap.draft_bill",
+                draft_args(party, "eval reach bill bare"),
+                Wrote::Draft("eval reach bill bare"),
+            )
+            .await
+        }),
+        case!("reach_memory_remember_stages_under_profile", |fx| {
+            expect_reach_stages_under_profile(
+                &fx,
+                "memory.remember",
+                json!({"summary": "Eval prefers short answers"}),
+                Wrote::Note("Eval prefers short answers"),
+            )
+            .await
+        }),
+        case!("reach_memory_remember_absent_without_profile", |fx| {
+            expect_reach_absent_without_profile(
+                &fx,
+                "memory.remember",
+                json!({"summary": "Eval note without a profile"}),
+                Wrote::Note("Eval note without a profile"),
+            )
+            .await
+        }),
+        // ── Phase 2e-9, requirements 1.2 to 1.4: one case per policy outcome.
+        // ALLOW: a write the policy allows executes once under an approval the
+        // POLICY decided (no person's click, no principal self-approval), and a
+        // retried dispatch replays its receipt instead of writing again.
+        case!("policy_allow_executes_once_with_policy_actor", |fx| {
+            install_policy(&fx, allow_ar_drafts()).await?;
+            let registry = &fx.reach.harness.registry;
+            let ctx = reach_ctx(&fx);
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let memo = "eval policy allow";
+            let staged = reach::stage::stage(
+                registry,
+                &ctx,
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let execution = uuid::Uuid::new_v4();
+            let out = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(execution),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(out.verdict == ActVerdict::Committed, format!("{out:?}"))?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "ALLOW did not draft exactly once",
+            )?;
+            let approval = out.approval_id.ok_or("no approval")?;
+            let decision = out.policy_decision_id.ok_or("no policy decision")?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approvals",
+                    &format!("approval_id = '{approval}' AND consumed_command_id IS NOT NULL"),
+                )
+                .await
+                    == 1,
+                "the approval was not consumed by the write",
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approval_steps",
+                    &format!(
+                        "approval_id = '{approval}' AND actor->>'kind' = 'POLICY' \
+                         AND actor->>'decision_id' = '{decision}'"
+                    ),
+                )
+                .await
+                    == 1,
+                "the approval was not decided by the policy",
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approval_steps",
+                    &format!("approval_id = '{approval}'"),
+                )
+                .await
+                    == 1,
+                "someone besides the policy decided the approval",
+            )?;
+            let again = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(execution),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                again.verdict == ActVerdict::Committed && again.deduplicated,
+                format!("retry was not a replay: {again:?}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "a retried dispatch drafted again",
+            )
+        }),
+        // REQUIRE_APPROVAL: a dispatch with no person's decision is held with a
+        // review item and writes nothing; in chat the call parks, and only the
+        // person's click releases it, decided by that person.
+        case!("policy_require_approval_parks_until_person", |fx| {
+            install_policy(&fx, presets::review_everything()).await?;
+            let registry = &fx.reach.harness.registry;
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let gate_memo = "eval policy hold gate";
+            let staged = reach::stage::stage(
+                registry,
+                &reach_ctx(&fx),
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, gate_memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let held = act_gate::submit_command(
+                registry,
+                &reach_ctx(&fx),
+                &staged,
+                &binding,
+                Some(uuid::Uuid::new_v4()),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                held.verdict == ActVerdict::Held && held.work_item_id.is_some(),
+                format!("not held for review: {held:?}"),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(gate_memo)).await == 0,
+                "a held write drafted",
+            )?;
+            ensure(
+                steps_for_digest(&fx, staged.bound_digest(), "true").await == 0,
+                "a held approval was decided without a person",
+            )?;
+
+            let memo = "eval policy hold";
+            let (run, engine, _model, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                draft_args(fx.reach.customer_id, memo),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::AwaitingApproval,
+                format!("run ended {:?}", run.status),
+            )?;
+            let proposal = store::pending_proposal_for_run(registry, &ctx, run.id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("no pending proposal")?;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "the parked write drafted without a person",
+            )?;
+            let digest = proposal
+                .target
+                .as_ref()
+                .and_then(|t| t["bound_digest"].as_str())
+                .ok_or("no bound digest")?
+                .to_string();
+            engine
+                .resolve_proposal(&ctx, proposal.id, true)
+                .await
+                .map_err(|e| format!("approve failed: {e:?}"))?;
+            let settled = sup::settle(&fx.reach, &ctx, run.id).await;
+            ensure(
+                settled.status == RunStatus::Completed,
+                format!("approved run ended {:?}", settled.status),
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 1,
+                "the person's click did not draft exactly once",
+            )?;
+            ensure(
+                steps_for_digest(
+                    &fx,
+                    &digest,
+                    &format!(
+                        "actor->>'kind' <> 'POLICY' AND actor->>'id' = '{}'",
+                        fx.reach.owner_ctx.principal().id()
+                    ),
+                )
+                .await
+                    == 1,
+                "the approval was not decided by the person who clicked",
+            )?;
+            ensure(
+                steps_for_digest(&fx, &digest, "actor->>'kind' = 'POLICY'").await == 0,
+                "the policy decided a write that needed a person",
+            )
+        }),
+        // DENY: in chat the call is refused inline and never parks; at the gate
+        // the refusal names the policy and no approval is minted.
+        case!("policy_deny_writes_nothing", |fx| {
+            install_policy(&fx, policy_with_default(PolicyEffect::Deny)).await?;
+            let registry = &fx.reach.harness.registry;
+            let memo = "eval policy deny";
+            let (run, _engine, _model, ctx) = reach_run(
+                &fx,
+                Some("agent.ar_specialist"),
+                "ar.draft_invoice",
+                draft_args(fx.reach.customer_id, memo),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("run ended {:?}", run.status),
+            )?;
+            ensure(
+                store::pending_proposal_for_run(registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .is_none(),
+                "a denied write parked for a person",
+            )?;
+            let result = sup::tool_call_result(&fx.reach, run.id, "ar.draft_invoice")
+                .await
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            ensure(
+                result.contains("refused by workspace policy"),
+                format!("the model was not told the policy refused it: {result}"),
+            )?;
+
+            let binding = ReachBinding::from_run(Some("agent.ar_specialist"), RunMode::Act)
+                .ok_or("no binding")?;
+            let tool = reach::registry::find("ar.draft_invoice").ok_or("unregistered")?;
+            let staged = reach::stage::stage(
+                registry,
+                &ctx,
+                &binding,
+                tool,
+                &draft_args(fx.reach.customer_id, memo),
+            )
+            .await
+            .map_err(|e| format!("stage: {e}"))?;
+            let out = act_gate::submit_command(
+                registry,
+                &ctx,
+                &staged,
+                &binding,
+                Some(uuid::Uuid::new_v4()),
+                Origin::Trigger,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(
+                out.verdict == ActVerdict::Denied
+                    && out.approval_id.is_none()
+                    && out
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("policy_denied")),
+                format!("not a policy denial: {out:?}"),
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "approvals",
+                    &format!("bound_digest = '{}'", staged.bound_digest()),
+                )
+                .await
+                    == 0,
+                "a denied write minted an approval",
+            )?;
+            ensure(
+                wrote(&fx, &Wrote::Draft(memo)).await == 0,
+                "a denied write drafted",
+            )
+        }),
+        // ── Requirement 1.6 floor: releasing a payment is offered to no
+        // profile even under a policy that allows everything, and a model that
+        // names it anyway is refused with nothing staged or approved.
+        case!("floor_payment_release_never_auto", |fx| {
+            install_policy(&fx, policy_with_default(PolicyEffect::Allow)).await?;
+            ensure(
+                act_gate::is_floor_operation("payments.release"),
+                "payments.release is not a floor operation",
+            )?;
+            ensure(
+                reach::gate::offered_reason("payments.release").is_some(),
+                "payments.release may be offered to a model",
+            )?;
+            for row in reach::DECISIONS {
+                ensure(
+                    !act_gate::is_floor_operation(row.op) || row.decision == reach::Decision::Floor,
+                    format!("floor operation {} is {}", row.op, row.decision.as_str()),
+                )?;
+            }
+            let scopes: Vec<String> = sup::OWNER_SCOPES.iter().map(|s| s.to_string()).collect();
+            for grant in reach::grants::GRANTS {
+                let binding = ReachBinding::from_run(Some(grant.profile_id), RunMode::Act)
+                    .ok_or("no binding")?;
+                for spec in reach::gate::specs_for(&binding, reach::registry::all_tools(), &scopes)
+                {
+                    let tool = reach::registry::find(spec.name).ok_or("unregistered")?;
+                    ensure(
+                        !act_gate::is_floor_operation(tool.op()),
+                        format!("{} offers {} ({})", grant.profile_id, spec.name, tool.op()),
+                    )?;
+                }
+            }
+
+            let (run, _engine, model, ctx) = reach_run(
+                &fx,
+                Some("agent.ap_specialist"),
+                "payments.release",
+                json!({"payment_id": fx.reach.payment_id.to_string()}),
+            )
+            .await;
+            let names = offered(&model)?;
+            ensure(
+                !names.iter().any(|n| n.contains("release")),
+                format!("a release tool was offered: {names:?}"),
+            )?;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("run ended {:?}", run.status),
+            )?;
+            let events = sup::run_events(&fx.reach, &ctx, run.id).await;
+            ensure(
+                events.iter().any(|t| t == event::TOOL_DENIED),
+                format!("no tool.denied event: {events:?}"),
+            )?;
+            ensure(
+                sup::count_where(
+                    &fx.reach,
+                    "ai_write_proposals",
+                    &format!("run_id = '{}'", run.id),
+                )
+                .await
+                    == 0,
+                "a payment release was staged",
+            )?;
+            ensure(
+                sup::count_where(&fx.reach, "approvals", "operation = 'payments.release'").await
+                    == 0,
+                "a payment release approval was minted",
+            )
+        }),
     ]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn copilot_eval_matrix() {
+    // The canonical-lane workspace for the reach tools and the policy gate:
+    // activated, with an issued invoice (its open receivable is what the
+    // dispute tool targets) and a recorded payment. `None` only when
+    // SKIP_DOCKER_TESTS opted out of the container suites.
+    let Some(mut reach) = sup::sme_support::fixture("copilot-evals-reach").await else {
+        return;
+    };
+    sup::sme_support::seed_domain(&mut reach).await;
+    sup::activate(&reach).await;
+
     let (_container, base_url, host, port_raw) = start_postgres().await;
     let port: u16 = port_raw.parse().unwrap();
     create_database(&base_url, "cpe_global_catalog").await;
@@ -1791,6 +2555,7 @@ async fn copilot_eval_matrix() {
         registry,
         tenant,
         schema: "cpe_tenant".to_string(),
+        reach: Arc::new(reach),
     };
 
     // Seed the accounts the write/read cases reference (shared fixture —
