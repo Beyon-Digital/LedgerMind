@@ -87,6 +87,8 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "catalogs"] as const,
+  copilotMemoryNotes: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "copilot", "memory-notes"] as const,
   /** Dependent-actions lane (payments prepare→approve→release→sent→settled).
    * All book-scoped finance keys hang under `books` so ledger writes
    * invalidate them wholesale. */

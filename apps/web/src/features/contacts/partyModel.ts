@@ -3,12 +3,14 @@
 //! No React and no network, so every rule here has a plain unit test.
 
 import type {
+  DuplicateReason,
   AddressChange,
   AddressKind,
   ChannelKind,
   PartyAddress,
   PartyChannel,
   PartyRole,
+  TaxTreatment,
 } from "../suite/api";
 
 export const ADDRESS_KINDS: ReadonlyArray<{ value: AddressKind; label: string }> = [
@@ -211,4 +213,130 @@ export function roleDiff(
     open: wanted.filter((r) => !current.includes(r)),
     close: current.filter((r) => !wanted.includes(r)),
   };
+}
+
+export const TAX_TREATMENTS: ReadonlyArray<{ value: TaxTreatment; label: string; help: string }> = [
+  { value: "REGISTERED", label: "Registered", help: "Has a GSTIN or equivalent and charges tax." },
+  { value: "UNREGISTERED", label: "Unregistered", help: "Not registered for GST or VAT." },
+  {
+    value: "COMPOSITION",
+    label: "Composition scheme",
+    help: "Pays tax at a flat rate and cannot pass on credit.",
+  },
+  { value: "SEZ", label: "Special economic zone", help: "Supplies to or from an SEZ unit." },
+  { value: "OVERSEAS", label: "Overseas", help: "Based outside the country." },
+];
+
+export function taxTreatmentLabel(value: TaxTreatment | null | undefined): string {
+  return TAX_TREATMENTS.find((t) => t.value === value)?.label ?? "Not set";
+}
+
+/** Currencies offered for a party default; the workspace's own comes first. */
+export const CURRENCIES: readonly string[] = [
+  "INR",
+  "USD",
+  "EUR",
+  "GBP",
+  "AED",
+  "AUD",
+  "SGD",
+  "SAR",
+  "NZD",
+  "CAD",
+  "JPY",
+  "CHF",
+];
+
+/** Empty is allowed (no limit). Otherwise a non-negative amount with at most
+ * four decimals, checked as text: a credit limit never passes through a float. */
+export function creditLimitError(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (!/^\d{1,24}(\.\d{1,4})?$/.test(t)) {
+    return "Enter an amount such as 250000 or 250000.50, with at most four decimals.";
+  }
+  return null;
+}
+
+function group(int: string, indian: boolean): string {
+  if (int.length <= 3) return int;
+  const head = int.slice(0, -3);
+  const tail = int.slice(-3);
+  const size = indian ? 2 : 3;
+  const parts: string[] = [];
+  for (let i = head.length; i > 0; i -= size) parts.unshift(head.slice(Math.max(0, i - size), i));
+  return `${parts.join(",")},${tail}`;
+}
+
+/** "125000.5000" in INR becomes "INR 1,25,000.50". Exact string handling: the
+ * digits are only regrouped, never converted to a number. Keeps four decimals
+ * only when the last two are not zero. */
+export function formatCreditLimit(text: string, currency: string | null): string {
+  const [int = "0", frac = ""] = text.split(".");
+  const cents = frac.padEnd(4, "0");
+  const shown = cents.slice(2) === "00" ? cents.slice(0, 2) : cents;
+  const amount = `${group(int, currency === "INR")}.${shown}`;
+  return currency ? `${currency} ${amount}` : amount;
+}
+
+/** A sentence for the reasons the server gives when a tax number is refused. */
+export function identityReasonText(message: string): string | null {
+  const table: ReadonlyArray<[string, string]> = [
+    [
+      "gstin_invalid",
+      "That is not a valid GSTIN. Check all 15 characters, including the last one.",
+    ],
+    ["gstin_requires_india", "A GSTIN belongs to India. Choose India as the country."],
+    ["pan_invalid", "That is not a valid PAN. It has 5 letters, 4 digits and 1 letter."],
+    ["tan_invalid", "That is not a valid TAN. It has 4 letters, 5 digits and 1 letter."],
+    ["cin_invalid", "That is not a valid CIN. It has 21 characters."],
+    [
+      "identity_type_requires_india",
+      "PAN, TAN and CIN belong to India. Choose India as the country.",
+    ],
+    [
+      "identity_value_invalid",
+      "Use letters, digits, dots, dashes and slashes only, up to 63 characters.",
+    ],
+    ["identity_value_empty", "Enter the number."],
+    ["invalid_credit_limit", "The credit limit must be 0 or more, with at most four decimals."],
+    ["invalid_default_currency", "Choose a three-letter currency code."],
+  ];
+  const hit = table.find(([key]) => message.includes(key));
+  return hit ? hit[1] : null;
+}
+
+const REASON_TEXT: Record<DuplicateReason, string> = {
+  tax_id: "same tax number",
+  name: "similar name",
+  email: "same email",
+};
+
+/** "same tax number, similar name" for a duplicate's reasons, strongest first. */
+export function duplicateReasons(reasons: readonly DuplicateReason[]): string {
+  const order: DuplicateReason[] = ["tax_id", "email", "name"];
+  return order
+    .filter((r) => reasons.includes(r))
+    .map((r) => REASON_TEXT[r])
+    .join(", ");
+}
+
+/** A sentence for the refusals this lane raises beyond tax numbers. */
+export function mergeReasonText(message: string): string | null {
+  const table: ReadonlyArray<[string, string]> = [
+    [
+      "duplicate_party",
+      "Another record already has this tax number. Review it, or save anyway if both are right.",
+    ],
+    ["merge_same_party", "Choose two different records."],
+    ["merge_target_inactive", "The record to keep must be active."],
+    ["merge_already_merged", "One of these records was already merged into another."],
+    [
+      "party_merged_cannot_reactivate",
+      "A merged record cannot be reactivated. Open the record it was merged into.",
+    ],
+    ["version_conflict", "Someone changed this record. Reload it and try again."],
+  ];
+  const hit = table.find(([key]) => message.includes(key));
+  return hit ? hit[1] : null;
 }

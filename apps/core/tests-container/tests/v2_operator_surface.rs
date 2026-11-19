@@ -1132,3 +1132,70 @@ async fn core_accounts_upsert_insert_update_deny_and_replay() {
     assert_eq!(body["error"]["code"], "INVALID_REQUEST");
     assert_eq!(body["error"]["field"], "account_type");
 }
+
+/// The settings page's notes list: each person sees only their own private
+/// notes, with the version Forget needs; forgetting someone else's note is
+/// refused; forgetting your own removes it from the list.
+#[tokio::test]
+async fn my_memory_notes_list_only_my_own_and_forget_is_mine() {
+    let Some(fx) = fixture("my-memory-notes").await else {
+        return;
+    };
+    let list = "/api/v2/finance/reads/copilot/list_my_memory_notes";
+    for (who, key, summary) in [
+        (fx.operator, "mem-op", "operator note"),
+        (fx.member, "mem-mem", "member note"),
+    ] {
+        let payload = json!({"scope": format!("user:{who}"), "summary": summary, "sources": []});
+        let (status, body) = if who == fx.operator {
+            cmd(&fx, "agent.memory.record", key, payload).await
+        } else {
+            cmd_member(&fx, "agent.memory.record", key, payload).await
+        };
+        assert_succeeded("agent.memory.record", status, &body);
+    }
+
+    let (status, mine) = get(&fx, list, &fx.operator_token).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{mine}");
+    let items = mine["data"]["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{mine}");
+    assert_eq!(items[0]["summary"], "operator note");
+    assert_eq!(items[0]["origin"], "person");
+    let note_id = items[0]["evidence_id"].as_str().unwrap().to_string();
+    let version = items[0]["row_version"].as_i64().expect("row_version");
+
+    let (_, theirs) = get(&fx, list, &fx.member_token).await;
+    let theirs = theirs["data"]["items"].as_array().expect("items");
+    assert_eq!(theirs.len(), 1);
+    assert_eq!(theirs[0]["summary"], "member note");
+
+    // The member cannot forget the operator's note.
+    let (status, body) = cmd_member(
+        &fx,
+        "agent.memory.forget",
+        "forget-theirs",
+        json!({"evidence_id": note_id, "expected_version": version}),
+    )
+    .await;
+    assert!(
+        status != axum::http::StatusCode::OK || body["receipt"]["state"] != "SUCCEEDED",
+        "a member forgot someone else's note: {body}"
+    );
+    let (_, still) = get(&fx, list, &fx.operator_token).await;
+    assert_eq!(
+        still["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{still}"
+    );
+
+    let (status, body) = cmd(
+        &fx,
+        "agent.memory.forget",
+        "forget-mine",
+        json!({"evidence_id": note_id, "expected_version": version}),
+    )
+    .await;
+    assert_succeeded("agent.memory.forget", status, &body);
+    let (_, gone) = get(&fx, list, &fx.operator_token).await;
+    assert_eq!(gone["data"]["items"].as_array().unwrap().len(), 0, "{gone}");
+}

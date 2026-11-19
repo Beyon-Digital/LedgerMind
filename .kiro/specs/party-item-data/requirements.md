@@ -41,7 +41,7 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 3.1 WHEN a party is created or updated THEN the system SHALL look for duplicate candidates by tax identity value (normalized), by normalized name (case, punctuation, spacing and common legal suffixes such as "Pvt Ltd", "Private Limited", "LLP", "Inc" ignored) and by contact email (case-insensitive), within the same entity, excluding the party itself and merged-away parties.
 
-3.2 WHEN a create or update would give a party a tax identity value already held by another live party THEN the command SHALL be refused with `DUPLICATE_PARTY` naming the candidates, unless the request states `acknowledge_duplicates`. Name and email matches SHALL never block and SHALL be returned as warnings in the command result.
+3.2 WHEN a create or update would give a party a tax identity value already held by another live party THEN the command SHALL be refused (`FORBIDDEN`, reason `duplicate_party:<ids>`, because the error vocabulary is a locked set of 17 codes) naming the candidates, unless the request states `acknowledge_duplicates`. Name and email matches SHALL never block and SHALL be returned as warnings in the command result.
 
 3.3 A read SHALL return the duplicate candidates for a draft (name, email, tax ID) so the form can warn before saving, and for an existing party so a person can start a merge.
 
@@ -75,11 +75,11 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 5.2 A catalog item MAY be linked to exactly one stock item (`inv_items`), and a stock item SHALL be linked to at most one catalog item. WHEN linked, the stock item's SKU SHALL equal the catalog SKU, and the link SHALL be refused otherwise.
 
-5.3 WHEN a catalog item of kind `GOOD` is created with a request to track stock THEN the system SHALL create the stock item and the link in the same command; a `SERVICE` SHALL never be linked to stock.
+5.3 A person SHALL be able to link a catalog item of kind `GOOD` to an existing stock item from the item screen, and to unlink it. A `SERVICE` SHALL never be linked to stock. Creating the stock item itself (warehouses, accounts, opening stock) belongs to the inventory screens of roadmap Phase 6, so the link command takes an existing stock item and does not create one.
 
 5.4 WHEN an invoice or bill line is entered THEN a person SHALL be able to pick a catalog item through the searchable picker, which SHALL fill description, unit of measure, default price (for the document currency, where one exists), HSN/SAC and tax category. The line SHALL keep `catalog_item_id`, and issued documents SHALL keep it unchanged.
 
-5.5 An item change SHALL never rewrite a posted line: a document line SHALL keep its own description, price, HSN/SAC and tax category as issued.
+5.5 An item change SHALL never rewrite a posted or draft line: a document line keeps the description, quantity, price and item reference it was entered with. The HSN/SAC and tax category in force when a document is issued are stamped on its tax rows by the tax determination of roadmap Phase 5c, which reads them from the item.
 
 ## 6. Authorization and audit
 

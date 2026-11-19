@@ -35,7 +35,7 @@ use crate::render::format_utc_isoformat;
 use super::error::GroundingError;
 use super::types::{
     citation_of, GroundedFact, MemoryNote, NewMemoryNote, MAX_MEMORY_SOURCES, MAX_PAGE,
-    MAX_SCOPE_CHARS, MAX_SUMMARY_CHARS, MEMORY_DOCUMENT_TYPE, OP_MEMORY_RECORD,
+    MAX_SCOPE_CHARS, MAX_SUMMARY_CHARS, MEMORY_DOCUMENT_TYPE, OP_MEMORY_FORGET, OP_MEMORY_RECORD,
 };
 
 fn valid_scope(scope: &str) -> bool {
@@ -69,14 +69,16 @@ pub async fn notes_for_scope(
     let limit = limit.clamp(1, MAX_PAGE);
     let mut sql = String::from(
         "SELECT evidence_id::text AS evidence_id, received_at, detail, created_at, \
-                redacted_at \
+                redacted_at, row_version \
          FROM evidence_objects o \
          WHERE o.entity_id = $1::uuid AND o.document_type = $2 \
            AND o.detail->>'memory_scope' = $3 \
            AND NOT EXISTS ( \
                SELECT 1 FROM evidence_links sl \
+               JOIN evidence_objects src ON src.evidence_id = sl.evidence_id \
                WHERE sl.link_kind = 'SUPERSEDES' AND sl.target_kind = 'EVIDENCE_OBJECT' \
-                 AND sl.target_id = o.evidence_id)",
+                 AND sl.target_id = o.evidence_id \
+                 AND src.document_type = $2 AND src.detail->>'memory_scope' = $3)",
     );
     let mut params: Vec<sea_orm::Value> = vec![
         ctx.entity_id().into(),
@@ -159,6 +161,12 @@ pub async fn notes_for_scope(
             received_at,
             source_citations,
             supersedes,
+            origin: detail
+                .pointer("/provenance/origin")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            row_version: row.try_get("", "row_version")?,
         });
     }
     let next_cursor = if rows.len() > limit {
@@ -200,6 +208,132 @@ pub(crate) fn note_fact(note: &MemoryNote) -> GroundedFact {
     }
 }
 
+/// May `principal` write `scope`? Non-`user:` scopes follow the existing rules;
+/// a `user:<uuid>` scope belongs to exactly that person.
+pub fn user_scope_allowed(
+    scope: &str,
+    principal: crate::finance::authorization::Principal,
+) -> bool {
+    use crate::finance::authorization::Principal;
+    let Some(rest) = scope.strip_prefix("user:") else {
+        return true;
+    };
+    match (Uuid::parse_str(rest), principal) {
+        (Ok(owner), Principal::User(me)) => owner == me,
+        _ => false,
+    }
+}
+
+/// The caller's own private memory scope.
+pub fn own_scope(ctx: &ResolvedExecutionContext) -> Option<String> {
+    use crate::finance::authorization::Principal;
+    match ctx.principal() {
+        Principal::User(id) => Some(format!("user:{id}")),
+        Principal::ServicePrincipal(_) => None,
+    }
+}
+
+/// The caller's own current, non-redacted notes, newest first — what Copilot may
+/// read back into a prompt and what the person sees in their settings.
+pub async fn own_notes(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    limit: usize,
+) -> Result<Vec<MemoryNote>, GroundingError> {
+    let Some(scope) = own_scope(ctx) else {
+        return Ok(Vec::new());
+    };
+    let (notes, _) = notes_for_scope(tx, ctx, &scope, None, limit.clamp(1, MAX_PAGE)).await?;
+    Ok(notes.into_iter().filter(|n| n.summary.is_some()).collect())
+}
+
+/// `agent.memory.forget`: a person removes one of their own notes from Copilot.
+///
+/// Forgetting is redaction: the note stops being readable and stops reaching any
+/// prompt, and the redaction is recorded; evidence rows are write-once, so the
+/// stored bytes are not erased. Needs no `evidence:manage`: it applies only to a
+/// note in the caller's own `user:` scope, and a model can never run it (the
+/// gate refuses the operation outright).
+pub async fn forget_note(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    evidence_id: Uuid,
+    expected_version: i32,
+) -> Result<Execution, CommandError> {
+    let Some(scope) = own_scope(ctx) else {
+        return Err(CommandError::forbidden("memory_not_yours"));
+    };
+    let envelope = CommandEnvelope {
+        command_type: OP_MEMORY_FORGET.into(),
+        contract_version: 1,
+        idempotency_key: idempotency_key.to_string(),
+        entity_id: ctx.entity_id(),
+        book_id: ctx.book_id(),
+        target: None,
+        payload: json!({
+            "evidence_id": evidence_id.to_string(),
+            "expected_version": expected_version,
+        }),
+        source_refs: Vec::new(),
+        correlation_id: ctx.correlation_id().map(str::to_string),
+        causation_id: ctx.causation_id().map(str::to_string),
+        approval_id: None,
+        policy_revision: None,
+        claim_id: None,
+        posting: None,
+    };
+    uow::execute(registry, ctx, envelope, move |tx, inv: Invocation| {
+        let scope = scope.clone();
+        Box::pin(async move {
+            let object = objects::fetch_in_scope(tx, &inv.context, evidence_id)
+                .await
+                .map_err(CommandError::from)?;
+            let mine = object.document_type == MEMORY_DOCUMENT_TYPE
+                && object.detail.get("memory_scope").and_then(|v| v.as_str())
+                    == Some(scope.as_str());
+            if !mine {
+                // Another person's note is indistinguishable from a missing one.
+                return Err(CommandError::forbidden("memory_not_yours"));
+            }
+            let redacted = crate::finance::evidence::lifecycle::redact(
+                tx,
+                &inv.context,
+                &crate::finance::evidence::types::RedactInput {
+                    evidence_id,
+                    reason: "forgotten by owner".to_string(),
+                    expected_version,
+                },
+            )
+            .await
+            .map_err(CommandError::from)?;
+            Ok(uow::succeeded(
+                json!({
+                    "evidence_id": redacted.evidence_id.to_string(),
+                    "row_version": redacted.row_version,
+                }),
+                vec![BusinessId {
+                    kind: "evidence_object".into(),
+                    id: redacted.evidence_id.to_string(),
+                }],
+                vec![NewEffect {
+                    effect_kind: "evidence_object".into(),
+                    effect_key: format!(
+                        "memory-forget:{}:{}",
+                        redacted.evidence_id, redacted.row_version
+                    ),
+                    target_book_id: redacted.book_id,
+                    target: None,
+                    request_digest: None,
+                    outcome: OutcomeKind::Succeeded,
+                    result_ref: Some(redacted.evidence_id.to_string()),
+                }],
+            ))
+        })
+    })
+    .await
+}
+
 /// Record one memory note as an `agent.memory.record` command. The handler
 /// writes the AGENT_MEMORY object plus DERIVED_FROM edges to every declared
 /// source (scope-checked — an out-of-scope source fails the whole command)
@@ -215,6 +349,11 @@ pub async fn record_note(
     }
     if !valid_summary(&input.summary) {
         return Err(CommandError::forbidden("memory_summary_bounds"));
+    }
+    // A `user:<id>` scope is private to that person: only they may write it, and
+    // a service principal may not write one at all.
+    if !user_scope_allowed(&input.scope, ctx.principal()) {
+        return Err(CommandError::forbidden("memory_scope_not_owned"));
     }
     if input.sources.len() > MAX_MEMORY_SOURCES {
         return Err(CommandError::forbidden("memory_sources_bound"));
@@ -263,9 +402,18 @@ pub async fn record_note(
     let supersedes = input.supersedes;
     let scope = input.scope.clone();
     let summary_len = input.summary.chars().count();
+    // Who wrote it: a note recorded through the AI channel is the model's; any
+    // other channel is a person. Decided server-side from the resolved context,
+    // never from the payload.
+    let origin = if ctx.channel().as_str() == "MCP" {
+        "model"
+    } else {
+        "person"
+    };
     let detail = json!({
         "memory_scope": input.scope,
         "summary": input.summary,
+        "provenance": {"origin": origin},
     });
     let received_at = input.received_at;
     let checksum_input = checksum.clone();
@@ -316,6 +464,32 @@ pub async fn record_note(
                 link_ids.push(linked.link.link_id);
             }
             if let Some(prior) = supersedes {
+                // The note being replaced must be a live memory note in the same
+                // entity AND the same scope as this one (which, for a `user:`
+                // scope, is the caller's own). Otherwise one member could hide
+                // another's notes.
+                let target = tx
+                    .query_one(Statement::from_sql_and_values(
+                        DatabaseBackend::Postgres,
+                        "SELECT document_type, detail->>'memory_scope' AS scope, redacted_at \
+                         FROM evidence_objects WHERE evidence_id = $1::uuid AND entity_id = $2::uuid",
+                        [prior.to_string().into(), ctx.entity_id().to_string().into()],
+                    ))
+                    .await
+                    .map_err(CommandError::from)?;
+                let owned = target.is_some_and(|r| {
+                    r.try_get::<String>("", "document_type").ok().as_deref()
+                        == Some(MEMORY_DOCUMENT_TYPE)
+                        && r.try_get::<Option<String>>("", "scope").ok().flatten().as_deref()
+                            == Some(scope.as_str())
+                        && r.try_get::<Option<chrono::DateTime<chrono::Utc>>>("", "redacted_at")
+                            .ok()
+                            .flatten()
+                            .is_none()
+                });
+                if !owned {
+                    return Err(CommandError::forbidden("memory_supersedes_not_owned"));
+                }
                 let linked = links::append(
                     tx,
                     ctx,

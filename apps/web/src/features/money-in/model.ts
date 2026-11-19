@@ -119,6 +119,9 @@ export interface InvoiceLineInput {
   description: string;
   quantity: string;
   unit_price: string;
+  /** The catalog item the line was picked from; kept when a draft is edited. */
+  catalog_item_id?: string | null;
+  uom_code?: string | null;
 }
 
 /** Draft/create validation — every rule is a shape check the backend would

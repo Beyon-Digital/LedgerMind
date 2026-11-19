@@ -197,3 +197,15 @@ macro_rules! db_case {
 db_case!(p1_party_record_round_trips);
 db_case!(p2_editing_an_address_or_channel_by_id_never_adds_a_row);
 db_case!(p1b_default_terms_must_exist_in_the_entity);
+db_case!(p3_tax_identities_are_validated_and_stored_normalized);
+db_case!(p4_state_mismatch_and_missing_gstin_are_warnings_not_errors);
+db_case!(p5_credit_limit_currency_and_treatment_round_trip);
+db_case!(p7_name_key_ignores_case_punctuation_spacing_and_legal_suffixes);
+db_case!(p6_duplicates_are_found_by_tax_number_name_and_email);
+db_case!(p8_merge_unions_records_and_rewrites_no_posted_document);
+db_case!(p10_clearing_and_removing_fields_removes_them_everywhere);
+db_case!(p11_reactivating_restores_the_same_party);
+db_case!(p12_import_previews_without_writing_and_commits_exactly_the_preview);
+db_case!(p13_bulk_update_applies_and_reports_skipped_parties);
+db_case!(p14_item_master_links_codes_and_stock);
+db_case!(p15_editing_an_item_never_rewrites_a_document_line);

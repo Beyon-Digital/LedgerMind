@@ -161,6 +161,12 @@ impl ParseEnum for crate::finance::commercial::master_data::types::PartyStatus {
     }
 }
 
+impl ParseEnum for crate::finance::commercial::master_data::types::TaxTreatment {
+    fn parse_wire(s: &str) -> Option<Self> {
+        crate::finance::commercial::master_data::types::TaxTreatment::parse(s)
+    }
+}
+
 impl ParseEnum for crate::finance::commercial::master_data::types::UomDimension {
     fn parse_wire(s: &str) -> Option<Self> {
         crate::finance::commercial::master_data::types::UomDimension::parse(s)
@@ -643,6 +649,14 @@ pub fn decode_newmemorynote(
     c: &wire::Cmd<'_>,
 ) -> Result<crate::finance::copilot::grounding::types::NewMemoryNote, ApiErr> {
     decode_newmemorynote_v(c.payload)
+}
+
+/// `agent.memory.forget` payload: the note and the version the caller saw.
+pub fn decode_memory_forget(c: &wire::Cmd<'_>) -> Result<(Uuid, i32), ApiErr> {
+    let v = c.payload;
+    let expected = opt_i32_field(v, "expected_version")?
+        .ok_or_else(|| ApiErr::invalid("expected_version is required"))?;
+    Ok((uuid_field(v, "evidence_id")?, expected))
 }
 
 pub fn decode_memorysource_v(
@@ -1382,6 +1396,8 @@ pub fn decode_catalogitemspec_v(
             )?,
             uom: dec_opt_field(v, "uom", decode_uominput_v)?,
             price: dec_opt_field(v, "price", decode_priceinput_v)?,
+            hsn_sac: opt_string_field(v, "hsn_sac")?,
+            tax_category: opt_string_field(v, "tax_category")?,
         },
     )
 }
@@ -1781,6 +1797,12 @@ pub fn decode_partycreatespec_v(
             external_ref: opt_string_field(v, "external_ref")?,
             notes: string_field(v, "notes")?,
             default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
+            credit_limit: opt_string_field(v, "credit_limit")?,
+            default_currency: opt_string_field(v, "default_currency")?,
+            tax_treatment: opt_enum_field::<
+                crate::finance::commercial::master_data::types::TaxTreatment,
+            >(v, "tax_treatment")?,
+            acknowledge_duplicates: opt_bool_field(v, "acknowledge_duplicates")?.unwrap_or(false),
             roles: list_field(
                 v,
                 "roles",
@@ -1886,6 +1908,31 @@ pub fn decode_partyupdatespec_v(
             )?,
             notes: opt_string_field(v, "notes")?,
             default_payment_terms_id: opt_uuid_field(v, "default_payment_terms_id")?,
+            credit_limit: opt_string_field(v, "credit_limit")?,
+            default_currency: opt_string_field(v, "default_currency")?,
+            tax_treatment: opt_enum_field::<
+                crate::finance::commercial::master_data::types::TaxTreatment,
+            >(v, "tax_treatment")?,
+            clear_fields: opt_list_field(v, "clear_fields", |x| {
+                let name = str_v(x)?;
+                crate::finance::commercial::master_data::types::PartyClearField::parse(&name)
+                    .ok_or_else(|| ApiErr::invalid_field("clear_fields", "unknown_field"))
+            })?
+            .unwrap_or_default(),
+            remove_address_ids: opt_list_field(v, "remove_address_ids", uuid_v)?
+                .unwrap_or_default(),
+            remove_channel_ids: opt_list_field(v, "remove_channel_ids", uuid_v)?
+                .unwrap_or_default(),
+            remove_tax_identities: opt_list_field(v, "remove_tax_identities", |x| {
+                Ok(
+                    crate::finance::commercial::master_data::types::TaxIdentityKey {
+                        jurisdiction: string_field(x, "jurisdiction")?,
+                        identity_type: string_field(x, "identity_type")?,
+                    },
+                )
+            })?
+            .unwrap_or_default(),
+            acknowledge_duplicates: opt_bool_field(v, "acknowledge_duplicates")?.unwrap_or(false),
             open_roles: list_field(
                 v,
                 "open_roles",

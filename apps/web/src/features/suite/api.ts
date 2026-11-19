@@ -123,6 +123,7 @@ export const suiteKeys = {
   closeDefinitions: (bookId: string) => [...suiteKeys.root(), "close-definitions", bookId] as const,
   periods: (bookId: string) => [...suiteKeys.root(), "periods", bookId] as const,
   items: (q?: string) => [...suiteKeys.root(), "items", q ?? ""] as const,
+  catalog: (q?: string) => [...suiteKeys.root(), "catalog", q ?? ""] as const,
   projects: (q?: string) => [...suiteKeys.root(), "projects", q ?? ""] as const,
 };
 
@@ -215,6 +216,34 @@ export interface PartyTaxIdentity {
   identity_value: string;
   valid_from: string | null;
   valid_to: string | null;
+  /** Only for a valid Indian GSTIN: the state and PAN it carries. */
+  state_code?: string;
+  state_name?: string | null;
+  pan?: string;
+  /** Present for GSTINs; false when the stored value fails the checksum. */
+  checksum_valid?: boolean;
+}
+
+/** Why a party looks like another: `tax_id`, `name` or `email`. */
+export type DuplicateReason = "tax_id" | "name" | "email";
+
+export interface PartyDuplicate {
+  party_id: string;
+  display_name: string;
+  status: "ACTIVE" | "INACTIVE";
+  reasons: DuplicateReason[];
+  email: string | null;
+  tax_id: string | null;
+  row_version: number;
+}
+
+export type TaxTreatment = "REGISTERED" | "UNREGISTERED" | "COMPOSITION" | "SEZ" | "OVERSEAS";
+
+/** A thing to check on the record. A warning never blocks a save. */
+export interface PartyWarning {
+  code: "state_mismatch" | "missing_gstin" | string;
+  message: string;
+  address_id: string | null;
 }
 
 export interface PaymentTerms {
@@ -237,6 +266,16 @@ export interface PartyRecord {
   roles: PartyRole[];
   default_payment_terms_id: string | null;
   default_payment_terms: PaymentTerms | null;
+  /** Exact decimal text with four fractional digits, or null. */
+  credit_limit: string | null;
+  default_currency: string | null;
+  tax_treatment: TaxTreatment | null;
+  warnings: PartyWarning[];
+  /** Other live parties that share a tax number, name or email with this one. */
+  duplicates: PartyDuplicate[];
+  /** Set when this party was merged into another; it is inactive and read-only. */
+  merged_into: { party_id: string; display_name: string } | null;
+  merged_from: Array<{ party_id: string; display_name: string; merged_at: string }>;
   addresses: PartyAddress[];
   channels: PartyChannel[];
   tax_identities: PartyTaxIdentity[];
@@ -292,6 +331,19 @@ export interface PartyPatch {
   notes?: string;
   status?: "ACTIVE" | "INACTIVE";
   default_payment_terms_id?: string;
+  /** Exact decimal text, 0 or more, at most four fractional digits. */
+  credit_limit?: string;
+  default_currency?: string;
+  tax_treatment?: TaxTreatment;
+  /** Fields to empty. Setting and clearing the same field in one update is refused. */
+  clear_fields?: Array<
+    "credit_limit" | "default_currency" | "tax_treatment" | "default_payment_terms" | "notes"
+  >;
+  remove_address_ids?: string[];
+  remove_channel_ids?: string[];
+  remove_tax_identities?: Array<{ jurisdiction: string; identity_type: string }>;
+  /** Save even though another party holds the same tax number. */
+  acknowledge_duplicates?: boolean;
   open_roles?: PartyRole[];
   close_roles?: PartyRole[];
   addresses?: AddressChange[];
@@ -322,9 +374,248 @@ export async function updateParty(
   if (patch.status !== undefined) payload.status = patch.status;
   if (patch.default_payment_terms_id !== undefined)
     payload.default_payment_terms_id = patch.default_payment_terms_id;
+  if (patch.credit_limit !== undefined) payload.credit_limit = patch.credit_limit;
+  if (patch.default_currency !== undefined) payload.default_currency = patch.default_currency;
+  if (patch.tax_treatment !== undefined) payload.tax_treatment = patch.tax_treatment;
+  if (patch.clear_fields?.length) payload.clear_fields = patch.clear_fields;
+  if (patch.remove_address_ids?.length) payload.remove_address_ids = patch.remove_address_ids;
+  if (patch.remove_channel_ids?.length) payload.remove_channel_ids = patch.remove_channel_ids;
+  if (patch.remove_tax_identities?.length)
+    payload.remove_tax_identities = patch.remove_tax_identities as unknown as JsonRecord[];
+  if (patch.acknowledge_duplicates) payload.acknowledge_duplicates = true;
   const result = await command("commercial.party.update", payload, attemptKey, options);
   if (!succeeded(result)) throw new Error(failureMessage(result));
   return result;
+}
+
+/** Parties that look like the one being typed (spec 3.3). Used before saving. */
+export async function findPartyDuplicates(
+  params: { name?: string; email?: string; tax_id?: string; exclude_party_id?: string },
+  options: CallOptions = {},
+): Promise<PartyDuplicate[]> {
+  const page = await read<{ items: PartyDuplicate[] }>(
+    "commercial",
+    "find_party_duplicates",
+    params,
+    options,
+  );
+  return page.items ?? [];
+}
+
+/** `commercial.party.merge`: keep `target`, fold `source` into it. History and
+ * posted documents are not rewritten; the source id resolves to the target. */
+export async function mergeParties(
+  source: Pick<PartyRecord, "party_id" | "row_version">,
+  target: Pick<PartyRecord, "party_id" | "row_version">,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<ExecutionResult> {
+  const payload: JsonRecord = {
+    source_party_id: source.party_id,
+    target_party_id: target.party_id,
+    expected_source_version: source.row_version,
+    expected_target_version: target.row_version,
+  };
+  const result = await command("commercial.party.merge", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  return result;
+}
+
+// ---- bulk import and edit (spec party-item-data 4.x) -----------------------
+
+export type ImportAction = "create" | "update" | "duplicate" | "invalid";
+
+/** The server's verdict on one CSV row. Nothing is written by a preview. */
+export interface ImportPreviewItem {
+  row: number;
+  name: string;
+  action: ImportAction;
+  /** The party an `update` or `duplicate` row matched. */
+  party_id: string | null;
+  row_version: number | null;
+  matched_name: string | null;
+  /** Fields an `update` would change. Empty means the row is already up to date. */
+  changes: string[];
+  /** Why a row is `invalid` or `duplicate`, one sentence each. */
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ImportPreview {
+  items: ImportPreviewItem[];
+  counts: Record<ImportAction, number>;
+}
+
+/** What the commit sends for one row: the file's cells plus the preview's decision. */
+export type ImportCommitRow = Record<string, unknown> & {
+  row: number;
+  action: "create" | "update";
+  party_id?: string;
+  expected_version?: number;
+};
+
+/** `reads/commercial/preview_party_import`: a read that takes the parsed rows in a
+ * POST body (they do not fit a query string). It runs in a read-only transaction. */
+export async function previewPartyImport(
+  rows: readonly object[],
+  options: CallOptions = {},
+): Promise<ImportPreview> {
+  return unwrapV2Read<ImportPreview>(
+    await requestJson<unknown>(
+      "/api/v2/finance/reads/commercial/preview_party_import",
+      { method: "POST", body: JSON.stringify({ rows }) },
+      options,
+    ),
+  );
+}
+
+export interface ImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+}
+
+/** `commercial.party.import_rows`: every row in one transaction, so the file is
+ * imported whole or not at all. One attempt key per confirm; a retry reuses it. */
+export async function importParties(
+  rows: readonly ImportCommitRow[],
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<ImportResult> {
+  const payload: JsonRecord = { rows: rows as unknown as JsonRecord[] };
+  const result = await command("commercial.party.import_rows", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    created: Number(out.created ?? 0),
+    updated: Number(out.updated ?? 0),
+    unchanged: Number(out.unchanged ?? 0),
+  };
+}
+
+export interface BulkPatch {
+  status?: "ACTIVE" | "INACTIVE";
+  add_roles?: PartyRole[];
+  remove_roles?: PartyRole[];
+  default_payment_terms_id?: string;
+  default_currency?: string;
+  tax_treatment?: TaxTreatment;
+}
+
+export interface BulkResult {
+  updated: string[];
+  skipped: Array<{ party_id: string; reason: string }>;
+}
+
+/** `commercial.party.bulk_update`: one patch for many parties. A party whose
+ * version moved is skipped and reported; the rest still apply. */
+export async function bulkUpdateParties(
+  parties: ReadonlyArray<{ party_id: string; row_version: number }>,
+  patch: BulkPatch,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<BulkResult> {
+  const payload: JsonRecord = {
+    parties: parties.map((p) => ({ party_id: p.party_id, expected_version: p.row_version })),
+    ...(patch as unknown as JsonRecord),
+  };
+  const result = await command("commercial.party.bulk_update", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    updated: (out.updated as string[] | undefined) ?? [],
+    skipped: (out.skipped as BulkResult["skipped"] | undefined) ?? [],
+  };
+}
+
+// ---- the item master (spec party-item-data 5.x) -----------------------------
+
+export interface CatalogItem {
+  catalog_item_id: string;
+  sku: string;
+  label: string;
+  description: string;
+  item_kind: "GOOD" | "SERVICE";
+  uom_code: string | null;
+  status: "ACTIVE" | "INACTIVE";
+  row_version: number;
+  /** 4, 6 or 8 digits, or null. */
+  hsn_sac: string | null;
+  /** A lowercase slug the tax packs' determination rules read, or null. */
+  tax_category: string | null;
+  /** The linked stock item, if any. */
+  inv_item_id: string | null;
+  stock_name: string | null;
+  /** Current base-list prices, one per currency, as exact decimal text. */
+  prices: Array<{ currency: string; unit_price: string }>;
+}
+
+export function listCatalogItems(
+  params: { q?: string; status?: string; kind?: string; limit?: number; cursor?: string },
+  options: CallOptions = {},
+): Promise<Page<CatalogItem>> {
+  return readPage<CatalogItem>("commercial", "list_catalog_items", params, options);
+}
+
+export interface CatalogItemInput {
+  sku: string;
+  label: string;
+  description: string;
+  item_kind: "GOOD" | "SERVICE";
+  /** Unit code such as EA or KG. It is created when it does not exist. */
+  uom_code?: string;
+  /** Empty string clears; undefined leaves the stored value. */
+  hsn_sac?: string;
+  tax_category?: string;
+  price?: { currency: string; unit_price: string };
+}
+
+/** `commercial.catalog.upsert`: keyed by SKU. Returns the item's id and version. */
+export async function upsertCatalogItem(
+  input: CatalogItemInput,
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<{ catalog_item_id: string; row_version: number }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const payload: JsonRecord = {
+    sku: input.sku,
+    label: input.label,
+    description: input.description,
+    item_kind: input.item_kind,
+    uom: input.uom_code
+      ? { code: input.uom_code, label: input.uom_code, dimension: "COUNT", base_ratio: null }
+      : null,
+    price: input.price
+      ? {
+          price_list: "BASE",
+          currency: input.price.currency,
+          unit_price: input.price.unit_price,
+          valid_from: today,
+          valid_to: null,
+        }
+      : null,
+    ...(input.hsn_sac !== undefined ? { hsn_sac: input.hsn_sac } : {}),
+    ...(input.tax_category !== undefined ? { tax_category: input.tax_category } : {}),
+  };
+  const result = await command("commercial.catalog.upsert", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
+  const out = resultOf(result);
+  return {
+    catalog_item_id: String(out.catalog_item_id ?? ""),
+    row_version: Number(out.row_version ?? 0),
+  };
+}
+
+/** `commercial.catalog.link_stock`: link a catalog item to a stock item, or pass
+ * null to unlink. The stock item's SKU must equal the catalog SKU. */
+export async function linkStockItem(
+  input: { catalog_item_id: string; inv_item_id: string | null; expected_version: number },
+  attemptKey: string,
+  options: CallOptions = {},
+): Promise<void> {
+  const payload: JsonRecord = { ...input };
+  const result = await command("commercial.catalog.link_stock", payload, attemptKey, options);
+  if (!succeeded(result)) throw new Error(failureMessage(result));
 }
 
 /** `commercial.terms.upsert`: terms are keyed by code. */

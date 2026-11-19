@@ -1478,9 +1478,10 @@ async fn build_chat(
     ))];
     // Model- or user-written context (the summary) rides in ONE leading user
     // turn as quoted data, never with system weight.
+    let memory = super::context::memory_notes(registry, ctx).await;
     if let Some(turn) = super::prompt::context_turn(&super::prompt::ContextParts {
         summary: conversation.summary.as_deref(),
-        memory: None,
+        memory: memory.as_deref(),
     }) {
         messages.push(dsir::Message::user(turn));
     }

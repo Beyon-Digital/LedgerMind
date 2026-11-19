@@ -30,19 +30,25 @@ import {
   type PartyRole,
   type PartyTaxIdentity,
   type PaymentTerms,
+  type TaxTreatment,
 } from "../suite/api";
 import { workspaceKeys } from "../../lib/query";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import {
   ADDRESS_KINDS,
   COUNTRIES,
+  CURRENCIES,
   ROLES,
   ROLE_LABEL,
   TAX_IDENTITY_TYPES,
+  TAX_TREATMENTS,
   addressChange,
   addressErrors,
   addressToForm,
+  creditLimitError,
   emailError,
+  identityReasonText,
+  mergeReasonText,
   emptyAddressForm,
   phoneError,
   roleDiff,
@@ -132,8 +138,13 @@ function FormDialog({
   );
 }
 
+/** Select values cannot be empty, so "nothing chosen" is this sentinel. */
+const NONE = "__none";
+
 const message = (reason: unknown) =>
-  reason instanceof Error ? reason.message : "The change could not be saved. Try again.";
+  reason instanceof Error
+    ? (identityReasonText(reason.message) ?? mergeReasonText(reason.message) ?? reason.message)
+    : "The change could not be saved. Try again.";
 
 // ---------------------------------------------------------------------------
 // Details: name, notes, roles, default payment terms
@@ -156,6 +167,9 @@ export function DetailsDialog({
   const [notes, setNotes] = useState(party.notes);
   const [roles, setRoles] = useState<PartyRole[]>(party.roles);
   const [termsId, setTermsId] = useState(party.default_payment_terms_id ?? "");
+  const [treatment, setTreatment] = useState<string>(party.tax_treatment ?? "");
+  const [currency, setCurrency] = useState(party.default_currency ?? "");
+  const [limit, setLimit] = useState(party.credit_limit ? trimLimit(party.credit_limit) : "");
   const [creating, setCreating] = useState(false);
   const [newCode, setNewCode] = useState("");
   const [newLabel, setNewLabel] = useState("");
@@ -177,7 +191,10 @@ export function DetailsDialog({
     creating && !(Number.isInteger(daysNumber) && daysNumber >= 0 && daysNumber <= 999)
       ? "Enter a whole number of days, 0 or more."
       : null;
-  const invalid = Boolean(nameError || rolesError || codeError || labelError || daysError);
+  const limitError = creditLimitError(limit);
+  const invalid = Boolean(
+    nameError || rolesError || codeError || labelError || daysError || limitError,
+  );
 
   const submit = async () => {
     setSubmitted(true);
@@ -202,6 +219,21 @@ export function DetailsDialog({
         ...(chosenTerms && chosenTerms !== (party.default_payment_terms_id ?? "")
           ? { default_payment_terms_id: chosenTerms }
           : {}),
+        ...(treatment && treatment !== party.tax_treatment
+          ? { tax_treatment: treatment as TaxTreatment }
+          : {}),
+        ...(currency && currency !== party.default_currency ? { default_currency: currency } : {}),
+        ...(limit.trim() && limit.trim() !== trimLimit(party.credit_limit ?? "")
+          ? { credit_limit: limit.trim() }
+          : {}),
+        clear_fields: [
+          ...(!treatment && party.tax_treatment ? (["tax_treatment"] as const) : []),
+          ...(!currency && party.default_currency ? (["default_currency"] as const) : []),
+          ...(!limit.trim() && party.credit_limit ? (["credit_limit"] as const) : []),
+          ...(!termsId && party.default_payment_terms_id
+            ? (["default_payment_terms"] as const)
+            : []),
+        ],
       };
       await update.mutateAsync(patch);
       onOpenChange(false);
@@ -302,10 +334,13 @@ export function DetailsDialog({
               <Select
                 id={c.id}
                 aria-describedby={c["aria-describedby"]}
-                value={termsId || null}
-                onValueChange={setTermsId}
+                value={termsId || NONE}
+                onValueChange={(v) => setTermsId(v === NONE ? "" : v)}
                 placeholder="No default"
-                options={terms.map((t) => ({ value: t.payment_terms_id, label: termsLabel(t) }))}
+                options={[
+                  { value: NONE, label: "No default" },
+                  ...terms.map((t) => ({ value: t.payment_terms_id, label: termsLabel(t) })),
+                ]}
               />
             )}
           </Field>
@@ -316,11 +351,72 @@ export function DetailsDialog({
           </div>
         </div>
       )}
+      <Field
+        label="Tax treatment"
+        help={
+          TAX_TREATMENTS.find((t) => t.value === treatment)?.help ??
+          "How this party is registered for tax."
+        }
+      >
+        {(c) => (
+          <Select
+            id={c.id}
+            aria-describedby={c["aria-describedby"]}
+            value={treatment || NONE}
+            onValueChange={(v) => setTreatment(v === NONE ? "" : v)}
+            placeholder="Not set"
+            options={[
+              { value: NONE, label: "Not set" },
+              ...TAX_TREATMENTS.map((t) => ({ value: t.value, label: t.label })),
+            ]}
+          />
+        )}
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Default currency">
+          {(c) => (
+            <Select
+              id={c.id}
+              aria-describedby={c["aria-describedby"]}
+              value={currency || NONE}
+              onValueChange={(v) => setCurrency(v === NONE ? "" : v)}
+              placeholder="Workspace currency"
+              options={[
+                { value: NONE, label: "Workspace currency" },
+                ...(currency && !CURRENCIES.includes(currency)
+                  ? [currency, ...CURRENCIES]
+                  : CURRENCIES
+                ).map((code) => ({ value: code, label: code })),
+              ]}
+            />
+          )}
+        </Field>
+        <Field
+          label="Credit limit"
+          help="Leave empty for no limit."
+          error={submitted ? limitError : null}
+        >
+          {(c) => (
+            <Input
+              {...c}
+              inputMode="decimal"
+              className="tabular-nums"
+              value={limit}
+              onChange={(e) => setLimit(e.target.value)}
+            />
+          )}
+        </Field>
+      </div>
       <Field label="Notes">
         {(c) => <Textarea {...c} value={notes} onChange={(e) => setNotes(e.target.value)} />}
       </Field>
     </FormDialog>
   );
+}
+
+/** "125000.5000" shows as "125000.5": trailing zeros dropped, digits untouched. */
+function trimLimit(text: string): string {
+  return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -600,7 +696,8 @@ export function TaxIdentityDialog({
     ? COUNTRIES
     : [{ value: country, label: country }, ...COUNTRIES];
 
-  const submit = async () => {
+  const [duplicate, setDuplicate] = useState(false);
+  const submit = async (acknowledge = false) => {
     setSubmitted(true);
     setError(null);
     if (valueError) return;
@@ -609,9 +706,11 @@ export function TaxIdentityDialog({
         tax_identities: [
           { jurisdiction: country, identity_type: type, identity_value: value.trim() },
         ],
+        ...(acknowledge ? { acknowledge_duplicates: true } : {}),
       });
       onOpenChange(false);
     } catch (reason) {
+      setDuplicate(reason instanceof Error && reason.message.includes("duplicate_party"));
       setError(message(reason));
     }
   };
@@ -668,6 +767,76 @@ export function TaxIdentityDialog({
           />
         )}
       </Field>
+      {duplicate ? (
+        <div>
+          <Button variant="secondary" disabled={update.isPending} onClick={() => void submit(true)}>
+            Save anyway
+          </Button>
+        </div>
+      ) : null}
     </FormDialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Remove one address, channel or tax number
+// ---------------------------------------------------------------------------
+
+export function RemoveDialog({
+  party,
+  title,
+  description,
+  patch,
+  open,
+  onOpenChange,
+}: {
+  party: PartyRecord;
+  title: string;
+  description: string;
+  patch: PartyPatch;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const update = usePartyUpdate(party);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setError(null);
+    try {
+      await update.mutateAsync(patch);
+      onOpenChange(false);
+    } catch (reason) {
+      setError(message(reason));
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (update.isPending ? undefined : onOpenChange(next))}
+    >
+      {open ? (
+        <DialogContent
+          title={title}
+          description={description}
+          footer={
+            <>
+              <DialogClose asChild>
+                <Button variant="secondary" disabled={update.isPending}>
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button
+                variant="destructive-confirm"
+                disabled={update.isPending}
+                onClick={() => void run()}
+              >
+                {update.isPending ? "Removing…" : "Remove"}
+              </Button>
+            </>
+          }
+        >
+          {error ? <InlineError message={error} /> : null}
+        </DialogContent>
+      ) : null}
+    </Dialog>
   );
 }

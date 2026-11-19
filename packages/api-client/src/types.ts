@@ -81,6 +81,8 @@ export interface ContactSpec {
   email?: string;
   phone?: string;
   notes?: string;
+  /** Create even though similar parties exist (the person was shown them). */
+  acknowledgeDuplicates?: boolean;
 }
 
 export interface ContactPatch {
