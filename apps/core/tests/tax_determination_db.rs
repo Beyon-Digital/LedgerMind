@@ -139,3 +139,4 @@ db_case!(p1_stamp_fidelity);
 db_case!(p2_jurisdiction_width);
 db_case!(p3_forward_only_migration);
 db_case!(p15_exact_money_end_to_end);
+db_case!(void_mirror_negates_the_marker);

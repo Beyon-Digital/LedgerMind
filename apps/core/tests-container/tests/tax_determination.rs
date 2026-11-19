@@ -53,3 +53,4 @@ container_case!(p1_stamp_fidelity, "taxdet-p1");
 container_case!(p2_jurisdiction_width, "taxdet-p2");
 container_case!(p3_forward_only_migration, "taxdet-p3");
 container_case!(p15_exact_money_end_to_end, "taxdet-p15");
+container_case!(void_mirror_negates_the_marker, "taxdet-void");

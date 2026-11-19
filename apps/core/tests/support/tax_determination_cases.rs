@@ -1282,3 +1282,243 @@ pub async fn p3_forward_only_migration(reg: &DbRegistry, t: &Tenant) {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The void mirror (requirements 5.5 and 7.3)
+// ---------------------------------------------------------------------------
+
+/// One journal line as the void-mirror case reads it.
+struct JournalLineRow {
+    account: String,
+    debit: Decimal,
+    credit: Decimal,
+    tax: Option<Json>,
+}
+
+/// The lines of one journal, in posting order.
+async fn journal_lines(reg: &DbRegistry, t: &Tenant, journal_id: &str) -> Vec<JournalLineRow> {
+    column(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT json_build_object('account', account_number, \
+                    'debit', debit_amount::text, 'credit', credit_amount::text, \
+                    'tax', tax_snapshot)::text AS v \
+             FROM book_journal_lines WHERE journal_id = '{journal_id}' ORDER BY ordinal"
+        ),
+    )
+    .await
+    .into_iter()
+    .map(|row| {
+        let row: Json = serde_json::from_str(&row.expect("json row")).expect("json");
+        JournalLineRow {
+            account: row["account"].as_str().expect("account").to_string(),
+            debit: row["debit"]
+                .as_str()
+                .expect("debit")
+                .parse()
+                .expect("debit"),
+            credit: row["credit"]
+                .as_str()
+                .expect("credit")
+                .parse()
+                .expect("credit"),
+            tax: (!row["tax"].is_null()).then(|| row["tax"].clone()),
+        }
+    })
+    .collect()
+}
+
+/// Read a header's journal id (`journal_id` or `void_journal_id`).
+async fn header_journal(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    column_name: &str,
+) -> String {
+    scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT {column_name}::text AS v FROM commercial_headers_v2 \
+             WHERE header_id = '{header_id}'"
+        ),
+    )
+    .await
+}
+
+/// Void one issued document of `kind` and check its void journal against the
+/// journal it reverses. With `strip_marker` the original's tax lines first
+/// lose their `reverses` key, as a journal posted before the marker existed
+/// would have them, so the mirror has to infer the original's marker from the
+/// posting side.
+async fn assert_void_mirror(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+    kind: DocumentKind,
+    strip_marker: bool,
+) -> Result<(), String> {
+    let original_journal = header_journal(reg, t, header_id, "journal_id").await;
+    if strip_marker {
+        exec(
+            reg,
+            &t.schema,
+            &format!(
+                "UPDATE book_journal_lines SET tax_snapshot = tax_snapshot - 'reverses' \
+                 WHERE journal_id = '{original_journal}' AND tax_snapshot IS NOT NULL"
+            ),
+        )
+        .await;
+    }
+    let original = journal_lines(reg, t, &original_journal).await;
+    void(reg, t, header_id).await;
+    let void_journal = header_journal(reg, t, header_id, "void_journal_id").await;
+    let mirror = journal_lines(reg, t, &void_journal).await;
+
+    let label = format!("{kind:?} (marker stripped: {strip_marker})");
+    if original.len() != mirror.len() {
+        return Err(format!(
+            "{label}: the void journal has a different line count"
+        ));
+    }
+    let expect_original_reverses = reverses_of(kind);
+    let mut tax_lines = 0;
+    for (index, (was, now)) in original.iter().zip(mirror.iter()).enumerate() {
+        if was.account != now.account || was.debit != now.credit || was.credit != now.debit {
+            return Err(format!("{label}: line {index} is not the swapped original"));
+        }
+        let (Some(was_tax), Some(now_tax)) = (&was.tax, &now.tax) else {
+            if was.tax.is_some() != now.tax.is_some() {
+                return Err(format!("{label}: line {index} lost or gained tax metadata"));
+            }
+            continue;
+        };
+        tax_lines += 1;
+        if strip_marker && was_tax.get("reverses").is_some() {
+            return Err(format!("{label}: line {index} kept its marker"));
+        }
+        // The effective marker of the original: the explicit key, else its
+        // posting side (output tax reverses when debited, input when credited).
+        let direction = was_tax["direction"].as_str().unwrap_or_default();
+        let inferred = match direction {
+            "OUTPUT" => was.debit > Decimal::ZERO,
+            "INPUT" => was.credit > Decimal::ZERO,
+            _ => false,
+        };
+        let effective = was_tax
+            .get("reverses")
+            .and_then(Json::as_bool)
+            .unwrap_or(inferred);
+        if effective != expect_original_reverses {
+            return Err(format!(
+                "{label}: line {index} original marker {effective}, expected {expect_original_reverses}"
+            ));
+        }
+        if now_tax.get("reverses").and_then(Json::as_bool) != Some(!effective) {
+            return Err(format!(
+                "{label}: line {index} void marker is not the negation of {effective}: {now_tax}"
+            ));
+        }
+        // Every other fact is carried over exactly.
+        let strip = |tax: &Json| {
+            let mut tax = tax.clone();
+            tax.as_object_mut().expect("tax object").remove("reverses");
+            tax
+        };
+        if strip(was_tax) != strip(now_tax) {
+            return Err(format!(
+                "{label}: line {index} lost provenance: {was_tax} became {now_tax}"
+            ));
+        }
+        // Netted by their markers, the two lines cancel to zero.
+        let signed = |line: &JournalLineRow, reverses: bool| {
+            let amount = line.debit + line.credit;
+            if reverses {
+                -amount
+            } else {
+                amount
+            }
+        };
+        if signed(was, effective) + signed(now, !effective) != Decimal::ZERO {
+            return Err(format!("{label}: line {index} does not net to zero"));
+        }
+    }
+    if tax_lines == 0 {
+        return Err(format!("{label}: the case posted no tax line"));
+    }
+    // Per account, the original and its void leave nothing behind.
+    for line in &original {
+        let net: Decimal = original
+            .iter()
+            .chain(mirror.iter())
+            .filter(|l| l.account == line.account)
+            .map(|l| l.debit - l.credit)
+            .sum();
+        if net != Decimal::ZERO {
+            return Err(format!("{label}: account {} nets to {net}", line.account));
+        }
+    }
+    Ok(())
+}
+
+/// The void mirror of an invoice, a bill, a credit note and a debit note,
+/// each with its explicit marker and with the marker stripped.
+///
+/// Validates: Requirements 5.5, 7.3.
+///
+/// A void journal swaps every line, keeps every attribution key of each tax
+/// line, and writes `reverses` as the negation of the original's effective
+/// marker, so the two journals net to zero per account and per tax line. A
+/// journal that never carried the marker is read by posting side. Taxed lines
+/// mix a registered code, which carries pack and registration, and a
+/// hand-made one, which carries neither.
+pub async fn void_mirror_negates_the_marker(reg: &DbRegistry, t: &Tenant) {
+    committed(
+        tax_cmd::enable(
+            reg,
+            &t.ctx,
+            "void-enable-in-gst",
+            EnableRequest {
+                pack_id: "in-gst".into(),
+                jurisdiction: "IN".into(),
+                registration_number: "27AAPFU0939F1ZV".into(),
+                account_map: Default::default(),
+            },
+        )
+        .await
+        .expect("enable in-gst"),
+        "enable in-gst",
+    );
+    let codes: Vec<String> = ["GST18", "HA18"].iter().map(|c| c.to_string()).collect();
+    let lines = || {
+        [(0, Some(true)), (1, Some(false)), (0, None)]
+            .iter()
+            .map(|(code, item)| {
+                line_spec(
+                    t,
+                    &codes,
+                    &LineGen {
+                        quantity: 3,
+                        price_cents: 125_000,
+                        code: *code,
+                        item: *item,
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for strip_marker in [false, true] {
+        for base in [DocumentKind::Invoice, DocumentKind::Bill] {
+            let (header_id, version) = draft(reg, t, draft_spec(t, base, "INR", lines())).await;
+            issue(reg, t, header_id, version, None).await;
+            let note = correct(reg, t, header_id).await;
+            let note_kind = base.correction_kind().expect("correctable");
+            for (document, kind) in [(header_id, base), (note, note_kind)] {
+                assert_void_mirror(reg, t, document, kind, strip_marker)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+        }
+    }
+}
