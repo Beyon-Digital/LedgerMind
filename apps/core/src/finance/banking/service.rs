@@ -539,6 +539,12 @@ async fn run_commit(
                 parsed,
                 line_ids,
             } = stats;
+            // The bank-import trigger is offered the commit in this same
+            // transaction, so the run it queues exists exactly when these lines
+            // do. A receipt replay never reaches this closure, and a re-commit
+            // lands no new line, so neither queues a second run. A failed offer
+            // aborts the commit and retries it rather than dropping the event.
+            super::triggers::on_import_committed(tx, &inv.context, import_id, committed).await?;
             Ok(uow::succeeded(
                 serde_json::json!({
                     "import_id": import_id.to_string(),

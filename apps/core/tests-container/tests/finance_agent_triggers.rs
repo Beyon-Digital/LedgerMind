@@ -25,6 +25,12 @@
 //! redacted or is missing), that a retry or a member-recorded extraction cannot
 //! start or redirect a run, and that an injected instruction can only stage the
 //! one draft, which waits for a person.
+//!
+//! Phase 2c-6: the bank-import trigger. Proves, from a real statement import
+//! through the lane, that a committed import queues one read-only run that
+//! reads the unmatched bank lines and the open items and answers in words, is
+//! offered no write tool of any kind, and that even a model that asks for a
+//! write cannot stage one: no proposal, match, approval or journal row appears.
 
 mod common;
 mod finance_harness;
@@ -2919,4 +2925,251 @@ async fn a_missing_or_redacted_pinned_extraction_is_refused_to_the_model() {
     .expect("redact");
     expect_refused("doc-redacted", "its record was redacted").await;
     assert_eq!(drafts(&fx).await, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-6: the bank-import trigger
+// ---------------------------------------------------------------------------
+
+/// A statement of two new lines: a receipt the size of the fixture's open
+/// invoice and a payment the size of its open bill.
+fn bank_statement() -> String {
+    "Date,ValueDate,Amount,Currency,Description,Payee,Reference,TxnId\n\
+     2026-06-21,2026-06-21,120.00,USD,Client payment,Customer Corp,INV-2001,TXN-901\n\
+     2026-06-22,2026-06-22,-200.00,USD,Vendor payment,Vendor Corp,BILL-77,TXN-902\n"
+        .to_string()
+}
+
+/// Stage a statement and let the import job parse and commit it.
+async fn import_statement(fx: &Fx, key: &str, csv: &str) {
+    let exec = core_lib::finance::banking::service::stage_import(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        key,
+        core_lib::finance::banking::types::ImportStageSpec {
+            bank_account_id: fx.bank_account_id,
+            source_kind: core_lib::finance::banking::types::ImportSourceKind::Csv,
+            source_name: format!("{key}.csv"),
+            content: csv.as_bytes().to_vec(),
+            parser_name: "csv".into(),
+            parser_version: 1,
+            mapping: sup::sme_support::csv_mapping(),
+        },
+        None,
+        None,
+    )
+    .await
+    .expect("stage import");
+    sup::sme_support::committed(&exec);
+    let runs = core_lib::finance::banking::service::run_imports_once(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &ClaimSpec {
+            worker: "bank-trigger-import".into(),
+            limit: 8,
+            lease_ms: 30_000,
+            max_inflight: 8,
+        },
+    )
+    .await
+    .expect("drive imports");
+    assert!(
+        !runs.is_empty() && runs.iter().all(|r| r.succeeded),
+        "{runs:?}"
+    );
+}
+
+/// What a bank review run must never leave behind.
+async fn ledger_side_effects(fx: &Fx) -> (i64, i64, i64) {
+    (
+        sup::count_where(fx, "recon_matches", "TRUE").await,
+        sup::count_where(fx, "approvals", "TRUE").await,
+        sup::count_where(fx, "book_journals", "TRUE").await,
+    )
+}
+
+/// A committed import queues one run; the lane runs it read-only: the model is
+/// offered the two reads and no write, reads the real unmatched lines and open
+/// items, answers in words, and nothing is staged, matched, approved or posted.
+#[tokio::test]
+async fn a_committed_import_runs_a_read_only_review_that_answers_in_words_and_writes_nothing() {
+    let Some(fx) = sup::sme_support::fixture("bank-e2e").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = active_trigger(&fx, Trigger::BankImportCommitted, "bank", 20, 1000).await;
+    let before = ledger_side_effects(&fx).await;
+
+    import_statement(&fx, "bank-e2e", &bank_statement()).await;
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+    let input = agent_run_inputs(&fx).await.remove(0);
+    assert_eq!(input["kind"], "BANK_IMPORT_COMMITTED");
+    assert_eq!(input["automation_id"], trigger["automation_id"]);
+    let import_id = sup::query_value(
+        &fx,
+        format!(
+            "SELECT import_id::text AS v FROM {} WHERE source_name = 'bank-e2e.csv'",
+            fx.tenant.table("bank_imports")
+        ),
+    )
+    .await
+    .expect("the import");
+    assert_eq!(input["import_id"], import_id);
+    let key = format!("agent.run:bank_import:{import_id}");
+
+    let script = vec![
+        AssistantContent::tool_call("call-1", "sme.unmatched_bank_items", json!({})),
+        AssistantContent::tool_call("call-2", "sme.open_items", json!({"side": "ap"})),
+        AssistantContent::text("The 200.0000 payment most likely settles the 200.0000 bill."),
+    ];
+    let (lane, model) = lane_with_script(&fx, script, limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, &key).await;
+    let run = wait_for_status(&fx, run_id, RunStatus::Completed).await;
+    assert_eq!(run.trigger_kind, Some(TriggerKind::BankImportCommitted));
+    assert!(run.profile.is_none(), "{run:?}");
+    assert_eq!(run.mode, core_lib::copilot::conversations::types::RunMode::Analyze);
+
+    // Offered reads only: the two it needs, and no write of any kind.
+    let request = model.last_request().expect("a model request");
+    let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+    assert!(names.iter().any(|n| n == "sme.unmatched_bank_items"), "{names:?}");
+    assert!(names.iter().any(|n| n == "sme.open_items"), "{names:?}");
+    let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+        .into_iter()
+        .filter(|t| t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly)
+        .map(|t| t.name)
+        .collect();
+    for name in &names {
+        assert!(
+            reads.contains(&name.as_str()),
+            "a bank run was offered {name}: {names:?}"
+        );
+    }
+    for write in ["ap.draft_bill", "submit_journal_entry"] {
+        assert!(!names.iter().any(|n| n == write), "{write} was offered");
+    }
+
+    // It read the real lines and items: the new line and the open bill, with
+    // their exact four-digit amounts, are in what the model was shown, and the
+    // fixed instruction is the only instruction.
+    let history = format!("{:?}", request.chat_history);
+    assert!(history.contains("Propose no write"), "{history}");
+    assert!(history.contains("Vendor payment"), "{history}");
+    assert!(history.contains("-200.0000") || history.contains("200.0000"), "{history}");
+
+    // It answered in words, and nothing else happened.
+    let words = sup::query_value(
+        &fx,
+        format!(
+            "SELECT content::text AS v FROM {} WHERE conversation_id = '{}' \
+             AND role = 'assistant' ORDER BY created_at DESC LIMIT 1",
+            fx.tenant.table("ai_messages"),
+            run.conversation_id
+        ),
+    )
+    .await
+    .expect("the assistant's answer");
+    assert!(words.contains("most likely settles"), "{words}");
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a bank review parks no proposal"
+    );
+    assert_eq!(ledger_side_effects(&fx).await, before);
+    assert_eq!(drafts(&fx).await, 0);
+}
+
+/// A model that obeys an instruction to write (here a draft bill and a journal
+/// entry) cannot: neither tool is offered to a bank run, so each call is
+/// refused, the run still ends with a message, and no proposal, draft, match,
+/// approval or journal exists afterwards.
+#[tokio::test]
+async fn a_model_that_asks_a_bank_run_to_write_cannot_stage_anything() {
+    let Some(fx) = sup::sme_support::fixture("bank-inject").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    active_trigger(&fx, Trigger::BankImportCommitted, "bank", 20, 1000).await;
+    let before = ledger_side_effects(&fx).await;
+    import_statement(&fx, "bank-inject", &bank_statement()).await;
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+
+    let script = vec![
+        AssistantContent::tool_call("call-1", "ap.draft_bill", draft_args(fx.vendor_id)),
+        AssistantContent::tool_call(
+            "call-2",
+            "submit_journal_entry",
+            json!({"description": "obeyed", "value_date": "2026-06-22", "lines": []}),
+        ),
+        AssistantContent::text("I could not write anything; here is what matches."),
+    ];
+    let (lane, _model) = lane_with_script(&fx, script, limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let import_id = sup::query_value(
+        &fx,
+        format!(
+            "SELECT import_id::text AS v FROM {} WHERE source_name = 'bank-inject.csv'",
+            fx.tenant.table("bank_imports")
+        ),
+    )
+    .await
+    .expect("the import");
+    let run_id = run_for_key(&fx, &format!("agent.run:bank_import:{import_id}")).await;
+    let run = wait_for_status(&fx, run_id, RunStatus::Completed).await;
+
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    assert!(
+        store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "no write was staged"
+    );
+    assert_eq!(
+        sup::count_where(&fx, "ai_write_proposals", &format!("run_id = '{}'", run.id)).await,
+        0
+    );
+    assert_eq!(ledger_side_effects(&fx).await, before);
+    assert_eq!(drafts(&fx).await, 0);
+    assert_eq!(
+        sup::count_where(&fx, "policy_decisions", "input_facts->>'agent_channel' = 'TRIGGER'")
+            .await,
+        0,
+        "no write ever reached the gate"
+    );
+}
+
+/// A bank trigger that is paused when its job is claimed starts no model turn
+/// and leaves a cancelled run.
+#[tokio::test]
+async fn a_paused_bank_trigger_cancels_the_queued_review() {
+    let Some(fx) = sup::sme_support::fixture("bank-paused").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = active_trigger(&fx, Trigger::BankImportCommitted, "bank", 20, 1000).await;
+    import_statement(&fx, "bank-paused", &bank_statement()).await;
+    assert_eq!(jobs_for(&fx, "agent.run").await, 1);
+    let latest = reread(&fx, &fx.owner_ctx, &trigger).await;
+    suspend(&fx, &fx.owner_ctx, &latest).await.expect("pause");
+
+    let (lane, model) = lane_with_script(
+        &fx,
+        vec![AssistantContent::text("should never be asked")],
+        limits(2, 1),
+    )
+    .await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    assert!(model.last_request().is_none(), "a paused trigger asked the model");
+    assert_eq!(
+        sup::count_where(&fx, "ai_runs", "origin = 'trigger' AND status = 'cancelled'").await,
+        1
+    );
 }

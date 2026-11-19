@@ -95,6 +95,11 @@ pub mod rowutil;
 #[allow(dead_code)]
 #[path = "../../src/finance/banking/service.rs"]
 pub mod service;
+// The trigger hook is not path-included: its unit tests need proptest, which
+// this crate does not depend on, and the bytes under test are the same.
+pub mod triggers {
+    pub use core_lib::finance::banking::triggers::*;
+}
 #[allow(dead_code)]
 #[path = "../../src/finance/banking/types.rs"]
 pub mod types;
@@ -1328,4 +1333,343 @@ async fn all_malformed_import_completes_with_zero_lines() {
     assert_eq!(c["malformed"], serde_json::json!(2));
     assert_eq!(c["status"], serde_json::json!("COMMITTED"));
     assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 0_i64);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-6: the bank-import trigger (requirement 4.2). A commit that lands
+// new lines offers the workspace's active trigger one `agent.run` job, in the
+// commit's own transaction; nothing else does.
+// ---------------------------------------------------------------------------
+
+/// The bank-import trigger turned on by the owner, with a daily cap.
+async fn turn_on_bank_trigger(fx: &Fx, daily_cap: i64) -> serde_json::Value {
+    use core_lib::finance::copilot::enterprise::{
+        activate_automation, register_automation, trigger_profile, ActionKind, ApprovalMode,
+        NewAutomation, Trigger,
+    };
+    let trigger = Trigger::BankImportCommitted;
+    let new = NewAutomation {
+        name: "bank imports".to_string(),
+        profile_id: trigger_profile(trigger).to_string(),
+        worker_principal_id: None,
+        book_id: None,
+        schedule_kind: trigger.schedule_kind(),
+        schedule: serde_json::json!({}),
+        action_kind: ActionKind::AgentRun,
+        action: serde_json::json!({"trigger": trigger.as_str(), "daily_cap": daily_cap}),
+        approval_mode: ApprovalMode::Required,
+        max_runs: 100,
+    };
+    let registered = register_automation(
+        &fx.harness.registry,
+        &fx.entity_ctx,
+        "bank-trigger-register",
+        &new,
+    )
+    .await
+    .expect("register the trigger");
+    let row = |exec: &Execution| match exec {
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt
+            .result
+            .as_ref()
+            .expect("receipt result")["automation"]
+            .clone(),
+    };
+    let row = row(&registered);
+    let activated = activate_automation(
+        &fx.harness.registry,
+        &fx.entity_ctx,
+        "bank-trigger-activate",
+        row["automation_id"].as_str().unwrap().parse().unwrap(),
+        row["row_version"].as_i64().unwrap(),
+    )
+    .await
+    .expect("activate the trigger");
+    let active = match &activated {
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => {
+            receipt.result.as_ref().expect("receipt result")["automation"].clone()
+        }
+    };
+    assert_eq!(active["state"], "ACTIVE");
+    active
+}
+
+async fn agent_run_jobs(fx: &Fx) -> i64 {
+    count_rows(fx, "jobs", "WHERE handler = 'agent.run'").await
+}
+
+fn statement_with_marker(marker: &str) -> String {
+    csv_statement().replace(",x\n", &format!(",{marker}\n"))
+}
+
+#[tokio::test]
+async fn a_commit_that_lands_lines_queues_one_bank_run_and_a_replay_queues_none() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("k01_trig_one").await else {
+        return;
+    };
+    let trigger = turn_on_bank_trigger(&fx, 5).await;
+    let account_id = account_id_of(&open_account(&fx, "trig-acct", Connector::Csv).await);
+
+    // The import job parses and commits: three new lines, one run.
+    let (import_id, runs) = stage_and_drive(
+        &fx,
+        "trig-stage",
+        stage_spec(account_id, csv_statement(), "t.csv"),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 3_i64);
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+
+    let job = query_json(
+        &fx,
+        &format!(
+            "SELECT json_build_object('input', input, 'dedupe_key', dedupe_key, \
+             'state', state)::text AS v FROM {} WHERE handler = 'agent.run'",
+            fx.tenant.table("jobs")
+        ),
+    )
+    .await
+    .expect("the agent.run job");
+    assert_eq!(
+        job["dedupe_key"],
+        format!("agent.run:bank_import:{import_id}")
+    );
+    assert_eq!(
+        job["input"],
+        serde_json::json!({
+            "automation_id": trigger["automation_id"],
+            "kind": "BANK_IMPORT_COMMITTED",
+            "import_id": import_id.to_string(),
+        })
+    );
+    assert_eq!(job["state"], "QUEUED");
+    let spent = query_value(
+        &fx,
+        &format!(
+            "SELECT runs_count::text AS v FROM {} WHERE state = 'ACTIVE'",
+            fx.tenant.table("agent_automations")
+        ),
+    )
+    .await;
+    assert_eq!(spent.as_deref(), Some("1"));
+
+    // The same command key replays the recorded receipt: the closure never
+    // runs again, so nothing is queued or spent.
+    let replay = commit(
+        &fx,
+        &digest::commit_command_key(&import_id),
+        import_id,
+    )
+    .await;
+    assert!(is_replay(&replay), "{replay:?}");
+    // Another key commits again but every row is already committed.
+    let again = committed(&commit(&fx, "trig-commit-again", import_id).await);
+    assert_eq!(again["committed"], serde_json::json!(0));
+    assert_eq!(again["deduplicated"], serde_json::json!(3));
+    // Driving the lane again claims nothing.
+    assert!(drive(&fx, "k01-worker").await.is_empty());
+
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+    let spent = query_value(
+        &fx,
+        &format!(
+            "SELECT runs_count::text AS v FROM {} WHERE state = 'ACTIVE'",
+            fx.tenant.table("agent_automations")
+        ),
+    )
+    .await;
+    assert_eq!(spent.as_deref(), Some("1"));
+    // Proposing only: the import wrote bank lines and nothing else.
+    assert_eq!(count_rows(&fx, "book_journals", "").await, 0_i64);
+}
+
+#[tokio::test]
+async fn a_commit_with_no_new_lines_queues_no_bank_run() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("k01_trig_zero").await else {
+        return;
+    };
+    turn_on_bank_trigger(&fx, 5).await;
+    let account_id = account_id_of(&open_account(&fx, "zero-acct", Connector::Csv).await);
+
+    // A first import lands three lines and queues its run.
+    let (_, runs) = stage_and_drive(
+        &fx,
+        "zero-stage-1",
+        stage_spec(account_id, &statement_with_marker("x"), "a.csv"),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+
+    // A second file carrying the same provider references lands nothing new:
+    // another import, every row deduplicated, no run and no budget spent.
+    let (second, runs) = stage_and_drive(
+        &fx,
+        "zero-stage-2",
+        stage_spec(account_id, &statement_with_marker("y"), "b.csv"),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(count_rows(&fx, "bank_imports", "").await, 2_i64);
+    assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 3_i64);
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+    assert_eq!(
+        count_rows(
+            &fx,
+            "jobs",
+            &format!(
+                "WHERE dedupe_key = 'agent.run:bank_import:{second}'"
+            )
+        )
+        .await,
+        0
+    );
+
+    // An import of nothing but malformed rows lands no line either.
+    let bad = "Date,ValueDate,Amount,Currency,Description,Payee,Reference,TxnId\n\
+               ,,,,,,,\n";
+    let stage_exec = stage(&fx, "zero-bad", stage_spec(account_id, bad, "bad.csv")).await;
+    let bad_id = import_id_of(&stage_exec);
+    committed(&parse(&fx, "zero-bad-parse", bad_id).await);
+    let c = committed(&commit(&fx, "zero-bad-commit", bad_id).await);
+    assert_eq!(c["committed"], serde_json::json!(0));
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+}
+
+#[tokio::test]
+async fn without_an_active_bank_trigger_a_commit_queues_nothing() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("k01_trig_none").await else {
+        return;
+    };
+    let account_id = account_id_of(&open_account(&fx, "none-acct", Connector::Csv).await);
+
+    // No trigger at all: the old behaviour.
+    let (_, runs) = stage_and_drive(
+        &fx,
+        "none-stage",
+        stage_spec(account_id, &statement_with_marker("x"), "n.csv"),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 3_i64);
+    assert_eq!(agent_run_jobs(&fx).await, 0);
+
+    // A trigger registered but never turned on (NEEDS_REVIEW), then a trigger
+    // paused after being on: neither is offered the event.
+    use core_lib::finance::copilot::enterprise::suspend_automation;
+    let active = turn_on_bank_trigger(&fx, 5).await;
+    suspend_automation(
+        &fx.harness.registry,
+        &fx.entity_ctx,
+        "none-suspend",
+        active["automation_id"].as_str().unwrap().parse().unwrap(),
+        active["row_version"].as_i64().unwrap(),
+    )
+    .await
+    .expect("suspend");
+    let (_, runs) = stage_and_drive(
+        &fx,
+        "none-stage-2",
+        stage_spec(
+            account_id,
+            &statement_with_marker("z").replace("TXN-00", "TXN-10"),
+            "n2.csv",
+        ),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 6_i64);
+    assert_eq!(agent_run_jobs(&fx).await, 0);
+}
+
+#[tokio::test]
+async fn the_daily_cap_bounds_bank_runs_and_never_blocks_the_import() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("k01_trig_cap").await else {
+        return;
+    };
+    turn_on_bank_trigger(&fx, 1).await;
+    let account_id = account_id_of(&open_account(&fx, "cap-acct", Connector::Csv).await);
+
+    let (_, runs) = stage_and_drive(
+        &fx,
+        "cap-stage-1",
+        stage_spec(account_id, &statement_with_marker("x"), "c1.csv"),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    // A different statement (new provider references) on the same day: its
+    // commit lands lines, the day's cap of one is spent, so no second run and
+    // the import still commits.
+    let (_, runs) = stage_and_drive(
+        &fx,
+        "cap-stage-2",
+        stage_spec(
+            account_id,
+            &statement_with_marker("y").replace("TXN-00", "TXN-20"),
+            "c2.csv",
+        ),
+    )
+    .await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(count_rows(&fx, "bank_statement_lines", "").await, 6_i64);
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+    let refused = count_rows(
+        &fx,
+        "command_audit_events",
+        "WHERE operation = 'agent.run.admit' AND error_code = 'OVER_DAILY_CAP'",
+    )
+    .await;
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn the_public_commit_command_queues_the_bank_run_too() {
+    if skip() {
+        return;
+    }
+    let Some(fx) = fixture("k01_trig_pub").await else {
+        return;
+    };
+    turn_on_bank_trigger(&fx, 5).await;
+    let account_id = account_id_of(&open_account(&fx, "pub-acct", Connector::Csv).await);
+    let stage_exec = stage(
+        &fx,
+        "pub-stage",
+        stage_spec(account_id, csv_statement(), "p.csv"),
+    )
+    .await;
+    let import_id = import_id_of(&stage_exec);
+    committed(&parse(&fx, "pub-parse", import_id).await);
+    assert_eq!(agent_run_jobs(&fx).await, 0, "parsing queues nothing");
+
+    let first = committed(&commit(&fx, "pub-commit", import_id).await);
+    assert_eq!(first["committed"], serde_json::json!(3));
+    assert_eq!(agent_run_jobs(&fx).await, 1);
+    assert_eq!(
+        count_rows(
+            &fx,
+            "jobs",
+            &format!("WHERE dedupe_key = 'agent.run:bank_import:{import_id}'")
+        )
+        .await,
+        1
+    );
+
+    // The staged import's own job then finds every row committed: no second run.
+    let runs = drive(&fx, "k01-worker").await;
+    assert!(runs.iter().all(|r| r.succeeded), "{runs:?}");
+    assert_eq!(agent_run_jobs(&fx).await, 1);
 }

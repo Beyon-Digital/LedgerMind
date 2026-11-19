@@ -28,6 +28,8 @@ export interface TriggerDef {
   name: string;
   title: string;
   body: string;
+  /** What the person is promised about what the run may change. */
+  promise: string;
   /** The agent profile the row records (the server checks it per trigger). */
   profile_id: string;
   schedule_kind: "EVENT" | "DAILY";
@@ -45,6 +47,7 @@ export const TRIGGERS: readonly TriggerDef[] = [
     name: "AI trigger: documents you upload",
     title: "Documents you upload",
     body: "Reads a new bill or receipt and drafts a bill from it.",
+    promise: "Drafts wait for your approval",
     profile_id: "agent.ap_specialist",
     schedule_kind: "EVENT",
     schedule: {},
@@ -54,7 +57,8 @@ export const TRIGGERS: readonly TriggerDef[] = [
     kind: "BANK_IMPORT_COMMITTED",
     name: "AI trigger: bank imports",
     title: "Bank imports",
-    body: "Looks over a committed bank import and suggests matches.",
+    body: "Reads the bank lines still unmatched and your open invoices and bills, and suggests which belongs with which.",
+    promise: "Suggestions only, nothing is matched or posted",
     profile_id: "agent.controller_reviewer",
     schedule_kind: "EVENT",
     schedule: {},
@@ -65,6 +69,7 @@ export const TRIGGERS: readonly TriggerDef[] = [
     name: "AI trigger: daily review",
     title: "Daily review",
     body: "Once a day, lists what is overdue or coming up and flags exceptions.",
+    promise: "Drafts wait for your approval",
     profile_id: "agent.controller_reviewer",
     schedule_kind: "DAILY",
     schedule: { hour_utc: 3 },

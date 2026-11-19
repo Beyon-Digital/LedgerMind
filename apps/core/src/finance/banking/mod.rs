@@ -22,6 +22,9 @@
 //!    `bank.line.ambiguous` WorkItem — no silent dedupe deletes a row.
 //!  * Commit NEVER posts a journal — lines land `recon_status =
 //!    'QUEUED'` for the matching lane (K02/K03).
+//!  * The bank-import trigger (`triggers`) is offered each commit that
+//!    lands a new line, in the commit's own transaction; the run it queues
+//!    only reads and proposes, and never writes.
 //!  * Serde-free: callers hand `serde_json::json!` payloads to
 //!    `service::*`; row mirrors are plain Rust structs.
 
@@ -34,6 +37,7 @@ pub mod mapping;
 pub mod parsers;
 pub mod rowutil;
 pub mod service;
+pub mod triggers;
 pub mod types;
 
 mod ddl;

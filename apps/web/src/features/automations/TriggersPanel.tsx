@@ -135,7 +135,7 @@ export function TriggersPanel(): React.JSX.Element {
                     <span className="tabular-nums">
                       {runsToday(row)} of {dailyCap(row, def)} today
                     </span>
-                    <span>Drafts wait for your approval</span>
+                    <span>{def.promise}</span>
                   </p>
                   {status === "limit_reached" ? (
                     <p className="text-sm text-text-2">

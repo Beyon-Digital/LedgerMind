@@ -80,8 +80,12 @@ describe("TriggersPanel", () => {
     expect(within(item("Documents you upload")).getByText("On")).toBeVisible();
     expect(within(item("Bank imports")).getByText("Paused")).toBeVisible();
     expect(within(item("Daily review")).getByText("Not set up")).toBeVisible();
-    // Every row says what happens to what it drafts.
-    expect(screen.getAllByText("Drafts wait for your approval")).toHaveLength(3);
+    // Every row says what happens to what it proposes: drafts wait for a
+    // person, and the bank review only suggests.
+    expect(screen.getAllByText("Drafts wait for your approval")).toHaveLength(2);
+    expect(
+      within(item("Bank imports")).getByText("Suggestions only, nothing is matched or posted"),
+    ).toBeVisible();
     expect(screen.getByRole("button", { name: "Pause Documents you upload" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Turn on Bank imports" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Turn on Daily review" })).toBeVisible();

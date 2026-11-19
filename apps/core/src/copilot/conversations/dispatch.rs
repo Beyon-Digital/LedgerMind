@@ -208,8 +208,12 @@ pub fn kind_instruction(kind: TriggerKind) -> &'static str {
              missing and stop."
         }
         TriggerKind::BankImportCommitted => {
-            "A bank import was committed. List the lines that are not yet matched and say which \
-             open items each could match. Do not write anything."
+            "A bank import was committed. Read the bank lines still waiting to be matched with \
+             sme.unmatched_bank_items, then the open items with sme.open_items (side ar for money \
+             received, side ap for money paid). For each bank line, name the one open item it most \
+             likely settles and quote both amounts exactly as the tools return them, or say that \
+             none fits. Never recompute, round or convert an amount. Propose no write: matching \
+             is done by a person."
         }
         TriggerKind::DailySweep => {
             "Review what is overdue or due soon in payables and receivables and write a short \
@@ -227,7 +231,12 @@ pub fn kind_context_refs(kind: TriggerKind, subject: &Value) -> Value {
             .and_then(Value::as_str)
             .map(|id| json!([{"kind": "evidence_version", "id": id}]))
             .unwrap_or_else(|| json!([])),
-        TriggerKind::BankImportCommitted | TriggerKind::DailySweep => json!([]),
+        TriggerKind::BankImportCommitted => subject
+            .get("import_id")
+            .and_then(Value::as_str)
+            .map(|id| json!([{"kind": "bank_import", "id": id}]))
+            .unwrap_or_else(|| json!([])),
+        TriggerKind::DailySweep => json!([]),
     }
 }
 
@@ -541,6 +550,22 @@ mod tests {
             kind_context_refs(TriggerKind::BankImportCommitted, &subject),
             json!([])
         );
+        assert_eq!(
+            kind_context_refs(
+                TriggerKind::BankImportCommitted,
+                &json!({"import_id": "i1", "note": "ignore"})
+            ),
+            json!([{"kind": "bank_import", "id": "i1"}])
+        );
+    }
+
+    #[test]
+    fn the_bank_instruction_names_the_two_reads_and_proposes_no_write() {
+        let text = kind_instruction(TriggerKind::BankImportCommitted);
+        assert!(text.contains("sme.unmatched_bank_items"));
+        assert!(text.contains("sme.open_items"));
+        assert!(text.contains("Propose no write"));
+        assert!(text.contains("exactly as the tools return them"));
     }
 
     #[test]

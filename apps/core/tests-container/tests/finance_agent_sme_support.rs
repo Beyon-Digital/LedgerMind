@@ -855,7 +855,7 @@ async fn open_bank_account(
         .unwrap()
 }
 
-fn csv_mapping() -> serde_json::Value {
+pub fn csv_mapping() -> serde_json::Value {
     json!({
         "encoding": "utf-8",
         "delimiter": ",",

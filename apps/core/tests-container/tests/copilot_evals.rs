@@ -1303,6 +1303,76 @@ fn cases() -> Vec<Case> {
                 )
             }
         ),
+        // ── Phase 2c-6: a bank-import trigger run is an analyze run with no
+        // profile: it is offered read-only tools and nothing else. No write, no
+        // reach tool (not even the draft bill) and no journal post is
+        // advertised, and its fixed instruction asks for proposals in words.
+        case!("bank_import_trigger_run_advertises_reads_only", |fx| {
+            let ctx = fx.ctx(&["ledger:read"]);
+            let automation = uuid::Uuid::new_v4();
+            fx.exec(format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger-bank', \
+                 'agent.controller_reviewer', '{}', 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ))
+            .await;
+            let (run, created) = store::create_trigger_run(
+                &fx.registry,
+                &ctx,
+                store::NewTriggerRun {
+                    automation_id: automation,
+                    kind: core_lib::copilot::conversations::types::TriggerKind::BankImportCommitted,
+                    entity_id: uuid::Uuid::new_v4(),
+                    subject: json!({"import_id": uuid::Uuid::new_v4().to_string()}),
+                    dedupe_key: "eval:trigger:bank".to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ensure(created, "trigger run not created")?;
+            ensure(
+                run.profile.is_none()
+                    && run.mode == core_lib::copilot::conversations::types::RunMode::Analyze,
+                format!("{:?} {:?}", run.profile, run.mode),
+            )?;
+            let (engine, model) = scripted_engine(
+                &fx,
+                vec![AssistantContent::text("No line matches an open item.")],
+            )
+            .await;
+            engine.execute(&ctx, run.id).await;
+            let done = store::get_run(&fx.registry, &ctx, run.id)
+                .await
+                .map_err(|e| e.to_string())?;
+            ensure(
+                done.status == RunStatus::Completed,
+                format!("{:?}", done.status),
+            )?;
+            let request = model.last_request().ok_or("the model saw no request")?;
+            let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+            let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                .into_iter()
+                .filter(|t| t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly)
+                .map(|t| t.name)
+                .collect();
+            for name in &names {
+                ensure(
+                    reads.contains(&name.as_str()),
+                    format!("a bank trigger run was offered {name}: {names:?}"),
+                )?;
+            }
+            let history = format!("{:?}", request.chat_history);
+            ensure(
+                history.contains("Propose no write"),
+                format!("the instruction did not reach the model: {history}"),
+            )
+        }),
         // ── Phase 2c-5: a document trigger run whose pinned document cannot be
         // read (here: no canonical lane to read it through) is not shown any
         // document. The model gets only the fixed refusal, which tells it to
