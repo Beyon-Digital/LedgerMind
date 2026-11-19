@@ -1,0 +1,147 @@
+# Inventory and order turnaround tasks
+
+Work in this order: the spec, then the slices in the `design.md` "Slice plan". Each slice gets its own branch off `main`, and the local gate runs before every push:
+
+- Rust, from `apps/core`: `CARGO_INCREMENTAL=0 cargo test`, `scripts/run-suite-counted.py` for the container suite, and both clippy runs with `-D warnings`.
+- Web: `npx turbo run lint --filter=@finops/web` at zero warnings, typecheck, prettier, vitest, and the ADR-0012 token check.
+
+Push only when the owner says so. Tick a box only with its proof. Migration numbers are taken at build time (the next free number after `main`).
+
+Every UI task starts by reading `/Users/jai/.agents/DESIGN.md` and `/Users/jai/.agents/skills/frontend-design-spec/SKILL.md`. It uses a confirm dialog for each terminal action (requirement 11.4), stacks quantity tables below 768px (11.5), and ends with screenshots at 375px and 1280px in light and dark.
+
+Every new command also needs:
+
+- its row in `api/v2/ops.rs`, or in `api/v2/suite/mod.rs` for suite commands;
+- its domain mount;
+- `authority.rs` (sorted);
+- `reach/decisions.rs`;
+- `reach/catalog.txt`, regenerated with `LEDGERMIND_UPDATE_REACH_CATALOG=1` and the diff reviewed;
+- `packages/api-client/src/finance-v2.generated.ts` and its command-count test.
+
+- [ ] 0. The owner reviews the spec (requirements, design, tasks), including the owner decisions and the review resolutions in `design.md`.
+
+## S1 Stock setup (requirements 1.1-1.5, 10.4)
+
+- [ ] 1.1 Migration `inventory_account_roles` (M1), following the 000134/000139 pattern. Re-add `account_role_mappings_role_check` with all 16 existing values plus `INVENTORY`, `COGS`, `STOCK_ADJUSTMENT` and `GRNI`. Add the four `AccountRole` variants. Add a migration test on a tenant with existing FX and IC mappings. `schema_diff.rs` is unchanged (no new table).
+- [ ] 1.2 `inventory.warehouse.deactivate` (refuses `warehouse_has_stock` and `warehouse_has_transit`; resolves the warehouse within the entity). Decision `Always`.
+- [ ] 1.3 Reads `inventory/list_warehouses`, `inventory/list_locations` and `inventory/stock_defaults`.
+- [ ] 1.4 Property 1, Property 2 (including FX/IC survival) and the deactivate part of Property 25 in `tests/inventory_orders_db.rs`, with the container wrapper `tests-container/tests/inventory_orders.rs`.
+- [ ] 1.5 Web: Warehouses page with create dialogs and a deactivate confirm dialog; names instead of `WAREHOUSE_LABEL`; "Track stock" in the item dialog with role-prefilled account pickers and the link retry (`commercial.catalog.link_stock`, mounted in `suite/mod.rs`); costing method chooser. Vitest cases for each state.
+
+## S2 Stock movement screens (2.1-2.6)
+
+- [ ] 2.1 `AdjustmentSpec.expected_balance_version` and the `stale_count` refusal; Property 3.
+- [ ] 2.2 Web dialogs: receive stock, count stock, write off (confirm) or revalue, move stock; transfers in transit with receive and cancel (confirm); refusal sentences in `features/inventory/errors.ts`.
+- [ ] 2.3 `finance_inventory.rs` stays green.
+
+## S3 Purchase orders (3.1, 3.2, 3.8)
+
+- [ ] 3.1 Reads `procurement/list_pos` (vendor name, receipt and billing progress) and `procurement/list_receipts` (`stocked` flag).
+- [ ] 3.2 Web `features/purchases/`: list, order page (line quantities stacked at 375px), create (account required on non-stock lines) and submit, cancel with a confirm dialog. Rename the nav entry to Purchases with a redirect from `/app/tools/procurement`; requisitions become a tab. `ItemPicker` comes from `features/suite/ItemPicker.tsx`.
+
+## S4 Receive and return goods (3.3-3.5, 10.4)
+
+- [ ] 4.1 Movement primitives:
+  - `slot: Option<u32>` on `ReceiptSpec`, `IssueSpec` and `AdjustmentSpec` (None and 0 keep the legacy strings);
+  - `ReceiptSpec.exact_value` and `ReceiptSpec.source_movement_id`;
+  - `posting::multi_lines` and `stock::commit_journal_lines`;
+  - `stock::lock_balances_sorted`;
+  - a regression test that a single-line receipt, issue and adjust derive the same movement and journal ids as before.
+- [ ] 4.2 Migration `inventory_vendor_return_kind` (M2): add `VENDOR_RETURN` to the movement kind CHECK; add `MovementKind::VendorReturn` to `is_priced_outbound`; add `movements::vendor_return`, which posts a three-leg journal. Correct the `IssueSpec` doc comment and the `inventory.issue` decision reason (no behaviour change; `return_issue_restores_at_average` stays green).
+- [ ] 4.3 `StockReceiveSpec.accrue_only` with the widened coverage rule. `matching::stock::receive` passes per-line slots and locks balances up front. Add `matching::stock::{receive_and_accrue, return_goods}`.
+- [ ] 4.4 `procurement.receipt.receive`: record, then stock lines into stock and an accrual journal for every other line (`po_line_account_required`, `grni_role_unmapped`, `stock_adjustment_role_unmapped`). Put-into-stock after tolerance uses the same path. Decision `Always`.
+- [ ] 4.5 Property 4 (at least two mixed lines, three outcomes), Property 5 (GRNI ties out with mixed lines and returns) and the receive part of Property 25 (DB and container).
+- [ ] 4.6 Web: receive goods, put into stock after a tolerance approval, return goods (confirm).
+
+## S5 Bills and matching (3.6, 3.7)
+
+- [ ] 5.1 `payables.bill.post` refuses `match_pending:<id>` (guarded by `to_regclass`); Property 6.
+- [ ] 5.2 Web: bill from purchase order (GRNI account on every received line, `po-line:` references), match dialog (two-way and three-way), pending-match notice, GRNI tie-out panel.
+- [ ] 5.3 `finance_procure_to_pay.rs` applies the new migration SQL after its lane DDL and stays green.
+
+## S6 Sales orders (4.1-4.3, 10.4)
+
+- [ ] 6.1 Migration `sales_orders` (M3, including `warehouse_id` and the reserve CHECK) and the `schema_diff.rs` extra-table list.
+- [ ] 6.2 Lane `finance/sales/`:
+  - create, update, confirm (number, frozen stock link, credit warning, opt-in reservations at the order's warehouse), cancel, close;
+  - reads `sales/list_orders` and `sales/get_order`;
+  - every id resolved within the entity;
+  - decisions: create and update `Planned`, the rest `Always`.
+- [ ] 6.3 Property 7 (order, cancel and close part) and the order part of Property 25.
+
+## S7 Deliveries, returns and invoice from order (4.4-4.7)
+
+- [ ] 7.1 `sales.delivery.record`: per-line slots, balances locked up front, `reservation_location_mismatch` and `release_reservations`.
+- [ ] 7.2 `sales.delivery.return` with the return-value rule and `source_movement_id`.
+- [ ] 7.3 Reads `sales/list_deliveries` and `sales/get_delivery`. Decisions `Always`.
+- [ ] 7.4 `sales.order.invoice` over `drafts::create_draft` with `sales-line:` references; decision `Planned`.
+- [ ] 7.5 Issue check `invoice_exceeds_delivered` (guarded by `to_regclass`).
+- [ ] 7.6 `inventory::lock_trace`: a test-scoped task-local recorder, with notes in the profile, balance, reservation and journal lockers.
+- [ ] 7.7 Properties 7 (complete), 8 (at least two lines), 9 (partial returns sum to issued value), 10 and 23 (trace order plus the concurrent no-deadlock test), and the delivery part of Property 25.
+
+## S8 Fulfilment moves stock (5.1-5.4)
+
+- [ ] 8.1 `FulfillSpec` gains lines, warehouse, date and book. The state is derived from gross delivered quantities and is monotonic; FULFILLED stays terminal. Add `stock_lines_require_delivery`, the extra capability check and the posting scope.
+- [ ] 8.2 Update the `commercial.document.fulfill` decision reason (it can now post COGS) and regenerate `catalog.txt`.
+- [ ] 8.3 Property 11 (including a return after FULFILLED). The existing `finance_documents.rs` fulfil test passes unchanged.
+
+## S9 Sales screens (4, 5)
+
+- [ ] 9.1 Web `features/sales/`: orders list and page (stacked lines at 375px), order dialog (warehouse required to reserve), delivery dialog (both reservation-mismatch choices in words), return dialog, cancel and close confirms, draft invoice action.
+- [ ] 9.2 Invoice detail: "Deliver" for issued invoices with stock lines, fulfilment status in words, and returned quantity shown separately.
+
+## S10 Turnaround (6.1-6.5), after S7
+
+- [ ] 10.1 Migration `inventory_replenishment` (M4); `inventory.replenishment.set` (decision `Exclude`); the `schema_diff.rs` list.
+- [ ] 10.2 Pure `inventory/turnaround.rs` with Property 12 and Property 14 (unit proptests) and a no-float source scan.
+- [ ] 10.3 Reads `inventory/reorder_suggestions` (last vendor price from approved POs only), `inventory/turnaround` (`VENDOR_RETURN` excluded from COGS), `inventory/stock_aging`, `sales/order_cycle` and `procurement/po_cycle`; Property 13 (including the price-source filter); bounds in `perf_bench.rs`.
+- [ ] 10.4 Web: Turnaround page, reorder rule section on the item page, "Draft purchase order" from a suggestion.
+
+## S11a AI reorder tool (7.1-7.4, 10.1, 10.4)
+
+- [ ] 11.1 SME read `sme.reorder_suggestions` (contract row, dispatch, read body; names as capped data fields), added to `agent.ap_specialist` in `profiles.rs`.
+- [ ] 11.2 `reach/tools/reorder.rs` (`purchasing.draft_reorder_po`), built on the design's "Slice 11a" binding:
+  - the payload is the selection only;
+  - `reorder::derive` is the single derivation;
+  - `display` lines sit in the facts hash;
+  - `source.version` is the derived-lines digest;
+  - the observer sets `ledgermind.reach.reorder_version`;
+  - exec re-derives and checks the version.
+
+  No change to `stage.rs` or `act_gate.rs`. Add the registry entry and the group `purchasing` for `agent.ap_specialist`.
+- [ ] 11.3 Decisions: `procurement.po.create` `Planned → Offer`; `procurement.po.submit` and `procurement.po.retry_commit` `Planned → Exclude`. Regenerate `catalog.txt`. Add the `phase6_never_offered` test in `reach_coverage.rs`.
+- [ ] 11.4 Property 15 (unit proptest plus DB).
+- [ ] 11.5 Property 16 (container): held under both presets; allowed and executed under a bespoke ALLOW (one DRAFT PO); denied under a DENY rule; stale before decision; changed between the facts check and the write (observer `source_version_moved`, and exec `suggestion_changed` on a mismatched or missing version); `purchasing.draft_reorder_po` added to `the_real_tools_are_invisible_to_rest_and_mcp`.
+- [ ] 11.6 The tool part of Property 25 (another entity's vendor, warehouse or item refused `not_found`).
+- [ ] 11.7 Eval matrix cases in `copilot_evals.rs`: held, allowed, denied, refused stale, refused not below point, and an injected instruction in an item name leaving the proposal unchanged. Check the readable preview in the approval card.
+
+## S11b Daily reorder trigger (7.1), after ai-operator 2c-3 and 2c-7 are on `main`
+
+- [ ] 11.8 DAILY `AGENT_RUN` template "Reorder check" with a deterministic precheck; drafts park for the run-as person; container case in `finance_agent_triggers.rs`.
+
+## S12 FIFO (8.1-8.5, 6.3 FIFO aging)
+
+- [ ] 12.1 Migration `inventory_fifo` (M5: layers with `value_adjusted`, consumptions, adjustments, switches, the method CHECK) and the `schema_diff.rs` list.
+- [ ] 12.2 `set_costing_policy` accepts FIFO; switch rows and opening layers; `switch_backdated`.
+- [ ] 12.3 `stock::outbound_value`, called before the journal by `issue`, `adjust`, `vendor_return` and `transfers::dispatch`. `MovementPlan.fifo` and `open_layer`. VALUE adjustments are allocated pro rata (`no_open_layer`, `insufficient_layer_value`). Add `fifo_outbound_value_derived`. Transfers keep layer lineage.
+- [ ] 12.4 FIFO branch in `turnaround.rs::age_buckets` and the `inventory/stock_aging` read.
+- [ ] 12.5 Properties 17 (including positive and negative VALUE adjustments), 18, 19 and 20. Earlier inventory, receipt, vendor-return, delivery and transfer tests run under both methods.
+- [ ] 12.6 Web: FIFO offered in the costing method chooser, with the switch behind a confirm dialog.
+
+## S13 Lots, serials and expiry (9.1-9.6, 6.3 expiry flags)
+
+- [ ] 13.1 Migration `inventory_lots_serials` (M6) and the `schema_diff.rs` list; lane fixtures apply it.
+- [ ] 13.2 Item tracking with `tracking_locked`. Lots, lot balances and serials are validated and locked before the journal and written in `apply_movement`. The receipt-receive, vendor-return, delivery and transfer paths pass them through.
+- [ ] 13.3 Lot expiry flags in `turnaround.rs` and the `inventory/stock_aging` read.
+- [ ] 13.4 Properties 21 and 22; re-run Property 23 with lots and layers in the trace.
+
+## S14 Lot and serial screens (9, 6.3)
+
+- [ ] 14.1 Lot and serial inputs in the receive, deliver, count and move dialogs (earliest expiry suggested first); lots and serials on the item page; expiry flags on the aging view.
+
+## S15 End-to-end and close-out
+
+- [ ] 15.1 Browser scenario against a local stack: stock item and warehouse → opening stock → sales order → delivery (stock falls, COGS posts) → invoice drafted from the order and issued; PO → receive into stock → bill from PO → match → post; item below its reorder point → AI drafts a reorder PO held for review → a person approves and submits.
+- [ ] 15.2 Property 24 final run (reach, authority and catalog coverage), the screenshot QA sweep, and the roadmap status line updated.
+
+## Progress log

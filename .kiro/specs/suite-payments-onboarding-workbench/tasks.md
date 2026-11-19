@@ -1,0 +1,108 @@
+# Payments, onboarding, workbench actions and webhooks: tasks
+
+Order: spec, then sixteen slices, each its own branch off `main`, merged in order. Local gate before every push: `CARGO_INCREMENTAL=0 cargo test` from `apps/core`, the slice's DB tests against a private Postgres, both clippy invocations with `-D warnings`, and for web slices `npx turbo run lint --filter=@finops/web` at zero warnings, typecheck, tests, prettier, the token check and screenshots at 375px and 1280px in light and dark. Container suite through `scripts/run-suite-counted.py` where Docker is available; record the result in the pull request. Push only when the owner says so. Tick a box only with its proof. Migration numbers are taken at build time; every new table goes on the `schema_diff.rs` extra-table list; every new command gets sorted rows in `commands/authority.rs` and `copilot/reach/decisions.rs`, a regenerated `reach/catalog.txt`, and an entry in the `new_commands_are_registered_once` unit test. Every property test is a proptest of at least 100 cases whose docstring cites "Property N … Validates: Requirements X.Y".
+
+- [ ] 0. Spec (requirements, design, tasks) reviewed by the owner, including the defaults D1 to D25 in design section 2 and the review resolutions in design section 0.
+
+## Stream 4: payments
+
+- [ ] 1. S1, bank file formats (1.10, 1.11)
+  - [ ] 1.1 `finance/settlements/files/format.rs`: parse `PAYMENT_FILE` row payloads into `FileFormat`; closed column vocabulary; mode thresholds and limits; length limits and transliteration.
+  - [ ] 1.2 `pain001.rs` (`pain.001.001.03`, `MsgId` and `CreDtTm` as inputs never from the clock, `CtrlSum`, `NbOfTxs`, escaping writer with no `ocr`-feature dependency) and `delimited.rs` (formula-guarded CSV); lines sorted by `line_id`; `WRITER_VERSION` constant.
+  - [ ] 1.3 `validate.rs`: IFSC, account shape, whole minor units.
+  - [ ] 1.4 India pack `payments.bankfile.in` (capability `ReturnPreparation`) seeded through the extension registry beside the tax seeds.
+  - [ ] 1.5 Property 5 unit proptest (both formats, pinned headers, 256 cases); pack activation case in `tests/payment_runs_db.rs`.
+
+- [ ] 2. S2, payment runs backend (1.1 to 1.9, 1.12 to 1.15, 1.17 to 1.19, 10.1 to 10.4)
+  - [ ] 2.1 `finance/commands/child.rs`: `derive(inv, operation, leg_key, payload)` per design 3.0 (key `<outer>#<leg>`, `command_identity`, causation = outer command id, no claim or approval); unit tests for determinism and distinctness.
+  - [ ] 2.2 Migration `payment_runs`: `payment_runs` (with `funding_secret_ref`), `payment_run_lines` (with pinned `beneficiary_revision` and `beneficiary_secret_ref`), `payment_run_events`, `payment_run_exports` (with `format_snapshot`, `writer_version`, `msg_id`, `file_created_at`); widen `payment_intents` connector and lifecycle CHECKs and `payment_intent_events.kind`; replace the lifecycle edge function. Migration `bank_account_secret_ref`. No reservation table.
+  - [ ] 2.3 `finance/settlements/reservations.rs`: `reserved` (derived from live intents' pinned targets, liveness per D22 joined to `approvals`) and `guard_clear`; called from `intents::prepare`, `payables::allocations::apply` (new `reservation_holder` on the spec), `payables::lifecycle::{write_off,close}`, `commercial::documents::corrections::{void_document,cancel_replace}` for payable kinds; `settlements::payments::record` passes the releasing intent.
+  - [ ] 2.4 `intents.rs`: `FILE` arm in `release` and a shared binding helper; `payments.release` refuses `FILE`; `approve` gains internal `via_run` and refuses `FILE` from `payments.approve`; `cancel` for `PREPARED`/`APPROVED`. `workflow/approval.rs`: crate-internal `revoke_for_source` (source-bound, resolves work items).
+  - [ ] 2.5 `banking.account.store_details` route (seal own account and IFSC, fingerprint-only envelope).
+  - [ ] 2.6 `finance/settlements/runs/`: commands `payments.run.{create,revise,prepare,approve,export,download,record_outcome,cancel}` and `payments.intent.cancel`, every per-line write under a child invocation; `files_io.rs` as the only `vault::open` caller (prepare, export, download) reading pinned references; export refuses `funding_details_changed`, cancels and revokes left-out lines; reads `payments/list_runs`, `payments/get_run`; single-payment queue read excludes `FILE` intents; download route runs `payments.run.download` before building bytes and refuses on digest mismatch.
+  - [ ] 2.7 `act_gate::is_floor_operation` covers `payments.run.export`; `act_gate::excluded_reason` covers `payments.run.approve`, `payments.run.record_outcome`, `payments.run.download`, `banking.account.store_details`; reach rows (export `Floor`; those four `Exclude`; rest `Always`); ADR-0011 amendment note for owner sign-off (D2).
+  - [ ] 2.8 Tests: Properties 1, 2 (concurrent, every clearing path, approval expiry), 3, 4, 6, 7, 8, 27 in `tests/payment_runs_db.rs` and `tests-container/tests/payment_runs.rs`; `copilot_evals.rs` cases for allow-all, review-everything and deny on run commands; `finance_settlements.rs`, `finance_provider_payments.rs`, `finance_payables.rs`, `finance_fx.rs`, `finance_treasury.rs` green.
+
+- [ ] 3. S3, payment runs UI (1.12, 1.16, 1.18, 1.19)
+  - [ ] 3.1 Payment runs section on `PaymentsPage`; new run page; run page with state- and role-specific primary action.
+  - [ ] 3.2 Funding details dialog (number cleared from state after submit).
+  - [ ] 3.3 Export confirm dialog, download, record results per line and in bulk.
+  - [ ] 3.4 `ApprovePage` no longer lists run lines; "Cancel payment" on a single intent; refusal sentences for `in_payment_file` and `reserved_by_intent`.
+  - [ ] 3.5 Web tests per state and role, refusal mapping; screenshots and spec checklist.
+
+- [ ] 4. S4, cross-currency allocation backend (2.1 to 2.5, 2.7, 2.8)
+  - [ ] 4.1 Migration `cross_currency_allocations` (`fx_cross_allocations` with append-only guard; `FX_CROSS` added to both settlement-source kind CHECKs).
+  - [ ] 4.2 `finance/fx/cross.rs`: validation (with `guard_clear` on AP items), settlement valuation at the park rate, item relief by `carry::proportional_clear` with a SETTLE conversion leg, fixed tolerance constant, `FX_CROSS` source plus APPLY event through internal `apply_cross` entry points, journal, link row.
+  - [ ] 4.3 `fx.allocation.reverse` mirrors a linked allocation (REVERT leg, source residual, journal mirror); both generic reverse primitives refuse `FX_CROSS`; receipt and payment reversal refuse while a link stands; existing `currency_mismatch` refusals point to the new command.
+  - [ ] 4.4 Read `fx/preview_cross_apply`; command `fx.allocation.cross_apply` registered (`Always`).
+  - [ ] 4.5 Tests: Property 9 (unit proptest plus DB, with prior revaluations), Properties 10 and 11 (every generic path refused) in `tests/cross_currency_db.rs` and `tests-container/tests/cross_currency.rs`; `finance_fx.rs`, `finance_receivables.rs`, `finance_payables.rs` green.
+
+- [ ] 5. S5, cross-currency allocation UI (2.6)
+  - [ ] 5.1 "Apply across currencies" dialog from receipts, payments and foreign-currency open items, driven by the preview read.
+  - [ ] 5.2 Web tests (preview figures as sent, tolerance acknowledgement, refusals); screenshots and spec checklist.
+
+## Stream 5: guided onboarding
+
+- [ ] 6. S6, country starter charts and account roles (3.1 to 3.5)
+  - [ ] 6.1 `accounting/charts/{generic,in}.json`; `seed_starter_chart` takes the country and returns role suggestions as raw role strings; both call sites pass the country.
+  - [ ] 6.2 `finance/setup/roles.rs::insert_missing` (string-keyed, NULL currency, insert only); called at provisioning in `identity/seed.rs` and `workspaces/mod.rs`.
+  - [ ] 6.3 Read `setup/suggested_role_mappings`; command `setup.account_roles.apply_suggested` (`Always`).
+  - [ ] 6.4 Tests: Property 12 (unit plus DB), Property 13 (including a realised FX posting) in `tests/onboarding_db.rs` and `tests-container/tests/onboarding.rs`; `finance_identity_provisioning.rs`, `canonical_onboarding.rs` and suites using starter numbers green.
+
+- [ ] 7. S7, chart import (4.1 to 4.4)
+  - [ ] 7.1 `finance/accounts/import.rs` (normalize, classify, apply with re-check and whole-file rollback); read `accounts/preview_import`; command `core.accounts.import_rows` (`Always`).
+  - [ ] 7.2 Web `features/setup/ChartImportPage.tsx` with preview and per-row ticks.
+  - [ ] 7.3 Tests: Property 14 (unit proptest plus DB), web tests; screenshots and spec checklist.
+
+- [ ] 8. S8, opening balances backend (5.1 to 5.10)
+  - [ ] 8.1 Migration `opening_balances` (`opening_batches` with `REVERSED` and reversal columns, `opening_balance_lines`, `opening_items`, committed-batch guard, `commercial_headers_v2.origin`).
+  - [ ] 8.2 Posting bridge takes `reversal_of` from the invocation (shared with S10).
+  - [ ] 8.3 `finance/setup/opening.rs`: `setup.opening.save`; `setup.opening.commit` (handler-level `bill:post` / `invoice:issue`, OBE account, opening journal and one document per item under child invocations, accounting date = go-live, original issue and due dates, `OB` series, no tax, FX bind or `RATE_REQUIRED`); `setup.opening.reverse` (handler-level `bill:approve` / `invoice:correct`, in-use refusal, mirror journal, voids and AP closes, batch `REVERSED`); read `setup/get_opening`.
+  - [ ] 8.4 Tests: Properties 15 and 16 (fault injection per step of commit and reverse, capability refusals) and the opening half of Property 27 in `tests/onboarding_db.rs` and the container file.
+
+- [ ] 9. S9, guided setup and opening balances UI (5.3, 5.9, 6.1 to 6.4)
+  - [ ] 9.1 Migration `workspace_setup_marks`; command `setup.step.mark`; read `setup/status` (autonomy step read-only).
+  - [ ] 9.2 Web `/app/setup` checklist, `/app/setup/opening` (trial balance grid with the OBE balancing figure, AR/AP items with CSV import, "Undo opening balances"), Home notice, Settings link; each step opens the existing dialog; the autonomy row links out only when the Phase 3 route exists.
+  - [ ] 9.3 Tests: Property 17 (DB), web tests for every step state and the opening totals; screenshots and spec checklist.
+
+## Stream 6: workbench actions and journal reversal
+
+- [ ] 10. S10, journal reversal (7.1 to 7.5)
+  - [ ] 10.1 Migration `journal_reversal_unique`.
+  - [ ] 10.2 `finance/posting/reverse.rs` (primary book only; manual test by `journal.post` receipt; owner naming from lane link tables including `opening_batches`; once-only); bridge accepts `journal.reverse`; wire handler mints a claim; `get_journal` returns `reversed_by`; command registered (`Always`).
+  - [ ] 10.3 Web "Reverse journal" dialog and reversal links on `JournalDetailPage`.
+  - [ ] 10.4 Tests: Property 18 (including opening and secondary-adjustment journals refused) in `tests/journal_reversal_db.rs` and `tests-container/tests/journal_reversal.rs`; golden parity and `finance_posting.rs` green; web tests; screenshots and spec checklist.
+
+- [ ] 11. S11, assets actions (8.1, 8.5, 8.6)
+  - [ ] 11.1 Reads `assets/list_assets`, `assets/list_deferrals` with a DB test.
+  - [ ] 11.2 Shared `features/workbench/ActionDialog.tsx`; web test `ActionDialog sends one key per open`.
+  - [ ] 11.3 Asset and deferral actions on `AssetsPage`; Property 19 DB proptest over the asset commands; web tests; screenshots and spec checklist.
+
+- [ ] 12. S12, treasury and group actions (8.2, 8.3, 8.5, 8.6)
+  - [ ] 12.1 Treasury actions; Property 19 extended to treasury commands; web tests.
+  - [ ] 12.2 Group actions including the different-reviewer rule; Property 19 extended to consolidation commands; web tests; screenshots and spec checklist.
+
+- [ ] 13. S13, automations actions (8.4, 8.5)
+  - [ ] 13.1 Automation actions on `AutomationsPage`; Property 19 extended to automation commands; web tests.
+  - [ ] 13.2 Eval case proving `agent.automation.*` stays refused for AI calls; screenshots and spec checklist.
+
+## Stream 7: outbound webhooks
+
+- [ ] 14. S14, webhook endpoints and staging (9.1, 9.3, 9.5, 9.8, 9.9, 9.10)
+  - [ ] 14.1 Migration `outbound_webhooks` (`webhook_endpoints`, `webhook_endpoint_events`, `webhook_secrets`, `webhook_deliveries`, `webhook_delivery_attempts`).
+  - [ ] 14.2 `finance/webhooks/{catalog,payload,endpoints,secrets,stage,deliveries}.rs`; staging hook in `uow::execute` on `OutcomeKind::Succeeded` only, writing `webhook_deliveries` (no outbox); `hmac` exact pin in `Cargo.toml`.
+  - [ ] 14.3 Dedicated create and rotate routes (secret returned once); commands update, pause, resume, disable (cancels pending deliveries), test, delivery redeliver; reads; `excluded_reason` gains `webhooks.`; reach rows `Exclude`.
+  - [ ] 14.4 Tests: Properties 20, 24, 25, 26 in `tests/webhooks_db.rs` and `tests-container/tests/webhooks.rs`.
+
+- [ ] 15. S15, webhook delivery lane (9.2, 9.4, 9.6, 9.7)
+  - [ ] 15.1 `admin::net::post_strict` (no local exception, pinning, no redirects, 10 s, capped body).
+  - [ ] 15.2 `finance/webhooks/{lane,sign,schedule}.rs`: `WebhookDeliveries` `PerEntityLane` (claim under lease in one tenant transaction, POST outside any transaction, fenced finalize in another); D17 schedule with deterministic jitter; paused endpoints not claimed; dead → work item and auto-pause at 3; registered in `finance/jobs/compose.rs` beside `BankingImports`.
+  - [ ] 15.3 Tests: Property 21 and Property 23 (unit proptests), Property 22 against an in-process receiver with an injected clock in the container suite.
+
+- [ ] 16. S16, webhooks UI (9.11)
+  - [ ] 16.1 Settings "Webhooks" section, add endpoint dialog, one-time secret panel, row actions, deliveries drawer with next attempt time and redeliver.
+  - [ ] 16.2 Web tests (secret cleared from state on close, every action); screenshots and spec checklist.
+
+- [ ] 17. Phase check: the end-to-end scenario in a browser against a local stack: new India workspace → setup checklist → import chart → add bank account with funding details → enable GST → commit opening balances (trial balance plus two open bills) → create, prepare, approve (second person), export and download a payment run → try to pay one exported bill by hand (refused, `in_payment_file`) → record one line paid and one returned → apply a USD receipt to an INR invoice across currencies → try `receivables.allocation.reverse` on it (refused) and reverse it through `fx.allocation.reverse` → reverse a manual journal → webhook endpoint receives `payment_run.exported` and `payment.recorded`, signed and verified, including after a receiver outage of several minutes.
+
+## Progress log
