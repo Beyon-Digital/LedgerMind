@@ -1638,17 +1638,17 @@ struct P4Entry {
     direction: String,
     day: u32,
     tax: Decimal,
-    /// The line's taxable base, on the line's first component only; none for
-    /// a foreign document, whose rows hold no book base.
+    /// The line's taxable base in the functional currency, on the line's
+    /// first component only.
     base: Option<Decimal>,
-    /// The tax comes from a foreign-currency document.
-    foreign: bool,
 }
 
 /// The contributions of one issued document (`sign` 1 forward, -1 reversing),
 /// read from its line-tax rows: the book amount of every component and, once
-/// per taxed line, the line's net amount. `attributed` is false for a
-/// document whose journal has lost its registration (pre-phase shape).
+/// per taxed line, the line's net amount, which for a foreign document is
+/// converted at `rate` the way the issue converts it (half-even to four
+/// places). `attributed` is false for a document whose journal has lost its
+/// registration (pre-phase shape).
 async fn p4_entries(
     reg: &DbRegistry,
     t: &Tenant,
@@ -1656,7 +1656,7 @@ async fn p4_entries(
     sign: i64,
     day: u32,
     attributed: bool,
-    foreign: bool,
+    rate: Option<Decimal>,
 ) -> Vec<P4Entry> {
     let rows = column(
         reg,
@@ -1679,6 +1679,11 @@ async fn p4_entries(
         let text = |key: &str| row[key].as_str().map(str::to_string);
         let first_of_line = seen_lines.insert(text("line").expect("line"));
         let net: Decimal = text("net").expect("net").parse().expect("net");
+        let book_net = match rate {
+            Some(rate) => (net * rate)
+                .round_dp_with_strategy(4, rust_decimal::RoundingStrategy::MidpointNearestEven),
+            None => net,
+        };
         out.push(P4Entry {
             code: text("code").expect("code"),
             registration: if attributed {
@@ -1694,8 +1699,7 @@ async fn p4_entries(
                     .expect("book")
                     .parse::<Decimal>()
                     .expect("book"),
-            base: (first_of_line && !foreign).then_some(sign * net),
-            foreign,
+            base: first_of_line.then_some(sign * book_net),
         });
     }
     out
@@ -1737,9 +1741,6 @@ struct P4Expected {
     base: Decimal,
     collected: Decimal,
     paid: Decimal,
-    /// Some contribution comes from a foreign document, so the base is not
-    /// comparable.
-    foreign: bool,
 }
 
 fn p4_expected(
@@ -1767,7 +1768,6 @@ fn p4_expected(
             _ => row.paid += e.tax,
         }
         row.base += e.base.unwrap_or(Decimal::ZERO);
-        row.foreign |= e.foreign;
     }
     rows
 }
@@ -1890,7 +1890,7 @@ async fn p4_compare(
                 got.collected, got.paid, want.collected, want.paid
             ));
         }
-        if !want.foreign && got.base != want.base {
+        if got.base != want.base {
             return Err(format!(
                 "{label}: {code} taxable base {}, expected {}",
                 got.base, want.base
@@ -1986,6 +1986,7 @@ pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant
             let model = &model;
             let (r1, r2) = (r1.clone(), r2.clone());
             async move {
+                let rate = Decimal::new(rate_ten_thousandths as i64, 4);
                 let rate_version: Option<Uuid> = if docs.iter().any(|d| d.foreign) {
                     let out = committed(
                         fx_service::publish_manual_rate(
@@ -1996,7 +1997,7 @@ pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant
                                 version_label: format!("p4-{}", Uuid::new_v4().simple()),
                                 base_currency: "USD".into(),
                                 quote_currency: "INR".into(),
-                                rate: Decimal::new(rate_ten_thousandths as i64, 4),
+                                rate,
                                 effective_date: date("2026-06-01"),
                                 note: "tax report property".into(),
                             },
@@ -2040,8 +2041,9 @@ pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant
                         &p4_day(doc.day),
                     )
                     .await;
+                    let doc_rate = doc.foreign.then_some(rate);
                     let forward =
-                        p4_entries(reg, t, header, 1, doc.day, !doc.pre_phase, doc.foreign).await;
+                        p4_entries(reg, t, header, 1, doc.day, !doc.pre_phase, doc_rate).await;
                     let mut recorded = forward.clone();
                     if doc.pre_phase {
                         p4_strip_to_pre_phase(reg, t, header).await;
@@ -2056,7 +2058,7 @@ pub async fn p4_report_reconciles_with_document_tax(reg: &DbRegistry, t: &Tenant
                             -1,
                             note_day,
                             !note.pre_phase,
-                            doc.foreign,
+                            doc_rate,
                         )
                         .await;
                         if note.pre_phase {
