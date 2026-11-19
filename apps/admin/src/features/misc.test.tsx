@@ -73,6 +73,99 @@ describe("overview", () => {
   });
 });
 
+describe("overview AI usage", () => {
+  type OverviewBody = { ai: Record<string, unknown> };
+  const withAi = (patch: (ai: Record<string, unknown>) => void) => {
+    const backend = createFakeBackend();
+    const original = backend.handle;
+    backend.handle = (method, target, body, bearer) => {
+      const result = original(method, target, body, bearer);
+      if (target.includes("/metrics/overview")) patch((result.body as OverviewBody).ai);
+      return result;
+    };
+    return backend;
+  };
+
+  it("splits usage by provider and model and shows eval spend apart", async () => {
+    renderApp();
+    const table = await screen.findByRole("table", { name: "AI usage by model" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toEqual(["Model", "Provider", "Runs", "Tokens", "Prompt", "Completion"]);
+    expect(within(table).getByText("openrouter-eu")).toBeInTheDocument();
+    const evals = screen.getByRole("table", { name: "Eval runs" });
+    expect(within(evals).getByText("gpt-4o")).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "AI usage" });
+    const evalTile = within(section)
+      .getAllByText("Eval tokens")
+      .map((label) => label.closest(".stat"))
+      .find(Boolean);
+    expect(evalTile).toHaveTextContent(/^Eval tokens[\d,]+$/);
+  });
+
+  it("ranks top workspaces among sampled workspaces and links each to its tenant", async () => {
+    const backend = createFakeBackend();
+    renderApp({ backend });
+    const table = await screen.findByRole("table", {
+      name: "Top workspaces among sampled workspaces",
+    });
+    expect(
+      screen.getByText(/^Ranked by chat and eval tokens among sampled workspaces, the \d+ newest/),
+    ).toBeInTheDocument();
+    const links = within(table).getAllByRole("link");
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.length).toBeLessThanOrEqual(10);
+    const ids = new Set(backend.state.tenants.map((row) => row.tenant.id));
+    for (const link of links) {
+      const href = link.getAttribute("href") ?? "";
+      expect(href).toMatch(/^\/tenants\//);
+      expect(ids.has(decodeURIComponent(href.slice("/tenants/".length)))).toBe(true);
+    }
+  });
+
+  it("notes skipped or capped sampling only when it happened", async () => {
+    renderApp();
+    await screen.findByRole("table", { name: "Top workspaces among sampled workspaces" });
+    expect(screen.queryByText(/not counted/)).not.toBeInTheDocument();
+  });
+
+  it("says which workspaces are not counted when sampling skipped or capped some", async () => {
+    const backend = withAi((ai) => {
+      ai.skipped_tenants = 2;
+      ai.capped = true;
+      ai.sampled_tenants = 200;
+    });
+    renderApp({ backend });
+    expect(
+      await screen.findByText(
+        "AI figures cover only the 200 newest active workspaces; older ones are not counted. 2 workspaces could not be read in time and are not counted.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("still shows usage by model from an older server without the new fields", async () => {
+    const backend = withAi((ai) => {
+      delete ai.by_provider_model;
+      delete ai.eval;
+      delete ai.by_tenant;
+      delete ai.by_tenant_scope;
+    });
+    renderApp({ backend });
+    const table = await screen.findByRole("table", { name: "AI usage by model" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toEqual(["Model", "Runs", "Tokens"]);
+    expect(screen.queryByRole("table", { name: "Eval runs" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "Top workspaces among sampled workspaces" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("users", () => {
   it("cannot deactivate yourself and shows the server's 409 message", async () => {
     const backend = createFakeBackend();

@@ -17,6 +17,9 @@
  * registered post-logout URI. Tokens are never printed.
  * MOCK_LATENCY_MS delays every API answer except /me, which MOCK_ME_LATENCY_MS delays
  * (both default 0), so loading skeletons and the account check can be inspected.
+ * AI usage states: every seventh tenant has no runs, provisioning and failed tenants answer
+ * `available: false`, MOCK_AI_USAGE_FAIL=1 answers `/tenants/{id}/ai-usage` with 503, and
+ * MOCK_AI_SKIPPED=<n> reports n skipped workspaces (and a capped sample) on the overview.
  * Needs Node 22.18+ (runs the TypeScript backend through built-in type stripping).
  */
 import { createServer } from "node:http";
@@ -29,6 +32,8 @@ const backend = createFakeBackend();
 const latencyMs = Number(process.env.MOCK_LATENCY_MS ?? 0);
 const meLatencyMs = Number(process.env.MOCK_ME_LATENCY_MS ?? 0);
 const tokenDelayMs = Number(process.env.MOCK_TOKEN_DELAY_MS ?? 0);
+const aiUsageFails = process.env.MOCK_AI_USAGE_FAIL === "1";
+const aiSkipped = Number(process.env.MOCK_AI_SKIPPED ?? 0);
 const localOrigin = /^http:\/\/(localhost|127\.0\.0\.1):\d+\//;
 
 const cors = {
@@ -135,7 +140,20 @@ const server = createServer((request, response) => {
       send(response, 401, { error: { code: "UNAUTHENTICATED", message: "The token has expired." } });
       return;
     }
+    if (aiUsageFails && /\/admin\/tenants\/[^/]+\/ai-usage(\?|$)/.test(request.url ?? "")) {
+      send(response, 503, {
+        error: {
+          code: "DEPENDENCY_UNAVAILABLE",
+          message: "The workspace database did not answer in time.",
+        },
+      });
+      return;
+    }
     const result = backend.handle(request.method ?? "GET", request.url ?? "/", body, bearer);
+    if (aiSkipped > 0 && result.status === 200 && (request.url ?? "").includes("/metrics/overview")) {
+      result.body.ai.skipped_tenants = aiSkipped;
+      result.body.ai.capped = true;
+    }
     // MOCK_LATENCY_MS slows API answers so loading skeletons and pending buttons can be seen.
     const isMe = /\/admin\/me(\?|$)/.test(request.url ?? "");
     setTimeout(() => send(response, result.status, result.body), isMe ? meLatencyMs : latencyMs);

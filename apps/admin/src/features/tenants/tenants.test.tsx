@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import { createFakeBackend } from "@/test/fake-backend";
 import { renderApp } from "@/test/render";
-import { expectMessage } from "@/test/utils";
+import { expectMessage, tabularNumbersClass } from "@/test/utils";
+import { setViewportWidth } from "@/test/viewport";
 
 function firstTenantId(backend: ReturnType<typeof createFakeBackend>): string {
   return (
@@ -135,5 +136,136 @@ describe("suspend and reactivate", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Suspend tenant" }));
     await expectMessage(within(dialog), "Tenant is already suspended.");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("tenant AI usage", () => {
+  /** Seeded tenants by index: 0 ran chat on three models and evals, 6 ran nothing, 16 is provisioning. */
+  const tenantAt = (backend: ReturnType<typeof createFakeBackend>, index: number) =>
+    (backend.state.tenants[index] as { tenant: { id: string } }).tenant.id;
+
+  it("shows usage by provider and model and eval runs, with tabular numbers", async () => {
+    const tabular = tabularNumbersClass();
+    const backend = createFakeBackend();
+    const id = tenantAt(backend, 0);
+    renderApp({ backend, path: `/tenants/${id}` });
+
+    const table = await screen.findByRole("table", { name: "AI usage by provider and model" });
+    expect(within(table).getAllByRole("row")).toHaveLength(4); // header + 3 pairs
+    expect(within(table).getByText("openrouter-eu")).toBeInTheDocument();
+    expect(within(table).getByText("anthropic/claude-sonnet-4.5-2025-09-29")).toBeInTheDocument();
+    const gpt4oTokens = within(table).getByText("135,000");
+    expect(gpt4oTokens).toHaveClass(tabular);
+    expect(gpt4oTokens.closest("td")).toHaveTextContent("135,000");
+
+    const evals = screen.getByRole("table", { name: "Eval runs" });
+    expect(within(evals).getAllByRole("row")).toHaveLength(2);
+    expect(within(evals).getByText("80,000")).toHaveClass(tabular);
+
+    const section = screen.getByRole("region", { name: "AI usage" });
+    expect(within(section).getByText("Eval tokens")).toBeInTheDocument();
+    expect(within(section).getByText("225,000")).toHaveClass(tabular); // chat tokens
+
+    const call = backend.calls.find((c) => c.path === `/tenants/${id}/ai-usage`);
+    expect(call?.query.days).toBe("30");
+  });
+
+  it("refetches with the new days when the range changes", async () => {
+    const backend = createFakeBackend();
+    const id = tenantAt(backend, 0);
+    renderApp({ backend, path: `/tenants/${id}` });
+    const section = await screen.findByRole("region", { name: "AI usage" });
+    await screen.findByRole("table", { name: "AI usage by provider and model" });
+    await userEvent.click(within(section).getByRole("radio", { name: "90 days" }));
+    await waitFor(() =>
+      expect(
+        backend.calls.some((c) => c.path === `/tenants/${id}/ai-usage` && c.query.days === "90"),
+      ).toBe(true),
+    );
+    const table = await screen.findByRole("table", { name: "AI usage by provider and model" });
+    expect(await within(table).findByText("270")).toBeInTheDocument(); // gpt-4o runs over 90 days
+  });
+
+  it("says when the workspace ran no AI in the period", async () => {
+    const backend = createFakeBackend();
+    renderApp({ backend, path: `/tenants/${tenantAt(backend, 6)}` });
+    expect(await screen.findByText("No AI runs in this period.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "AI usage by provider and model" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says the workspace cannot be read when the server reports it unavailable", async () => {
+    const backend = createFakeBackend();
+    renderApp({ backend, path: `/tenants/${tenantAt(backend, 16)}` });
+    expect(
+      await screen.findByText(
+        "This workspace is still being set up, so its AI usage cannot be read.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No AI runs in this period.")).not.toBeInTheDocument();
+  });
+
+  it("names an unreachable workspace database", async () => {
+    const backend = createFakeBackend();
+    const id = tenantAt(backend, 0);
+    const original = backend.handle;
+    backend.handle = (method, target, body, bearer) => {
+      const result = original(method, target, body, bearer);
+      if (target.includes("/ai-usage")) {
+        Object.assign(result.body as object, {
+          available: false,
+          unavailable_reason: "workspace_unavailable",
+        });
+      }
+      return result;
+    };
+    renderApp({ backend, path: `/tenants/${id}` });
+    expect(
+      await screen.findByText(
+        "This workspace's database cannot be reached, so its AI usage is unknown.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the error with a retry that reloads the usage", async () => {
+    const backend = createFakeBackend();
+    const id = tenantAt(backend, 0);
+    let fail = true;
+    const original = backend.handle;
+    backend.handle = (method, target, body, bearer) =>
+      fail && target.includes("/ai-usage")
+        ? {
+            status: 503,
+            body: {
+              error: {
+                code: "DEPENDENCY_UNAVAILABLE",
+                message: "The workspace database did not answer in time.",
+              },
+            },
+          }
+        : original(method, target, body, bearer);
+    renderApp({ backend, path: `/tenants/${id}` });
+    const section = await screen.findByRole("region", { name: "AI usage" });
+    expect(
+      await within(section).findByText("The workspace database did not answer in time."),
+    ).toBeInTheDocument();
+    expect(within(section).getByText("Could not load AI usage")).toBeInTheDocument();
+    fail = false;
+    await userEvent.click(within(section).getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("table", { name: "AI usage by provider and model" }),
+    ).toBeInTheDocument();
+  });
+
+  it("lists usage as cards on a phone, keeping long model ids", async () => {
+    setViewportWidth(375);
+    const backend = createFakeBackend();
+    renderApp({ backend, path: `/tenants/${tenantAt(backend, 0)}` });
+    const list = await screen.findByRole("list", { name: "AI usage by provider and model" });
+    expect(within(list).getByText("anthropic/claude-sonnet-4.5-2025-09-29")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "AI usage by provider and model" }),
+    ).not.toBeInTheDocument();
   });
 });

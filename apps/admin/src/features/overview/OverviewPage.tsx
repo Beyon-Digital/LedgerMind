@@ -1,13 +1,15 @@
 import { useState } from "react";
 
 import { Heading } from "@astryxdesign/core/Heading";
+import { Link } from "@astryxdesign/core/Link";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { VStack } from "@astryxdesign/core/Stack";
 import { Text } from "@astryxdesign/core/Text";
 
-import { DataTable } from "@/components/DataTable";
+import { EvalUsageTable, UsageTable } from "@/components/AiUsageTables";
+import { type Column, DataTable } from "@/components/DataTable";
 import { EmptyBlock, ErrorNotice } from "@/components/Feedback";
 import { PageHeader } from "@/components/PageHeader";
 import { SignupsChart } from "@/components/SignupsChart";
@@ -16,7 +18,7 @@ import { useTouchSize } from "@/lib/breakpoint";
 import { formatCount } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
 import { useOverview } from "@/lib/queries";
-import type { Overview } from "@/lib/types";
+import type { Overview, OverviewAi, TenantUsageRank } from "@/lib/types";
 
 const RANGES = [7, 30, 90] as const;
 
@@ -187,51 +189,172 @@ function OverviewBody({ data }: { data: Overview }) {
         </VStack>
       </VStack>
 
-      <VStack gap={3} as="section" aria-labelledby="ai-heading">
+      <AiUsageSection ai={data.ai} />
+    </VStack>
+  );
+}
+
+function workspaces(count: number): string {
+  return `${formatCount(count)} ${count === 1 ? "workspace" : "workspaces"}`;
+}
+
+/** Shown only when some workspaces were left out of the figures, and says which. */
+function coverageNote(ai: OverviewAi): string | null {
+  const parts: string[] = [];
+  if (ai.capped) {
+    parts.push(
+      `AI figures cover only the ${formatCount(ai.sampled_tenants)} newest active workspaces; older ones are not counted.`,
+    );
+  }
+  if (ai.skipped_tenants > 0) {
+    parts.push(
+      `${workspaces(ai.skipped_tenants)} could not be read in time and ${ai.skipped_tenants === 1 ? "is" : "are"} not counted.`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+const TOP_WORKSPACES = "Top workspaces among sampled workspaces";
+
+const rankColumns: Column<TenantUsageRank>[] = [
+  {
+    key: "name",
+    header: "Workspace",
+    card: "title",
+    render: (rank) => (
+      <Link href={`/tenants/${encodeURIComponent(rank.tenant_id)}`} color="accent">
+        {rank.name}
+      </Link>
+    ),
+    cardRender: (rank) => <Text weight="medium">{rank.name}</Text>,
+  },
+  {
+    key: "runs",
+    header: "Runs",
+    align: "end",
+    render: (rank) => <Text hasTabularNumbers>{formatCount(rank.runs)}</Text>,
+  },
+  {
+    key: "tokens",
+    header: "Tokens",
+    align: "end",
+    render: (rank) => <Text hasTabularNumbers>{formatCount(rank.tokens)}</Text>,
+  },
+  {
+    key: "eval_runs",
+    header: "Eval runs",
+    align: "end",
+    render: (rank) => <Text hasTabularNumbers>{formatCount(rank.eval_runs)}</Text>,
+  },
+  {
+    key: "eval_tokens",
+    header: "Eval tokens",
+    align: "end",
+    render: (rank) => <Text hasTabularNumbers>{formatCount(rank.eval_tokens)}</Text>,
+  },
+];
+
+/** Older servers send only `by_model`; the per-provider split replaces it when present. */
+function ModelUsage({ ai }: { ai: OverviewAi }) {
+  if (ai.by_provider_model) {
+    return (
+      <UsageTable
+        label="AI usage by model"
+        rows={ai.by_provider_model}
+        empty="No model usage recorded."
+      />
+    );
+  }
+  return (
+    <DataTable
+      label="AI usage by model"
+      rows={ai.by_model}
+      getRowId={(row) => row.model_id}
+      isPending={false}
+      error={null}
+      onRetry={() => undefined}
+      empty={{ title: "No model usage recorded." }}
+      columns={[
+        {
+          key: "model_id",
+          header: "Model",
+          card: "title",
+          render: (row) => <Text wordBreak="break-all">{row.model_id}</Text>,
+        },
+        {
+          key: "runs",
+          header: "Runs",
+          align: "end",
+          render: (row) => <Text hasTabularNumbers>{formatCount(row.runs)}</Text>,
+        },
+        {
+          key: "tokens",
+          header: "Tokens",
+          align: "end",
+          render: (row) => <Text hasTabularNumbers>{formatCount(row.tokens)}</Text>,
+        },
+      ]}
+    />
+  );
+}
+
+function AiUsageSection({ ai }: { ai: OverviewAi }) {
+  const note = coverageNote(ai);
+  return (
+    <VStack gap={6} as="section" aria-labelledby="ai-heading">
+      <VStack gap={3}>
         <Heading level={2} id="ai-heading">
           AI usage
         </Heading>
+        {/* Token totals run long, so on a phone each figure takes the full width. */}
         <div className="stat-grid stat-grid-auto">
-          <Stat label="Runs" value={formatCount(data.ai.runs)} />
-          <Stat label="Tokens" value={formatCount(data.ai.tokens)} />
+          <Stat label="Runs" value={formatCount(ai.runs)} />
+          <Stat label="Tokens" value={formatCount(ai.tokens)} />
+          {ai.eval ? (
+            <>
+              <Stat label="Eval runs" value={formatCount(ai.eval.runs)} />
+              <Stat label="Eval tokens" value={formatCount(ai.eval.tokens)} />
+            </>
+          ) : null}
         </div>
-        {data.ai.by_model.length === 0 ? (
-          <EmptyBlock
-            title="No model usage recorded."
-            description="Counts are best effort and read zero when usage data is unavailable."
+        {note ? <Text type="supporting">{note}</Text> : null}
+      </VStack>
+
+      <VStack gap={3}>
+        <Heading level={3}>By model</Heading>
+        <ModelUsage ai={ai} />
+      </VStack>
+
+      {ai.eval ? (
+        <VStack gap={3}>
+          <Heading level={3}>Eval runs</Heading>
+          <EvalUsageTable
+            label="Eval runs"
+            rows={ai.eval.by_provider_model}
+            empty="No eval runs in this period."
           />
-        ) : (
+        </VStack>
+      ) : null}
+
+      {ai.by_tenant ? (
+        <VStack gap={3}>
+          <Heading level={3}>{TOP_WORKSPACES}</Heading>
+          <Text type="supporting">
+            {`Ranked by chat and eval tokens among sampled workspaces, the ${formatCount(ai.sampled_tenants)} newest active ${ai.sampled_tenants === 1 ? "one" : "ones"}.`}
+          </Text>
           <DataTable
-            label="AI usage by model"
-            rows={data.ai.by_model}
-            getRowId={(row) => row.model_id}
+            label={TOP_WORKSPACES}
+            rows={ai.by_tenant}
+            getRowId={(rank) => rank.tenant_id}
+            getRowHref={(rank) => `/tenants/${encodeURIComponent(rank.tenant_id)}`}
             isPending={false}
             error={null}
             onRetry={() => undefined}
-            empty={{ title: "No model usage recorded." }}
-            columns={[
-              {
-                key: "model_id",
-                header: "Model",
-                card: "title",
-                render: (row) => <Text>{row.model_id}</Text>,
-              },
-              {
-                key: "runs",
-                header: "Runs",
-                align: "end",
-                render: (row) => <Text hasTabularNumbers>{formatCount(row.runs)}</Text>,
-              },
-              {
-                key: "tokens",
-                header: "Tokens",
-                align: "end",
-                render: (row) => <Text hasTabularNumbers>{formatCount(row.tokens)}</Text>,
-              },
-            ]}
+            empty={{ title: "No sampled workspace ran AI in this period." }}
+            columns={rankColumns}
           />
-        )}
-      </VStack>
+        </VStack>
+      ) : null}
     </VStack>
   );
 }

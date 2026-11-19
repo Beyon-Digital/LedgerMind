@@ -12,14 +12,19 @@
 import type {
   AdminUser,
   AuditEntry,
+  EvalUsageRow,
+  OverviewAi,
   Plan,
   Preset,
   Price,
   Provider,
   SubscriptionDetail,
   Tenant,
+  TenantAiUsage,
   TenantDetail,
   TenantMember,
+  TenantUsageRank,
+  UsageRow,
   UserDetail,
 } from "../lib/types";
 
@@ -288,6 +293,67 @@ function modelList(kind: string, endpoint: string, key: string | undefined): str
   if (endpoint.includes(":11434") || endpoint.includes(":1234")) return OLLAMA_MODELS;
   return OPENAI_MODELS;
 }
+
+/**
+ * Deterministic AI usage for the tenant at `index` over a `days`-day window, scaled by
+ * the window so a range change shows different figures. Every seventh tenant has no runs
+ * and every fourth ran evals.
+ */
+function seededUsage(index: number, days: number): { chat: UsageRow[]; eval: EvalUsageRow[] } {
+  if (index % 7 === 6) return { chat: [], eval: [] };
+  const row = (provider: string, model: string, runs: number, perRun: number): UsageRow => {
+    const tokens = runs * perRun + index * 7;
+    const prompt = Math.floor((tokens * 4) / 5);
+    return {
+      provider_id: provider,
+      model_id: model,
+      runs,
+      tokens,
+      prompt_tokens: prompt,
+      completion_tokens: tokens - prompt,
+    };
+  };
+  const chat = [
+    row("azure-prod", "gpt-4o", (3 + (index % 5) * 2) * days, 1500),
+    row("azure-prod", "gpt-4o-mini", (1 + (index % 3)) * days, 900),
+  ];
+  if (index % 6 === 0) {
+    chat.push(row("openrouter-eu", "anthropic/claude-sonnet-4.5-2025-09-29", days, 2100));
+  }
+  const evalRuns = index % 4 === 0 ? Math.max(1, Math.floor(days / 15)) : 0;
+  const evalRows =
+    evalRuns > 0
+      ? [
+          {
+            provider_id: "azure-prod",
+            model_id: "gpt-4o",
+            runs: evalRuns,
+            tokens: evalRuns * 40_000,
+          },
+        ]
+      : [];
+  return { chat, eval: evalRows };
+}
+
+/** Fold usage rows by (provider, model), as the server's rollup does. */
+function mergeRows<T extends { provider_id: string; model_id: string; tokens: number }>(
+  rows: T[],
+  add: (into: T, from: T) => void,
+): T[] {
+  const merged = new Map<string, T>();
+  for (const row of rows) {
+    const key = `${row.provider_id}/${row.model_id}`;
+    const existing = merged.get(key);
+    if (existing) add(existing, row);
+    else merged.set(key, { ...row });
+  }
+  return [...merged.values()].sort((a, b) => b.tokens - a.tokens);
+}
+
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+/** The overview samples at most this many of the newest active workspaces. */
+const AI_TENANT_CAP = 200;
 
 const invalid = (message: string) => envelope(422, "INVALID", message);
 const conflict = (message: string) => envelope(409, "CONFLICT", message);
@@ -724,6 +790,106 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
     return { status: 200, body: { models, host, truncated } };
   };
 
+  /** The overview's AI block: the newest active workspaces, sampled and capped. */
+  const overviewAi = (days: number): OverviewAi => {
+    const active = tenantRows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => row.tenant.status === "ACTIVE")
+      .sort((a, b) => b.row.tenant.created_at.localeCompare(a.row.tenant.created_at));
+    const sampled = active.slice(0, AI_TENANT_CAP);
+    const usage = sampled.map(({ row, index }) => ({ row, ...seededUsage(index, days) }));
+    const chat = mergeRows(
+      usage.flatMap((u) => u.chat),
+      (into, from) => {
+        into.runs += from.runs;
+        into.tokens += from.tokens;
+        into.prompt_tokens += from.prompt_tokens;
+        into.completion_tokens += from.completion_tokens;
+      },
+    );
+    const evalRows = mergeRows(
+      usage.flatMap((u) => u.eval),
+      (into, from) => {
+        into.runs += from.runs;
+        into.tokens += from.tokens;
+      },
+    );
+    const byModel = new Map<string, { model_id: string; runs: number; tokens: number }>();
+    for (const row of chat) {
+      const entry = byModel.get(row.model_id) ?? { model_id: row.model_id, runs: 0, tokens: 0 };
+      entry.runs += row.runs;
+      entry.tokens += row.tokens;
+      byModel.set(row.model_id, entry);
+    }
+    const ranks: TenantUsageRank[] = usage
+      .map((u) => ({
+        tenant_id: u.row.tenant.id,
+        name: u.row.tenant.name,
+        runs: sum(u.chat.map((r) => r.runs)),
+        tokens: sum(u.chat.map((r) => r.tokens)),
+        eval_runs: sum(u.eval.map((r) => r.runs)),
+        eval_tokens: sum(u.eval.map((r) => r.tokens)),
+      }))
+      .filter((rank) => rank.runs > 0 || rank.eval_runs > 0)
+      .sort(
+        (a, b) =>
+          b.tokens + b.eval_tokens - (a.tokens + a.eval_tokens) ||
+          b.runs + b.eval_runs - (a.runs + a.eval_runs) ||
+          a.tenant_id.localeCompare(b.tenant_id),
+      )
+      .slice(0, 10);
+    return {
+      runs: sum(chat.map((r) => r.runs)),
+      tokens: sum(chat.map((r) => r.tokens)),
+      by_model: [...byModel.values()].sort((a, b) => b.tokens - a.tokens),
+      by_provider_model: chat,
+      eval: {
+        runs: sum(evalRows.map((r) => r.runs)),
+        tokens: sum(evalRows.map((r) => r.tokens)),
+        by_provider_model: evalRows,
+      },
+      by_tenant: ranks,
+      by_tenant_scope: "sampled",
+      sampled_tenants: sampled.length,
+      skipped_tenants: 0,
+      capped: active.length > AI_TENANT_CAP,
+    };
+  };
+
+  /** `GET /tenants/{id}/ai-usage`: zeros with `available: false` for a workspace not ready. */
+  const tenantAiUsage = (
+    row: { tenant: Tenant; entity_status: string },
+    query: Record<string, string>,
+  ): FakeResponse => {
+    const days = Number(query.days ?? 30);
+    if (!Number.isInteger(days) || days < 1 || days > 365)
+      return invalid("days must be between 1 and 365.");
+    const reason =
+      row.tenant.status === "PROVISIONING"
+        ? "workspace_provisioning"
+        : row.tenant.status === "FAILED"
+          ? "workspace_failed"
+          : null;
+    const usage = reason ? { chat: [], eval: [] } : seededUsage(tenantRows.indexOf(row), days);
+    const body: TenantAiUsage = {
+      tenant_id: row.tenant.id,
+      range_days: days,
+      runs: sum(usage.chat.map((r) => r.runs)),
+      tokens: sum(usage.chat.map((r) => r.tokens)),
+      prompt_tokens: sum(usage.chat.map((r) => r.prompt_tokens)),
+      completion_tokens: sum(usage.chat.map((r) => r.completion_tokens)),
+      by_provider_model: usage.chat,
+      eval: {
+        runs: sum(usage.eval.map((r) => r.runs)),
+        tokens: sum(usage.eval.map((r) => r.tokens)),
+        by_provider_model: usage.eval,
+      },
+      available: reason === null,
+      unavailable_reason: reason,
+    };
+    return { status: 200, body };
+  };
+
   const overview = (days: number): FakeResponse => {
     if (!Number.isInteger(days) || days < 1 || days > 365)
       return invalid("days must be between 1 and 365.");
@@ -775,14 +941,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
           currency,
           amount: unscaled(amount),
         })),
-        ai: {
-          runs: 1842,
-          tokens: 2_914_377,
-          by_model: [
-            { model_id: "gpt-4o", runs: 1200, tokens: 2_100_000 },
-            { model_id: "gpt-4o-mini", runs: 642, tokens: 814_377 },
-          ],
-        },
+        ai: overviewAi(days),
         series: {
           tenant_signups: countBy(tenantRows.map((r) => r.tenant)),
           user_signups: countBy(users),
@@ -821,6 +980,7 @@ export function createFakeBackend(options: FakeBackendOptions = {}) {
       const row = tenantRows.find((r) => r.tenant.id === b);
       if (!row) return notFound("Tenant");
       if (method === "GET" && !c) return { status: 200, body: toTenantDetail(row) };
+      if (method === "GET" && c === "ai-usage" && !d) return tenantAiUsage(row, query);
       if (method === "POST" && (c === "suspend" || c === "reactivate") && !d) {
         const reason = requireReason(body);
         if (typeof reason !== "string") return reason;

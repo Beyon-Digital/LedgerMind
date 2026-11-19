@@ -1,7 +1,9 @@
 import { ApiError } from "@finops/api-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { errorMessage } from "./admin-api";
+import { configureApi } from "@/app/App";
+
+import { adminApi, errorMessage } from "./admin-api";
 
 describe("errorMessage", () => {
   it("says the API is unreachable only for a transport failure (status 0)", () => {
@@ -30,5 +32,23 @@ describe("errorMessage", () => {
     expect(errorMessage(new ApiError(409, "conflict", "tenant is not active (409)"))).toBe(
       "tenant is not active",
     );
+  });
+});
+
+describe("tenantAiUsage", () => {
+  it("URL-encodes the tenant id and passes the range as days", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ tenant_id: "a/b c", range_days: 7 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    configureApi(fetchImpl as unknown as typeof fetch);
+    await adminApi.tenantAiUsage("a/b c", 7);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const url = new URL(String((fetchImpl.mock.calls[0] as unknown[])[0]));
+    expect(url.pathname).toBe("/api/v2/admin/tenants/a%2Fb%20c/ai-usage");
+    expect(url.searchParams.get("days")).toBe("7");
   });
 });

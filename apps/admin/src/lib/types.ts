@@ -21,18 +21,93 @@ export interface MrrEntry {
   amount: string;
 }
 
+/**
+ * Chat and trigger runs grouped by what served them. `provider_id` and `model_id` are the
+ * recorded effective values, the run's selector for older runs, or `"unknown"`. `"none"`
+ * means no provider was configured; `"override"` means an engine test model served it.
+ */
+export interface UsageRow {
+  provider_id: string;
+  model_id: string;
+  runs: number;
+  /** The budgeted total; prompt and completion are its split. */
+  tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+/** Eval runs grouped on the provider and model recorded for each run. */
+export interface EvalUsageRow {
+  provider_id: string;
+  model_id: string;
+  runs: number;
+  tokens: number;
+}
+
+/** Eval spend, kept apart from chat usage. */
+export interface EvalUsage {
+  runs: number;
+  tokens: number;
+  by_provider_model: EvalUsageRow[];
+}
+
+/** One ranked workspace in the overview's top-workspaces list. */
+export interface TenantUsageRank {
+  tenant_id: string;
+  name: string;
+  runs: number;
+  tokens: number;
+  eval_runs: number;
+  eval_tokens: number;
+}
+
+export interface OverviewAi {
+  /** Chat and trigger runs only; eval spend is `eval`. */
+  runs: number;
+  tokens: number;
+  by_model: { model_id: string; runs: number; tokens: number }[];
+  /** Newest active workspaces read for these figures (at most 200). */
+  sampled_tenants: number;
+  /** Sampled workspaces whose database errored or timed out, so are not counted. */
+  skipped_tenants: number;
+  /** True when more active workspaces exist than were sampled. */
+  capped: boolean;
+  /** Added with per-provider accounting; absent on older servers. */
+  by_provider_model?: UsageRow[];
+  eval?: EvalUsage;
+  /** Top 10 sampled workspaces by chat plus eval tokens. */
+  by_tenant?: TenantUsageRank[];
+  by_tenant_scope?: "sampled";
+}
+
 export interface Overview {
   range_days: number;
   tenants: { total: number; active: number; suspended: number; new_in_range: number };
   users: { total: number; active: number; new_in_range: number };
   subscriptions: { trialing: number; active: number; past_due: number; canceled: number };
   mrr: MrrEntry[];
-  ai: {
-    runs: number;
-    tokens: number;
-    by_model: { model_id: string; runs: number; tokens: number }[];
-  };
+  ai: OverviewAi;
   series: { tenant_signups: CountSeriesPoint[]; user_signups: CountSeriesPoint[] };
+}
+
+export type WorkspaceUnavailableReason =
+  | "workspace_provisioning"
+  | "workspace_failed"
+  | "workspace_unavailable";
+
+/** `GET /tenants/{id}/ai-usage`: one workspace's AI usage over `range_days`. */
+export interface TenantAiUsage {
+  tenant_id: string;
+  range_days: number;
+  runs: number;
+  tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  by_provider_model: UsageRow[];
+  eval: EvalUsage;
+  /** False when the workspace database cannot be read; every figure is then zero. */
+  available: boolean;
+  unavailable_reason: WorkspaceUnavailableReason | null;
 }
 
 export type TenantStatus = "ACTIVE" | "PROVISIONING" | "FAILED" | "SUSPENDED";
