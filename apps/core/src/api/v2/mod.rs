@@ -2,6 +2,7 @@
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
+pub mod approval_words;
 pub mod domains;
 mod errs;
 mod extraction;

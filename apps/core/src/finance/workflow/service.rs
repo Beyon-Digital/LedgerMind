@@ -1338,6 +1338,41 @@ pub async fn list_approvals(
     .await
 }
 
+/// Everything needed to put the rule in words for approvals judged by these
+/// decisions: the decisions, and the rules of each set they were judged by.
+pub struct DecisionWords {
+    pub decisions: std::collections::BTreeMap<Uuid, PolicyDecisionRow>,
+    pub rules: std::collections::BTreeMap<Uuid, Vec<PolicyRuleRow>>,
+}
+
+/// Read the recorded decisions and their sets' rules in one transaction (two
+/// statements, whatever the number of approvals).
+pub async fn decision_words(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    decision_ids: Vec<Uuid>,
+) -> Result<DecisionWords, WorkflowError> {
+    let entity = ctx.entity_id();
+    with_tenant_tx(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let decisions = policy::decisions_by_ids(tx, entity, &decision_ids).await?;
+            let mut set_ids: Vec<Uuid> = decisions.iter().filter_map(|d| d.policy_set_id).collect();
+            set_ids.sort();
+            set_ids.dedup();
+            let mut rules: std::collections::BTreeMap<Uuid, Vec<PolicyRuleRow>> =
+                std::collections::BTreeMap::new();
+            for rule in policy::rules_for_sets(tx, &set_ids).await? {
+                rules.entry(rule.policy_set_id).or_default().push(rule);
+            }
+            Ok(DecisionWords {
+                decisions: decisions.into_iter().map(|d| (d.decision_id, d)).collect(),
+                rules,
+            })
+        })
+    })
+    .await
+}
+
 pub async fn list_approval_steps(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,

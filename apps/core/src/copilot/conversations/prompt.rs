@@ -226,6 +226,60 @@ mod tests {
         assert!(s.contains("never overrides tool results"));
     }
 
+    // Property 4: rule text stays out of the model. For generated policy sets
+    // (rule keys, rule names, caps, the routine rule) and run modes, the
+    // assembled system string and the context turn contain no rule name, rule
+    // key or cap amount; the workspace profile names only the preset and its
+    // revision.
+    // Validates: Requirements 3.5
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn rule_text_never_reaches_the_model(
+            ids in prop::collection::vec(1u32..10_000, 0..4),
+            routine in any::<bool>(),
+            cap in (1_000_001i64..99_999_999, 0u32..=4),
+            revision in 1i32..50,
+            mode in prop::sample::select(vec![RunMode::Ask, RunMode::Analyze, RunMode::Act]),
+            summary in "[a-z ]{0,60}",
+        ) {
+            use crate::copilot::conversations::context::{autonomy_line, ProfileBlock};
+            use crate::finance::copilot::presets::RULE_ROUTINE_JOURNAL;
+            use crate::finance::workflow::types::PolicyEffect;
+            use crate::render::format_money;
+
+            let mut keys: Vec<String> = ids.iter().map(|n| format!("zqkey{n}-rule")).collect();
+            let names: Vec<String> = ids.iter().map(|n| format!("ZQ Rule Name {n} for Acme")).collect();
+            if routine {
+                keys.push(RULE_ROUTINE_JOURNAL.to_string());
+            }
+            let cap = rust_decimal::Decimal::new(cap.0, cap.1);
+            let cap_texts = [format_money(&cap), cap.to_string()];
+
+            let profile = ProfileBlock {
+                workspace_name: Some("Acme".into()),
+                autonomy: Some(autonomy_line(PolicyEffect::RequireApproval, revision, &keys)),
+                ..ProfileBlock::default()
+            }
+            .render();
+            let system = system_prompt(&PromptParts { mode, profile: Some(&profile) });
+            let turn = context_turn(&ContextParts { summary: Some(&summary), memory: None })
+                .unwrap_or_default();
+            for text in [&system, &turn] {
+                for key in &keys {
+                    prop_assert!(!text.contains(key.as_str()), "rule key {key} reached the model");
+                }
+                for name in &names {
+                    prop_assert!(!text.contains(name.as_str()), "rule name {name} reached the model");
+                }
+                for amount in &cap_texts {
+                    prop_assert!(!text.contains(amount.as_str()), "cap {amount} reached the model");
+                }
+            }
+        }
+    }
+
     // Property 8: a data block always has exactly one opening and one closing
     // tag, stays within its byte budget plus fixed overhead, carries no control
     // characters other than newline and tab, and is a fixed point on safe input.

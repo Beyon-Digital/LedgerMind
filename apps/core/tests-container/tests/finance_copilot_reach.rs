@@ -138,6 +138,9 @@ impl ReachTool for TestDraftTool {
     fn undo(&self) -> Undo {
         Undo::CreationOnly
     }
+    fn compensator(&self) -> Option<&'static str> {
+        None
+    }
     fn groups(&self) -> &'static [&'static str] {
         &["receivables"]
     }

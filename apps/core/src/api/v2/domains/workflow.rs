@@ -388,7 +388,14 @@ async fn r_workflow_get_approval(
             let v =
                 crate::finance::workflow::service::get_approval(r.registry, r.ctx, approval_id_v)
                     .await?;
-            wire::found(v.map(RowJson::into_json))
+            let annotated = match v {
+                Some(row) => crate::api::v2::approval_words::annotate(r.registry, r.ctx, vec![row])
+                    .await?
+                    .into_iter()
+                    .next(),
+                None => None,
+            };
+            wire::found(annotated)
         })
     })
     .await
@@ -409,7 +416,7 @@ async fn r_workflow_list_approvals(
             )
             .await?;
             Ok(wire::paged(
-                v.into_iter().map(RowJson::into_json).collect(),
+                crate::api::v2::approval_words::annotate(r.registry, r.ctx, v).await?,
                 r.cursor()?,
             ))
         })

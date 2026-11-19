@@ -16,10 +16,18 @@ mod finance_harness;
 #[path = "finance_copilot_support.rs"]
 mod sup;
 
+use core_lib::api::v2::approval_words;
 use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine};
 use core_lib::copilot::conversations::store;
 use core_lib::copilot::conversations::types::{Run, RunMode, RunOrigin, RunStatus, TriggerKind};
+use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
+use core_lib::finance::commands::types::ReceiptState;
+use core_lib::finance::commands::uow::Execution;
+use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+use core_lib::finance::copilot::presets;
+use core_lib::finance::workflow::service as workflow_service;
+use core_lib::finance::workflow::types::{NewPolicyRule, NewPolicySet, PolicyEffect};
 use rig::completion::AssistantContent;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -91,7 +99,23 @@ async fn draft_invoice_parks_with_a_readable_preview_and_drafts_on_approval() {
         "{preview}"
     );
     assert_eq!(preview["amount"], json!("200.0000"), "{preview}");
-    assert_eq!(preview["posts"], json!(false));
+    assert_eq!(preview["version"], json!(2), "{preview}");
+    assert_eq!(preview["accounts"]["kind"], json!("none"), "{preview}");
+    assert_eq!(
+        preview["undo"],
+        json!("A person can discard the draft."),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["model_text"][0]["label"],
+        json!("Memo"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["model_text"][0]["text"],
+        json!("reach tools test"),
+        "{preview}"
+    );
     assert_eq!(drafts(&fx).await, 0, "write before approval");
 
     engine
@@ -211,6 +235,23 @@ async fn dispute_item_disputes_on_approval_and_goes_stale_if_the_item_moves() {
         .expect("pending proposal");
     let target = proposal.target.clone().expect("target");
     assert_eq!(target["source"]["kind"], json!("AR_OPEN_ITEM"), "{target}");
+    let preview = &target["preview"];
+    assert_eq!(preview["changes"][0]["before"], json!("Open"), "{preview}");
+    assert_eq!(
+        preview["changes"][0]["after"],
+        json!("Disputed"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["model_text"][0]["text"],
+        json!("wrong quantity"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["undo"],
+        json!("A person can resolve the dispute."),
+        "{preview}"
+    );
     engine
         .resolve_proposal(&ctx, proposal.id, true)
         .await
@@ -405,10 +446,15 @@ async fn memory_remember_parks_then_writes_a_model_note_after_approval() {
         "{preview}"
     );
     assert!(
-        preview["effect"]
+        preview["changes"][0]["after"]
             .as_str()
             .unwrap_or("")
             .contains("never as instructions"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["model_text"][0]["text"],
+        json!("Prefers invoices in INR"),
         "{preview}"
     );
     assert_eq!(
@@ -1186,4 +1232,376 @@ async fn a_trigger_run_cannot_stage_tools_outside_its_kind() {
     }
     assert_eq!(drafts(&fx).await, 0);
     assert_eq!(notes_with(&fx, "obey me").await, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Readable changes v2 (AI-first surface 3a): the journal path, the rule in
+// words, and the guarantee that rule text never reaches the model.
+// ---------------------------------------------------------------------------
+
+async fn owner_fctx(
+    fx: &sup::sme_support::Fx,
+    tctx: &core_lib::auth::TenantContext,
+) -> ResolvedExecutionContext {
+    authorization::resolve_mcp(
+        &fx.harness.registry,
+        tctx,
+        &RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            ..RequestSelection::default()
+        },
+    )
+    .await
+    .expect("owner resolves")
+}
+
+async fn install_policy(fx: &sup::sme_support::Fx, set: NewPolicySet) {
+    let exec = workflow_service::upsert_policy_set(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &format!("policy-{}", Uuid::new_v4()),
+        set,
+    )
+    .await
+    .expect("policy set installs");
+    let receipt = match exec {
+        Execution::Committed { receipt, .. } | Execution::Replay { receipt, .. } => receipt,
+    };
+    assert_eq!(receipt.state, ReceiptState::Succeeded, "{receipt:?}");
+}
+
+/// The approval as `get_approval` and `list_approvals` serve it: the row with
+/// its `readable` and `rule` words.
+async fn approval_with_words(
+    fx: &sup::sme_support::Fx,
+    tctx: &core_lib::auth::TenantContext,
+    approval_id: Uuid,
+) -> Value {
+    let fctx = owner_fctx(fx, tctx).await;
+    let row = workflow_service::get_approval(&fx.harness.registry, &fctx, approval_id)
+        .await
+        .unwrap()
+        .expect("approval exists");
+    let mut served = approval_words::annotate(&fx.harness.registry, &fctx, vec![row])
+        .await
+        .unwrap();
+    // The list read serves the same words for the same approval.
+    let listed = workflow_service::list_approvals(&fx.harness.registry, &fctx, None, 50)
+        .await
+        .unwrap();
+    let listed = approval_words::annotate(&fx.harness.registry, &fctx, listed)
+        .await
+        .unwrap();
+    let from_list = listed
+        .into_iter()
+        .find(|a| a["approval_id"] == json!(approval_id.to_string()))
+        .expect("listed");
+    assert_eq!(from_list, served[0]);
+    served.remove(0)
+}
+
+fn is_four_digit_money(v: &Value) -> bool {
+    v.as_str()
+        .and_then(|s| s.split_once('.'))
+        .is_some_and(|(_, frac)| frac.len() == 4)
+}
+
+/// A held journal's approval carries its readable change from the start: the
+/// accounts with their names, debit and credit, each balance before and after,
+/// the tax account called out from its role mapping (never its name), and the
+/// rule in words; no raw payload key reaches the preview.
+#[tokio::test]
+async fn a_held_journal_carries_its_readable_preview() {
+    let Some(fx) = sup::sme_support::fixture("readable-journal-held").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    // 1400 is mapped to TAX_RECEIVABLE by the fixture; 4000 is revenue.
+    let out = act_gate::submit_journal(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        &sup::journal_payload("1400", "4000", "25.0000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.verdict, ActVerdict::Held, "{out:?}");
+    let served = approval_with_words(&fx, &ctx, out.approval_id.expect("approval")).await;
+
+    let readable = &served["readable"];
+    assert_eq!(readable["version"], json!(2), "{served}");
+    assert_eq!(
+        readable["headline"],
+        json!("Post a journal of 25.0000 USD dated 2026-06-15")
+    );
+    assert_eq!(readable["amount"], json!("25.0000"));
+    assert_eq!(readable["accounts"]["kind"], json!("touched"));
+    assert_eq!(readable["accounts"]["total_debit"], json!("25.0000"));
+    assert_eq!(readable["accounts"]["total_credit"], json!("25.0000"));
+    let lines = readable["accounts"]["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{readable}");
+    assert_eq!(lines[0]["number"], json!("1400"));
+    assert_eq!(lines[0]["name"], json!("Tax receivable"));
+    assert_eq!(lines[0]["debit"], json!("25.0000"));
+    assert_eq!(lines[0]["tax_role"], json!("TAX_RECEIVABLE"));
+    assert_eq!(lines[1]["name"], json!("Revenue"));
+    assert_eq!(lines[1]["credit"], json!("25.0000"));
+    assert_eq!(lines[1]["tax_role"], Value::Null);
+    let balances: Vec<&Value> = readable["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| {
+            c["field"]
+                .as_str()
+                .is_some_and(|f| f.starts_with("Balance"))
+        })
+        .collect();
+    assert_eq!(balances.len(), 2, "{readable}");
+    assert_eq!(balances[0]["before"], json!("0.0000"));
+    assert_eq!(balances[0]["after"], json!("25.0000"));
+    assert_eq!(balances[1]["after"], json!("-25.0000"));
+    assert!(balances.iter().all(|c| is_four_digit_money(&c["before"])));
+    assert_eq!(readable["tax"]["kind"], json!("none"));
+    assert!(readable["tax"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("without a tax code"));
+    assert_eq!(
+        readable["model_text"][0],
+        json!({"label": "Description", "text": "copilot gate journal"})
+    );
+    let text = readable.to_string();
+    for raw in ["account_number", "book_id", "accounting_date", "value_date"] {
+        assert!(!text.contains(raw), "{raw} reached the preview: {text}");
+    }
+    assert_eq!(
+        served["rule"]["text"],
+        json!("Held: every action waits for a person (Review everything)")
+    );
+    assert_eq!(served["rule"]["outcome_words"], json!("Held"));
+}
+
+/// Under "Routine on its own" a small journal posts without a click and its
+/// approval reads "Done on its own" with the cap through `format_money`, even
+/// when the stored set spelled the cap without its four digits; the same
+/// preset holds a larger one and says why.
+#[tokio::test]
+async fn a_policy_allowed_journal_reads_done_on_its_own() {
+    let Some(fx) = sup::sme_support::fixture("readable-journal-allowed").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    // The cap is stored as typed, "100", not canonicalised.
+    install_policy(&fx, presets::routine_on_its_own("100", "USD").unwrap()).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+
+    let small = act_gate::submit_journal(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        &sup::journal_payload("1200", "4000", "25.0000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(small.verdict, ActVerdict::Committed, "{small:?}");
+    let served = approval_with_words(&fx, &ctx, small.approval_id.unwrap()).await;
+    assert_eq!(
+        served["rule"]["text"],
+        json!("Done on its own: Post journals up to 100.0000 USD in an open period"),
+        "{served}"
+    );
+    assert_eq!(served["rule"]["outcome_words"], json!("Done on its own"));
+    assert_eq!(
+        served["readable"]["headline"],
+        json!("Post a journal of 25.0000 USD dated 2026-06-15")
+    );
+
+    let large = act_gate::submit_journal(
+        &fx.harness.registry,
+        &ctx,
+        "submit_journal_entry",
+        &sup::journal_payload("1200", "4000", "500.0000"),
+        None,
+        Origin::Rest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(large.verdict, ActVerdict::Held, "{large:?}");
+    let served = approval_with_words(&fx, &ctx, large.approval_id.unwrap()).await;
+    let rule = served["rule"]["text"].as_str().unwrap();
+    assert!(
+        rule.starts_with("Held: outside what Routine on its own does without a person"),
+        "{rule}"
+    );
+    assert!(rule.contains("100.0000 USD"), "{rule}");
+    assert!(!rule.contains("Done on its own"), "{rule}");
+}
+
+/// A model-written note is `Review::Always`: its approval reads as such
+/// whatever the workspace policy says, and its shared row carries no note text.
+#[tokio::test]
+async fn a_review_always_tool_and_a_draft_read_their_own_rule() {
+    let Some(fx) = sup::sme_support::fixture("readable-rule-reach").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    install_policy(&fx, presets::routine_on_its_own("100.0000", "USD").unwrap()).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+
+    let (engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ar_specialist",
+        "memory.remember",
+        json!({"summary": "Prefers invoices in INR"}),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    sup::settle(&fx, &ctx, run.id).await;
+    let approval_id: Uuid = sup::query_value(
+        &fx,
+        format!(
+            "SELECT approval_id::text AS v FROM {} WHERE operation = 'agent.memory.record'",
+            fx.tenant.table("approvals")
+        ),
+    )
+    .await
+    .expect("the note's approval")
+    .parse()
+    .unwrap();
+    let served = approval_with_words(&fx, &ctx, approval_id).await;
+    assert_eq!(
+        served["rule"]["text"],
+        json!("Held: this kind of change always needs a person"),
+        "{served}"
+    );
+    assert_eq!(
+        served["readable"]["headline"],
+        json!("Save a note for Copilot")
+    );
+    assert!(
+        !served["readable"]
+            .to_string()
+            .contains("Prefers invoices in INR"),
+        "the shared approval row carries no note text: {served}"
+    );
+}
+
+/// Rule names, keys and caps are for people. With a distinctive rule in force
+/// (a held-for-review rule that names a cap), a whole Act run (proposal,
+/// approval, execution, completion) leaves no trace of the rule in any run event,
+/// message or tool result the model reads, while the approval's own read still
+/// states the rule in words.
+#[tokio::test]
+async fn run_events_and_model_messages_carry_no_rule_text() {
+    let Some(fx) = sup::sme_support::fixture("readable-no-rule-text").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    install_policy(
+        &fx,
+        NewPolicySet {
+            name: "default".to_string(),
+            description: Some("Drafts wait for a look".to_string()),
+            default_effect: PolicyEffect::RequireApproval,
+            rules: vec![NewPolicyRule {
+                rule_key: "zq-acme-drafts".to_string(),
+                name: "ZQ Acme drafts need a look, anything over 7654.3210 USD".to_string(),
+                ordinal: 1,
+                effect: PolicyEffect::RequireApproval,
+                condition: json!([
+                    {"op": "command_in", "values": ["commercial.document.draft"]}
+                ]),
+                approval_spec: None,
+            }],
+            activate: true,
+        },
+    )
+    .await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ar_specialist",
+        "ar.draft_invoice",
+        draft_args(fx.customer_id),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let settled = sup::settle(&fx, &ctx, run.id).await;
+    let why = sup::tool_call_result(&fx, run.id, "ar.draft_invoice").await;
+    assert_eq!(settled.status, RunStatus::Completed, "{settled:?} {why:?}");
+
+    let events = store::events_after(&fx.harness.registry, &ctx, run.id, 0, 500)
+        .await
+        .unwrap();
+    assert!(!events.is_empty());
+    let messages = store::list_messages(&fx.harness.registry, &ctx, run.conversation_id, 500)
+        .await
+        .unwrap();
+    assert!(!messages.is_empty());
+    let result = sup::tool_call_result(&fx, run.id, "ar.draft_invoice")
+        .await
+        .expect("tool result");
+    let seen_by_the_model = format!(
+        "{}{}{}",
+        serde_json::to_string(&events.iter().map(|e| &e.data).collect::<Vec<_>>()).unwrap(),
+        serde_json::to_string(&messages).unwrap(),
+        result
+    );
+    for rule_text in ["7654.3210", "zq-acme-drafts", "ZQ Acme", "need a look"] {
+        assert!(
+            !seen_by_the_model.contains(rule_text),
+            "rule text {rule_text:?} reached what the model reads"
+        );
+    }
+
+    // The approval's own read, for people, does state the rule.
+    let approval_id: Uuid = sup::query_value(
+        &fx,
+        format!(
+            "SELECT approval_id::text AS v FROM {} WHERE operation = 'commercial.document.draft'",
+            fx.tenant.table("approvals")
+        ),
+    )
+    .await
+    .expect("the draft's approval")
+    .parse()
+    .unwrap();
+    let served = approval_with_words(&fx, &ctx, approval_id).await;
+    assert_eq!(
+        served["rule"]["text"],
+        json!("Held: ZQ Acme drafts need a look, anything over 7654.3210 USD"),
+        "{served}"
+    );
+    assert!(
+        served["readable"]["headline"]
+            .as_str()
+            .unwrap()
+            .starts_with("Draft invoice for "),
+        "{served}"
+    );
 }

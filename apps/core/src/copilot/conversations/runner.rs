@@ -2500,6 +2500,9 @@ mod tests {
         fn undo(&self) -> crate::finance::copilot::reach::Undo {
             crate::finance::copilot::reach::Undo::CreationOnly
         }
+        fn compensator(&self) -> Option<&'static str> {
+            None
+        }
         fn groups(&self) -> &'static [&'static str] {
             &[]
         }

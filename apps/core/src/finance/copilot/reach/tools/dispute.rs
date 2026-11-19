@@ -16,6 +16,7 @@ use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
 use crate::finance::copilot::act_gate::ObserveFn;
 use crate::finance::copilot::grounding::resolver::read_tx;
+use crate::finance::copilot::readable::{undo_sentence, Accounts, Change, ReadableChange, Tax};
 use crate::finance::receivables::service as receivables;
 use crate::finance::receivables::types::DisputeSpec;
 use crate::finance::workflow::types::ObservedFacts;
@@ -40,6 +41,9 @@ impl ReachTool for DisputeTool {
     }
     fn undo(&self) -> Undo {
         Undo::Person("resolve the dispute")
+    }
+    fn compensator(&self) -> Option<&'static str> {
+        Some(receivables::OP_RESOLVE_DISPUTE)
     }
     fn groups(&self) -> &'static [&'static str] {
         &["receivables"]
@@ -189,20 +193,29 @@ impl ReachTool for DisputeTool {
         })
     }
 
-    fn readable(&self, payload: &Value, facts: &ToolFacts) -> Value {
+    fn readable(&self, payload: &Value, facts: &ToolFacts) -> ReadableChange {
         let number = facts
             .display
             .get("document_number")
             .and_then(Value::as_str)
             .unwrap_or("an invoice");
-        json!({
-            "headline": format!("Dispute {number}"),
-            "amount": facts.amount,
-            "currency": facts.currency,
-            "reason": payload["reason"],
-            "posts": false,
-            "effect": "Marks the open amount as disputed and raises a collections review item. Nothing is posted.",
-            "undo": "A person can resolve the dispute.",
+        ReadableChange::new(
+            format!("Dispute {number}"),
+            Accounts::None {
+                reason: "No ledger entry is written; the invoice stays as it is.".to_string(),
+            },
+            Tax::None {
+                reason: "No tax changes.".to_string(),
+            },
+            undo_sentence(self.undo()),
+        )
+        .with_amount(facts.amount.clone(), facts.currency.clone())
+        .with_change(Change {
+            subject: number.to_string(),
+            field: "Status".to_string(),
+            before: Some("Open".to_string()),
+            after: Some("Disputed".to_string()),
         })
+        .with_model_text("Reason", payload["reason"].as_str().unwrap_or_default())
     }
 }

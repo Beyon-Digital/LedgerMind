@@ -21,6 +21,9 @@ use crate::finance::commercial::documents::service as docs;
 use crate::finance::commercial::documents::types::{DocumentKind, DraftLineSpec, DraftSpec};
 use crate::finance::copilot::grounding::resolver::read_tx;
 use crate::finance::copilot::grounding::GroundingError;
+use crate::finance::copilot::readable::{
+    undo_sentence, Accounts, Change, ReadableChange, ReadableLine, Tax, TaxByCode,
+};
 use crate::render::format_money;
 
 const MAX_LINES: usize = 20;
@@ -104,6 +107,9 @@ impl ReachTool for DraftTool {
     }
     fn undo(&self) -> Undo {
         Undo::Person("discard the draft")
+    }
+    fn compensator(&self) -> Option<&'static str> {
+        Some(docs::OP_DISCARD)
     }
     fn groups(&self) -> &'static [&'static str] {
         self.groups
@@ -331,6 +337,7 @@ impl ReachTool for DraftTool {
             display.insert("net".into(), json!(format_money(&calculated.net_total)));
             display.insert("tax".into(), json!(format_money(&calculated.tax_total)));
             display.insert("line_count".into(), json!(calculated.lines.len()));
+            display.insert("tax_by_code".into(), tax_by_code(&calculated));
             Ok(ToolFacts {
                 amount: Some(format_money(&calculated.gross_total)),
                 currency: payload["currency"].as_str().map(str::to_string),
@@ -400,36 +407,122 @@ impl ReachTool for DraftTool {
         })
     }
 
-    fn readable(&self, payload: &Value, facts: &ToolFacts) -> Value {
+    fn readable(&self, payload: &Value, facts: &ToolFacts) -> ReadableChange {
         let party = facts
             .display
             .get("party_name")
             .and_then(Value::as_str)
             .unwrap_or("an unknown party");
-        let lines: Vec<Value> = lines_of(payload)
+        let lines: Vec<ReadableLine> = lines_of(payload)
             .iter()
-            .map(|l| {
-                json!({
-                    "description": l["description"],
-                    "quantity": l["quantity"],
-                    "unit_price": l["unit_price"],
-                    "discount_percent": l.get("discount_percent"),
-                    "tax_code": l.get("tax_code"),
-                })
+            .map(|l| ReadableLine {
+                description: l["description"].as_str().unwrap_or_default().to_string(),
+                quantity: l["quantity"].as_str().unwrap_or_default().to_string(),
+                unit_price: l["unit_price"].as_str().unwrap_or_default().to_string(),
+                discount_percent: l
+                    .get("discount_percent")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                tax_code: l
+                    .get("tax_code")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             })
             .collect();
-        json!({
-            "headline": format!("Draft {} for {party}", self.noun),
-            "amount": facts.amount,
-            "currency": facts.currency,
-            "net": facts.display.get("net"),
-            "tax": facts.display.get("tax"),
-            "memo": payload["memo"],
-            "lines": lines,
-            "posts": false,
-            "effect": format!("Creates a draft {} only. Nothing is posted until a person issues it.", self.noun),
-            "undo": "A person can discard the draft.",
-            "party_known": facts.extra.get("party_known"),
+        let subject = format!("Draft {} for {party}", self.noun);
+        ReadableChange::new(
+            subject.clone(),
+            Accounts::None {
+                reason: "No ledger entry until a person issues it.".to_string(),
+            },
+            self.tax_effect(facts),
+            undo_sentence(self.undo()),
+        )
+        .with_amount(facts.amount.clone(), facts.currency.clone())
+        .with_change(Change {
+            subject,
+            field: "Status".to_string(),
+            before: None,
+            after: Some("Draft, nothing is posted until a person issues it".to_string()),
         })
+        .with_lines(lines)
+        .with_model_text("Memo", payload["memo"].as_str().unwrap_or_default())
     }
+}
+
+impl DraftTool {
+    /// The tax the draft's calculation produced, from the facts the staging read
+    /// recorded; "no tax" when no line carries a tax code.
+    fn tax_effect(&self, facts: &ToolFacts) -> Tax {
+        let by_code: Vec<TaxByCode> = facts
+            .display
+            .get("tax_by_code")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        Some(TaxByCode {
+                            code: r.get("code")?.as_str()?.to_string(),
+                            rate: r.get("rate").and_then(Value::as_str).map(str::to_string),
+                            tax: r.get("tax")?.as_str()?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let money = |key: &str| {
+            facts
+                .display
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        match (money("net"), money("tax"), facts.amount.clone()) {
+            (Some(net), Some(tax), Some(total)) if !by_code.is_empty() => Tax::Effect {
+                net,
+                tax,
+                total,
+                by_code,
+            },
+            _ => Tax::None {
+                reason: "No line carries a tax code, so no tax is added.".to_string(),
+            },
+        }
+    }
+}
+
+/// Tax per tax code from a draft's calculation: the code, its rate as text (the
+/// sum of its components' rates) and the tax it adds, as exact strings.
+fn tax_by_code(
+    calculated: &crate::finance::commercial::documents::calc::CalculatedDocument,
+) -> Value {
+    let mut order: Vec<String> = Vec::new();
+    let mut totals: std::collections::BTreeMap<String, (Decimal, Option<Decimal>)> =
+        std::collections::BTreeMap::new();
+    for line in &calculated.lines {
+        let Some(code) = &line.tax_code else { continue };
+        let rate: Option<Decimal> = line
+            .components
+            .iter()
+            .map(|c| Decimal::from_str_exact(c.rate.trim()).ok())
+            .try_fold(Decimal::ZERO, |acc, r| r.and_then(|r| acc.checked_add(r)));
+        let entry = totals.entry(code.clone()).or_insert((Decimal::ZERO, rate));
+        if !order.contains(code) {
+            order.push(code.clone());
+        }
+        entry.0 += line.tax;
+    }
+    Value::Array(
+        order
+            .into_iter()
+            .filter_map(|code| {
+                let (tax, rate) = totals.get(&code)?;
+                Some(json!({
+                    "code": code,
+                    "rate": rate.map(|r| r.normalize().to_string()),
+                    "tax": format_money(tax),
+                }))
+            })
+            .collect(),
+    )
 }

@@ -17,6 +17,7 @@ use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
 use crate::finance::copilot::act_gate::ObserveFn;
+use crate::finance::copilot::readable::{undo_sentence, Accounts, ReadableChange, Tax};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -128,6 +129,10 @@ pub trait ReachTool: Send + Sync + 'static {
         true
     }
     fn undo(&self) -> Undo;
+    /// The registered command a person runs to undo this write, when it has
+    /// one: `Some` exactly when [`Self::undo`] is `Undo::Person`, so the undo
+    /// words and the undo command come from one declaration.
+    fn compensator(&self) -> Option<&'static str>;
     /// The groups this tool belongs to; a profile's reach grant names the groups
     /// it may use (`grants.rs`).
     fn groups(&self) -> &'static [&'static str];
@@ -163,15 +168,26 @@ pub trait ReachTool: Send + Sync + 'static {
     fn observe(&self, _payload: &Value) -> Option<ObserveFn> {
         None
     }
-    /// What the approver sees. PR-D replaces this with the full renderer.
-    fn readable(&self, _payload: &Value, _facts: &ToolFacts) -> Value {
-        serde_json::json!({"headline": self.name()})
+    /// What the approver reads: the readable change (v2). The rule that allowed
+    /// or held the write is not part of it; reads add that from the recorded
+    /// decision.
+    fn readable(&self, _payload: &Value, _facts: &ToolFacts) -> ReadableChange {
+        ReadableChange::new(
+            self.name(),
+            Accounts::None {
+                reason: "No ledger account is touched.".to_string(),
+            },
+            Tax::None {
+                reason: "No tax is recorded.".to_string(),
+            },
+            undo_sentence(self.undo()),
+        )
     }
     /// What is frozen into the shared approval row and its review work item,
     /// which other members of the workspace can list. Defaults to the full
     /// preview; a tool whose content is private to one person overrides it so
     /// the content stays in the chat (the parked proposal), not the shared row.
-    fn approval_view(&self, payload: &Value, facts: &ToolFacts) -> Value {
+    fn approval_view(&self, payload: &Value, facts: &ToolFacts) -> ReadableChange {
         self.readable(payload, facts)
     }
 }

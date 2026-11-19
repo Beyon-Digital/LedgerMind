@@ -571,7 +571,8 @@ async fn expect_reach_stages_under_profile(
     let preview = &target["preview"];
     ensure(
         preview["headline"].as_str().is_some_and(|h| !h.is_empty())
-            && preview["posts"] == json!(false),
+            && preview["version"] == json!(2)
+            && preview["accounts"]["kind"] == json!("none"),
         format!("preview is not a readable non-posting change: {preview}"),
     )?;
     ensure(

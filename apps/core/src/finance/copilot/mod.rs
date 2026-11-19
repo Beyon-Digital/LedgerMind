@@ -17,6 +17,7 @@ pub mod enterprise;
 pub mod grounding;
 pub mod presets;
 pub mod reach;
+pub mod readable;
 pub mod sme;
 
 #[cfg(test)]

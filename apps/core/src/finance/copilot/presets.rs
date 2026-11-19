@@ -106,9 +106,15 @@ pub fn label_for(
     set: &crate::finance::workflow::types::PolicySetRow,
     rule_keys: &[String],
 ) -> &'static str {
+    label_for_keys(set.default_effect, rule_keys)
+}
+
+/// [`label_for`] from the parts that decide it: the set's default effect and
+/// its rule keys.
+pub fn label_for_keys(default_effect: PolicyEffect, rule_keys: &[String]) -> &'static str {
     if rule_keys.iter().any(|k| k == RULE_ROUTINE_JOURNAL) {
         "Routine on its own"
-    } else if rule_keys.is_empty() && set.default_effect == PolicyEffect::RequireApproval {
+    } else if rule_keys.is_empty() && default_effect == PolicyEffect::RequireApproval {
         "Review everything"
     } else {
         "Custom"

@@ -60,6 +60,7 @@ use crate::finance::copilot::reach::stage::{
     bound_digest as staged_digest, check_amount, facts_hash,
 };
 use crate::finance::copilot::reach::{ReachBinding, Review, StagedWrite, ToolFacts};
+use crate::finance::copilot::readable;
 use crate::finance::workflow::service as workflow_service;
 use crate::finance::workflow::types::{
     ApprovalStepDecision, NewApproval, PolicyDecisionRow, PolicyEffect, PolicyInput, PolicyVerdict,
@@ -1059,6 +1060,31 @@ enum Bound<'a> {
     Command(&'a StagedWrite),
 }
 
+/// The readable change (v2) a journal approval carries, built from the bridged
+/// intent and the books. A failure is infrastructure or an unreadable payload
+/// and stops the write: a journal is never proposed without its preview.
+async fn journal_preview(
+    registry: &DbRegistry,
+    fctx: &ResolvedExecutionContext,
+    intent: &BridgedIntent,
+) -> Result<Value, String> {
+    let book_id = intent.book_id;
+    let date = intent.accounting_date.to_db_string();
+    let numbers = readable::touched_accounts(&intent.payload);
+    let (facts, _) = grounding::resolver::read_tx(registry, fctx, move |tx| {
+        Box::pin(async move { readable::journal_facts(tx, book_id, &date, &numbers).await })
+    })
+    .await
+    .map_err(|e| format!("preview_unavailable:{}", e.reason()))?;
+    readable::journal(
+        &intent.payload,
+        intent.currency.as_deref().unwrap_or_default(),
+        &facts,
+    )
+    .map(|change| change.to_value())
+    .map_err(|e| format!("preview_unreadable:{e}"))
+}
+
 /// Request the bound approval for a staged command. Mirrors
 /// `grounding::propose` for commands: the approval binds the staged digest, the
 /// bound resource version and the readable preview, with a short TTL because the
@@ -1306,6 +1332,17 @@ async fn drive(
     // A held write must be visible in the review queue; a write that is
     // decided immediately has nothing to queue.
     let create_work_item = outcome == PolicyEffect::RequireApproval;
+    // A journal's approval freezes what a person reads: accounts, debits and
+    // credits, balances before and after, tax accounts. Built in a read
+    // transaction before the approval exists, so the row carries it from the
+    // start and a later change to the books cannot rewrite it.
+    let journal_preview = match bound {
+        Bound::Journal(intent) => match journal_preview(registry, fctx, intent).await {
+            Ok(preview) => Some(preview),
+            Err(reason) => return failed(reason, None, None, None),
+        },
+        Bound::Command(_) => None,
+    };
     let proposed = match bound {
         Bound::Journal(intent) => {
             grounding::propose(
@@ -1315,7 +1352,7 @@ async fn drive(
                     intent: (*intent).clone(),
                     approver_spec,
                     policy_versions,
-                    impact_preview: json!({}),
+                    impact_preview: journal_preview.unwrap_or_else(|| json!({})),
                     proposal_ref: Some(format!("copilot:{anchor}")),
                     request_nonce: nonce,
                     ttl_secs: None,

@@ -99,6 +99,20 @@ export type {
   JournalRead,
   WatermarkRead,
 } from "./finance-v2";
+export { readableChangeV2, ruleWords, approvalWords } from "./readable";
+export type {
+  ReadableChangeV2,
+  ReadableChangeEntry,
+  ReadableAccounts,
+  ReadableAccountLine,
+  ReadableTax,
+  ReadableTaxByCode,
+  ReadableLineV2,
+  ReadableModelText,
+  TaxRole,
+  RuleWords,
+  ApprovalWords,
+} from "./readable";
 export * from "./gst";
 export * from "./gmail";
 

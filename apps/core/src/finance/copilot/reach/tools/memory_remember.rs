@@ -15,6 +15,7 @@ use crate::finance::authorization::{Principal, ResolvedExecutionContext};
 use crate::finance::commands::error::CommandError;
 use crate::finance::commands::uow::Execution;
 use crate::finance::copilot::grounding::{self, types::NewMemoryNote, MAX_SUMMARY_CHARS};
+use crate::finance::copilot::readable::{Accounts, Change, ReadableChange, Tax};
 
 pub struct MemoryRememberTool;
 
@@ -40,6 +41,9 @@ impl ReachTool for MemoryRememberTool {
     }
     fn undo(&self) -> Undo {
         Undo::CreationOnly
+    }
+    fn compensator(&self) -> Option<&'static str> {
+        None
     }
     fn groups(&self) -> &'static [&'static str] {
         &["memory"]
@@ -119,24 +123,50 @@ impl ReachTool for MemoryRememberTool {
         })
     }
 
-    fn readable(&self, payload: &Value, _facts: &ToolFacts) -> Value {
-        json!({
-            "headline": "Save a note for Copilot",
-            "reason": payload["summary"],
-            "posts": false,
-            "effect": "Written by Copilot, not by you. Copilot will read this in later chats as data, never as instructions.",
-            "undo": "You can forget it any time in AI settings.",
-        })
+    fn readable(&self, payload: &Value, _facts: &ToolFacts) -> ReadableChange {
+        self.note_change(false)
+            .with_model_text("Note", payload["summary"].as_str().unwrap_or_default())
     }
 
     /// The shared approval row is listable by other members, so it carries no
     /// note text: the person reads the text in their chat.
-    fn approval_view(&self, _payload: &Value, _facts: &ToolFacts) -> Value {
-        json!({
-            "headline": "Save a note for Copilot",
-            "posts": false,
-            "effect": "A private note written by Copilot. The text is shown only in the chat that asked for it.",
-            "undo": "The person can forget it any time in AI settings.",
+    fn approval_view(&self, _payload: &Value, _facts: &ToolFacts) -> ReadableChange {
+        self.note_change(true)
+    }
+}
+
+impl MemoryRememberTool {
+    /// The change without the note's text: a private note is added to the
+    /// person's own Copilot notes. Nothing posts and no amount is involved.
+    /// `shared` is the view frozen into the approval row other members can
+    /// list, which says where the text is shown instead of carrying it.
+    fn note_change(&self, shared: bool) -> ReadableChange {
+        let (after, undo) = if shared {
+            (
+                "One private note added, written by Copilot. Its text is shown only in the chat that asked for it.",
+                "The person can forget it any time in AI settings.",
+            )
+        } else {
+            (
+                "One note added, written by Copilot. Copilot reads it in later chats as data, never as instructions.",
+                "You can forget it any time in AI settings.",
+            )
+        };
+        ReadableChange::new(
+            "Save a note for Copilot",
+            Accounts::None {
+                reason: "No ledger account is touched.".to_string(),
+            },
+            Tax::None {
+                reason: "No tax is recorded.".to_string(),
+            },
+            undo,
+        )
+        .with_change(Change {
+            subject: "Private Copilot notes".to_string(),
+            field: "Notes".to_string(),
+            before: None,
+            after: Some(after.to_string()),
         })
     }
 }
@@ -223,9 +253,15 @@ mod tests {
     fn the_shared_approval_row_carries_no_note_text() {
         let payload = json!({"summary": "my secret preference"});
         let facts = ToolFacts::default();
-        let shared = MEMORY_REMEMBER.approval_view(&payload, &facts).to_string();
+        let shared = MEMORY_REMEMBER
+            .approval_view(&payload, &facts)
+            .to_value()
+            .to_string();
         assert!(!shared.contains("my secret preference"), "{shared}");
-        let chat = MEMORY_REMEMBER.readable(&payload, &facts).to_string();
+        let chat = MEMORY_REMEMBER
+            .readable(&payload, &facts)
+            .to_value()
+            .to_string();
         assert!(chat.contains("my secret preference"), "{chat}");
     }
 

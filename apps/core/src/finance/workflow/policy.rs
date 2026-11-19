@@ -1005,6 +1005,58 @@ pub async fn get_decision(
     row.map(|r| decode_decision(&r)).transpose()
 }
 
+/// The recorded decisions with these ids in `entity_id`, for read-time words.
+pub async fn decisions_by_ids(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<PolicyDecisionRow>, WorkflowError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {DECISION_COLUMNS} FROM policy_decisions \
+                 WHERE entity_id = $1::uuid AND decision_id = ANY($2::uuid[])"
+            ),
+            vec![entity_id.to_string().into(), uuid_array(ids)],
+        ))
+        .await?;
+    rows.iter().map(decode_decision).collect()
+}
+
+/// The ordered rules of several set revisions at once.
+pub async fn rules_for_sets(
+    tx: &DatabaseTransaction,
+    set_ids: &[Uuid],
+) -> Result<Vec<PolicyRuleRow>, WorkflowError> {
+    if set_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {RULE_COLUMNS} FROM policy_rules \
+                 WHERE policy_set_id = ANY($1::uuid[]) ORDER BY policy_set_id, ordinal, rule_key"
+            ),
+            vec![uuid_array(set_ids)],
+        ))
+        .await?;
+    rows.iter().map(decode_rule).collect()
+}
+
+fn uuid_array(ids: &[Uuid]) -> sea_orm::Value {
+    sea_orm::Value::Array(
+        sea_orm::sea_query::ArrayType::String,
+        Some(Box::new(
+            ids.iter()
+                .map(|i| sea_orm::Value::from(i.to_string()))
+                .collect(),
+        )),
+    )
+}
+
 pub async fn list_decisions(
     tx: &DatabaseTransaction,
     entity_id: Uuid,

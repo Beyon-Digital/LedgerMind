@@ -17,7 +17,7 @@ mod tests {
     use super::super::gate::{check, ReachBinding};
     use super::super::grants::GRANTS;
     use super::super::registry::all_tools;
-    use super::super::tool::ReachTool;
+    use super::super::tool::{ReachTool, Undo};
     use super::*;
     use crate::copilot::conversations::types::RunMode;
     use proptest::prelude::*;
@@ -45,6 +45,30 @@ mod tests {
                 "{} is registered but no profile can use it",
                 tool.name()
             );
+        }
+    }
+
+    /// The undo words and the undo command come from one declaration: a tool
+    /// names a compensator exactly when its `Undo` says a person can undo it, and
+    /// the compensator is a mapped command other than the write itself.
+    #[test]
+    fn a_person_undo_names_its_compensator_and_only_then() {
+        for tool in all_tools() {
+            let person = matches!(tool.undo(), Undo::Person(_));
+            assert_eq!(
+                person,
+                tool.compensator().is_some(),
+                "{}: Undo and compensator disagree",
+                tool.name()
+            );
+            if let Some(op) = tool.compensator() {
+                assert!(
+                    crate::finance::commands::authority::policy_for(op).is_some(),
+                    "{}: compensator {op} is not a mapped command",
+                    tool.name()
+                );
+                assert_ne!(op, tool.op(), "{}", tool.name());
+            }
         }
     }
 

@@ -75,6 +75,20 @@ impl ProfileBlock {
     }
 }
 
+/// The autonomy line of the workspace profile: the preset label and the set's
+/// revision. It names the preset only, never a rule name, key or cap, because
+/// rule text is for people and never reaches a model.
+pub fn autonomy_line(
+    default_effect: crate::finance::workflow::types::PolicyEffect,
+    revision: i32,
+    rule_keys: &[String],
+) -> String {
+    format!(
+        "{} (revision {revision})",
+        presets::label_for_keys(default_effect, rule_keys)
+    )
+}
+
 async fn timed<T>(f: impl std::future::Future<Output = Option<T>>) -> Option<T> {
     tokio::time::timeout(READ_TIMEOUT, f).await.ok().flatten()
 }
@@ -178,11 +192,7 @@ pub async fn business_profile(registry: &DbRegistry, ctx: &TenantContext) -> Pro
                                     .await
                                     .map(|rules| rules.into_iter().map(|r| r.rule_key).collect())
                                     .unwrap_or_default();
-                                Some(format!(
-                                    "{} (revision {})",
-                                    presets::label_for(&set, &keys),
-                                    set.revision
-                                ))
+                                Some(autonomy_line(set.default_effect, set.revision, &keys))
                             }
                             // No set yet: the gate creates "Review everything" on first use.
                             Ok(None) => Some("Review everything".to_string()),
