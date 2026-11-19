@@ -554,17 +554,33 @@ mod tests {
     struct Script {
         parts: Vec<String>,
         tool: Option<(String, String)>,
+        fault: Fault,
+    }
+
+    /// How the fake server misbehaves on a streaming request.
+    #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+    enum Fault {
+        #[default]
+        None,
+        /// The streaming request is answered with HTTP 500.
+        ServerError,
+        /// The text deltas arrive, then the connection ends with no finish
+        /// chunk, usage chunk, `[DONE]` or `response.completed`.
+        Truncated,
+        /// Responses wire only: the text deltas arrive, then `response.failed`
+        /// instead of `response.completed`.
+        ResponseFailed,
     }
 
     const FAKE_PROMPT_TOKENS: u64 = 7;
     const FAKE_COMPLETION_TOKENS: u64 = 5;
 
-    fn sse_body(events: Vec<serde_json::Value>) -> axum::response::Response {
+    fn sse_body(events: Vec<serde_json::Value>, terminate: bool) -> axum::response::Response {
         use axum::response::IntoResponse;
         let frames = events
             .into_iter()
             .map(|event| Ok::<_, std::convert::Infallible>(format!("data: {event}\n\n")))
-            .chain(std::iter::once(Ok("data: [DONE]\n\n".to_string())));
+            .chain(terminate.then(|| Ok("data: [DONE]\n\n".to_string())));
         (
             [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
             axum::body::Body::from_stream(futures::stream::iter(frames)),
@@ -608,6 +624,9 @@ mod tests {
             .iter()
             .map(|part| chunk(json!({"content": part}), json!(null)))
             .collect();
+        if script.fault == Fault::Truncated {
+            return sse_body(events, false);
+        }
         if let Some((name, args)) = &script.tool {
             events.push(chunk(
                 json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
@@ -622,7 +641,7 @@ mod tests {
             json!({"id": "c1", "object": "chat.completion.chunk", "created": 1,
             "model": "m", "choices": [], "usage": usage}),
         );
-        sse_body(events)
+        sse_body(events, true)
     }
 
     fn responses_reply(script: &Script, stream: bool) -> axum::response::Response {
@@ -658,9 +677,23 @@ mod tests {
                     "sequence_number": index + 1, "delta": part})
             })
             .collect();
-        events.push(json!({"type": "response.completed",
-            "sequence_number": script.parts.len() + 1, "response": response}));
-        sse_body(events)
+        let sequence_number = script.parts.len() + 1;
+        match script.fault {
+            Fault::Truncated => return sse_body(events, false),
+            Fault::ResponseFailed => {
+                let mut failed = response;
+                failed["status"] = json!("failed");
+                failed["error"] = json!({"code": "content_filter", "message": "blocked"});
+                failed["usage"] = json!(null);
+                events.push(json!({"type": "response.failed",
+                    "sequence_number": sequence_number, "response": failed}));
+            }
+            Fault::None | Fault::ServerError => {
+                events.push(json!({"type": "response.completed",
+                    "sequence_number": sequence_number, "response": response}));
+            }
+        }
+        sse_body(events, true)
     }
 
     /// A local OpenAI-shaped server recording which paths were hit and
@@ -668,7 +701,7 @@ mod tests {
     async fn fake_openai_with(
         script: std::sync::Arc<std::sync::Mutex<Script>>,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use axum::{routing::post, Json, Router};
+        use axum::{response::IntoResponse, routing::post, Json, Router};
         let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let chat_hits = hits.clone();
         let resp_hits = hits.clone();
@@ -681,6 +714,9 @@ mod tests {
                     let script = chat_script.lock().unwrap().clone();
                     async move {
                         hits.lock().unwrap().push("/v1/chat/completions".into());
+                        if script.fault == Fault::ServerError && body["stream"] == true {
+                            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
                         chat_reply(&script, body["stream"] == true)
                     }
                 }),
@@ -692,6 +728,9 @@ mod tests {
                     let script = script.lock().unwrap().clone();
                     async move {
                         hits.lock().unwrap().push("/v1/responses".into());
+                        if script.fault == Fault::ServerError && body["stream"] == true {
+                            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
                         responses_reply(&script, body["stream"] == true)
                     }
                 }),
@@ -707,7 +746,7 @@ mod tests {
     async fn fake_openai() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let script = Script {
             parts: vec!["ok".to_string()],
-            tool: None,
+            ..Script::default()
         };
         fake_openai_with(std::sync::Arc::new(std::sync::Mutex::new(script))).await
     }
@@ -795,7 +834,7 @@ mod tests {
     fn script_of(parts: &[&str]) -> std::sync::Arc<std::sync::Mutex<Script>> {
         std::sync::Arc::new(std::sync::Mutex::new(Script {
             parts: parts.iter().map(|part| part.to_string()).collect(),
-            tool: None,
+            ..Script::default()
         }))
     }
 
@@ -838,6 +877,7 @@ mod tests {
         let script = std::sync::Arc::new(std::sync::Mutex::new(Script {
             parts: Vec::new(),
             tool: Some(("lookup".to_string(), "{\"id\":42}".to_string())),
+            ..Script::default()
         }));
         let (base, _) = fake_openai_with(script).await;
         let lm = lm_for(&base, WireApi::ChatCompletions).await;
@@ -862,6 +902,86 @@ mod tests {
             plain.tool_calls[0].function.arguments,
             response.tool_calls[0].function.arguments
         );
+    }
+
+    fn faulty_script(fault: Fault) -> std::sync::Arc<std::sync::Mutex<Script>> {
+        std::sync::Arc::new(std::sync::Mutex::new(Script {
+            parts: vec!["par".to_string(), "tial".to_string()],
+            fault,
+            ..Script::default()
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_provider_error_on_the_streaming_request_is_an_error_on_both_wires() {
+        let (base, hits) = fake_openai_with(faulty_script(Fault::ServerError)).await;
+        for wire in [WireApi::ChatCompletions, WireApi::Responses] {
+            let lm = lm_for(&base, wire).await;
+            let (chunks, response) = stream_collect(&lm).await;
+            assert!(response.is_err(), "{wire:?} must surface the HTTP 500");
+            assert!(chunks.is_empty(), "{wire:?} forwarded {chunks:?}");
+        }
+        assert_eq!(hits.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_without_completion_is_an_error_not_a_truncated_answer() {
+        let cases = [
+            (WireApi::ChatCompletions, Fault::Truncated),
+            (WireApi::Responses, Fault::Truncated),
+            (WireApi::Responses, Fault::ResponseFailed),
+        ];
+        for (wire, fault) in cases {
+            let (base, _) = fake_openai_with(faulty_script(fault)).await;
+            let lm = lm_for(&base, wire).await;
+            let (chunks, response) = stream_collect(&lm).await;
+            let err = response.expect_err(&format!("{wire:?} {fault:?} must not succeed"));
+            assert!(err.contains("without reporting completion"), "{err}");
+            // The text that did arrive was still forwarded, never dropped.
+            assert_eq!(chunks.concat(), "partial", "{wire:?} {fault:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_consumer_stalls_the_provider_and_no_chunk_is_dropped() {
+        let parts = ["a", "b", "c", "d", "e"];
+        let (base, _) = fake_openai_with(script_of(&parts)).await;
+        for wire in [WireApi::ChatCompletions, WireApi::Responses] {
+            let lm = lm_for(&base, wire).await;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let call = tokio::spawn(async move {
+                lm.stream_with_tool_loop_mode(
+                    one_user_chat(),
+                    vec![],
+                    dsir::ToolLoopMode::CallerManaged,
+                    tx,
+                )
+                .await
+                .map_err(|err| err.to_string())
+            });
+
+            // Nobody reads: the first chunk fills the channel and the next
+            // `send().await` parks the call, so it cannot finish.
+            let filled = async {
+                while rx.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), filled)
+                .await
+                .expect("the first chunk arrives");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(!call.is_finished(), "{wire:?} must wait for the consumer");
+            assert_eq!(rx.len(), 1, "{wire:?} holds one chunk, drops none");
+
+            let mut chunks = Vec::new();
+            while let Some(chunk) = rx.recv().await {
+                chunks.push(chunk);
+            }
+            let response = call.await.expect("call joins").expect("call completes");
+            assert_eq!(chunks, parts, "{wire:?} delivers every chunk in order");
+            assert_eq!(response.output.content(), "abcde");
+        }
     }
 
     async fn scripted_lm() -> (dsir::LM, dsir::TestCompletionModel) {
@@ -1005,7 +1125,7 @@ mod tests {
                 let original: String = parts.concat();
                 let script = std::sync::Arc::new(std::sync::Mutex::new(Script {
                     parts: parts.clone(),
-                    tool: None,
+                    ..Script::default()
                 }));
                 let (base, _) = fake_openai_with(script).await;
                 for wire in [WireApi::ChatCompletions, WireApi::Responses] {

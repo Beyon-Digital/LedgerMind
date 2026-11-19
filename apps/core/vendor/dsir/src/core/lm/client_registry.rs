@@ -82,7 +82,8 @@ fn joined_text(choice: &OneOrMany<AssistantContent>) -> String {
 /// LEDGERMIND PATCH: drive a rig streaming completion, forwarding each text
 /// chunk. Tool-call deltas and reasoning are not forwarded: the caller gets
 /// them, whole, in the aggregated choice. Usage comes from the provider's
-/// final chunk (`include_usage` is set by rig's OpenAI providers).
+/// final chunk (`include_usage` is set by rig's OpenAI providers). A stream
+/// that ends without it is an error, never a truncated success.
 async fn stream_rig<M>(
     model: &M,
     request: CompletionRequest,
@@ -98,11 +99,22 @@ where
             sink.send(text.text).await;
         }
     }
+    // A stream that finished cleanly always ends with the provider's usage
+    // (the final usage chunk on Chat Completions, `response.completed` on the
+    // Responses wire). Rig turns a dropped connection and an ignored
+    // `response.failed` / `response.incomplete` event into a normal end with
+    // zeroed usage, so zero usage means the answer is truncated or empty and
+    // must not be returned as a success.
     let usage = stream
         .response
         .as_ref()
         .and_then(|response| response.token_usage())
-        .unwrap_or_else(Usage::new);
+        .filter(|usage| usage.total_tokens > 0 || usage.input_tokens > 0 || usage.output_tokens > 0)
+        .ok_or_else(|| {
+            CompletionError::ResponseError(
+                "the provider stream ended without reporting completion".to_string(),
+            )
+        })?;
     Ok(CompletionResponse {
         choice: stream.choice,
         usage,
