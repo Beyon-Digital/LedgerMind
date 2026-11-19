@@ -38,6 +38,8 @@ pub const MAX_SCOPE_CHARS: usize = 128;
 pub const MEMORY_DOCUMENT_TYPE: &str = "AGENT_MEMORY";
 /// Command type for the memory-record envelope routed through `uow::execute`.
 pub const OP_MEMORY_RECORD: &str = "agent.memory.record";
+/// A person removes one of their own memory notes from Copilot.
+pub const OP_MEMORY_FORGET: &str = "agent.memory.forget";
 /// The existing copilot tool this lane bridges onto bound approvals (§16.3).
 pub const JOURNAL_TOOL: &str = "submit_journal_entry";
 /// The taxed-entry copilot tool — already expanded into journal lines by the
@@ -211,6 +213,11 @@ pub struct MemoryNote {
     pub source_citations: Vec<String>,
     /// Citation of the superseded note, when this one replaces one.
     pub supersedes: Option<String>,
+    /// Who wrote it: `person`, `model`, or `unknown` for notes recorded before
+    /// provenance was kept.
+    pub origin: String,
+    /// The row's version, so a person can forget it with `expected_version`.
+    pub row_version: i32,
 }
 
 // ---------------------------------------------------------------------------

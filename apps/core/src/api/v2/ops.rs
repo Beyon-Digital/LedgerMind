@@ -12,6 +12,7 @@ pub static OPS: &[&str] = &[
     "agent.automation.suspend",
     "agent.eval.dataset.register",
     "agent.eval.run.queue",
+    "agent.memory.forget",
     "agent.memory.record",
     "assets.asset.capitalize",
     "assets.asset.dispose",
@@ -955,6 +956,13 @@ pub static INVENTORY: &[(&str, &str, &str, &str, &str)] = &[
         "copilot_finance",
         "mounted_command",
         "/api/v2/finance/commands/agent.eval.run.queue",
+        "",
+    ),
+    (
+        "agent.memory.forget",
+        "copilot_finance",
+        "mounted_command",
+        "/api/v2/finance/commands/agent.memory.forget",
         "",
     ),
     (
@@ -2955,6 +2963,11 @@ pub static READS: &[(&str, &str, &str)] = &[
         "copilot",
         "list_automations",
         "/api/v2/finance/reads/copilot/list_automations",
+    ),
+    (
+        "copilot",
+        "list_my_memory_notes",
+        "/api/v2/finance/reads/copilot/list_my_memory_notes",
     ),
     (
         "copilot",

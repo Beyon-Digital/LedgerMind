@@ -21,6 +21,8 @@ caller's resolved context, returning `{ok, data}`. Lists return
 |---|---|---|
 | `commercial/search_parties` | `q`, `role` (CUSTOMER, VENDOR, PAYEE), `status` (ACTIVE default, INACTIVE, ANY), `limit`, `cursor` | `party:read`, `party:write` |
 | `commercial/get_party` | `party_id` | same |
+| `commercial/find_party_duplicates` | `name`, `email`, `tax_id`, `exclude_party_id` | `party:read`, `party:write` |
+| `commercial/preview_party_import` | POST body `{rows}` (up to 500 parsed CSV rows) | `party:read`, `party:write` |
 | `commercial/list_beneficiaries` | `party_id`, `status` | same |
 | `commercial/list_payment_terms` | none | same |
 | `commercial/list_headers` | `kind`, `status` (DRAFT, ISSUED, VOID), `party_id`, `from`, `to`, `q`, `limit`, `cursor` | `party:read`, `invoice:draft`, `bill:draft`, `report:export` |
@@ -48,6 +50,18 @@ Notes:
   the same kind, and marking a channel primary demotes the other primary channel of
   the same type. `default_payment_terms_id` on create or update must name a
   `payment_terms` row of the entity.
+* `get_party` also returns `credit_limit` (four-digit decimal text), `default_currency`,
+  `tax_treatment`, `warnings` (`state_mismatch`, `missing_gstin`; never blocking), each
+  GSTIN's `state_name`, `pan` and `checksum_valid`, `duplicates` (other live parties
+  sharing a tax number, email or normalized name, with `reasons`), `merged_into`
+  (set when the party was merged away; it is inactive and read-only) and `merged_from`.
+* `find_party_duplicates` is the same lookup for a draft that is not saved yet. A
+  normalized name ignores case, punctuation, spacing and legal suffixes (`Pvt Ltd`,
+  `Private Limited`, `LLP`, `Inc`, and similar).
+* `list_contacts` is canonical only: it reads `parties` and no longer the legacy
+  `contacts` table, and it omits parties merged into another. Clients do not run
+  `commercial.contacts.import` on load. `list_headers`, AR and AP party filters
+  match the surviving party and every id merged into it.
 * `list_beneficiaries` never returns the sealed reference or detail hash.
 * `list_headers` includes DRAFT documents. A draft's header totals are zero until
   issue, so each row also carries `lines_gross_total`.
@@ -57,6 +71,63 @@ Notes:
   MALFORMED, DUPLICATE) so an import can be reviewed.
 
 ## Commands
+
+### `commercial.party.update` additions (`party:write`)
+
+`clear_fields` (`credit_limit`, `default_currency`, `tax_treatment`,
+`default_payment_terms`), `remove_address_ids`, `remove_channel_ids` and
+`remove_tax_identities` (`[{jurisdiction, identity_type}]`) empty or delete the named
+data; naming a field that is also set is refused, and an id that is not the party's is
+`RESOURCE_NOT_FOUND` for the whole command. Status `ACTIVE` reactivates an inactive
+party, except one merged away. Tax numbers are normalized and checked per type;
+a refusal is `FORBIDDEN` with reason `invalid_tax_identity:<reason>`. A tax number
+already held by another live party is refused as `FORBIDDEN` `duplicate_party:<ids>`
+unless `acknowledge_duplicates` is true (also on `commercial.party.create`); similar
+names and emails only add `duplicate_name` / `duplicate_email` entries to the result's
+`warnings`.
+
+### `commercial.party.import_rows` and `commercial.party.bulk_update` (`party:write`)
+
+`preview_party_import` takes `{rows: [{row, name, roles, email?, phone?, tax_country?,
+tax_type?, tax_number?, address_line1?, address_city?, address_region?,
+address_postal_code?, address_country?, payment_terms?, credit_limit?,
+default_currency?, tax_treatment?, notes?}]}` and answers
+`{items: [{row, name, action, party_id, row_version, matched_name, changes, errors,
+warnings}], counts}` with `action` one of `create`, `update`, `duplicate`, `invalid`.
+It writes nothing. `import_rows` takes the rows a person confirmed, each with
+`action` (`create` or `update`) and, for updates, `party_id` and `expected_version`
+from the preview, and applies them in one transaction: a failing row (reason
+`import_row:<row>:<reason>`) fails the whole command. Blank cells never overwrite
+stored values and an import never renames a record. `bulk_update` takes
+`{parties: [{party_id, expected_version}], status?, add_roles?, remove_roles?,
+default_payment_terms_id?, default_currency?, tax_treatment?}` and returns
+`{updated, skipped: [{party_id, reason}]}`; a stale, merged or role-less-after-change
+party is skipped and the rest apply.
+
+### Item master: `commercial.catalog.upsert` additions and `commercial.catalog.link_stock` (`party:write`)
+
+`catalog.upsert` takes optional `hsn_sac` (4, 6 or 8 digits) and `tax_category` (a
+lowercase slug of at most 31 characters); an absent field leaves the stored value, an
+empty string clears it, and a malformed one is `FORBIDDEN` (`invalid_hsn_sac`,
+`invalid_tax_category`). `list_catalog_items` returns `hsn_sac`, `tax_category`,
+`inv_item_id`, `stock_name` and `prices` (the current BASE-list price per currency, as
+exact decimal text); `inventory/list_items` returns the reverse `catalog_item_id`.
+`link_stock` is `{catalog_item_id, inv_item_id | null, expected_version}`: it links or
+unlinks the stock item an item is tracked as. The stock item must exist in the entity,
+carry the same SKU, and not be linked to another catalog item (the database enforces
+one catalog item per stock item); a service cannot be linked. Editing an item never
+changes a document line: lines keep their own description and price and the id of the
+item they were entered from.
+
+### `commercial.party.merge` (`party:write`)
+
+`{source_party_id, target_party_id, expected_source_version, expected_target_version}`.
+Records an alias from the source to the target, sets the source inactive and read-only,
+and copies to the target whatever it lacks: open roles, contact channels, addresses,
+tax numbers (the target's own value wins) and empty commercial fields. Nothing posted
+changes. Refused when the ids are equal, a version is stale, either party is already
+merged, or the target is inactive. A draft document started on a merged-away id is
+created on the survivor.
 
 ### `commercial.bank_detail.store` (`party:write`)
 

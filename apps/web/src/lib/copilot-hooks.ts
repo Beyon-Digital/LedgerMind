@@ -17,6 +17,7 @@ import {
   type StartRunBody,
 } from "./copilot-api";
 import { subscribeRunEvents } from "./copilot-events";
+import { forgetMemoryNote, listMemoryNotes, type MemoryNote } from "./copilot-memory";
 import { stale, workspaceKeys } from "./query";
 
 const tenant = () => activeTenantId() ?? "default";
@@ -230,4 +231,25 @@ export function useSendMessage(conversationId: string) {
     sendMode: (message: string, mode: RunMode, opts: Omit<StartRunBody, "message" | "mode"> = {}) =>
       startRun.mutateAsync({ message, mode, ...opts }),
   };
+}
+
+/** The caller's own saved Copilot notes (never anyone else's). */
+export function useCopilotMemoryNotes() {
+  const t = tenant();
+  return useQuery({
+    queryKey: workspaceKeys.copilotMemoryNotes(t),
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listMemoryNotes({ signal }),
+  });
+}
+
+/** Forget one note. Always refetches afterwards: on success the row goes, on a
+ * conflict the list shows what changed. */
+export function useForgetMemoryNote(): UseMutationResult<void, Error, MemoryNote> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (note: MemoryNote) => forgetMemoryNote(note),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotMemoryNotes(tenant()) }),
+  });
 }

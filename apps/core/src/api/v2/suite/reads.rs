@@ -11,10 +11,11 @@
 //! Rows are produced by Postgres (`to_jsonb`) so the response keys are the SQL
 //! column aliases written below.
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
-use axum::routing::get;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::Router;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement, Value as DbValue};
@@ -34,6 +35,16 @@ pub static READS: &[(&str, &str, &str)] = &[
         "commercial",
         "get_party",
         "/api/v2/finance/reads/commercial/get_party",
+    ),
+    (
+        "commercial",
+        "preview_party_import",
+        "/api/v2/finance/reads/commercial/preview_party_import",
+    ),
+    (
+        "commercial",
+        "find_party_duplicates",
+        "/api/v2/finance/reads/commercial/find_party_duplicates",
     ),
     (
         "commercial",
@@ -152,11 +163,20 @@ SELECT p.party_id::text AS party_id,
        p.display_name, p.party_kind, p.status, p.external_ref, p.notes,
        p.row_version, p.created_at, p.updated_at,
        p.default_payment_terms_id::text AS default_payment_terms_id,
+       p.credit_limit::text AS credit_limit, p.default_currency, p.tax_treatment,
        (SELECT jsonb_build_object(
                    'payment_terms_id', t.payment_terms_id, 'code', t.code,
                    'label', t.label, 'due_days', t.due_days)
           FROM payment_terms t
          WHERE t.payment_terms_id = p.default_payment_terms_id) AS default_payment_terms,
+       (SELECT jsonb_build_object('party_id', al.target_party_id, 'display_name', tp.display_name)
+          FROM party_aliases al JOIN parties tp ON tp.party_id = al.target_party_id
+         WHERE al.alias_party_id = p.party_id) AS merged_into,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'party_id', al.alias_party_id, 'display_name', sp.display_name,
+                   'merged_at', al.merged_at) ORDER BY al.merged_at, al.alias_party_id)
+                 FROM party_aliases al JOIN parties sp ON sp.party_id = al.alias_party_id
+                WHERE al.target_party_id = p.party_id), '[]'::jsonb) AS merged_from,
        COALESCE((SELECT array_agg(pr.role ORDER BY pr.role)
                  FROM party_roles pr
                  WHERE pr.party_id = p.party_id AND pr.closed_at IS NULL), '{}') AS roles,
@@ -227,7 +247,7 @@ LEFT JOIN parties p ON p.party_id = h.party_id
 WHERE h.entity_id = $1::uuid
   AND ($2::text IS NULL OR h.document_kind = $2::text)
   AND ($3::text IS NULL OR h.status = $3::text)
-  AND ($4::text IS NULL OR h.party_id = $4::uuid)
+  AND ($4::text IS NULL OR h.party_id IN (SELECT party_family($4::uuid)))
   AND ($5::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) >= $5::date)
   AND ($6::text IS NULL OR COALESCE(h.issue_date, h.created_at::date) <= $6::date)
   AND ($7::text IS NULL
@@ -243,14 +263,25 @@ LIMIT $10
 pub const Q_LIST_CATALOG_ITEMS: ReadSql = ReadSql {
     name: "list_catalog_items",
     sql: r#"
-SELECT catalog_item_id::text AS catalog_item_id, sku, label, description,
-       item_kind, uom_code, status, row_version
-FROM catalog_items
-WHERE entity_id = $1::uuid
-  AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::text IS NULL OR item_kind = $3::text)
-  AND ($4::text IS NULL OR sku ILIKE $4::text OR label ILIKE $4::text)
-  AND ($5::text IS NULL OR (sku, catalog_item_id::text) > ($5::text, $6::text))
+SELECT c.catalog_item_id::text AS catalog_item_id, c.sku, c.label, c.description,
+       c.item_kind, c.uom_code, c.status, c.row_version,
+       c.hsn_sac, c.tax_category, c.inv_item_id::text AS inv_item_id,
+       (SELECT i.name FROM inv_items i WHERE i.item_id = c.inv_item_id) AS stock_name,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                   'currency', x.currency, 'unit_price', x.unit_price::text)
+                 ORDER BY x.currency)
+                 FROM (SELECT DISTINCT ON (p.currency) p.currency, p.unit_price
+                         FROM prices p
+                        WHERE p.catalog_item_id = c.catalog_item_id AND p.price_list = 'BASE'
+                          AND p.valid_from <= CURRENT_DATE
+                          AND (p.valid_to IS NULL OR p.valid_to >= CURRENT_DATE)
+                        ORDER BY p.currency, p.valid_from DESC) x), '[]'::jsonb) AS prices
+FROM catalog_items c
+WHERE c.entity_id = $1::uuid
+  AND ($2::text IS NULL OR c.status = $2::text)
+  AND ($3::text IS NULL OR c.item_kind = $3::text)
+  AND ($4::text IS NULL OR c.sku ILIKE $4::text OR c.label ILIKE $4::text)
+  AND ($5::text IS NULL OR (c.sku, c.catalog_item_id::text) > ($5::text, $6::text))
 LIMIT $7
 "#,
     order: "sku, catalog_item_id",
@@ -296,6 +327,8 @@ pub const Q_LIST_ITEMS: ReadSql = ReadSql {
     name: "list_items",
     sql: r#"
 SELECT i.item_id::text AS item_id, i.sku, i.name, i.base_uom, i.lifecycle, i.row_version,
+       (SELECT c.catalog_item_id::text FROM catalog_items c
+         WHERE c.inv_item_id = i.item_id) AS catalog_item_id,
        COALESCE((SELECT SUM(b.qty_physical) FROM inv_stock_balances b
                   WHERE b.entity_id = i.entity_id AND b.item_id = i.item_id), 0)::text AS qty_on_hand,
        COALESCE((SELECT SUM(b.qty_reserved) FROM inv_stock_balances b
@@ -541,7 +574,168 @@ async fn get_party(
                 vec![s(r.entity().to_string()), s(party_id.to_string())],
             )
             .await?;
-            wire::found(items.into_iter().next())
+            let mut item = items.into_iter().next().map(with_derived_party_facts);
+            if let Some(row) = item.as_mut() {
+                // A merged-away party lists no duplicates; others show who they look like.
+                let merged = row.get("merged_into").is_some_and(|m| !m.is_null());
+                row["duplicates"] = if merged {
+                    json!([])
+                } else {
+                    duplicates_json(tx, r.entity(), party_id).await?
+                };
+            }
+            wire::found(item)
+        })
+    })
+    .await
+}
+
+/// Adds what Postgres cannot compute: for each GSTIN its state and PAN, and the
+/// record's warnings (spec party-item-data 2.3, 2.4). Pure over the row.
+pub fn with_derived_party_facts(mut row: Value) -> Value {
+    use crate::finance::commercial::master_data::validate as v;
+    let mut facts = v::PartyFacts {
+        tax_treatment: row
+            .get("tax_treatment")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        ..Default::default()
+    };
+    if let Some(ids) = row.get_mut("tax_identities").and_then(Value::as_array_mut) {
+        for id in ids.iter_mut() {
+            let field = |k: &str| id.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let (j, t, val) = (
+                field("jurisdiction"),
+                field("identity_type"),
+                field("identity_value"),
+            );
+            if j == "IN" && t.eq_ignore_ascii_case("GSTIN") {
+                if let Some((code, pan)) = v::gstin_parts(&val) {
+                    id["state_code"] = json!(code);
+                    id["state_name"] = json!(v::state_name(code));
+                    id["pan"] = json!(pan);
+                    id["checksum_valid"] = json!(true);
+                } else {
+                    id["checksum_valid"] = json!(false);
+                }
+            }
+            facts.identities.push((j, t, val));
+        }
+    }
+    if let Some(addrs) = row.get("addresses").and_then(Value::as_array) {
+        for a in addrs {
+            let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+            facts.addresses.push((
+                s("address_id").unwrap_or_default(),
+                s("country_code").unwrap_or_default(),
+                s("region"),
+            ));
+        }
+    }
+    row["warnings"] =
+        crate::finance::commercial::master_data::service::warnings_json(&v::warnings(&facts));
+    row
+}
+
+fn duplicate_json(m: &crate::finance::commercial::master_data::DuplicateMatch) -> Value {
+    json!({
+        "party_id": m.party_id.to_string(),
+        "display_name": m.display_name,
+        "status": m.status.as_str(),
+        "reasons": m.reasons,
+        "email": m.email,
+        "tax_id": m.tax_id,
+        "row_version": m.row_version,
+    })
+}
+
+/// Duplicate candidates of a stored party (spec party-item-data 3.3).
+async fn duplicates_json(
+    tx: &DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    party_id: uuid::Uuid,
+) -> Result<Value, ApiErr> {
+    use crate::finance::commercial::master_data::parties as pd;
+    let probe = pd::probe_of(tx, party_id).await?;
+    let found = pd::find_duplicates(tx, entity_id, &probe, Some(party_id)).await?;
+    Ok(Value::Array(found.iter().map(duplicate_json).collect()))
+}
+
+/// `commercial/find_party_duplicates` — parties that look like a draft
+/// (`name`, `email`, `tax_id`), optionally excluding one (`exclude_party_id`).
+/// Used by forms to warn before saving.
+async fn find_party_duplicates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            use crate::finance::commercial::master_data::{parties as pd, validate};
+            let probe = pd::DuplicateProbe {
+                name: r.q_string("name")?,
+                emails: r.q_string("email")?.into_iter().collect(),
+                tax_ids: r
+                    .q_string("tax_id")?
+                    .map(|t| vec![validate::normalize_identity_value(&t)])
+                    .unwrap_or_default(),
+            };
+            let exclude = r.q_uuid("exclude_party_id")?;
+            let found = pd::find_duplicates(tx, r.entity(), &probe, exclude).await?;
+            Ok(wire::paged(
+                found.iter().map(duplicate_json).collect(),
+                None,
+            ))
+        })
+    })
+    .await
+}
+
+/// `commercial/preview_party_import` — classify the rows of a CSV import
+/// WITHOUT writing: `create`, `update` (with the fields that would change),
+/// `duplicate` or `invalid`. A read, so it runs in a read-only transaction; the
+/// parsed rows travel in a POST body because they do not fit a query string.
+async fn preview_party_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use crate::finance::commercial::master_data::import::{self, ImportRow, MAX_ROWS};
+    let rows: Result<Vec<ImportRow>, ApiErr> = serde_json::from_slice::<Value>(&body)
+        .map_err(|_| ApiErr::invalid_field("body", "expected_json"))
+        .and_then(|v| {
+            let items = v
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ApiErr::invalid_field("rows", "expected_array"))?;
+            if items.is_empty() || items.len() > MAX_ROWS {
+                return Err(ApiErr::invalid_field("rows", "batch_size"));
+            }
+            items
+                .iter()
+                .map(ImportRow::from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| ApiErr::invalid_field("rows", e))
+        });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    wire::read_tx(state, headers, Map::new(), move |r, tx| {
+        Box::pin(async move {
+            need_any(r, PARTY_READ)?;
+            let items = import::preview(tx, r.entity(), &rows).await?;
+            let count = |action: &str| items.iter().filter(|i| i.action == action).count();
+            Ok(json!({
+                "items": items.iter().map(import::PreviewItem::to_json).collect::<Vec<_>>(),
+                "counts": {
+                    "create": count("create"),
+                    "update": count("update"),
+                    "duplicate": count("duplicate"),
+                    "invalid": count("invalid"),
+                },
+            }))
         })
     })
     .await
@@ -1058,6 +1252,14 @@ pub fn router() -> Router<AppState> {
             get(search_parties),
         )
         .route("/api/v2/finance/reads/commercial/get_party", get(get_party))
+        .route(
+            "/api/v2/finance/reads/commercial/find_party_duplicates",
+            get(find_party_duplicates),
+        )
+        .route(
+            "/api/v2/finance/reads/commercial/preview_party_import",
+            post(preview_party_import),
+        )
         .route(
             "/api/v2/finance/reads/commercial/list_beneficiaries",
             get(list_beneficiaries),

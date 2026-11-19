@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -16,12 +16,11 @@ import { activeTenantId } from "../../lib/active-workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { accountingApi, type Contact } from "../../lib/accounting-api";
 import { navigate } from "../../lib/router";
+import { findPartyDuplicates } from "../suite/api";
+import { DuplicateList, recordHref } from "./PartyDuplicates";
+import { PartyBulkDialog } from "./PartyBulkDialog";
+import { PartyImportDialog } from "./PartyImportDialog";
 import { queryError } from "../../lib/ui-hooks";
-
-/** The record page a party opens on: details, addresses, tax numbers, terms. */
-function recordHref(kind: "CUSTOMER" | "VENDOR", partyId: string): string {
-  return `/app/tools/${kind === "CUSTOMER" ? "customers" : "vendors"}/${encodeURIComponent(partyId)}`;
-}
 
 /** Creates the party with the basics, then opens its record so the rest
  * (addresses, tax numbers, terms, bank details) is added where it is shown. */
@@ -41,6 +40,21 @@ function ContactEditor({
   const [phone, setPhone] = useState("");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
+  // Look for similar records once typing pauses; a match is a heads-up, never a block.
+  const [probe, setProbe] = useState({ name: "", email: "" });
+  useEffect(() => {
+    const timer = setTimeout(() => setProbe({ name: name.trim(), email: email.trim() }), 300);
+    return () => clearTimeout(timer);
+  }, [name, email]);
+  const similar = useQuery({
+    queryKey: [...workspaceKeys.contacts(activeTenantId() ?? "default"), "similar", probe],
+    enabled: probe.name.length >= 2 || probe.email.includes("@"),
+    queryFn: ({ signal }) =>
+      findPartyDuplicates(
+        { name: probe.name || undefined, email: probe.email || undefined },
+        { signal },
+      ),
+  });
   const queryClient = useQueryClient();
   const save = useMutation({
     mutationFn: () => accountingApi.createContact({ kind, name, email, phone, notes }),
@@ -113,6 +127,14 @@ function ContactEditor({
             placeholder="Payment terms, context…"
           />
         </FormField>
+        {similar.data && similar.data.length > 0 ? (
+          <div role="status" className="flex flex-col gap-2">
+            <Text variant="small">
+              Similar records already exist. Check before creating another.
+            </Text>
+            <DuplicateList items={similar.data} kind={kind} />
+          </div>
+        ) : null}
         {error ? (
           <Surface tone="secondary" radius="md" style={{ padding: 10 }} role="alert">
             <Text variant="small" style={{ color: "var(--lm-danger-default)" }}>
@@ -141,6 +163,10 @@ export function ContactsPage({
   singular: string;
 }): React.JSX.Element {
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState(false);
   const [search, setSearch] = useState("");
   const queryClient = useQueryClient();
   const contactsQuery = useQuery({
@@ -150,6 +176,10 @@ export function ContactsPage({
   });
   const deactivate = useMutation({
     mutationFn: (contact: Contact) => accountingApi.deactivateContact(contact),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
+  });
+  const reactivate = useMutation({
+    mutationFn: (contact: Contact) => accountingApi.updateContact(contact, { is_active: true }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceKeys.contacts(tenant) }),
   });
   const contacts = (contactsQuery.data?.contacts ?? []).filter(
@@ -165,11 +195,48 @@ export function ContactsPage({
         title={title}
         subtitle={description}
         actions={
-          <Button icon="plus" onClick={() => setCreating(true)}>
-            New {singular.toLowerCase()}
-          </Button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSelecting((on) => !on);
+                setSelected(new Set());
+              }}
+            >
+              {selecting ? "Stop selecting" : "Select"}
+            </Button>
+            <Button variant="secondary" onClick={() => setImporting(true)}>
+              Import CSV
+            </Button>
+            <Button icon="plus" onClick={() => setCreating(true)}>
+              New {singular.toLowerCase()}
+            </Button>
+          </div>
         }
       />
+      {selecting ? (
+        <div
+          role="status"
+          style={{ display: "flex", gap: 12, alignItems: "center", padding: "8px" }}
+        >
+          <Text variant="small">{selected.size} selected</Text>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              setSelected(
+                new Set(
+                  contacts.filter((c) => c.party_id != null).map((c) => c.party_id as string),
+                ),
+              )
+            }
+          >
+            Select all shown
+          </Button>
+          <Button variant="secondary" disabled={selected.size === 0} onClick={() => setBulk(true)}>
+            Edit selected
+          </Button>
+        </div>
+      ) : null}
       <DataCard
         title={title}
         subtitle={`${contacts.length} records`}
@@ -201,17 +268,36 @@ export function ContactsPage({
               label: contact.is_active ? "Active" : "Inactive",
               tone: contact.is_active ? "success" : "neutral",
             }}
+            trailingTop={
+              selecting && contact.party_id != null ? (
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${contact.name}`}
+                  checked={selected.has(contact.party_id)}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) =>
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(contact.party_id as string);
+                      else next.delete(contact.party_id as string);
+                      return next;
+                    })
+                  }
+                />
+              ) : undefined
+            }
             trailingBottom={
-              contact.is_active && contact.party_id != null ? (
+              contact.party_id != null ? (
                 <button
                   type="button"
                   className="fu-link"
                   onClick={(e) => {
                     e.stopPropagation();
-                    deactivate.mutate(contact);
+                    if (contact.is_active) deactivate.mutate(contact);
+                    else reactivate.mutate(contact);
                   }}
                 >
-                  Deactivate
+                  {contact.is_active ? "Deactivate" : "Reactivate"}
                 </button>
               ) : undefined
             }
@@ -223,6 +309,24 @@ export function ContactsPage({
           />
         ))}
       </DataCard>
+      {importing ? (
+        <PartyImportDialog kind={kind} open onOpenChange={(o) => !o && setImporting(false)} />
+      ) : null}
+      {bulk ? (
+        <PartyBulkDialog
+          open
+          parties={contacts
+            .filter((c) => c.party_id != null && selected.has(c.party_id))
+            .map((c) => ({ party_id: c.party_id as string, row_version: c.row_version as number }))}
+          onOpenChange={(o) => {
+            if (!o) {
+              setBulk(false);
+              setSelected(new Set());
+              setSelecting(false);
+            }
+          }}
+        />
+      ) : null}
       {creating ? (
         <ContactEditor open kind={kind} singular={singular} onClose={() => setCreating(false)} />
       ) : null}

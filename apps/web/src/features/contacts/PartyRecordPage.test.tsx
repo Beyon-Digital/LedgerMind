@@ -21,6 +21,13 @@ const PARTY: PartyRecord = {
   row_version: 4,
   roles: ["CUSTOMER"],
   default_payment_terms_id: "terms-30",
+  credit_limit: "125000.5000",
+  default_currency: "INR",
+  tax_treatment: "REGISTERED",
+  warnings: [],
+  duplicates: [],
+  merged_into: null,
+  merged_from: [],
   default_payment_terms: {
     payment_terms_id: "terms-30",
     code: "NET30",
@@ -237,5 +244,201 @@ describe("PartyRecordPage", () => {
     mount();
     expect(await screen.findByRole("heading", { name: "Bank details" })).toBeTruthy();
     expect(await screen.findByText(/No bank details yet/)).toBeTruthy();
+  });
+
+  it("shows tax treatment, credit limit, the state a GSTIN carries and the things to check", async () => {
+    party = {
+      ...PARTY,
+      warnings: [
+        {
+          code: "state_mismatch",
+          message: "The GSTIN is registered in Maharashtra but this address is in Karnataka.",
+          address_id: "addr-1",
+        },
+      ],
+      tax_identities: [
+        {
+          ...PARTY.tax_identities[0]!,
+          state_code: "27",
+          state_name: "Maharashtra",
+          checksum_valid: true,
+        },
+      ],
+    };
+    mount();
+    expect(await screen.findByText("Registered")).toBeTruthy();
+    expect(screen.getByText("INR 1,25,000.50")).toBeTruthy();
+    expect(screen.getByText(/Registered in Maharashtra/)).toBeTruthy();
+    const list = screen.getByRole("list", { name: "Things to check" });
+    expect(
+      within(list).getByText(/registered in Maharashtra but this address is in Karnataka/),
+    ).toBeTruthy();
+  });
+
+  it("sends the commercial fields and blocks a credit limit with too many decimals", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Edit details" }))[0] as HTMLElement,
+    );
+    const dialog = await screen.findByRole("dialog");
+    const limit = within(dialog).getByLabelText(/Credit limit/);
+    await user.clear(limit);
+    await user.type(limit, "1.00001");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText(/at most four decimals/)).toBeTruthy();
+    expect(sent).toHaveLength(0);
+    await user.clear(limit);
+    await user.type(limit, "300000.25");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload.credit_limit).toBe("300000.25");
+    expect(sent[0]?.payload).not.toHaveProperty("tax_treatment");
+  });
+
+  it("explains in a sentence why a tax number was refused", async () => {
+    const user = userEvent.setup();
+    reply = () =>
+      json({
+        receipt: { state: "DENIED", error_reason: "invalid_tax_identity:gstin_invalid" },
+        effects: [],
+      });
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Add tax number" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Number/), "27AAPFU0939F1ZA");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(await within(dialog).findByText(/not a valid GSTIN/)).toBeTruthy();
+  });
+
+  it("lists possible duplicates and merges one into this record", async () => {
+    const user = userEvent.setup();
+    party = {
+      ...PARTY,
+      duplicates: [
+        {
+          party_id: "party-2",
+          display_name: "Acme Traders Pvt Ltd",
+          status: "ACTIVE",
+          reasons: ["tax_id", "name"],
+          email: null,
+          tax_id: "27AAPFU0939F1ZV",
+          row_version: 7,
+        },
+      ],
+    };
+    mount();
+    expect(await screen.findByText("same tax number, similar name")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Merge Acme Traders Pvt Ltd" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Nothing already posted changes/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.op).toBe("commercial.party.merge");
+    expect(sent[0]?.payload).toEqual({
+      source_party_id: "party-2",
+      target_party_id: "party-1",
+      expected_source_version: 7,
+      expected_target_version: 4,
+    });
+  });
+
+  it("can keep the other record instead", async () => {
+    const user = userEvent.setup();
+    party = {
+      ...PARTY,
+      duplicates: [
+        {
+          party_id: "party-2",
+          display_name: "Acme Traders Pvt Ltd",
+          status: "ACTIVE",
+          reasons: ["name"],
+          email: null,
+          tax_id: null,
+          row_version: 7,
+        },
+      ],
+    };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Merge Acme Traders Pvt Ltd" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: "Acme Traders Pvt Ltd" }));
+    await user.click(within(dialog).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload.source_party_id).toBe("party-1");
+    expect(sent[0]?.payload.target_party_id).toBe("party-2");
+  });
+
+  it("removes an address by id after confirming", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: /Remove shipping address 9 Dock Lane/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Issued documents keep the address/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload.remove_address_ids).toEqual(["addr-2"]);
+    expect(sent[0]?.payload.expected_version).toBe(4);
+  });
+
+  it("clears a credit limit and terms that were set", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Edit details" }))[0] as HTMLElement,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await user.clear(within(dialog).getByLabelText(/Credit limit/));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload.clear_fields).toEqual(["credit_limit"]);
+    expect(sent[0]?.payload).not.toHaveProperty("credit_limit");
+  });
+
+  it("shows a merged record as read-only with a link to the survivor", async () => {
+    party = {
+      ...PARTY,
+      status: "INACTIVE",
+      merged_into: { party_id: "party-9", display_name: "Acme Group" },
+    };
+    mount();
+    expect(await screen.findByText(/This record was merged into/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Acme Group" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reactivate" })).toBeNull();
+  });
+
+  it("reactivates an inactive record", async () => {
+    const user = userEvent.setup();
+    party = { ...PARTY, status: "INACTIVE" };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Reactivate" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.payload.status).toBe("ACTIVE");
+  });
+
+  it("offers Save anyway when another record has the same tax number", async () => {
+    const user = userEvent.setup();
+    let calls = 0;
+    reply = () => {
+      calls += 1;
+      return calls === 1
+        ? json({
+            receipt: { state: "DENIED", error_reason: "duplicate_party:party-2" },
+            effects: [],
+          })
+        : json({ receipt: { state: "SUCCEEDED", result: { row_version: 5 } }, effects: [] });
+    };
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Add tax number" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText(/Number/), "AAPFU0939F");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Save anyway" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[0]?.payload).not.toHaveProperty("acknowledge_duplicates");
+    expect(sent[1]?.payload.acknowledge_duplicates).toBe(true);
   });
 });

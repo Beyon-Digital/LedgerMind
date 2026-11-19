@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::error::MasterDataError;
 use super::types::{
-    AccountRoleSpec, BeneficiaryRevisionSpec, BeneficiarySpec, CatalogItemSpec, ContactMapSpec,
-    ImportSpec, PartyCreateSpec, PartyUpdateSpec, TermsSpec,
+    AccountRoleSpec, BeneficiaryRevisionSpec, BeneficiarySpec, CatalogItemSpec, CatalogLinkSpec,
+    ContactMapSpec, ImportSpec, PartyCreateSpec, PartyMergeSpec, PartyUpdateSpec, TermsSpec,
 };
 use crate::db::DbRegistry;
 use crate::finance::authorization::{capability, ResolvedExecutionContext};
@@ -25,16 +25,21 @@ use crate::finance::commands::uow::Execution;
 /// Command-type vocabulary (the `command_type` on receipts).
 pub const OP_PARTY_CREATE: &str = "commercial.party.create";
 pub const OP_PARTY_UPDATE: &str = "commercial.party.update";
+pub const OP_PARTY_MERGE: &str = "commercial.party.merge";
+pub const OP_PARTY_IMPORT_ROWS: &str = "commercial.party.import_rows";
+pub const OP_PARTY_BULK_UPDATE: &str = "commercial.party.bulk_update";
 pub const OP_BENEFICIARY_REGISTER: &str = "commercial.beneficiary.register";
 pub const OP_BENEFICIARY_REVISE: &str = "commercial.beneficiary.revise";
 pub const OP_CONTACT_MAP: &str = "commercial.contact.map";
 pub const OP_CONTACTS_IMPORT: &str = "commercial.contacts.import";
 pub const OP_TERMS_UPSERT: &str = "commercial.terms.upsert";
 pub const OP_CATALOG_UPSERT: &str = "commercial.catalog.upsert";
+pub const OP_CATALOG_LINK_STOCK: &str = "commercial.catalog.link_stock";
 pub const OP_ACCOUNT_ROLE_MAP: &str = "commercial.account_role.map";
 
 const EFFECT_PARTY: &str = "PARTY";
 const EFFECT_PARTY_ROLE: &str = "PARTY_ROLE";
+const EFFECT_PARTY_ALIAS: &str = "PARTY_ALIAS";
 const EFFECT_BENEFICIARY: &str = "BENEFICIARY";
 const EFFECT_BENEFICIARY_REVISION: &str = "BENEFICIARY_REVISION";
 const EFFECT_CONTACT_MAP: &str = "CONTACT_MAP";
@@ -92,6 +97,24 @@ fn opt_uuid_v(v: Option<Uuid>) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
+/// Warnings as the wire shape clients render: a stable `code`, a sentence and,
+/// for an address warning, the address it is about.
+pub fn warnings_json(warnings: &[super::validate::Warning]) -> serde_json::Value {
+    serde_json::Value::Array(
+        warnings
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "code": w.code,
+                    "message": w.message,
+                    "address_id": w.address_id,
+                    "party_ids": w.party_ids,
+                })
+            })
+            .collect(),
+    )
+}
+
 fn require_party_write(ctx: &ResolvedExecutionContext) -> Result<(), MasterDataError> {
     if !ctx.has_capability(capability::PARTY_WRITE) {
         return Err(MasterDataError::forbidden("capability:party:write"));
@@ -110,6 +133,7 @@ pub async fn create_party(
     spec: PartyCreateSpec,
 ) -> Result<Execution, MasterDataError> {
     require_party_write(ctx)?;
+    let acknowledge = spec.acknowledge_duplicates;
     let echo = serde_json::json!({
         "display_name": spec.display_name,
         "party_kind": spec.party_kind.as_str(),
@@ -125,12 +149,33 @@ pub async fn create_party(
             let roles = super::parties::live_roles(tx, party.party_id)
                 .await
                 .map_err(MasterDataError::into_command)?;
+            let mut warnings = super::parties::warnings_for(tx, party.party_id)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            if !adopted {
+                warnings.extend(
+                    super::parties::check_duplicates(
+                        tx,
+                        inv.context.entity_id(),
+                        party.party_id,
+                        super::parties::Touched {
+                            name: true,
+                            email: true,
+                            tax: true,
+                        },
+                        acknowledge,
+                    )
+                    .await
+                    .map_err(MasterDataError::into_command)?,
+                );
+            }
             let result = serde_json::json!({
                 "party_id": party.party_id.to_string(),
                 "adopted": adopted,
                 "status": party.status.as_str(),
                 "row_version": party.row_version,
                 "roles": roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+                "warnings": warnings_json(&warnings),
             });
             let mut effects = vec![effect(
                 EFFECT_PARTY,
@@ -172,6 +217,16 @@ pub async fn update_party(
         resource_id: spec.party_id.to_string(),
         expected_version: Some(spec.expected_version),
     };
+    let acknowledge = spec.acknowledge_duplicates;
+    // Only what this update touches is checked for duplicates.
+    let touched = super::parties::Touched {
+        name: spec.display_name.is_some(),
+        email: spec
+            .channels
+            .iter()
+            .any(|c| c.channel == super::types::ChannelKind::Email),
+        tax: !spec.tax_identities.is_empty(),
+    };
     let echo = serde_json::json!({
         "party_id": spec.party_id.to_string(),
         "expected_version": spec.expected_version,
@@ -189,11 +244,26 @@ pub async fn update_party(
             let roles = super::parties::live_roles(tx, party.party_id)
                 .await
                 .map_err(MasterDataError::into_command)?;
+            let mut warnings = super::parties::warnings_for(tx, party.party_id)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            warnings.extend(
+                super::parties::check_duplicates(
+                    tx,
+                    inv.context.entity_id(),
+                    party.party_id,
+                    touched,
+                    acknowledge,
+                )
+                .await
+                .map_err(MasterDataError::into_command)?,
+            );
             let result = serde_json::json!({
                 "party_id": party.party_id.to_string(),
                 "status": party.status.as_str(),
                 "row_version": party.row_version,
                 "roles": roles.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+                "warnings": warnings_json(&warnings),
             });
             Ok(uow::succeeded(
                 result,
@@ -432,6 +502,219 @@ pub async fn import_contacts(
     .map_err(MasterDataError::from)
 }
 
+/// `commercial.party.merge` — fold `source` into `target`: alias, union of the
+/// source's roles, contact channels, addresses and tax identities onto the
+/// target, source set inactive. Nothing posted is rewritten. Audited before it
+/// is applied, like every command through `uow::execute`.
+pub async fn merge_parties(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: PartyMergeSpec,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let target = CommandTarget {
+        resource_kind: "parties".to_string(),
+        resource_id: spec.target_party_id.to_string(),
+        expected_version: Some(spec.expected_target_version),
+    };
+    let echo = serde_json::json!({
+        "source_party_id": spec.source_party_id.to_string(),
+        "target_party_id": spec.target_party_id.to_string(),
+        "expected_source_version": spec.expected_source_version,
+        "expected_target_version": spec.expected_target_version,
+    });
+    let env = envelope(ctx, OP_PARTY_MERGE, idempotency_key, echo, Some(target));
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let report = super::merge::merge(tx, &inv, &spec)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "source_party_id": spec.source_party_id.to_string(),
+                "target_party_id": spec.target_party_id.to_string(),
+                "roles_copied": report.roles_copied,
+                "channels_copied": report.channels_copied,
+                "addresses_copied": report.addresses_copied,
+                "tax_identities_copied": report.tax_identities_copied,
+                "tax_identities_conflicting": report.tax_identities_conflicting,
+            });
+            Ok(uow::succeeded(
+                result,
+                vec![
+                    bid("parties", spec.target_party_id),
+                    bid("parties", spec.source_party_id),
+                ],
+                vec![
+                    effect(
+                        EFFECT_PARTY,
+                        format!("party:{}", spec.target_party_id),
+                        None,
+                        Some(spec.target_party_id.to_string()),
+                    ),
+                    effect(
+                        EFFECT_PARTY_ALIAS,
+                        format!("party-alias:{}", spec.source_party_id),
+                        None,
+                        Some(spec.source_party_id.to_string()),
+                    ),
+                ],
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.party.import_rows` — import the rows a person confirmed after the
+/// preview, all in one transaction (the file is imported whole or not at all).
+/// `echo` is the request payload, so a replay with different rows under the
+/// same key is a conflict, not a silent reuse.
+pub async fn import_party_rows(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    echo: serde_json::Value,
+    rows: Vec<super::import::CommitRow>,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let env = envelope(ctx, OP_PARTY_IMPORT_ROWS, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let report = super::import::apply(tx, &inv, &rows)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "created": report.created,
+                "updated": report.updated,
+                "unchanged": report.unchanged,
+                "party_ids": report.party_ids.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+            });
+            let effects = report
+                .party_ids
+                .iter()
+                .map(|id| {
+                    effect(
+                        EFFECT_PARTY,
+                        format!("party:{id}"),
+                        None,
+                        Some(id.to_string()),
+                    )
+                })
+                .collect();
+            Ok(uow::succeeded(
+                result,
+                report
+                    .party_ids
+                    .iter()
+                    .map(|id| bid("parties", id))
+                    .collect(),
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.party.bulk_update` — one patch for many parties. A party whose
+/// version moved, or that cannot take the change, is skipped and reported.
+pub async fn bulk_update_parties(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    echo: serde_json::Value,
+    targets: Vec<(Uuid, i64)>,
+    patch: super::import::BulkPatch,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let env = envelope(ctx, OP_PARTY_BULK_UPDATE, idempotency_key, echo, None);
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let report = super::import::bulk_update(tx, &inv, &targets, &patch)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "updated": report.updated.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
+                "skipped": report.skipped.iter().map(|(id, reason)| {
+                    serde_json::json!({"party_id": id.to_string(), "reason": reason})
+                }).collect::<Vec<_>>(),
+            });
+            let effects = report
+                .updated
+                .iter()
+                .map(|id| {
+                    effect(
+                        EFFECT_PARTY,
+                        format!("party:{id}"),
+                        None,
+                        Some(id.to_string()),
+                    )
+                })
+                .collect();
+            Ok(uow::succeeded(
+                result,
+                report.updated.iter().map(|id| bid("parties", id)).collect(),
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
+/// `commercial.catalog.link_stock` — link a catalog item to its stock item (or
+/// unlink it). Audited before it is applied like every command.
+pub async fn link_catalog_stock(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: CatalogLinkSpec,
+) -> Result<Execution, MasterDataError> {
+    require_party_write(ctx)?;
+    let target = CommandTarget {
+        resource_kind: "catalog_items".to_string(),
+        resource_id: spec.catalog_item_id.to_string(),
+        expected_version: Some(spec.expected_version),
+    };
+    let echo = serde_json::json!({
+        "catalog_item_id": spec.catalog_item_id.to_string(),
+        "inv_item_id": opt_uuid_v(spec.inv_item_id),
+        "expected_version": spec.expected_version,
+    });
+    let env = envelope(
+        ctx,
+        OP_CATALOG_LINK_STOCK,
+        idempotency_key,
+        echo,
+        Some(target),
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let item = super::catalog::link_stock(tx, &inv, &spec)
+                .await
+                .map_err(MasterDataError::into_command)?;
+            let result = serde_json::json!({
+                "catalog_item_id": item.catalog_item_id.to_string(),
+                "inv_item_id": opt_uuid_v(item.inv_item_id),
+                "row_version": item.row_version,
+            });
+            Ok(uow::succeeded(
+                result,
+                vec![bid("catalog_items", item.catalog_item_id)],
+                vec![effect(
+                    EFFECT_CATALOG_ITEM,
+                    format!("catalog-item:{}", item.catalog_item_id),
+                    None,
+                    Some(item.catalog_item_id.to_string()),
+                )],
+            ))
+        })
+    })
+    .await
+    .map_err(MasterDataError::from)
+}
+
 /// `commercial.terms.upsert` — the per-entity payment-terms code table.
 pub async fn upsert_terms(
     registry: &DbRegistry,
@@ -488,6 +771,8 @@ pub async fn upsert_catalog_item(
         "label": spec.label,
         "item_kind": spec.item_kind.as_str(),
         "uom_code": spec.uom.as_ref().map(|u| u.code.clone()),
+        "hsn_sac": spec.hsn_sac,
+        "tax_category": spec.tax_category,
         "price": spec.price.as_ref().map(|p| serde_json::json!({
             "price_list": p.price_list, "currency": p.currency,
             "unit_price": p.unit_price, "valid_from": p.valid_from, "valid_to": p.valid_to,

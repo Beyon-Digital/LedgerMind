@@ -12,6 +12,7 @@
 //! written), so a retry after a real refusal is judged afresh instead of
 //! replaying the refusal. A transport failure never moves it.
 
+import type { ItemChoice } from "../suite/ItemPicker";
 import {
   commandIdempotencyKey,
   financeV2Api,
@@ -43,6 +44,8 @@ export interface BillLineValues {
   quantity: string;
   unitPrice: string;
   account: PickerItem | null;
+  /** The catalog item the line was picked from, if any. */
+  catalogItem?: ItemChoice | null;
 }
 
 export interface BillFormValues {
@@ -189,11 +192,11 @@ function draftPayload(values: BillFormValues, bookId: string): JsonRecord {
     memo: values.memo.trim() || `Vendor bill ${reference}`,
     source_channel: "WEB",
     lines: values.lines.map((line) => ({
-      catalog_item_id: null,
+      catalog_item_id: line.catalogItem?.item.catalog_item_id ?? null,
       description: line.description.trim(),
       quantity: line.quantity.trim(),
       unit_price: line.unitPrice.trim(),
-      uom_code: null,
+      uom_code: line.catalogItem?.item.uom_code ?? null,
       discount_percent: null,
       tax_code: null,
       tax_mode: null,

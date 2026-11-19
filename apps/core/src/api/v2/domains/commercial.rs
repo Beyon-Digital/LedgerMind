@@ -689,12 +689,12 @@ async fn r_commercial_get_by_external_ref(
 
 // ---------------------------------------------------------------------------
 // HC11-C — hand-written SPA-compatibility read (not generator output).
-// Re-expresses the retired `GET /api/v1/contacts` over the surviving tables:
-// canonical parties carrying a live CUSTOMER/VENDOR role (entity-scoped)
-// UNION legacy `contacts` rows not yet claimed in `legacy_contact_map`.
+// Canonical parties carrying a live CUSTOMER/VENDOR role (entity-scoped),
+// excluding parties merged into another. Roadmap phase 4 retired the union with
+// the legacy `contacts` table: this read no longer touches it, so old rows only
+// appear after `commercial.contacts.import` claims them into `parties`.
 // `party_id`/`row_version` ride along so the SPA can issue
-// `commercial.party.update` commands; unmapped legacy rows carry NULL and
-// stay read-only until `commercial.contacts.import` claims them.
+// `commercial.party.update` commands.
 
 /// Opaque `(kind, name, id)` keyset token — `~`/`%` are percent-escaped in
 /// the name slot so the tuple always splits on exactly two separators.
@@ -785,12 +785,7 @@ FROM (
         LIMIT 1
     ) ph ON TRUE
     WHERE p.entity_id = $1::uuid
-    UNION ALL
-    SELECT c.kind, c.id, c.name, c.email, c.phone, c.notes, c.is_active,
-           NULL::uuid AS party_id, NULL::text AS row_version
-    FROM contacts c
-    WHERE NOT EXISTS (
-        SELECT 1 FROM legacy_contact_map m WHERE m.legacy_contact_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM party_aliases a WHERE a.alias_party_id = p.party_id)
 ) t
 WHERE ($2::varchar IS NULL OR kind = $2::varchar)
   AND ($3::varchar IS NULL

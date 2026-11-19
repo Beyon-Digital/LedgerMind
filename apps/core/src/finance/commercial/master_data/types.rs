@@ -25,6 +25,11 @@ pub struct Party {
     pub notes: String,
     /// Default terms for new documents (`payment_terms` of the same entity).
     pub default_payment_terms_id: Option<Uuid>,
+    /// Credit limit as exact decimal text (`NUMERIC(28,4)::text`).
+    pub credit_limit: Option<String>,
+    /// Default document currency, three upper-case letters.
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
     pub created_command_id: Uuid,
     pub created_by_kind: String,
     pub created_by_id: Uuid,
@@ -52,6 +57,40 @@ impl PartyKind {
         match s {
             "ORGANIZATION" => Some(PartyKind::Organization),
             "PERSON" => Some(PartyKind::Person),
+            _ => None,
+        }
+    }
+}
+
+/// `parties.tax_treatment`: how the counterparty is registered for tax. The
+/// fact tax determination (Phase 5c) reads; this lane only stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxTreatment {
+    Registered,
+    Unregistered,
+    Composition,
+    Sez,
+    Overseas,
+}
+
+impl TaxTreatment {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxTreatment::Registered => "REGISTERED",
+            TaxTreatment::Unregistered => "UNREGISTERED",
+            TaxTreatment::Composition => "COMPOSITION",
+            TaxTreatment::Sez => "SEZ",
+            TaxTreatment::Overseas => "OVERSEAS",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "REGISTERED" => Some(TaxTreatment::Registered),
+            "UNREGISTERED" => Some(TaxTreatment::Unregistered),
+            "COMPOSITION" => Some(TaxTreatment::Composition),
+            "SEZ" => Some(TaxTreatment::Sez),
+            "OVERSEAS" => Some(TaxTreatment::Overseas),
             _ => None,
         }
     }
@@ -360,6 +399,12 @@ pub struct CatalogItem {
     pub item_kind: CatalogItemKind,
     pub uom_code: Option<String>,
     pub status: CatalogItemStatus,
+    /// HSN (goods) or SAC (services): 4, 6 or 8 digits.
+    pub hsn_sac: Option<String>,
+    /// Lowercase slug the tax packs' determination rules match on.
+    pub tax_category: Option<String>,
+    /// The stock item this item is tracked as (`inv_items`), if any.
+    pub inv_item_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub row_version: i64,
@@ -588,6 +633,12 @@ pub struct PartyCreateSpec {
     pub external_ref: Option<String>,
     pub notes: String,
     pub default_payment_terms_id: Option<Uuid>,
+    /// Exact decimal text, non-negative, at most four fractional digits.
+    pub credit_limit: Option<String>,
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
+    /// Create even though another live party holds one of the tax numbers.
+    pub acknowledge_duplicates: bool,
     /// Roles opened at creation — at least one required (a role-less
     /// party is a caller bug, not domain data).
     pub roles: Vec<PartyRoleKind>,
@@ -607,6 +658,16 @@ pub struct PartyUpdateSpec {
     pub status: Option<PartyStatus>,
     pub notes: Option<String>,
     pub default_payment_terms_id: Option<Uuid>,
+    pub credit_limit: Option<String>,
+    pub default_currency: Option<String>,
+    pub tax_treatment: Option<TaxTreatment>,
+    /// Fields to set back to NULL; naming a field that is also set is refused.
+    pub clear_fields: Vec<PartyClearField>,
+    pub remove_address_ids: Vec<Uuid>,
+    pub remove_channel_ids: Vec<Uuid>,
+    pub remove_tax_identities: Vec<TaxIdentityKey>,
+    /// Save even though another live party holds one of the tax numbers.
+    pub acknowledge_duplicates: bool,
     /// Roles to open (closed or never-opened → new `party_roles` row;
     /// already-live → no-op).
     pub open_roles: Vec<PartyRoleKind>,
@@ -616,6 +677,57 @@ pub struct PartyUpdateSpec {
     pub addresses: Vec<AddressInput>,
     pub channels: Vec<ChannelInput>,
     pub tax_identities: Vec<TaxIdentityInput>,
+}
+
+/// A field `commercial.party.update` empties (sets back to NULL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartyClearField {
+    CreditLimit,
+    DefaultCurrency,
+    TaxTreatment,
+    DefaultPaymentTerms,
+}
+
+impl PartyClearField {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "credit_limit" => Some(PartyClearField::CreditLimit),
+            "default_currency" => Some(PartyClearField::DefaultCurrency),
+            "tax_treatment" => Some(PartyClearField::TaxTreatment),
+            "default_payment_terms" => Some(PartyClearField::DefaultPaymentTerms),
+            _ => None,
+        }
+    }
+}
+
+/// The key of a tax identity row: (jurisdiction, type).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxIdentityKey {
+    pub jurisdiction: String,
+    pub identity_type: String,
+}
+
+/// `commercial.party.merge` input: fold `source` into `target`. Both versions
+/// gate the write (lost update -> `VERSION_CONFLICT`).
+#[derive(Debug, Clone)]
+pub struct PartyMergeSpec {
+    pub source_party_id: Uuid,
+    pub target_party_id: Uuid,
+    pub expected_source_version: i64,
+    pub expected_target_version: i64,
+}
+
+/// A live party that looks like another: why, and enough to show and merge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateMatch {
+    pub party_id: Uuid,
+    pub display_name: String,
+    pub status: PartyStatus,
+    /// Subset of `tax_id`, `email`, `name`.
+    pub reasons: Vec<&'static str>,
+    pub email: Option<String>,
+    pub tax_id: Option<String>,
+    pub row_version: i64,
 }
 
 /// `commercial.beneficiary.register` input — the bank-detail set is
@@ -699,6 +811,20 @@ pub struct CatalogItemSpec {
     /// Optional price row — upserted under (item, list, currency,
     /// valid_from) when provided.
     pub price: Option<PriceInput>,
+    /// `None` leaves the stored value, `Some("")` clears it, `Some(code)` sets
+    /// it (4, 6 or 8 digits).
+    pub hsn_sac: Option<String>,
+    /// `None` leaves the stored value, `Some("")` clears it, `Some(slug)` sets it.
+    pub tax_category: Option<String>,
+}
+
+/// `commercial.catalog.link_stock` input: link (or, with `None`, unlink) the
+/// stock item a catalog item is tracked as.
+#[derive(Debug, Clone)]
+pub struct CatalogLinkSpec {
+    pub catalog_item_id: Uuid,
+    pub inv_item_id: Option<Uuid>,
+    pub expected_version: i64,
 }
 
 /// A unit-of-measure ensure alongside a catalog upsert.

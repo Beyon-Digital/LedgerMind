@@ -99,6 +99,22 @@ pub fn routine_on_its_own(cap: &str, currency: &str) -> Result<NewPolicySet, Pre
     })
 }
 
+/// A person-readable label for a workspace's active policy set: which preset
+/// it is, judged from its shape. Only the label is shown to the model, never a
+/// cap amount.
+pub fn label_for(
+    set: &crate::finance::workflow::types::PolicySetRow,
+    rule_keys: &[String],
+) -> &'static str {
+    if rule_keys.iter().any(|k| k == RULE_ROUTINE_JOURNAL) {
+        "Routine on its own"
+    } else if rule_keys.is_empty() && set.default_effect == PolicyEffect::RequireApproval {
+        "Review everything"
+    } else {
+        "Custom"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -145,6 +145,10 @@ export interface CopilotAgentEvalRunQueueInput {
 export interface CopilotAgentMemoryRecordInput {
   input: NewMemoryNote;
 }
+export interface CopilotAgentMemoryForgetInput {
+  evidence_id: string;
+  expected_version: number;
+}
 export interface AssetsAssetsAssetCapitalizeInput {
   spec: CapitalizeSpec;
 }
@@ -1071,6 +1075,9 @@ export interface CopilotListAutomationsParams {
   state?: "needs_review" | "disabled" | "active" | "suspended" | "exhausted" | "cancelled" | null;
   limit?: number;
 }
+export interface CopilotListMyMemoryNotesParams {
+  limit?: number;
+}
 export interface CopilotGetEvalDatasetParams {
   dataset_id?: UuidString;
 }
@@ -1965,6 +1972,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/agent.eval.run.queue */
     copilotAgentEvalRunQueue: (input: CopilotAgentEvalRunQueueInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/agent.eval.run.queue",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/agent.memory.forget */
+    copilotAgentMemoryForget: (input: CopilotAgentMemoryForgetInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/agent.memory.forget",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/agent.memory.record */
     copilotAgentMemoryRecord: (input: CopilotAgentMemoryRecordInput, idempotencyKey: string, options: CallOptions = {}) =>
@@ -3139,6 +3150,9 @@ export const financeV2 = {
     /** GET /api/v2/finance/reads/copilot/list_automations */
     readCopilotListAutomations: (params: CopilotListAutomationsParams = {}, options: CallOptions = {}) =>
       requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/copilot/list_automations" + qs(params as unknown as JsonRecord), {}, options),
+    /** GET /api/v2/finance/reads/copilot/list_my_memory_notes */
+    readCopilotListMyMemoryNotes: (params: CopilotListMyMemoryNotesParams = {}, options: CallOptions = {}) =>
+      requestJson<Paged<JsonRecord>>("/api/v2/finance/reads/copilot/list_my_memory_notes" + qs(params as unknown as JsonRecord), {}, options),
     /** GET /api/v2/finance/reads/copilot/get_eval_dataset */
     readCopilotGetEvalDataset: (params: CopilotGetEvalDatasetParams = {}, options: CallOptions = {}) =>
       requestJson<JsonRecord | null>("/api/v2/finance/reads/copilot/get_eval_dataset" + qs(params as unknown as JsonRecord), {}, options),

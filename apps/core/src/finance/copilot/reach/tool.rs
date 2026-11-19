@@ -81,6 +81,10 @@ pub struct ToolFacts {
     /// Extra facts; only keys the tool declares in `fact_keys` are accepted.
     pub extra: serde_json::Map<String, Value>,
     pub source: Option<Source>,
+    /// What the approver reads (names, numbers) but policy rules never see. Part
+    /// of the facts hash, so a renamed party or a moved number makes a parked
+    /// write stale.
+    pub display: serde_json::Map<String, Value>,
 }
 
 impl ToolFacts {
@@ -93,6 +97,7 @@ impl ToolFacts {
             "source": self.source.as_ref().map(|s| serde_json::json!({
                 "kind": s.kind, "id": s.id, "version": s.version,
             })),
+            "display": self.display,
         })
     }
 }

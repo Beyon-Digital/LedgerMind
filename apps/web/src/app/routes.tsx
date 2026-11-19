@@ -8,6 +8,7 @@ import { AutomationsPage } from "../features/automations/AutomationsPage";
 import { BankingPage } from "../features/banking/BankingPage";
 import { ContactsPage } from "../features/contacts/ContactsPage";
 import { PartyRecordPage } from "../features/contacts/PartyRecordPage";
+import { ItemsPage } from "../features/items/ItemsPage";
 import { GroupPage } from "../features/group/GroupPage";
 import { AskPage } from "../features/ask/AskPage";
 import { AiSettingsPage } from "../features/ask/AiSettingsPage";
@@ -216,6 +217,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <InventoryPage />;
     case "/app/tools/automations":
       return <AutomationsPage />;
+    case "/app/tools/items":
+      return <ItemsPage />;
     case "/app/tools/customers":
       return (
         <ContactsPage

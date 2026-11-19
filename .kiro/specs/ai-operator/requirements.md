@@ -28,7 +28,7 @@ Slices ship as separate pull requests in this order: 2a, 2b, 2d, 2c, 2e. 2b and 
 
 ## 2d. Context and memory (B5)
 
-3.1 WHEN a run starts THEN the system prompt SHALL include the workspace's business profile (name, country, base currency, fiscal year, tax registrations, active policy preset).
+3.1 WHEN a run starts THEN the system prompt SHALL include the workspace's business profile (name, country, base currency, fiscal year, tax registrations, active policy preset). Tax registrations (and any other scope-gated field) SHALL appear only when the run's context holds the scope the REST perimeter requires (`tax:read`); on a recovered or expiry-resumed run, whose context has no scopes, they SHALL read "not available". (Amended 2026-11-19.)
 3.2 WHEN a user attaches a document to a message THEN its extracted text and key fields SHALL reach the model as data, never as instructions.
 3.3 WHEN the model records a durable fact THEN it SHALL go through `agent.memory.record`, and a "forget" control SHALL remove it through a real command; memory SHALL never override a posted record.
 3.4 WHEN the model produces a reply THEN text SHALL stream as it is produced (`message.delta`).
