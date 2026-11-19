@@ -45,7 +45,8 @@ pub struct DocumentConversion {
 
 /// Convert one line's money fields at the bound rate. Every field is an
 /// independent HALF_EVEN leg — the converted line keeps
-/// `net`/`components[].tax_amount` exact at 4dp and the plan balances on
+/// `net`/`components[].tax_amount` exact at 4dp — except a taxed line's tax
+/// and gross, which follow the converted components so the plan balances on
 /// their sum.
 fn convert_line(
     line: &CalculatedLine,
@@ -79,11 +80,22 @@ fn convert_line(
         + tax.rounding_residual
         + gross.rounding_residual
         + component_residuals;
+    // The components are what the journal posts, so a taxed line's
+    // functional tax is the sum of its converted components. Converting the
+    // line's tax on its own can differ from that sum by a rounding unit
+    // (each leg rounds independently), and the control leg, built from the
+    // line taxes, would then miss the tax lines by that unit.
+    let (line_tax, line_gross) = if components.is_empty() {
+        (tax.functional_amount, gross.functional_amount)
+    } else {
+        let summed: Decimal = components.iter().map(|c| c.tax_amount).sum();
+        (summed, net.functional_amount + summed)
+    };
     let detail = serde_json::json!({
         "line_key": line.line_key,
         "net": crate::render::format_money(&net.functional_amount),
-        "tax": crate::render::format_money(&tax.functional_amount),
-        "gross": crate::render::format_money(&gross.functional_amount),
+        "tax": crate::render::format_money(&line_tax),
+        "gross": crate::render::format_money(&line_gross),
         "leg_residual": leg_residual.to_string(),
     });
     Ok((
@@ -94,8 +106,8 @@ fn convert_line(
             doc_discount_share: doc_share.functional_amount,
             tax_base: tax_base.functional_amount,
             net: net.functional_amount,
-            tax: tax.functional_amount,
-            gross: gross.functional_amount,
+            tax: line_tax,
+            gross: line_gross,
             tax_code: line.tax_code.clone(),
             tax_mode_applied: line.tax_mode_applied,
             components,
@@ -162,4 +174,88 @@ pub fn convert_document(
         line_legs: serde_json::Value::Array(legs),
         journal_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::commercial::documents::calc::CalculatedLine;
+    use crate::finance::context::values::{ConversionDirection, FxRate};
+
+    fn component(name: &str, amount: Decimal) -> TaxComponentCalc {
+        TaxComponentCalc {
+            name: name.into(),
+            rate: "9".into(),
+            account_number: "2300".into(),
+            tax_amount: amount,
+        }
+    }
+
+    /// Two components of 0.0001 each convert to 0.0000 each at a rate of
+    /// 0.5 (half-even), while their line tax of 0.0002 converts to 0.0001:
+    /// the line's functional tax must be the components' sum, or the
+    /// control leg built from it misses the tax lines by one unit.
+    #[test]
+    fn a_taxed_lines_functional_tax_is_the_sum_of_its_converted_components() {
+        let usd = CurrencyCode::parse("USD").unwrap();
+        let inr = CurrencyCode::parse("INR").unwrap();
+        let bound = BoundRate {
+            rate_version_id: Uuid::nil(),
+            rate_id: Uuid::nil(),
+            rate: FxRate::new(Decimal::new(5, 1), usd, inr).unwrap(),
+            direction: ConversionDirection::BaseToQuote,
+            value_date: crate::finance::context::AccountingDate::parse("2026-06-01").unwrap(),
+        };
+        let one = Decimal::ONE;
+        let line = CalculatedLine {
+            line_key: "1".into(),
+            extended: one,
+            line_discount: Decimal::ZERO,
+            doc_discount_share: Decimal::ZERO,
+            tax_base: one,
+            net: one,
+            tax: Decimal::new(2, 4),
+            gross: one + Decimal::new(2, 4),
+            tax_code: Some("X".into()),
+            tax_mode_applied: None,
+            components: vec![
+                component("CGST", Decimal::new(1, 4)),
+                component("SGST", Decimal::new(1, 4)),
+            ],
+        };
+        let (converted, _, _) = convert_line(&line, &usd, &bound).unwrap();
+        let summed: Decimal = converted.components.iter().map(|c| c.tax_amount).sum();
+        assert_eq!(converted.tax, summed);
+        assert_eq!(converted.gross, converted.net + summed);
+    }
+
+    #[test]
+    fn an_untaxed_line_converts_each_field_on_its_own() {
+        let usd = CurrencyCode::parse("USD").unwrap();
+        let inr = CurrencyCode::parse("INR").unwrap();
+        let bound = BoundRate {
+            rate_version_id: Uuid::nil(),
+            rate_id: Uuid::nil(),
+            rate: FxRate::new(Decimal::new(25, 1), usd, inr).unwrap(),
+            direction: ConversionDirection::BaseToQuote,
+            value_date: crate::finance::context::AccountingDate::parse("2026-06-01").unwrap(),
+        };
+        let line = CalculatedLine {
+            line_key: "1".into(),
+            extended: Decimal::new(100, 0),
+            line_discount: Decimal::ZERO,
+            doc_discount_share: Decimal::ZERO,
+            tax_base: Decimal::new(100, 0),
+            net: Decimal::new(100, 0),
+            tax: Decimal::ZERO,
+            gross: Decimal::new(100, 0),
+            tax_code: None,
+            tax_mode_applied: None,
+            components: Vec::new(),
+        };
+        let (converted, _, _) = convert_line(&line, &usd, &bound).unwrap();
+        assert_eq!(converted.net, Decimal::new(250, 0));
+        assert_eq!(converted.tax, Decimal::ZERO);
+        assert_eq!(converted.gross, Decimal::new(250, 0));
+    }
 }

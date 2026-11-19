@@ -559,7 +559,19 @@ const LINE_COLS: &str = "line_id::text, header_id::text, entity_id::text, ordina
     line_discount::text, doc_discount_share::text, tax_base::text, \
     net_amount::text, tax_amount::text, gross_amount::text, tax_code, \
     tax_mode, uom_code, source_line_ref, dimension_set_id::text, \
-    detail::text, row_version::text";
+    detail::text, tax_source, determined_tax_code, tax_reason, \
+    tax_determination::text, row_version::text";
+
+fn tax_source_from(
+    row: &sea_orm::QueryResult,
+    col: &str,
+) -> Result<Option<TaxSource>, DocumentError> {
+    ru::opt_str(row, col)?
+        .map(|v| {
+            TaxSource::parse(&v).ok_or_else(|| DocumentError::dependency(format!("{col}_decode")))
+        })
+        .transpose()
+}
 
 fn line_from(row: &sea_orm::QueryResult) -> Result<DocumentLine, DocumentError> {
     Ok(DocumentLine {
@@ -591,6 +603,10 @@ fn line_from(row: &sea_orm::QueryResult) -> Result<DocumentLine, DocumentError> 
         source_line_ref: ru::opt_str(row, "source_line_ref")?,
         dimension_set_id: ru::opt_uuid(row, "dimension_set_id")?,
         detail: ru::opt_json(row, "detail")?.unwrap_or(serde_json::Value::Null),
+        tax_source: tax_source_from(row, "tax_source")?,
+        determined_tax_code: ru::opt_str(row, "determined_tax_code")?,
+        tax_reason: ru::opt_str(row, "tax_reason")?,
+        tax_determination: ru::opt_json(row, "tax_determination")?,
         row_version: ru::req_i64(row, "row_version")?,
     })
 }
@@ -636,7 +652,10 @@ pub async fn replace_lines(
     Ok(())
 }
 
-/// Insert one line with its computed columns filled.
+/// Insert one line with its computed columns filled. Every new line is
+/// written `NOT_DETERMINED`: the caller's tax code (or none) stands exactly
+/// as it did before determination existed, and the line's determination
+/// record says why.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_line(
     tx: &DatabaseTransaction,
@@ -656,13 +675,14 @@ pub async fn insert_line(
           catalog_item_id, account_id, quantity, unit_price, \
           discount_percent, extended, line_discount, doc_discount_share, \
           tax_base, net_amount, tax_amount, gross_amount, tax_code, \
-          tax_mode, uom_code, source_line_ref, dimension_set_id, detail) \
+          tax_mode, uom_code, source_line_ref, dimension_set_id, detail, \
+          tax_source, tax_determination) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::text, $6::uuid, \
                  $7::uuid, $8::numeric, $9::numeric, $10::numeric, \
                  $11::numeric, $12::numeric, $13::numeric, $14::numeric, \
                  $15::numeric, $16::numeric, $17::numeric, $18::varchar, \
                  $19::varchar, $20::varchar, $21::varchar, $22::uuid, \
-                 $23::jsonb)",
+                 $23::jsonb, $24::varchar, $25::jsonb)",
         vec![
             line_id.to_string().into(),
             header_id.to_string().into(),
@@ -692,6 +712,10 @@ pub async fn insert_line(
             spec.source_line_ref.clone().into(),
             spec.dimension_set_id.map(|v| v.to_string()).into(),
             serde_json::json!({}).to_string().into(),
+            TaxSource::NotDetermined.as_str().into(),
+            serde_json::json!({ "reason": NO_DETERMINING_REGISTRATION })
+                .to_string()
+                .into(),
         ],
     ))
     .await
@@ -699,7 +723,10 @@ pub async fn insert_line(
     Ok(line_id)
 }
 
-/// The per-component tax snapshot for one line.
+/// The per-component tax snapshot for one line, stamped with the code's
+/// identity and the line's provenance. `book_tax_amount` is the component's
+/// tax in `book_currency` (the posted figure): the document-currency amount
+/// itself for a functional-currency document.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_line_tax(
     tx: &DatabaseTransaction,
@@ -709,18 +736,25 @@ pub async fn insert_line_tax(
     component_ordinal: i32,
     tax_code: &str,
     component: &super::calc::TaxComponentCalc,
-    jurisdiction: Option<&str>,
-    registration_id: Option<&str>,
+    direction: &str,
+    stamp: &super::stamp::LineTaxStamp,
+    book_tax_amount: &Decimal,
+    book_currency: &str,
 ) -> Result<(), DocumentError> {
     let id = super::digest::line_tax_identity(line_id, component_ordinal);
     tx.execute(ru::stmt(
         "INSERT INTO commercial_line_taxes \
          (line_tax_id, line_id, header_id, entity_id, component_ordinal, \
           tax_code, component_name, rate, account_number, tax_amount, \
-          jurisdiction, registration_id) \
+          jurisdiction, registration_id, tax_code_id, pack_id, pack_version, \
+          direction, supply, place_of_supply, hsn_sac, tax_category, \
+          tax_source, book_tax_amount, book_currency) \
          VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::varchar, \
                  $7::varchar, $8::varchar, $9::varchar, $10::numeric, \
-                 $11::varchar, $12::uuid)",
+                 $11::varchar, $12::uuid, $13::uuid, $14::varchar, \
+                 $15::varchar, $16::varchar, $17::varchar, $18::varchar, \
+                 $19::varchar, $20::varchar, $21::varchar, $22::numeric, \
+                 $23::varchar)",
         vec![
             id.to_string().into(),
             line_id.to_string().into(),
@@ -732,13 +766,79 @@ pub async fn insert_line_tax(
             component.rate.clone().into(),
             component.account_number.clone().into(),
             money(&component.tax_amount),
-            jurisdiction.into(),
-            registration_id.into(),
+            stamp.jurisdiction.clone().into(),
+            stamp.registration_id.clone().into(),
+            stamp.tax_code_id.clone().into(),
+            stamp.pack_id.clone().into(),
+            stamp.pack_version.clone().into(),
+            direction.into(),
+            stamp.supply.clone().into(),
+            stamp.place_of_supply.clone().into(),
+            stamp.hsn_sac.clone().into(),
+            stamp.tax_category.clone().into(),
+            stamp.tax_source.map(|s| s.as_str()).into(),
+            money(book_tax_amount),
+            book_currency.into(),
         ],
     ))
     .await
     .map_err(DocumentError::storage)?;
     Ok(())
+}
+
+const LINE_TAX_COLS: &str = "line_tax_id::text, line_id::text, header_id::text, \
+    entity_id::text, component_ordinal::text, tax_code, component_name, rate, \
+    account_number, tax_amount::text, jurisdiction, registration_id::text, \
+    tax_code_id::text, pack_id, pack_version, direction, supply, \
+    place_of_supply, hsn_sac, tax_category, tax_source, \
+    book_tax_amount::text, book_currency";
+
+fn line_tax_from(row: &sea_orm::QueryResult) -> Result<LineTax, DocumentError> {
+    Ok(LineTax {
+        line_tax_id: ru::req_uuid(row, "line_tax_id")?,
+        line_id: ru::req_uuid(row, "line_id")?,
+        header_id: ru::req_uuid(row, "header_id")?,
+        entity_id: ru::req_uuid(row, "entity_id")?,
+        component_ordinal: ru::req_i32(row, "component_ordinal")?,
+        tax_code: ru::req_str(row, "tax_code")?,
+        component_name: ru::req_str(row, "component_name")?,
+        rate: ru::req_str(row, "rate")?,
+        account_number: ru::req_str(row, "account_number")?,
+        tax_amount: dec(row, "tax_amount")?,
+        jurisdiction: ru::opt_str(row, "jurisdiction")?,
+        registration_id: ru::opt_uuid(row, "registration_id")?,
+        tax_code_id: ru::opt_uuid(row, "tax_code_id")?,
+        pack_id: ru::opt_str(row, "pack_id")?,
+        pack_version: ru::opt_str(row, "pack_version")?,
+        direction: ru::opt_str(row, "direction")?,
+        supply: ru::opt_str(row, "supply")?,
+        place_of_supply: ru::opt_str(row, "place_of_supply")?,
+        hsn_sac: ru::opt_str(row, "hsn_sac")?,
+        tax_category: ru::opt_str(row, "tax_category")?,
+        tax_source: tax_source_from(row, "tax_source")?,
+        book_tax_amount: opt_dec(row, "book_tax_amount")?,
+        book_currency: ru::opt_str(row, "book_currency")?,
+    })
+}
+
+/// The document's tax component rows, in line then component order.
+pub async fn list_line_taxes(
+    tx: &DatabaseTransaction,
+    header_id: &Uuid,
+) -> Result<Vec<LineTax>, DocumentError> {
+    let rows = tx
+        .query_all(ru::stmt(
+            &format!(
+                "SELECT {LINE_TAX_COLS} FROM commercial_line_taxes t \
+                 WHERE header_id = $1::uuid \
+                 ORDER BY (SELECT ordinal FROM commercial_lines_v2 l \
+                           WHERE l.line_id = t.line_id), component_ordinal"
+            ),
+            vec![header_id.to_string().into()],
+        ))
+        .await
+        .map_err(DocumentError::storage)?;
+    rows.iter().map(line_tax_from).collect()
 }
 
 // ---------------------------------------------------------------------------

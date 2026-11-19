@@ -24,7 +24,9 @@ use super::digest as digests;
 use super::error::DocumentError;
 use super::posting;
 use super::rows;
+use super::stamp::{self, LineTaxStamp};
 use super::types::*;
+use crate::tax::types::TaxCode;
 
 /// Everything the issue transition committed, for the receipt result.
 pub struct IssueOutcome {
@@ -49,13 +51,16 @@ pub struct IssueOutcome {
 }
 
 /// Load the draft's lines and re-run the shared calculator (the frozen
-/// stored columns are rewritten from this single source of truth).
+/// stored columns are rewritten from this single source of truth). The tax
+/// code loaded for each line is returned beside the result, parallel to
+/// `lines`, because the issue stamps its identity on the tax rows.
 async fn recalculate(
     tx: &DatabaseTransaction,
     lines: &[DocumentLine],
     header: &DocumentHeader,
-) -> Result<CalculatedDocument, DocumentError> {
+) -> Result<(CalculatedDocument, Vec<Option<TaxCode>>), DocumentError> {
     let mut inputs = Vec::with_capacity(lines.len());
+    let mut codes = Vec::with_capacity(lines.len());
     for line in lines {
         let tax_code = match &line.tax_code {
             Some(code) => Some(
@@ -70,19 +75,21 @@ async fn recalculate(
             quantity: line.quantity,
             unit_price: line.unit_price,
             discount_percent: line.discount_percent,
-            tax_code,
+            tax_code: tax_code.clone(),
             tax_mode: line.tax_mode,
         });
+        codes.push(tax_code);
     }
     let doc_discount = match (header.doc_discount_percent, header.doc_discount_amount) {
         (Some(p), _) => Some(DocDiscount::Percent(p)),
         (None, Some(a)) => Some(DocDiscount::Amount(a)),
         (None, None) => None,
     };
-    calc::calculate(&CalcInput {
+    let calculated = calc::calculate(&CalcInput {
         lines: inputs,
         doc_discount,
-    })
+    })?;
+    Ok((calculated, codes))
 }
 
 /// The canonical, digest-bound snapshot artifact — the immutable issue
@@ -242,7 +249,6 @@ pub async fn issue_document(
         .ok_or_else(|| DocumentError::dependency("entity_profile_missing"))?;
     let functional = profile.functional_currency.to_string();
     let mut fx_bound: Option<crate::finance::fx::types::BoundRate> = None;
-    let mut fx_conv: Option<crate::finance::fx::issue::DocumentConversion> = None;
     if header.kind.posts() {
         let book_id = header
             .book_id
@@ -332,8 +338,46 @@ pub async fn issue_document(
 
     // 7. Recompute — the one calculator — then restate every line's
     //    computed columns while the parent is still DRAFT (guard).
-    let calc = recalculate(tx, &lines, &header).await?;
-    for (line, cl) in lines.iter().zip(calc.lines.iter()) {
+    let (calc, codes) = recalculate(tx, &lines, &header).await?;
+    // The functional-currency conversion is pure, so it is computed once,
+    // here: its component amounts are the book amounts stamped on the tax
+    // rows and the very figures the journal posts. Its journal id is the
+    // placeholder until the journal exists.
+    let mut fx_conv = fx_bound
+        .as_ref()
+        .map(|bound| {
+            crate::finance::fx::issue::convert_document(
+                &calc,
+                bound.rate.base,
+                bound,
+                Uuid::new_v4(),
+            )
+        })
+        .transpose()
+        .map_err(DocumentError::from)?;
+    let direction = header.kind.side().tax_direction();
+    let (book_currency, book_calc) = match &fx_conv {
+        Some(conv) => (functional.as_str(), &conv.calc),
+        None => (header.currency.as_str(), &calc),
+    };
+    let item_facts = stamp::load_item_tax_facts(tx, &entity_id, &lines).await?;
+    let stamps: Vec<LineTaxStamp> = lines
+        .iter()
+        .zip(codes.iter())
+        .map(|(line, code)| {
+            LineTaxStamp::for_line(
+                line,
+                code.as_ref(),
+                line.catalog_item_id.and_then(|id| item_facts.get(&id)),
+            )
+        })
+        .collect();
+    for (((line, cl), book_line), line_stamp) in lines
+        .iter()
+        .zip(calc.lines.iter())
+        .zip(book_calc.lines.iter())
+        .zip(stamps.iter())
+    {
         tx.execute(super::rowutil::stmt(
             "UPDATE commercial_lines_v2 SET \
                extended = $2::numeric, line_discount = $3::numeric, \
@@ -354,7 +398,12 @@ pub async fn issue_document(
         ))
         .await
         .map_err(DocumentError::storage)?;
-        for (ord, comp) in cl.components.iter().enumerate() {
+        for (ord, (comp, book_comp)) in cl
+            .components
+            .iter()
+            .zip(book_line.components.iter())
+            .enumerate()
+        {
             rows::insert_line_tax(
                 tx,
                 &entity_id,
@@ -363,8 +412,10 @@ pub async fn issue_document(
                 ord as i32 + 1,
                 line.tax_code.as_deref().unwrap_or(""),
                 comp,
-                None,
-                None,
+                direction,
+                line_stamp,
+                &book_comp.tax_amount,
+                book_currency,
             )
             .await?;
         }
@@ -437,28 +488,31 @@ pub async fn issue_document(
     // 9. Posting — the bridge commits journal + projections in this tx.
     let (journal_id, journal_number) = if header.kind.posts() {
         let book_id = header.book_id.expect("posting kind requires book");
-        let plan = if let Some(bound) = &fx_bound {
-            let conv = crate::finance::fx::issue::convert_document(
-                &calc,
-                bound.rate.base,
-                bound,
-                Uuid::new_v4(),
-            )
-            .map_err(DocumentError::from)?;
-            let plan = posting::build_issue_plan(
-                tx,
-                &book_id,
-                header.kind,
-                &conv.calc,
-                &lines,
-                &functional,
-            )
-            .await?;
-            fx_conv = Some(conv);
-            plan
-        } else {
-            posting::build_issue_plan(tx, &book_id, header.kind, &calc, &lines, &header.currency)
+        let plan = match &fx_conv {
+            Some(conv) => {
+                posting::build_issue_plan(
+                    tx,
+                    &book_id,
+                    header.kind,
+                    &conv.calc,
+                    &lines,
+                    &stamps,
+                    &functional,
+                )
                 .await?
+            }
+            None => {
+                posting::build_issue_plan(
+                    tx,
+                    &book_id,
+                    header.kind,
+                    &calc,
+                    &lines,
+                    &stamps,
+                    &header.currency,
+                )
+                .await?
+            }
         };
         let description = format!(
             "{} {} (document {})",
@@ -476,11 +530,8 @@ pub async fn issue_document(
             "journal",
         )
         .await?;
-        if let Some(bound) = &fx_bound {
-            fx_conv = Some(
-                crate::finance::fx::issue::convert_document(&calc, bound.rate.base, bound, jid)
-                    .map_err(DocumentError::from)?,
-            );
+        if let Some(conv) = fx_conv.as_mut() {
+            conv.journal_id = jid;
         }
         (Some(jid), Some(jnum))
     } else {

@@ -117,7 +117,63 @@ impl DocumentSide {
             DocumentSide::Payable => "PAYABLE",
         }
     }
+
+    /// The tax direction the side posts under: receivable-side documents
+    /// collect `OUTPUT` tax, payable-side documents pay `INPUT` tax.
+    pub fn tax_direction(&self) -> &'static str {
+        match self {
+            DocumentSide::Receivable => "OUTPUT",
+            DocumentSide::Payable => "INPUT",
+        }
+    }
 }
+
+/// How a line's tax was settled (`commercial_lines_v2.tax_source`). A line
+/// saved before the determination migration has no source at all (`None`
+/// on the row) and issues exactly as it did then. Issued line-tax rows only
+/// ever carry the five sources that produce tax rows; a line with no tax
+/// writes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaxSource {
+    Determined,
+    Override,
+    Manual,
+    Original,
+    NotTaxable,
+    Unresolved,
+    NotDetermined,
+}
+
+impl TaxSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaxSource::Determined => "DETERMINED",
+            TaxSource::Override => "OVERRIDE",
+            TaxSource::Manual => "MANUAL",
+            TaxSource::Original => "ORIGINAL",
+            TaxSource::NotTaxable => "NOT_TAXABLE",
+            TaxSource::Unresolved => "UNRESOLVED",
+            TaxSource::NotDetermined => "NOT_DETERMINED",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "DETERMINED" => Some(TaxSource::Determined),
+            "OVERRIDE" => Some(TaxSource::Override),
+            "MANUAL" => Some(TaxSource::Manual),
+            "ORIGINAL" => Some(TaxSource::Original),
+            "NOT_TAXABLE" => Some(TaxSource::NotTaxable),
+            "UNRESOLVED" => Some(TaxSource::Unresolved),
+            "NOT_DETERMINED" => Some(TaxSource::NotDetermined),
+            _ => None,
+        }
+    }
+}
+
+/// The reason a line is `NOT_DETERMINED`: the entity has no determining
+/// registration, so the caller's tax code (or none) is used as it always was.
+pub const NO_DETERMINING_REGISTRATION: &str = "no_determining_registration";
 
 /// Header lifecycle (§10.4). Three states only — settlement, delivery,
 /// and fulfillment live in their own tables (§10.2).
@@ -407,11 +463,23 @@ pub struct DocumentLine {
     pub source_line_ref: Option<String>,
     pub dimension_set_id: Option<Uuid>,
     pub detail: serde_json::Value,
+    /// How the line's tax was settled; `None` marks a legacy line saved
+    /// before the determination migration.
+    pub tax_source: Option<TaxSource>,
+    /// The code determination chose, when it chose one (kept when a person
+    /// then picked another, so the change stays visible).
+    pub determined_tax_code: Option<String>,
+    /// The written reason for an override or a source-attested choice.
+    pub tax_reason: Option<String>,
+    /// The determination record: facts used, facts unknown, candidates and
+    /// the outcome reason.
+    pub tax_determination: Option<serde_json::Value>,
     pub row_version: i64,
 }
 
 /// `commercial_line_taxes` — the per-component tax breakdown snapshot
-/// (real rows, not a JSON blob — §10.2).
+/// (real rows, not a JSON blob — §10.2). The provenance columns are written
+/// at issue and frozen with the row.
 #[derive(Debug, Clone)]
 pub struct LineTax {
     pub line_tax_id: Uuid,
@@ -423,9 +491,23 @@ pub struct LineTax {
     pub component_name: String,
     pub rate: String,
     pub account_number: String,
+    /// The component's tax in the document currency.
     pub tax_amount: Decimal,
     pub jurisdiction: Option<String>,
     pub registration_id: Option<Uuid>,
+    pub tax_code_id: Option<Uuid>,
+    pub pack_id: Option<String>,
+    pub pack_version: Option<String>,
+    /// `OUTPUT` or `INPUT`.
+    pub direction: Option<String>,
+    pub supply: Option<String>,
+    pub place_of_supply: Option<String>,
+    pub hsn_sac: Option<String>,
+    pub tax_category: Option<String>,
+    pub tax_source: Option<TaxSource>,
+    /// The component's tax in the book's functional currency, as posted.
+    pub book_tax_amount: Option<Decimal>,
+    pub book_currency: Option<String>,
 }
 
 /// `commercial_document_schedules` — the due schedule (from payment

@@ -19,9 +19,10 @@ use crate::finance::commercial::master_data::types::AccountRole;
 use crate::finance::posting;
 use crate::render::format_money;
 
-use super::calc::CalculatedDocument;
+use super::calc::{CalculatedDocument, TaxComponentCalc};
 use super::error::DocumentError;
 use super::rowutil as ru;
+use super::stamp::LineTaxStamp;
 use super::types::*;
 
 /// Resolve `chart_of_accounts.account_number` by id (the plan speaks in
@@ -100,27 +101,61 @@ fn journal_line(account_number: &str, debit: &Decimal, credit: &Decimal) -> Valu
     })
 }
 
+/// Whether a tax line reverses earlier tax instead of adding to it. The
+/// explicit marker wins; a line posted before the marker existed is
+/// inferred from its posting side: output tax reverses when it is debited,
+/// input tax when it is credited. The tax report and the void mirror both
+/// read the marker through this one rule.
+pub fn effective_reverses(
+    direction: &str,
+    debit: &Decimal,
+    credit: &Decimal,
+    marker: Option<bool>,
+) -> bool {
+    marker.unwrap_or(match direction {
+        "OUTPUT" => *debit > Decimal::ZERO,
+        "INPUT" => *credit > Decimal::ZERO,
+        _ => false,
+    })
+}
+
+/// The `tax` object on one journal tax line: the keys
+/// `tax::service::expand_taxed_entry` writes for a taxed journal (code,
+/// component, direction, base, `line_seq`, rate, jurisdiction, registration,
+/// code id, pack and version) plus the determination provenance (`supply`,
+/// `place_of_supply`, `tax_source`) and an explicit `reverses` marker. A key
+/// whose fact does not exist is left out.
 fn tax_line_meta(
     direction: &str,
     code: &str,
-    component: &str,
+    component: &TaxComponentCalc,
     base_amount: &Decimal,
     line_seq: i32,
-    jurisdiction: Option<&str>,
-    registration_id: Option<&str>,
+    stamp: &LineTaxStamp,
+    reverses: bool,
 ) -> Value {
     let mut meta = serde_json::json!({
         "code": code,
-        "component": component,
+        "component": component.name,
         "direction": direction,
         "base_amount": format_money(base_amount),
         "line_seq": line_seq,
+        "rate": component.rate,
+        "reverses": reverses,
     });
-    if let Some(j) = jurisdiction {
-        meta["jurisdiction"] = j.into();
-    }
-    if let Some(r) = registration_id {
-        meta["registration_id"] = r.into();
+    for (key, value) in [
+        ("jurisdiction", stamp.jurisdiction.as_deref()),
+        ("registration_id", stamp.registration_id.as_deref()),
+        ("code_id", stamp.tax_code_id.as_deref()),
+        ("pack_id", stamp.pack_id.as_deref()),
+        ("pack_version", stamp.pack_version.as_deref()),
+        ("supply", stamp.supply.as_deref()),
+        ("place_of_supply", stamp.place_of_supply.as_deref()),
+        ("tax_source", stamp.tax_source.map(|s| s.as_str())),
+    ] {
+        if let Some(value) = value {
+            meta[key] = value.into();
+        }
     }
     meta
 }
@@ -140,22 +175,25 @@ fn tax_line_meta(
 /// A zero tax/gross is still represented: a document with no tax
 /// produces no tax lines; an all-zero gross produces a 0.0000 control
 /// line (balanced, still a real journal).
+///
+/// `stamps` is parallel to `lines`: each tax line carries its document
+/// line's provenance, and every one marks explicitly whether it reverses
+/// earlier tax (credit and debit notes do, forward documents do not).
 pub async fn build_issue_plan(
     tx: &DatabaseTransaction,
     book_id: &Uuid,
     kind: DocumentKind,
     calc: &CalculatedDocument,
     lines: &[DocumentLine],
+    stamps: &[LineTaxStamp],
     currency: &str,
 ) -> Result<Vec<Value>, DocumentError> {
     debug_assert_eq!(calc.lines.len(), lines.len());
+    debug_assert_eq!(stamps.len(), lines.len());
     let side = kind.side();
     let control = control_account_number(tx, book_id, side, currency).await?;
     let forward = matches!(kind, DocumentKind::Invoice | DocumentKind::Bill);
-    let tax_direction = match side {
-        DocumentSide::Receivable => "OUTPUT",
-        DocumentSide::Payable => "INPUT",
-    };
+    let tax_direction = side.tax_direction();
     let tax_fallback_role = match side {
         DocumentSide::Receivable => AccountRole::TaxPayable,
         DocumentSide::Payable => AccountRole::TaxReceivable,
@@ -212,7 +250,7 @@ pub async fn build_issue_plan(
     // One tax line per (document line, component) — `line_seq` ties the
     // posting back to the taxed document line (projections persist it as
     // `taxed_line_seq`).
-    for (cl, dl) in calc.lines.iter().zip(lines.iter()) {
+    for ((cl, dl), stamp) in calc.lines.iter().zip(lines.iter()).zip(stamps.iter()) {
         let tax_code = dl.tax_code.clone().unwrap_or_default();
         for comp in &cl.components {
             let account = if comp.account_number.is_empty() {
@@ -242,11 +280,11 @@ pub async fn build_issue_plan(
             line["tax"] = tax_line_meta(
                 tax_direction,
                 &tax_code,
-                &comp.name,
+                comp,
                 &cl.net,
                 dl.ordinal,
-                None,
-                None,
+                stamp,
+                !forward,
             );
             plan.push(line);
         }
@@ -254,9 +292,31 @@ pub async fn build_issue_plan(
     Ok(plan)
 }
 
+/// The `tax` object of a mirrored line: the original's attribution, with
+/// `reverses` set to the negation of the original's effective marker (the
+/// explicit key, else the posting-side inference of [`effective_reverses`]),
+/// so a mirror always nets the original to zero. `debit` and `credit` are
+/// the ORIGINAL line's amounts. Anything that is not a tax object is
+/// copied untouched.
+fn mirrored_tax(mut tax: Value, debit: &Decimal, credit: &Decimal) -> Value {
+    let Some(object) = tax.as_object_mut() else {
+        return tax;
+    };
+    let direction = object
+        .get("direction")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let marker = object.get("reverses").and_then(Value::as_bool);
+    let original = effective_reverses(&direction, debit, credit, marker);
+    object.insert("reverses".to_string(), Value::Bool(!original));
+    tax
+}
+
 /// Load the issued journal's lines to mirror them for a void — the
 /// reversal replays the original posting with debit/credit swapped,
-/// preserving every account/tax attribution.
+/// preserving every account/tax attribution. The original journal is not
+/// touched; each mirrored tax line gets the opposite `reverses` marker.
 pub async fn load_journal_mirror(
     tx: &DatabaseTransaction,
     journal_id: &Uuid,
@@ -284,7 +344,7 @@ pub async fn load_journal_mirror(
             line["currency"] = cur.into();
         }
         if let Some(tax) = ru::opt_json(r, "tax_snapshot")? {
-            line["tax"] = tax;
+            line["tax"] = mirrored_tax(tax, &dr, &cr);
         }
         out.push(line);
     }
@@ -362,4 +422,161 @@ pub async fn commit_journal(
         .unwrap_or_default()
         .to_string();
     Ok((journal_id, journal_number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::finance::commercial::documents::types::TaxSource;
+    use proptest::prelude::*;
+
+    fn component() -> TaxComponentCalc {
+        TaxComponentCalc {
+            name: "CGST".into(),
+            rate: "9".into(),
+            account_number: "2300".into(),
+            tax_amount: Decimal::new(900, 2),
+        }
+    }
+
+    fn full_stamp() -> LineTaxStamp {
+        LineTaxStamp {
+            jurisdiction: Some("IN".into()),
+            registration_id: Some("22222222-2222-2222-2222-222222222222".into()),
+            tax_code_id: Some("11111111-1111-1111-1111-111111111111".into()),
+            pack_id: Some("in-gst".into()),
+            pack_version: Some("2026.1.0".into()),
+            supply: Some("intra_state".into()),
+            place_of_supply: Some("27".into()),
+            hsn_sac: None,
+            tax_category: None,
+            tax_source: Some(TaxSource::NotDetermined),
+        }
+    }
+
+    #[test]
+    fn tax_meta_carries_the_expand_taxed_entry_keys_and_the_provenance() {
+        let meta = tax_line_meta(
+            "OUTPUT",
+            "GST9",
+            &component(),
+            &Decimal::new(10000, 2),
+            3,
+            &full_stamp(),
+            false,
+        );
+        assert_eq!(meta["code"], "GST9");
+        assert_eq!(meta["component"], "CGST");
+        assert_eq!(meta["direction"], "OUTPUT");
+        assert_eq!(meta["base_amount"], "100.0000");
+        assert_eq!(meta["line_seq"], 3);
+        assert_eq!(meta["rate"], "9");
+        assert_eq!(meta["jurisdiction"], "IN");
+        assert_eq!(
+            meta["registration_id"],
+            "22222222-2222-2222-2222-222222222222"
+        );
+        assert_eq!(meta["code_id"], "11111111-1111-1111-1111-111111111111");
+        assert_eq!(meta["pack_id"], "in-gst");
+        assert_eq!(meta["pack_version"], "2026.1.0");
+        assert_eq!(meta["supply"], "intra_state");
+        assert_eq!(meta["place_of_supply"], "27");
+        assert_eq!(meta["tax_source"], "NOT_DETERMINED");
+        assert_eq!(meta["reverses"], false);
+    }
+
+    #[test]
+    fn tax_meta_always_marks_reverses_and_omits_unknown_facts() {
+        let meta = tax_line_meta(
+            "INPUT",
+            "VAT20",
+            &component(),
+            &Decimal::ZERO,
+            1,
+            &LineTaxStamp::default(),
+            true,
+        );
+        assert_eq!(meta["reverses"], true);
+        for absent in [
+            "jurisdiction",
+            "registration_id",
+            "code_id",
+            "pack_id",
+            "pack_version",
+            "supply",
+            "place_of_supply",
+            "tax_source",
+        ] {
+            assert!(meta.get(absent).is_none(), "{absent} must be omitted");
+        }
+    }
+
+    #[test]
+    fn effective_reverses_prefers_the_marker_then_the_posting_side() {
+        let (one, zero) = (Decimal::ONE, Decimal::ZERO);
+        assert!(effective_reverses("OUTPUT", &one, &zero, None));
+        assert!(!effective_reverses("OUTPUT", &zero, &one, None));
+        assert!(effective_reverses("INPUT", &zero, &one, None));
+        assert!(!effective_reverses("INPUT", &one, &zero, None));
+        assert!(!effective_reverses("OUTPUT", &zero, &zero, None));
+        assert!(!effective_reverses("OUTPUT", &one, &zero, Some(false)));
+        assert!(effective_reverses("INPUT", &one, &zero, Some(true)));
+    }
+
+    #[test]
+    fn a_pre_phase_credit_note_mirrors_to_a_forward_line() {
+        // A credit note posted before the marker existed: OUTPUT tax debited,
+        // no `reverses` key, so it counted -X. Its void mirror is an OUTPUT
+        // credit marked forward (+X); the pair nets to zero.
+        let original = serde_json::json!({"code": "GST9", "direction": "OUTPUT"});
+        let mirrored = mirrored_tax(original, &Decimal::new(900, 2), &Decimal::ZERO);
+        assert_eq!(mirrored["reverses"], false);
+        assert_eq!(mirrored["code"], "GST9");
+    }
+
+    #[test]
+    fn mirroring_leaves_a_non_object_untouched() {
+        let value = serde_json::json!("not-a-tax-object");
+        assert_eq!(
+            mirrored_tax(value.clone(), &Decimal::ONE, &Decimal::ZERO),
+            value
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+        /// A mirror always nets its original to zero: for every direction,
+        /// posting side and marker (explicit or absent), the mirrored line
+        /// (debit and credit swapped, marker rewritten) reverses exactly when
+        /// the original does not.
+        #[test]
+        fn a_mirror_negates_the_original_marker(
+            output in any::<bool>(),
+            debit_side in any::<bool>(),
+            amount in 0i64..1_000_000,
+            marker in proptest::option::of(any::<bool>()),
+        ) {
+            let direction = if output { "OUTPUT" } else { "INPUT" };
+            let amount = Decimal::new(amount, 4);
+            let (debit, credit) = if debit_side {
+                (amount, Decimal::ZERO)
+            } else {
+                (Decimal::ZERO, amount)
+            };
+            let mut original = serde_json::json!({"code": "X", "direction": direction});
+            if let Some(m) = marker {
+                original["reverses"] = m.into();
+            }
+            let before = effective_reverses(direction, &debit, &credit, marker);
+            let mirrored = mirrored_tax(original, &debit, &credit);
+            let after = effective_reverses(
+                direction,
+                &credit,
+                &debit,
+                mirrored["reverses"].as_bool(),
+            );
+            prop_assert_eq!(after, !before);
+        }
+    }
 }

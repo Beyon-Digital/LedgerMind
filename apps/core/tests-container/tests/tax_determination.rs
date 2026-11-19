@@ -1,0 +1,55 @@
+//! Container-suite proofs for document tax provenance (roadmap Phase 5c,
+//! `.kiro/specs/india-tax-determination/`, slice 1). The assertions live in
+//! `tests/support/tax_determination_cases.rs` and are shared with
+//! `tests/tax_determination_db.rs`, so the same checks run here against a
+//! Docker-provisioned PostgreSQL.
+
+mod common;
+mod finance_harness;
+
+#[path = "../../tests/support/tax_determination_cases.rs"]
+mod cases;
+
+use cases::Tenant;
+use core_lib::finance::authorization;
+use finance_harness::fixtures::FinanceHarness;
+use sea_orm::ConnectionTrait;
+
+fn skip() -> bool {
+    common::docker_tests_disabled()
+}
+
+async fn boot(label: &str) -> Option<(FinanceHarness, Tenant)> {
+    if skip() {
+        eprintln!("Docker tests disabled via SKIP_DOCKER_TESTS");
+        return None;
+    }
+    let harness = FinanceHarness::boot(label).await?;
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(authorization::ddl::CATALOG_DDL)
+        .await
+        .expect("P05 catalog ddl");
+    let fixture = harness.pool_tenant(label).await;
+    let tenant = cases::prepare_tenant(&harness.registry, fixture.tenant_id, &fixture.schema).await;
+    Some((harness, tenant))
+}
+
+macro_rules! container_case {
+    ($name:ident, $label:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            let Some((h, t)) = boot($label).await else {
+                return;
+            };
+            cases::$name(&h.registry, &t).await;
+            h.shutdown().await;
+        }
+    };
+}
+
+container_case!(p1_stamp_fidelity, "taxdet-p1");
+container_case!(p2_jurisdiction_width, "taxdet-p2");
+container_case!(p3_forward_only_migration, "taxdet-p3");
+container_case!(p15_exact_money_end_to_end, "taxdet-p15");

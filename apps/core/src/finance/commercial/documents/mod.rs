@@ -24,6 +24,7 @@ pub mod posting;
 pub mod rows;
 pub mod rowutil;
 pub mod service;
+pub mod stamp;
 pub mod tax;
 pub mod types;
 
