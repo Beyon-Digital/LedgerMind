@@ -5,7 +5,7 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
 ## Conventions
 
 - Base path: `/api/v2/admin`. Every route requires a bearer token whose verified scopes include **`platform:admin`**. No tenant header; the caller is a platform operator, not a tenant member.
-- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins` (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409).
+- 401 `UNAUTHENTICATED` for a missing/invalid token. 403 `FORBIDDEN` when the token lacks `platform:admin` **or** its subject is not an active row of `global_catalog.platform_admins` (the response never says which; see "Granting platform admin"). Error body everywhere: `{"error":{"code":"...","message":"..."}}`. Other codes: `NOT_FOUND` (404), `INVALID` (422), `CONFLICT` (409), `DEPENDENCY_UNAVAILABLE` (503, a workspace database did not answer within 5 seconds; retry).
 - Money is an exact decimal **string with exactly 4 fractional digits** (`"499.0000"`), never a JSON number. Timestamps are ISO-8601 UTC with `+00:00`.
 - Lists are cursor-paged: `?limit=` (default 50, max 200) and `?cursor=` (opaque string); response `{ "items": [...], "next_cursor": string | null }`.
 - Every mutation writes one row to `global_catalog.admin_audit_log` (actor, action, target, redacted payload) in the same transaction. Secrets are never logged or returned.
@@ -33,16 +33,24 @@ Single source of truth shared by `apps/core` (`src/admin/`) and `apps/admin` (SP
        "users": { "total", "active", "new_in_range" },
        "subscriptions": { "trialing", "active", "past_due", "canceled" },
        "mrr": [ { "currency": "INR", "amount": "0.0000" } ],
-       "ai": { "runs": number, "tokens": number, "by_model": [ { "model_id", "runs", "tokens" } ] },
+       "ai": { "runs": number, "tokens": number, "by_model": [ { "model_id", "runs", "tokens" } ],
+               "by_provider_model": UsageRow[],
+               "eval": EvalUsage,
+               "by_tenant": [ { "tenant_id", "name", "runs", "tokens", "eval_runs", "eval_tokens" } ],
+               "by_tenant_scope": "sampled",
+               "sampled_tenants": number, "skipped_tenants": number, "capped": boolean },
        "series": { "tenant_signups": [ { "date": "YYYY-MM-DD", "count": number } ],
                     "user_signups":   [ { "date": "YYYY-MM-DD", "count": number } ] } }`
-  MRR = sum of ACTIVE+PAST_DUE subscription prices normalised to a month (yearly / 12), per currency. `ai` is best-effort across tenants (zeros when unavailable).
+  MRR = sum of ACTIVE+PAST_DUE subscription prices normalised to a month (yearly / 12), per currency. `ai` is best-effort across tenants (zeros when unavailable): it samples the newest 200 ACTIVE workspaces (`capped` is true when more exist) and skips any whose database errors or times out (`skipped_tenants`). `runs`, `tokens`, `by_model` and `by_provider_model` count chat and trigger runs (`ai_runs`) only; eval spend (`agent_eval_runs`) is the separate `eval` series. `by_model` keeps its original shape, merged across providers. `by_tenant` is the top 10 sampled workspaces by chat plus eval tokens, then chat plus eval runs, then tenant id; a workspace with no run of either kind is not listed, and `by_tenant_scope: "sampled"` says the ranking covers only the sampled workspaces. Fields added after the first release (`by_provider_model`, `eval`, `by_tenant`, `by_tenant_scope`) may be absent on older servers; clients must tolerate that.
+  `UsageRow = { "provider_id", "model_id", "runs", "tokens", "prompt_tokens", "completion_tokens" }`: `provider_id`/`model_id` are what actually served the runs (the recorded effective provider and model), falling back to the run's selector for runs recorded before 2e-2 and to `"unknown"` when neither exists. `"none"` means no provider was configured when the run executed; `"override"` means an engine-level test model served it. `tokens` is the budgeted total; prompt and completion are its split.
+  `EvalUsage = { "runs", "tokens", "by_provider_model": [ { "provider_id", "model_id", "runs", "tokens" } ] }`, grouped on the provider and model the workspace recorded for each eval run.
 
 ### Tenants
 - `GET /tenants?search=&status=&limit=&cursor=` → items
   `{ "id", "name", "tier", "region", "status": "ACTIVE"|"PROVISIONING"|"FAILED"|"SUSPENDED", "created_at", "member_count", "subscription": { "plan_code", "plan_name", "status" } | null }`
   (`SUSPENDED` is derived from `legal_entity_directory.status`; `tenants.status` is never changed.)
 - `GET /tenants/{id}` → the item above plus `"entity_status"`, `"members": [ { "user_id", "email", "role", "granted_scopes": string[] } ]`, `"subscription": SubscriptionDetail | null`
+- `GET /tenants/{id}/ai-usage?days=30` (days 1..365) → `{ "tenant_id", "range_days", "runs", "tokens", "prompt_tokens", "completion_tokens", "by_provider_model": UsageRow[], "eval": EvalUsage, "available": boolean, "unavailable_reason": "workspace_provisioning" | "workspace_failed" | "workspace_unavailable" | null }` over runs started (eval runs created) since UTC midnight of the window's first day. One read-only transaction in the workspace schema. 422 `INVALID` for a malformed id or `days`; 404 for an unknown workspace; a PROVISIONING or FAILED workspace answers 200 with zeros and `available: false`; 503 `DEPENDENCY_UNAVAILABLE` when its database does not answer within 5 seconds. A suspended workspace still reports its usage. Not part of `GET /tenants/{id}` (whose body is also the suspend and reactivate response).
 - `POST /tenants/{id}/suspend` `{ "reason": string }` → tenant detail. Sets the tenant's legal entity to `SUSPENDED`.
 - `POST /tenants/{id}/reactivate` `{ "reason": string }` → tenant detail. Sets it back to `ACTIVE`.
 

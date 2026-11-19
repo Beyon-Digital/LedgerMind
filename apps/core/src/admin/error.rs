@@ -25,6 +25,9 @@ pub enum AdminError {
     Upstream(String),
     /// 504 `UPSTREAM_TIMEOUT` — an outbound provider call timed out.
     UpstreamTimeout(String),
+    /// 503 `DEPENDENCY_UNAVAILABLE` — a workspace database did not answer in
+    /// time; the request may be retried.
+    Unavailable(String),
     /// 500 `INTERNAL_ERROR` — detail is logged, never returned.
     Internal(String),
 }
@@ -57,6 +60,11 @@ impl AdminError {
             AdminError::UpstreamTimeout(m) => {
                 (StatusCode::GATEWAY_TIMEOUT, "UPSTREAM_TIMEOUT", m.clone())
             }
+            AdminError::Unavailable(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                m.clone(),
+            ),
             AdminError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL_ERROR",
