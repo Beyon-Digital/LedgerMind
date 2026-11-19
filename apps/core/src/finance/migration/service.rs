@@ -741,8 +741,8 @@ async fn live_leases(tx: &DatabaseTransaction) -> Result<i64, jobs::JobsError> {
     let row = tx
         .query_one(rowutil::stmt(
             "SELECT COUNT(*)::text AS n FROM jobs \
-             WHERE state = 'LEASED' AND lease_expiry > NOW()",
-            vec![],
+             WHERE state = 'LEASED' AND lease_expiry > NOW() AND handler <> $1",
+            vec![jobs::queue::AGENT_RUN_HANDLER.into()],
         ))
         .await
         .map_err(jobs::JobsError::storage)?

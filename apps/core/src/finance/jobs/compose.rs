@@ -28,14 +28,19 @@
 //! - **Lanes** — `automations.due` (due-dispatch emits
 //!   `agent.automation.run` jobs), `revenue.schedule.scan`,
 //!   `projects.recurring.scan`, `banking.import.process`,
-//!   `migration.backfill.batch`. Self-claiming lanes (banking,
-//!   migration) own their job names — those rows are never in the
-//!   JobBook's claim allowlist, so the generic dispatcher cannot steal
-//!   them.
+//!   `migration.backfill.batch`, `agent.run` (the conversation lane that
+//!   runs every model turn of a triggered agent run). Self-claiming lanes
+//!   (banking, migration, agent.run) own their job names — those rows are
+//!   never in the JobBook's claim allowlist, so the generic dispatcher
+//!   cannot steal them.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
+use crate::config::AgentRunSettings;
+use crate::copilot::conversations::fanout::Fanout;
+use crate::copilot::conversations::lane::AgentRuns;
+use crate::copilot::conversations::runner::RunnerEngine;
 use crate::db::DbRegistry;
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::context::values::AccountingDate;
@@ -387,8 +392,30 @@ pub fn standard_host(
     cfg: host::HostConfig,
     disabled_connectors: &[String],
 ) -> host::WorkerHost {
-    let jobs = standard_jobs(registry.clone());
-    compose_host(registry, cfg, disabled_connectors, jobs)
+    standard_host_with_agent_runs(
+        registry,
+        cfg,
+        disabled_connectors,
+        AgentRunSettings::DEFAULT,
+    )
+}
+
+/// [`standard_host`] with the triggered-run lane's limits given (the
+/// `core-worker` binary validates them from the environment at boot).
+pub fn standard_host_with_agent_runs(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
+    let media = crate::media::MediaBackend::from_env().ok().map(Arc::new);
+    let jobs = standard_jobs_with_media(registry.clone(), media.clone(), None);
+    let runner = Arc::new(RunnerEngine::new(
+        registry.clone(),
+        media,
+        Fanout::default(),
+    ));
+    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
 }
 
 /// Local runtimes pin their media backend and model data directory; inherited
@@ -400,8 +427,34 @@ pub fn standard_host_with_media(
     media: Arc<crate::media::MediaBackend>,
     data_dir: Option<std::path::PathBuf>,
 ) -> host::WorkerHost {
-    let jobs = standard_jobs_with_media(registry.clone(), Some(media), data_dir);
-    compose_host(registry, cfg, disabled_connectors, jobs)
+    let jobs = standard_jobs_with_media(registry.clone(), Some(media.clone()), data_dir);
+    let runner = Arc::new(RunnerEngine::new(
+        registry.clone(),
+        Some(media),
+        Fanout::default(),
+    ));
+    compose_host(
+        registry,
+        cfg,
+        disabled_connectors,
+        jobs,
+        runner,
+        AgentRunSettings::DEFAULT,
+    )
+}
+
+/// [`standard_host`] with the run engine given: the test seam for a scripted
+/// provider (`RunnerEngine::with_lm`). The triggered-run lane drives exactly
+/// this engine.
+pub fn standard_host_with_runner(
+    registry: Arc<DbRegistry>,
+    cfg: host::HostConfig,
+    disabled_connectors: &[String],
+    runner: Arc<RunnerEngine>,
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
+    let jobs = standard_jobs(registry.clone());
+    compose_host(registry, cfg, disabled_connectors, jobs, runner, agent_runs)
 }
 
 fn compose_host(
@@ -409,6 +462,8 @@ fn compose_host(
     cfg: host::HostConfig,
     disabled_connectors: &[String],
     jobs: JobBook,
+    runner: Arc<RunnerEngine>,
+    agent_runs: AgentRunSettings,
 ) -> host::WorkerHost {
     let mut builder = host::WorkerHost::builder(registry.clone(), cfg)
         .jobs(jobs)
@@ -427,7 +482,8 @@ fn compose_host(
         .lane(Arc::new(RevenueScheduleScan))
         .lane(Arc::new(RecurringScan))
         .lane(Arc::new(BankingImports))
-        .lane(Arc::new(MigrationBackfill));
+        .lane(Arc::new(MigrationBackfill))
+        .lane(Arc::new(AgentRuns::new(registry, runner, &agent_runs)));
     for connector in disabled_connectors {
         builder = builder.disabled_connector(connector);
     }

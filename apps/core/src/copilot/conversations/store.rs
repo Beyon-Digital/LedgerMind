@@ -1254,6 +1254,106 @@ pub async fn get_run(registry: &DbRegistry, ctx: &TenantContext, run_id: Uuid) -
     .await
 }
 
+/// A trigger run of `entity_id` by id, whoever owns it. The worker lane reads
+/// the run a continuation job names before it knows (or decides) whose context
+/// to run it under, so this read is not owner-scoped; it is bound to the entity
+/// the job belongs to, and to trigger runs only.
+pub async fn trigger_run(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    entity_id: Uuid,
+) -> Result<Option<Run>> {
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {RUN_COLS} FROM ai_runs \
+                         WHERE id = $1::uuid AND origin = 'trigger' \
+                           AND trigger_entity_id = $2::uuid"
+                    ),
+                    [run_id.to_string().into(), entity_id.to_string().into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            row.map(|r| run_from(&r)).transpose()
+        })
+    })
+    .await
+}
+
+/// The trigger run a first `agent.run` job already created, found by the job's
+/// dedupe key (the key the conversation id and the run's idempotency key both
+/// derive from), whoever owns it. A job reclaimed after a lease expiry reaches
+/// the run its first claim made rather than making a second.
+pub async fn trigger_run_by_key(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    dedupe_key: &str,
+) -> Result<Option<Run>> {
+    let tenant = tenant_uuid(ctx)?;
+    let conversation_id = dispatch::trigger_conversation_id(&tenant, dedupe_key);
+    let key = dedupe_key.to_string();
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let row = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "SELECT {RUN_COLS} FROM ai_runs \
+                         WHERE conversation_id = $1::uuid AND idempotency_key = $2 \
+                           AND origin = 'trigger'"
+                    ),
+                    [conversation_id.to_string().into(), key.into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            row.map(|r| run_from(&r)).transpose()
+        })
+    })
+    .await
+}
+
+/// Give a trigger run a fresh wall-clock allowance for the segment the worker
+/// is about to run: `deadline = NOW() + dispatch::TRIGGER_BUDGETS.deadline_secs`.
+/// The deadline is set once when the run is created and nothing else moves it,
+/// but an approval can wait 24 hours and a continuation job waits in the queue,
+/// so a segment that begins after either would otherwise start already expired.
+/// Only a `queued` or `running` trigger run is touched; returns whether a row
+/// moved. The step and token budgets stay cumulative.
+pub async fn begin_trigger_segment(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+) -> Result<bool> {
+    let secs = dispatch::TRIGGER_BUDGETS.deadline_secs;
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            let moved = crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_runs SET deadline = NOW() + $2::bigint * INTERVAL '1 second', \
+                         updated_at = NOW() \
+                     WHERE id = $1::uuid AND origin = 'trigger' \
+                       AND status IN ('queued', 'running')",
+                    [run_id.to_string().into(), secs.into()],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            Ok(moved.rows_affected() == 1)
+        })
+    })
+    .await
+}
+
 /// Runs of one conversation (owner-scoped), newest first.
 pub async fn list_runs(
     registry: &DbRegistry,
@@ -2780,7 +2880,20 @@ pub async fn cancel_run(
     ctx: &TenantContext,
     run_id: Uuid,
 ) -> Result<CancelOutcome> {
+    cancel_run_with_reason(registry, ctx, run_id, "cancelled").await
+}
+
+/// [`cancel_run`] recording why on the terminal `run.cancelled` event: the
+/// worker lane cancels a trigger run whose trigger was turned off, with the
+/// reason `trigger_disabled`.
+pub async fn cancel_run_with_reason(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    reason: &str,
+) -> Result<CancelOutcome> {
     let owner = owner_uuid(ctx)?;
+    let reason = reason.to_string();
     let from_states: Vec<String> = RunStatus::cancellable()
         .iter()
         .map(|s| s.as_str().to_string())
@@ -2911,7 +3024,7 @@ pub async fn cancel_run(
                         run_id.to_string().into(),
                         run.last_sequence.into(),
                         event::RUN_CANCELLED.into(),
-                        sjson(json!({"reason": "cancelled"})),
+                        sjson(json!({"reason": reason})),
                     ],
                 ),
             )
@@ -3497,7 +3610,30 @@ pub async fn sweep_expired_proposals(
     registry: &DbRegistry,
     ctx: &TenantContext,
 ) -> Result<Vec<ExpiredWork>> {
+    sweep_expired_proposals_in(registry, ctx, SweepScope::All).await
+}
+
+/// Which runs an expiry sweep may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepScope {
+    /// Every run of the tenant schema (the API's lazy sweep).
+    All,
+    /// Only the trigger runs scoped to this entity (the worker lane's sweep,
+    /// one entity at a time).
+    TriggerRunsOf(Uuid),
+}
+
+/// [`sweep_expired_proposals`] limited to `scope`.
+pub async fn sweep_expired_proposals_in(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    scope: SweepScope,
+) -> Result<Vec<ExpiredWork>> {
     let tenant = tenant_uuid(ctx)?;
+    let only_entity: Option<String> = match scope {
+        SweepScope::All => None,
+        SweepScope::TriggerRunsOf(entity) => Some(entity.to_string()),
+    };
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let rows = crate::db::observe::query_all(
@@ -3515,10 +3651,12 @@ pub async fn sweep_expired_proposals(
                      WHERE p.status IN ('pending','approved') \
                      AND p.expires_at IS NOT NULL AND p.expires_at <= NOW() \
                      AND r.status = 'awaiting_approval' \
+                     AND ($1::uuid IS NULL \
+                          OR (r.origin = 'trigger' AND r.trigger_entity_id = $1::uuid)) \
                      ORDER BY p.expires_at ASC \
                      LIMIT 50"
                         .to_string(),
-                    [],
+                    [only_entity.into()],
                 ),
             )
             .await

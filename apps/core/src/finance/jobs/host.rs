@@ -37,6 +37,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -230,6 +231,14 @@ pub trait PerEntityLane: Send + Sync {
         spec: &'a ClaimSpec,
         stop: &'a AtomicBool,
     ) -> Pin<Box<dyn Future<Output = Result<LaneReport, JobsError>> + Send + 'a>>;
+
+    /// Let work this lane started in the background finish before the process
+    /// exits, for at most `grace`; work still unfinished then must be ended
+    /// visibly, and its job finalised, before this returns. Most lanes finish
+    /// what they claim inside `drive` and have nothing to drain.
+    fn drain<'a>(&'a self, _grace: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -550,6 +559,17 @@ impl WorkerHost {
     /// Live status for a readiness/status endpoint.
     pub fn status(&self) -> Arc<RwLock<HostStatus>> {
         self.status.clone()
+    }
+
+    /// Wait up to `grace` for the background work the lanes started (a lane
+    /// claims a triggered agent run and returns; the run goes on without the
+    /// pass) and end whatever is still running visibly. The `--once` mode and a
+    /// stopping loop call it before the process exits, so no leased job is left
+    /// behind by this process.
+    pub async fn drain(&self, grace: Duration) {
+        for lane in &self.lanes {
+            lane.drain(grace).await;
+        }
     }
 
     /// One supervised pass over every served tenant — the unit the
@@ -902,6 +922,7 @@ impl WorkerHost {
         WorkerHandle {
             token,
             status,
+            host: host.clone(),
             join: tokio::spawn(host.run()),
         }
     }
@@ -1016,6 +1037,7 @@ impl ShutdownToken {
 pub struct WorkerHandle {
     token: ShutdownToken,
     status: Arc<RwLock<HostStatus>>,
+    host: Arc<WorkerHost>,
     join: tokio::task::JoinHandle<Result<HostSummary, JobsError>>,
 }
 
@@ -1037,5 +1059,15 @@ impl WorkerHandle {
         self.join
             .await
             .map_err(|e| JobsError::dependency(format!("worker_join:{e}")))?
+    }
+
+    /// [`join`](Self::join), then [`WorkerHost::drain`] with `grace`: the
+    /// loop has stopped claiming, and background work the lanes started gets
+    /// `grace` to finish before it is ended visibly. The summary is the loop's.
+    pub async fn join_and_drain(self, grace: Duration) -> Result<HostSummary, JobsError> {
+        let host = self.host.clone();
+        let summary = self.join().await;
+        host.drain(grace).await;
+        summary
     }
 }

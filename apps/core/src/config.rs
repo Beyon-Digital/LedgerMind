@@ -164,6 +164,16 @@ pub const WORKER_TENANTS_ENV: &str = "FINANCE_WORKER_TENANTS";
 pub const WORKER_DISABLED_CONNECTORS_ENV: &str = "FINANCE_WORKER_DISABLED_CONNECTORS";
 /// Readiness freshness window for `--check-readiness` (default 15000).
 pub const WORKER_READY_MAX_AGE_MS_ENV: &str = "FINANCE_WORKER_READY_MAX_AGE_MS";
+/// Most triggered agent runs one worker process drives at once (default 2,
+/// 1..=8). Each is a model conversation that can think for minutes, so this is
+/// separate from the claim limits above.
+pub const AGENT_RUN_CONCURRENCY_ENV: &str = "FINANCE_AGENT_RUN_CONCURRENCY";
+/// Most of those one workspace may hold at once (default 1, 1..=the process
+/// limit), so one workspace's burst cannot take every slot.
+pub const AGENT_RUN_TENANT_CONCURRENCY_ENV: &str = "FINANCE_AGENT_RUN_TENANT_CONCURRENCY";
+/// Seconds a stopping worker waits for runs in flight before it fails them as
+/// interrupted (default 30, 0..=300).
+pub const AGENT_RUN_DRAIN_SECS_ENV: &str = "FINANCE_AGENT_RUN_DRAIN_SECS";
 
 /// Kill switch for the sole-approver separation-of-duties waiver
 /// (`finance::workflow::approval`). Enabled by default; `0`, `false`, `off`
@@ -285,6 +295,104 @@ impl WorkerSettings {
     }
 }
 
+/// The worker lane for triggered agent runs: how many it drives at once and
+/// how long a stopping process waits for them. Validated like the rest of the
+/// worker's env block, so a bad value stops the process at boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentRunSettings {
+    /// Runs in flight across the whole process.
+    pub concurrency: usize,
+    /// Runs in flight for one workspace.
+    pub tenant_concurrency: usize,
+    /// Seconds a stopping process waits before it fails runs as interrupted.
+    pub drain_secs: u64,
+}
+
+impl AgentRunSettings {
+    pub const MAX_CONCURRENCY: usize = 8;
+    pub const MAX_DRAIN_SECS: u64 = 300;
+    pub const DEFAULT: AgentRunSettings = AgentRunSettings {
+        concurrency: 2,
+        tenant_concurrency: 1,
+        drain_secs: 30,
+    };
+
+    /// Read the three `FINANCE_AGENT_RUN_*` variables; every one has a default.
+    pub fn from_env() -> Result<AgentRunSettings, PersistenceConfigError> {
+        let read = |name: &str| std::env::var(name).ok();
+        Self::parse(
+            read(AGENT_RUN_CONCURRENCY_ENV).as_deref(),
+            read(AGENT_RUN_TENANT_CONCURRENCY_ENV).as_deref(),
+            read(AGENT_RUN_DRAIN_SECS_ENV).as_deref(),
+        )
+    }
+
+    /// Validate raw values (`None` or blank takes the default). A value that is
+    /// not an integer in range names its own variable. The per-workspace limit
+    /// is checked against the process limit it falls under.
+    pub fn parse(
+        concurrency: Option<&str>,
+        tenant_concurrency: Option<&str>,
+        drain_secs: Option<&str>,
+    ) -> Result<AgentRunSettings, PersistenceConfigError> {
+        fn value<T: std::str::FromStr + PartialOrd + Copy>(
+            raw: Option<&str>,
+            name: &str,
+            default: T,
+            min: T,
+            max: T,
+        ) -> Result<T, PersistenceConfigError> {
+            match raw.map(str::trim).filter(|v| !v.is_empty()) {
+                None => Ok(default),
+                Some(v) => {
+                    let parsed: T = v.parse().map_err(|_| PersistenceConfigError::new(name))?;
+                    if parsed < min || parsed > max {
+                        return Err(PersistenceConfigError::new(name));
+                    }
+                    Ok(parsed)
+                }
+            }
+        }
+        let d = Self::DEFAULT;
+        let concurrency = value(
+            concurrency,
+            AGENT_RUN_CONCURRENCY_ENV,
+            d.concurrency,
+            1,
+            Self::MAX_CONCURRENCY,
+        )?;
+        let tenant_concurrency = value(
+            tenant_concurrency,
+            AGENT_RUN_TENANT_CONCURRENCY_ENV,
+            d.tenant_concurrency.min(concurrency),
+            1,
+            concurrency,
+        )?;
+        let drain_secs = value(
+            drain_secs,
+            AGENT_RUN_DRAIN_SECS_ENV,
+            d.drain_secs,
+            0,
+            Self::MAX_DRAIN_SECS,
+        )?;
+        Ok(AgentRunSettings {
+            concurrency,
+            tenant_concurrency,
+            drain_secs,
+        })
+    }
+
+    pub fn drain(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.drain_secs)
+    }
+}
+
+impl Default for AgentRunSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +509,59 @@ mod tests {
             prop_assert_eq!(&settings.tenant_pool.database, &dbs[1]);
             prop_assert_eq!(&settings.tenant_pool.user, &users[1]);
         }
+    }
+
+    #[test]
+    fn agent_run_settings_take_defaults_and_validate_bounds() {
+        let d = AgentRunSettings::parse(None, None, None).unwrap();
+        assert_eq!(d, AgentRunSettings::DEFAULT);
+        assert_eq!(
+            AgentRunSettings::parse(Some(" "), Some(""), Some("")).unwrap(),
+            d
+        );
+
+        let ok = AgentRunSettings::parse(Some("8"), Some("8"), Some("300")).unwrap();
+        assert_eq!(
+            (ok.concurrency, ok.tenant_concurrency, ok.drain_secs),
+            (8, 8, 300)
+        );
+        assert_eq!(
+            AgentRunSettings::parse(Some("3"), None, Some("0")).unwrap(),
+            AgentRunSettings {
+                concurrency: 3,
+                tenant_concurrency: 1,
+                drain_secs: 0
+            }
+        );
+        // A process limit of one leaves the default workspace limit at one.
+        assert_eq!(
+            AgentRunSettings::parse(Some("1"), None, None)
+                .unwrap()
+                .tenant_concurrency,
+            1
+        );
+
+        let named = |c, t, s| AgentRunSettings::parse(c, t, s).unwrap_err().variable_name;
+        assert_eq!(named(Some("0"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("9"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("two"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(named(Some("-1"), None, None), AGENT_RUN_CONCURRENCY_ENV);
+        assert_eq!(
+            named(None, Some("0"), None),
+            AGENT_RUN_TENANT_CONCURRENCY_ENV
+        );
+        // The workspace limit may not exceed the process limit.
+        assert_eq!(
+            named(Some("2"), Some("3"), None),
+            AGENT_RUN_TENANT_CONCURRENCY_ENV
+        );
+        assert_eq!(named(None, None, Some("301")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(named(None, None, Some("-1")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(named(None, None, Some("soon")), AGENT_RUN_DRAIN_SECS_ENV);
+        assert_eq!(
+            AgentRunSettings::DEFAULT.drain(),
+            std::time::Duration::from_secs(30)
+        );
     }
 
     #[test]

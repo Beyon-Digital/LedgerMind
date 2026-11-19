@@ -139,6 +139,70 @@ impl RunnerEngine {
         self.fanout.clone()
     }
 
+    /// Expire the due proposals of one entity's trigger runs, in the caller's
+    /// task (the worker lane's per-pass sweep). Each expiry commits the
+    /// proposal's end, the run's resume and the continuation `agent.run` job
+    /// together; nothing is spawned. Returns how many expired.
+    pub async fn sweep_expired_trigger_runs(
+        &self,
+        ctx: &TenantContext,
+        entity_id: Uuid,
+    ) -> Result<usize, CopilotStoreError> {
+        let work = store::sweep_expired_proposals_in(
+            &self.registry,
+            ctx,
+            store::SweepScope::TriggerRunsOf(entity_id),
+        )
+        .await?;
+        for item in &work {
+            for event in &item.events {
+                self.fanout.publish(event);
+            }
+        }
+        Ok(work.len())
+    }
+
+    /// Fail a live run atomically with its `run.failed` event and publish it
+    /// (the worker lane's way to end a run it will not or cannot continue).
+    /// Returns whether this call ended it; a run already terminal is left as it
+    /// is and nothing is emitted.
+    pub async fn fail_run(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        code: &'static str,
+        detail: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::fail_run_with_event(&self.registry, ctx, run_id, code, detail).await? {
+            Some((_run, event)) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Cancel a live run with `reason` on its `run.cancelled` event and publish
+    /// it. Returns whether the run is now cancelled.
+    pub async fn cancel_run_for(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        reason: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::cancel_run_with_reason(&self.registry, ctx, run_id, reason).await? {
+            store::CancelOutcome::Cancelled(_run, event) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            store::CancelOutcome::WriteInProgress(_run, event) => {
+                self.fanout.publish(&event);
+                Ok(false)
+            }
+            store::CancelOutcome::NotFound => Ok(false),
+        }
+    }
+
     /// Lazy proposal-expiry sweep for this tenant schema — parked runs
     /// can't rely on a worker existing, so copilot entry points kick the
     /// sweep (indexed, cheap) and resume whatever expired. Safe to fire on

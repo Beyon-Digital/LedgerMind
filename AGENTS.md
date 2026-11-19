@@ -97,6 +97,23 @@ toolchain:
   `TOOL_INVOKED` before dispatch; ledger effects still pass through
   `command_gate`, which forwards journal actions to `act_gate::submit_journal`
   (canonical-only since HC11).
+- Triggered agent runs (`agent.run`) run in the worker, never in an API
+  process. `copilot/conversations/lane.rs` is a `core-worker` lane
+  (`standard_host`) that claims `agent.run` jobs (a first job creates the run, a
+  continuation `{run_id}` resumes it after an approval, rejection or expiry),
+  holds each lease with a 15 s heartbeat and drops the execution if it is lost,
+  and returns from a pass without waiting for the model. A job reclaimed after a
+  crash finds its run `running` and ends it `interrupted`; a model turn is never
+  replayed. `agent.run` rows are excluded from every tenant-wide live-lease
+  counter (generic, banking, migration) and from the unfiltered claim. Env, read
+  next to `FINANCE_WORKER_*` and validated at boot: `FINANCE_AGENT_RUN_CONCURRENCY`
+  (default 2, 1..=8, whole process), `FINANCE_AGENT_RUN_TENANT_CONCURRENCY`
+  (default 1, 1..=the process limit) and `FINANCE_AGENT_RUN_DRAIN_SECS` (default
+  30, 0..=300): a stopping `core-worker` (and `--once`) waits that long for runs
+  in flight, then fails the rest as `interrupted` and finalises their jobs.
+  Tests that need a scripted model build the host with
+  `jobs::standard_host_with_runner`.
+
 - Tax packs are runtime data (`.kiro/specs/tax-runtime-packs/`): `apps/core/src/tax/store.rs`
   maps a pack to extension `COUNTRY_PACK` rows (`tax.<family>.<jurisdiction>`) and
   seeds the six bundled packs per entity through the registry's own gates. Tax

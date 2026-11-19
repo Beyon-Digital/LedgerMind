@@ -22,7 +22,7 @@ use crate::finance::copilot::reach::{gate as reach_gate, ReachBinding, ReachTool
 use crate::finance::jobs::queue::NewJob;
 
 /// The worker job that drives a trigger run.
-pub const AGENT_RUN_HANDLER: &str = "agent.run";
+pub const AGENT_RUN_HANDLER: &str = crate::finance::jobs::queue::AGENT_RUN_HANDLER;
 pub const AGENT_RUN_HANDLER_VERSION: i32 = 1;
 /// A continuation job is retried at most this many times by the lease queue.
 pub const CONTINUATION_MAX_ATTEMPTS: i32 = 3;

@@ -48,7 +48,10 @@ pub mod worker;
 
 mod rowutil;
 
-pub use compose::{standard_host, standard_host_with_media, standard_inbox, standard_jobs};
+pub use compose::{
+    standard_host, standard_host_with_agent_runs, standard_host_with_media,
+    standard_host_with_runner, standard_inbox, standard_jobs,
+};
 pub use dead::{list_open, resolve as resolve_dead_letter, NewDeadLetter};
 pub use effects::{NewExternalEffect, ReconcileAction};
 pub use error::JobsError;

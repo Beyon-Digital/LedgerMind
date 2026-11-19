@@ -41,7 +41,7 @@ pub mod handler {
     pub const EVAL_RUN: &str = "agent.eval.run";
     /// Drives one triggered agent run (`agent.run` v1). An AGENT_RUN
     /// automation emits it; the conversation worker lane consumes it.
-    pub const AGENT_RUN: &str = "agent.run";
+    pub const AGENT_RUN: &str = crate::finance::jobs::queue::AGENT_RUN_HANDLER;
     /// Every handler this lane registers — `i32` is the handler version.
     pub const VERSION_V1: i32 = 1;
 }

@@ -808,8 +808,8 @@ async fn live_leases(tx: &sea_orm::DatabaseTransaction) -> Result<i64, jobs::Job
         tx,
         super::rowutil::stmt(
             "SELECT COUNT(*)::text AS n FROM jobs \
-             WHERE state = 'LEASED' AND lease_expiry > NOW()",
-            vec![],
+             WHERE state = 'LEASED' AND lease_expiry > NOW() AND handler <> $1",
+            vec![jobs::queue::AGENT_RUN_HANDLER.into()],
         ),
     )
     .await

@@ -7,6 +7,10 @@
 //! SIGTERM/SIGINT — at which point it stops claiming, finishes the
 //! in-flight row, stamps STOPPED heartbeats, and exits. Rows already
 //! leased carry their committed leases for the successor to reclaim.
+//! Triggered agent runs (`agent.run`) are the exception: they run in the
+//! background of a pass, so a stopping process (and `--once`) waits up to
+//! `FINANCE_AGENT_RUN_DRAIN_SECS` for them and then fails what is still
+//! running as `interrupted`, finalising its jobs, before it exits.
 //!
 //! Modes:
 //!   `core-worker`                   — the supervised loop
@@ -27,7 +31,7 @@
 
 use std::sync::Arc;
 
-use core_lib::config::{Settings, WorkerSettings};
+use core_lib::config::{AgentRunSettings, Settings, WorkerSettings};
 use core_lib::db::{self, DbRegistry};
 use core_lib::finance::jobs::{self, host};
 
@@ -37,7 +41,11 @@ use core_lib::finance::jobs::{self, host};
 // local/desktop runtime). This binary only maps env config → HostConfig.
 // ---------------------------------------------------------------------------
 
-fn compose(registry: Arc<DbRegistry>, ws: &WorkerSettings) -> host::WorkerHost {
+fn compose(
+    registry: Arc<DbRegistry>,
+    ws: &WorkerSettings,
+    agent_runs: AgentRunSettings,
+) -> host::WorkerHost {
     let cfg = host::HostConfig {
         worker_id: ws.worker_id.clone(),
         principal: ws.principal_id,
@@ -53,7 +61,7 @@ fn compose(registry: Arc<DbRegistry>, ws: &WorkerSettings) -> host::WorkerHost {
         tenant_allowlist: ws.tenant_allowlist.clone(),
         schema_epoch: host::WORKER_SCHEMA_EPOCH,
     };
-    jobs::standard_host(registry, cfg, &ws.disabled_connectors)
+    jobs::standard_host_with_agent_runs(registry, cfg, &ws.disabled_connectors, agent_runs)
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +319,10 @@ async fn run() {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
     });
+    let agent_runs = AgentRunSettings::from_env().unwrap_or_else(|e| {
+        eprintln!("core-worker config: {e}");
+        std::process::exit(2);
+    });
     let registry = DbRegistry::from_settings(&settings)
         .await
         .unwrap_or_else(|e| {
@@ -333,14 +345,18 @@ async fn run() {
     let mut lm_stamp = None;
     core_lib::admin::lm_sync::sync_once(&registry, &mut lm_stamp).await;
 
-    let host = compose(registry.clone(), &worker_settings);
+    let host = compose(registry.clone(), &worker_settings, agent_runs);
     if let Err(e) = host.validate() {
         eprintln!("core-worker config: {e}");
         std::process::exit(2);
     }
 
     if once {
-        match host.run_pass().await {
+        let passed = host.run_pass().await;
+        // A pass hands triggered agent runs to the lane and returns; give them
+        // the grace period, then end what is left visibly, before exiting.
+        host.drain(agent_runs.drain()).await;
+        match passed {
             Ok(pass) => {
                 for t in &pass.tenants {
                     println!(
@@ -382,7 +398,7 @@ async fn run() {
         }
         token.shutdown();
     });
-    match handle.join().await {
+    match handle.join_and_drain(agent_runs.drain()).await {
         Ok(summary) => {
             println!(
                 "core-worker stopped: passes={} tenants_served={}",

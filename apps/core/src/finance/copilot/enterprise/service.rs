@@ -533,6 +533,66 @@ pub async fn dispatch_due(
     .await
 }
 
+/// What the worker lane needs to know about the `AGENT_RUN` automation that
+/// authorised an `agent.run` job: whether it may still run, and the person it
+/// acts as. The job's input is a claim; this row is the authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerStanding {
+    pub automation_id: Uuid,
+    pub trigger: Trigger,
+    pub state: AutomationState,
+    pub cancel_requested: bool,
+    /// Whoever turned the trigger on last; `None` before the first activation.
+    pub run_as_user_id: Option<Uuid>,
+}
+
+impl TriggerStanding {
+    /// A trigger still lets runs it already queued run while it is ACTIVE, and
+    /// once it has spent its lifetime budget (EXHAUSTED: the last run is
+    /// queued with the state change). Suspended, disabled, cancelled and
+    /// unreviewed rows stop them, as does a pending cancel request.
+    pub fn runnable(&self) -> bool {
+        matches!(
+            self.state,
+            AutomationState::Active | AutomationState::Exhausted
+        ) && !self.cancel_requested
+    }
+}
+
+/// The standing of the `AGENT_RUN` automation `automation_id`, read for the
+/// worker lane under the worker's routing-verified context (like
+/// [`dispatch_due`]). `None` when no such row exists for this entity, or the
+/// row is not an agent run.
+pub async fn trigger_standing(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    automation_id: Uuid,
+) -> Result<Option<TriggerStanding>, EnterpriseError> {
+    let target = open_routing_target(registry, ctx.route()).await?;
+    let owned = ctx.clone();
+    let entity_id = ctx.entity_id();
+    routing::with_tenant_connection(registry, target, move |tx| {
+        Box::pin(async move {
+            verify_execution_binding(tx, &owned).await?;
+            let Some(row) = schedules::load_for_job(tx, &automation_id).await? else {
+                return Ok(None);
+            };
+            if row.entity_id != entity_id || row.action_kind != ActionKind::AgentRun {
+                return Ok(None);
+            }
+            let action = agent_triggers::parse_action(&row.action)?;
+            Ok(Some(TriggerStanding {
+                automation_id: row.automation_id,
+                trigger: action.trigger,
+                state: row.state,
+                cancel_requested: row.cancel_requested,
+                run_as_user_id: row.run_as_user_id,
+            }))
+        })
+    })
+    .await
+}
+
 /// Cancel a queued/running eval — flags the emitted job and lands the
 /// row CANCELLED in the same tx (`policy:manage`).
 pub async fn cancel_eval_run(

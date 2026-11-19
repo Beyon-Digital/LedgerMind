@@ -7,6 +7,15 @@
 //! nothing; that a DAILY trigger is dispatched as `agent.run` and an EVENT
 //! trigger is never due; and that the existing tool automations are
 //! unchanged.
+//!
+//! Phase 2c-4: the `agent.run` worker lane. Proves, with a scripted model, that
+//! the lane (not an API process) runs every model turn of a trigger run: one
+//! run per job however often it is claimed, a continuation after an approval
+//! that outlived the original deadline, a crashed claim ends the run
+//! `interrupted`, a stolen lease drops the execution, the per-workspace and
+//! process limits hold, a revoked person, a paused trigger, a missing provider
+//! and an overspent budget each end the run visibly with no write, and a
+//! stopping worker finalises what it cannot finish.
 
 mod common;
 mod finance_harness;
@@ -15,16 +24,31 @@ mod finance_harness;
 #[path = "finance_copilot_support.rs"]
 mod sup;
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+
 use chrono::{Duration, NaiveDate, Utc};
+use core_lib::config::AgentRunSettings;
+use core_lib::copilot::conversations::dispatch;
+use core_lib::copilot::conversations::fanout::Fanout;
+use core_lib::copilot::conversations::lane::AgentRuns;
+use core_lib::copilot::conversations::runner::RunnerEngine;
+use core_lib::copilot::conversations::store;
+use core_lib::copilot::conversations::types::{Run, RunStatus, TriggerKind};
 use core_lib::finance::authorization::{self, RequestSelection, ResolvedExecutionContext};
 use core_lib::finance::commands::uow::Execution;
 use core_lib::finance::copilot::act_gate;
 use core_lib::finance::copilot::enterprise::{
     activate_automation, admit_event, admit_event_on, cancel_automation, disable_automation,
-    dispatch_due, get_automation, register_automation, suspend_automation, trigger_profile, ActionKind, Admit,
-    ApprovalMode, EnterpriseError, NewAutomation, ScheduleKind, Trigger,
+    dispatch_due, get_automation, register_automation, suspend_automation, trigger_profile,
+    ActionKind, Admit, ApprovalMode, EnterpriseError, NewAutomation, ScheduleKind, Trigger,
 };
 use core_lib::finance::copilot::reach::gate as reach_gate;
+use core_lib::finance::jobs::host::{HostConfig, PerEntityLane, WORKER_SCHEMA_EPOCH};
+use core_lib::finance::jobs::{self, queue, ClaimSpec};
+use rig::completion::{AssistantContent, Usage};
+use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 use sup::sme_support::Fx;
 use uuid::Uuid;
@@ -1009,4 +1033,935 @@ async fn a_tool_automation_still_dispatches_as_before() {
     assert_eq!(emitted[0].run_seq, 1);
     assert_eq!(jobs_for(&fx, "agent.automation.run").await, 1);
     assert_eq!(jobs_for(&fx, "agent.run").await, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-4: the agent.run worker lane
+// ---------------------------------------------------------------------------
+
+/// The lane under test, with the worker context it is driven under.
+struct Lane {
+    lane: AgentRuns,
+    ctx: ResolvedExecutionContext,
+    stop: AtomicBool,
+}
+
+fn claim_spec() -> ClaimSpec {
+    ClaimSpec {
+        worker: "lane-test".to_string(),
+        limit: 8,
+        lease_ms: 30_000,
+        max_inflight: 16,
+    }
+}
+
+fn limits(process: usize, tenant: usize) -> AgentRunSettings {
+    AgentRunSettings {
+        concurrency: process,
+        tenant_concurrency: tenant,
+        drain_secs: 30,
+    }
+}
+
+fn lane_over(fx: &Fx, engine: RunnerEngine, settings: AgentRunSettings) -> Lane {
+    Lane {
+        lane: AgentRuns::new(
+            Arc::clone(&fx.harness.registry),
+            Arc::new(engine),
+            &settings,
+        ),
+        // The full-capability copilot service principal is the worker.
+        ctx: fx.copilot_ctx.clone(),
+        stop: AtomicBool::new(false),
+    }
+}
+
+impl Lane {
+    /// One pass for the fixture's entity.
+    async fn pass(&self, fx: &Fx) -> jobs::LaneReport {
+        self.lane
+            .drive(&fx.harness.registry, &self.ctx, &claim_spec(), &self.stop)
+            .await
+            .expect("lane pass")
+    }
+}
+
+/// A lane whose scripted model answers `script`, plus the model's handle.
+async fn lane_with_script(
+    fx: &Fx,
+    script: Vec<AssistantContent>,
+    settings: AgentRunSettings,
+) -> (Lane, dsir::TestCompletionModel) {
+    let (engine, model) = sup::scripted_engine_probe(fx, script).await;
+    (lane_over(fx, engine, settings), model)
+}
+
+fn trigger_tctx(fx: &Fx, person: Uuid) -> core_lib::auth::TenantContext {
+    sup::member_tctx(
+        fx,
+        person,
+        dispatch::kind_scopes(TriggerKind::DocumentRegistered),
+    )
+}
+
+/// The run person: the owner activated the trigger.
+fn owner_person(fx: &Fx) -> Uuid {
+    fx.owner_ctx.principal().id()
+}
+
+fn draft_args(party: Uuid) -> Value {
+    json!({
+        "party_id": party.to_string(),
+        "currency": "USD",
+        "memo": "lane test",
+        "lines": [{"description": "Consulting", "quantity": "2", "unit_price": "100"}]
+    })
+}
+
+/// The model drafts one bill, then (after the approval) says it is done.
+fn bill_then_done(party: Uuid) -> Vec<AssistantContent> {
+    vec![
+        AssistantContent::tool_call("call-1", "ap.draft_bill", draft_args(party)),
+        AssistantContent::text("done."),
+    ]
+}
+
+async fn drafts(fx: &Fx) -> i64 {
+    sup::count_where(fx, "commercial_headers_v2", "memo = 'lane test'").await
+}
+
+/// An active document trigger and one event queued for it under `key`.
+async fn queued_document_event(fx: &Fx, key: &str) -> Value {
+    let trigger = active_trigger(fx, Trigger::DocumentRegistered, "documents", 50, 1000).await;
+    queue_document_event(fx, key).await;
+    trigger
+}
+
+async fn queue_document_event(fx: &Fx, key: &str) {
+    match admit(
+        fx,
+        Trigger::DocumentRegistered,
+        Some("SUPPLIER_BILL"),
+        key,
+        None,
+    )
+    .await
+    {
+        Admit::Enqueued { .. } => {}
+        other => panic!("event {key} was not queued: {other:?}"),
+    }
+}
+
+async fn job_count(fx: &Fx, state: &str) -> i64 {
+    sup::count_where(
+        fx,
+        "jobs",
+        &format!("handler = 'agent.run' AND state = '{state}'"),
+    )
+    .await
+}
+
+/// Poll `f` until it holds, failing loudly after a bound.
+async fn eventually<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..400 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+async fn jobs_finished(fx: &Fx, n: i64) {
+    eventually("agent.run jobs finalised", || async {
+        job_count(fx, "SUCCEEDED").await + job_count(fx, "DEAD").await == n
+    })
+    .await;
+}
+
+/// The run a first job made under `key`. A pass returns as soon as the lane
+/// has spawned its tasks, so the run appears a moment later: wait for it.
+async fn run_for_key(fx: &Fx, key: &str) -> Uuid {
+    for _ in 0..400 {
+        let found = sup::query_value(
+            fx,
+            format!(
+                "SELECT id::text AS v FROM {} WHERE idempotency_key = '{key}'",
+                fx.tenant.table("ai_runs")
+            ),
+        )
+        .await;
+        if let Some(id) = found {
+            return Uuid::parse_str(&id).unwrap();
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    panic!("no run for {key}");
+}
+
+async fn run_row(fx: &Fx, run_id: Uuid) -> Run {
+    store::get_run(
+        &fx.harness.registry,
+        &sup::owner_tctx(fx, sup::OWNER_SCOPES),
+        run_id,
+    )
+    .await
+    .expect("run")
+}
+
+async fn wait_for_status(fx: &Fx, run_id: Uuid, status: RunStatus) -> Run {
+    for _ in 0..400 {
+        let run = run_row(fx, run_id).await;
+        if run.status == status {
+            return run;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    panic!("run {run_id} never reached {status:?}");
+}
+
+/// A model turn that takes `secs` seconds to answer.
+fn slow_turn(model: &dsir::TestCompletionModel, secs: u64) {
+    model.push_stream(
+        vec!["thinking".to_string()],
+        StdDuration::from_secs(secs),
+        Usage::new(),
+    );
+}
+
+fn error_code(run: &Run) -> String {
+    run.error
+        .as_ref()
+        .and_then(|e| e["code"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The lane runs a first job's model turns itself: one run, the draft parked for
+/// a person, the job finalised, the events readable from another process's view,
+/// and nothing written before the click.
+#[tokio::test]
+async fn the_lane_runs_a_first_job_to_a_parked_draft_and_finalises_the_job() {
+    let Some(fx) = sup::sme_support::fixture("lane-first").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-first").await;
+    let (lane, model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+
+    let report = lane.pass(&fx).await;
+    assert_eq!(report.processed, 1, "{report:?}");
+    let run_id = {
+        jobs_finished(&fx, 1).await;
+        run_for_key(&fx, "doc-first").await
+    };
+    let run = run_row(&fx, run_id).await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    assert_eq!(run.profile.as_deref(), Some("agent.ap_specialist"));
+    assert_eq!(drafts(&fx).await, 0, "nothing is written before the click");
+    assert!(model.last_request().is_some(), "the lane asked the model");
+
+    // The job's result names the run and where it stopped.
+    let result = sup::query_value(
+        &fx,
+        format!(
+            "SELECT (result->>'run_id') || '|' || (result->>'status') AS v FROM {} \
+             WHERE handler = 'agent.run'",
+            fx.tenant.table("jobs")
+        ),
+    )
+    .await;
+    assert_eq!(
+        result.as_deref(),
+        Some(format!("{run_id}|awaiting_approval").as_str())
+    );
+
+    // A second process reads the same durable events.
+    let other = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let events = store::events_after(&fx.harness.registry, &other, run_id, 0, 100)
+        .await
+        .expect("events");
+    let kinds: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
+    assert_eq!(kinds.first(), Some(&"run.started"), "{kinds:?}");
+    assert!(kinds.contains(&"tool.approval_required"), "{kinds:?}");
+    assert_eq!(kinds.last(), Some(&"run.awaiting_approval"), "{kinds:?}");
+}
+
+/// A job claimed twice (the first claimer died after making the run) reaches the
+/// same run: never a second conversation or run.
+#[tokio::test]
+async fn a_first_job_claimed_twice_after_a_lease_expiry_makes_exactly_one_run() {
+    let Some(fx) = sup::sme_support::fixture("lane-twice").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = queued_document_event(&fx, "doc-twice").await;
+
+    // The first claimer takes the job with a lease that is already over, makes
+    // the run, and dies before starting it.
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let dead = queue::claim_for_entity_handler(
+        &ht.tx,
+        &ClaimSpec {
+            worker: "dead-worker".to_string(),
+            limit: 1,
+            lease_ms: 0,
+            max_inflight: 1,
+        },
+        "agent.run",
+        fx.entity_id,
+    )
+    .await
+    .expect("first claim");
+    ht.commit().await.expect("commit");
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].fencing, 1);
+    let (made, created) = store::create_trigger_run(
+        &fx.harness.registry,
+        &trigger_tctx(&fx, owner_person(&fx)),
+        store::NewTriggerRun {
+            automation_id: id_of(&trigger["automation_id"]),
+            kind: TriggerKind::DocumentRegistered,
+            entity_id: fx.entity_id,
+            subject: json!({"subject": "doc-twice"}),
+            dedupe_key: "doc-twice".to_string(),
+        },
+    )
+    .await
+    .expect("dead worker's run");
+    assert!(created);
+
+    // The lane reclaims the job (fencing 2) and finds the run still queued.
+    let (lane, _model) = lane_with_script(
+        &fx,
+        vec![AssistantContent::text("nothing to draft.")],
+        limits(2, 1),
+    )
+    .await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    assert_eq!(run_for_key(&fx, "doc-twice").await, made.id);
+    assert_eq!(
+        sup::count_where(&fx, "ai_runs", "origin = 'trigger'").await,
+        1
+    );
+    assert_eq!(
+        sup::count_where(&fx, "ai_conversations", "title = 'Document received'").await,
+        1
+    );
+    assert_eq!(run_row(&fx, made.id).await.status, RunStatus::Completed);
+}
+
+/// Objection 1: an approval can wait past the run's original deadline, and the
+/// continuation still runs, because the lane gives every segment its own.
+#[tokio::test]
+async fn a_continuation_after_the_original_deadline_still_completes() {
+    let Some(fx) = sup::sme_support::fixture("lane-deadline").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-deadline").await;
+    let (lane, _model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-deadline").await;
+    wait_for_status(&fx, run_id, RunStatus::AwaitingApproval).await;
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+        .await
+        .unwrap()
+        .expect("parked proposal");
+
+    // The owner takes their time: the original deadline is long gone.
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET deadline = NOW() - INTERVAL '2 hours' WHERE id = '{run_id}'",
+            fx.tenant.table("ai_runs")
+        ),
+    )
+    .await;
+    assert!(run_row(&fx, run_id).await.deadline.unwrap() < Utc::now());
+
+    // The approval executes in the API and queues the continuation job.
+    let api = sup::scripted_engine(&fx, vec![]).await;
+    api.resolve_proposal(&ctx, proposal.id, true).await.unwrap();
+    assert_eq!(drafts(&fx).await, 1);
+    assert_eq!(job_count(&fx, "QUEUED").await, 1, "the continuation waits");
+
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 2).await;
+    let done = run_row(&fx, run_id).await;
+    assert_eq!(done.status, RunStatus::Completed, "{done:?}");
+    assert!(
+        done.deadline.unwrap() > Utc::now(),
+        "the segment got a fresh allowance"
+    );
+    assert_eq!(drafts(&fx).await, 1, "approved once, drafted once");
+}
+
+/// A claimer that died with the run `running` leaves nothing to resume: the
+/// reclaim ends it as interrupted and never replays a model turn.
+#[tokio::test]
+async fn a_reclaimed_job_whose_run_was_running_ends_failed_interrupted() {
+    let Some(fx) = sup::sme_support::fixture("lane-reclaim").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = queued_document_event(&fx, "doc-reclaim").await;
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    queue::claim_for_entity_handler(
+        &ht.tx,
+        &ClaimSpec {
+            worker: "dead-worker".to_string(),
+            limit: 1,
+            lease_ms: 0,
+            max_inflight: 1,
+        },
+        "agent.run",
+        fx.entity_id,
+    )
+    .await
+    .expect("first claim");
+    ht.commit().await.expect("commit");
+    let ctx = trigger_tctx(&fx, owner_person(&fx));
+    let (run, _) = store::create_trigger_run(
+        &fx.harness.registry,
+        &ctx,
+        store::NewTriggerRun {
+            automation_id: id_of(&trigger["automation_id"]),
+            kind: TriggerKind::DocumentRegistered,
+            entity_id: fx.entity_id,
+            subject: json!({"subject": "doc-reclaim"}),
+            dedupe_key: "doc-reclaim".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    store::transition_run(
+        &fx.harness.registry,
+        &ctx,
+        run.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("the dead worker had started it");
+
+    let (lane, model) =
+        lane_with_script(&fx, vec![AssistantContent::text("unused")], limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let ended = run_row(&fx, run.id).await;
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "interrupted");
+    assert!(model.last_request().is_none(), "no turn was replayed");
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 1, "the job is finalised");
+}
+
+/// A lease that was taken over drops the execution on the spot, and the old
+/// owner's own finalisation is refused as lease_lost.
+#[tokio::test]
+async fn a_stolen_lease_drops_the_execution_and_the_old_owner_cannot_complete() {
+    let Some(fx) = sup::sme_support::fixture("lane-stolen").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-stolen").await;
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    slow_turn(&model, 4);
+    let lane = lane_over(&fx, engine, limits(2, 1));
+    let lane = Lane {
+        lane: lane.lane.with_heartbeat(StdDuration::from_millis(50)),
+        ..lane
+    };
+
+    lane.pass(&fx).await;
+    let run_id = run_for_key(&fx, "doc-stolen").await;
+    wait_for_status(&fx, run_id, RunStatus::Running).await;
+    let (job_id, owner, fencing) = {
+        let ht = fx.harness.begin_tx(&fx.tenant).await;
+        let row = ConnectionTrait::query_one(
+            &ht.tx,
+            sea_orm::Statement::from_string(
+                sea_orm::DbBackend::Postgres,
+                "SELECT job_id::text AS id, lease_owner, fencing FROM jobs \
+                 WHERE handler = 'agent.run'"
+                    .to_string(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let id: String = row.try_get("", "id").unwrap();
+        let owner: String = row.try_get("", "lease_owner").unwrap();
+        let fencing: i64 = row.try_get("", "fencing").unwrap();
+        ht.commit().await.unwrap();
+        (Uuid::parse_str(&id).unwrap(), owner, fencing)
+    };
+
+    // Another worker takes the row over.
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET lease_owner = 'thief', fencing = fencing + 1 \
+             WHERE job_id = '{job_id}'",
+            fx.tenant.table("jobs")
+        ),
+    )
+    .await;
+
+    // The old owner's heartbeat notices, drops the execution (the model call is
+    // abandoned), and writes nothing: the run is still running, the job is
+    // still the thief's.
+    tokio::time::sleep(StdDuration::from_millis(600)).await;
+    assert_eq!(
+        sup::query_value(
+            &fx,
+            format!(
+                "SELECT state::text || '|' || lease_owner AS v FROM {} WHERE job_id = '{job_id}'",
+                fx.tenant.table("jobs")
+            )
+        )
+        .await
+        .as_deref(),
+        Some("LEASED|thief")
+    );
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Running);
+
+    // Its own completion is refused.
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let err = queue::complete(
+        &ht.tx,
+        job_id,
+        &jobs::Lease {
+            owner,
+            fencing,
+            lease_ms: 60_000,
+        },
+        json!({"status": "completed"}),
+    )
+    .await
+    .expect_err("the old owner lost the lease");
+    assert!(err.reason().starts_with("lease_lost"), "{err:?}");
+}
+
+/// The per-workspace limit holds: three queued runs, one slot per workspace,
+/// never more than one leased at a time; a roomier limit runs two together.
+#[tokio::test]
+async fn the_workspace_limit_bounds_how_many_runs_are_leased_at_once() {
+    let Some(fx) = sup::sme_support::fixture("lane-limits").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    active_trigger(&fx, Trigger::DocumentRegistered, "documents", 50, 1000).await;
+    for key in ["doc-l1", "doc-l2", "doc-l3"] {
+        queue_document_event(&fx, key).await;
+    }
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    for _ in 0..3 {
+        model.push_stream(
+            vec!["ok".to_string()],
+            StdDuration::from_millis(400),
+            Usage::new(),
+        );
+    }
+    let lane = lane_over(&fx, engine, limits(2, 1));
+    let mut most = 0;
+    for _ in 0..400 {
+        lane.pass(&fx).await;
+        most = most.max(job_count(&fx, "LEASED").await);
+        if job_count(&fx, "SUCCEEDED").await == 3 {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 3);
+    assert_eq!(most, 1, "one workspace, one slot");
+
+    // The same workspace with two slots runs two together.
+    for key in ["doc-m1", "doc-m2"] {
+        queue_document_event(&fx, key).await;
+    }
+    for _ in 0..2 {
+        model.push_stream(
+            vec!["ok".to_string()],
+            StdDuration::from_millis(600),
+            Usage::new(),
+        );
+    }
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    for _ in 0..2 {
+        model.push_stream(
+            vec!["ok".to_string()],
+            StdDuration::from_millis(600),
+            Usage::new(),
+        );
+    }
+    let roomy = lane_over(&fx, engine, limits(2, 2));
+    let mut most = 0;
+    for _ in 0..400 {
+        roomy.pass(&fx).await;
+        most = most.max(job_count(&fx, "LEASED").await);
+        if job_count(&fx, "SUCCEEDED").await == 5 {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 5);
+    assert_eq!(most, 2);
+}
+
+/// The generic dispatcher and the unfiltered claim never take an agent.run job:
+/// only the lane does.
+#[tokio::test]
+async fn the_generic_dispatcher_leaves_agent_run_jobs_queued() {
+    let Some(fx) = sup::sme_support::fixture("lane-dispatch").await else {
+        return;
+    };
+    queued_document_event(&fx, "doc-generic").await;
+    let stop = AtomicBool::new(false);
+    let scope = jobs::DispatchScope {
+        registry: &fx.harness.registry,
+        tenant_id: fx.tenant.tenant_id,
+        principal: fx.copilot_ctx.principal().id(),
+        stop: &stop,
+    };
+    let book = jobs::standard_jobs(Arc::clone(&fx.harness.registry));
+    let report = jobs::run_jobs_dispatch_once(&scope, &fx.copilot_ctx, &book, &claim_spec())
+        .await
+        .expect("dispatch");
+    assert_eq!(report.claimed, 0);
+    assert_eq!(job_count(&fx, "QUEUED").await, 1);
+
+    let ht = fx.harness.begin_tx(&fx.tenant).await;
+    let taken = queue::claim(&ht.tx, &claim_spec()).await.expect("claim");
+    ht.commit().await.unwrap();
+    assert!(
+        taken.is_empty(),
+        "the unfiltered claim skips the lane's jobs"
+    );
+    assert_eq!(job_count(&fx, "QUEUED").await, 1);
+}
+
+/// A person who has left the workspace: the run ends with a reason before any
+/// model turn or tool, and nothing is written.
+#[tokio::test]
+async fn a_revoked_person_ends_the_run_unauthorized_with_no_tool_and_no_model_turn() {
+    let Some(fx) = sup::sme_support::fixture("lane-revoked").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let (person, mgr) = manager(&fx).await;
+    let reg = register(
+        &fx,
+        &mgr,
+        &trigger_row(Trigger::DocumentRegistered, "documents", 50, 1000),
+    )
+    .await
+    .unwrap();
+    activate(&fx, &mgr, &reg).await.unwrap();
+    queue_document_event(&fx, "doc-revoked").await;
+
+    // The person leaves after turning the trigger on.
+    fx.harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "UPDATE global_catalog.entity_memberships \
+             SET status = 'ENDED', authorization_version = authorization_version + 1 \
+             WHERE user_id = '{person}'"
+        ))
+        .await
+        .unwrap();
+
+    let (lane, model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-revoked").await;
+    let ended = store::get_run(&fx.harness.registry, &trigger_tctx(&fx, person), run_id)
+        .await
+        .unwrap();
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "trigger_owner_unauthorized");
+    assert!(model.last_request().is_none(), "no model turn");
+    assert_eq!(
+        sup::count_where(&fx, "ai_tool_calls", &format!("run_id = '{run_id}'")).await,
+        0,
+        "no tool row"
+    );
+    assert_eq!(drafts(&fx).await, 0);
+}
+
+/// A trigger that was paused before its queued event ran: the run is cancelled
+/// with the reason, before any model turn.
+#[tokio::test]
+async fn a_paused_trigger_cancels_the_queued_run() {
+    let Some(fx) = sup::sme_support::fixture("lane-paused").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = queued_document_event(&fx, "doc-paused-run").await;
+    let current = reread(&fx, &fx.owner_ctx, &trigger).await;
+    suspend(&fx, &fx.owner_ctx, &current).await.expect("pause");
+
+    let (lane, model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-paused-run").await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Cancelled, "{ended:?}");
+    assert!(model.last_request().is_none(), "no model turn");
+    let reason = sup::query_value(
+        &fx,
+        format!(
+            "SELECT data->>'reason' AS v FROM {} WHERE run_id = '{run_id}' \
+             AND event_type = 'run.cancelled'",
+            fx.tenant.table("ai_run_events")
+        ),
+    )
+    .await;
+    assert_eq!(reason.as_deref(), Some("trigger_disabled"));
+}
+
+/// A trigger paused while a draft waits: the approval still executes (a person
+/// decided), and the continuation is cancelled, not run.
+#[tokio::test]
+async fn a_trigger_paused_while_a_draft_waits_cancels_the_continuation() {
+    let Some(fx) = sup::sme_support::fixture("lane-paused-continuation").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let trigger = queued_document_event(&fx, "doc-paused-cont").await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (lane, model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-paused-cont").await;
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+        .await
+        .unwrap()
+        .expect("parked proposal");
+    let current = reread(&fx, &fx.owner_ctx, &trigger).await;
+    suspend(&fx, &fx.owner_ctx, &current).await.expect("pause");
+
+    let api = sup::scripted_engine(&fx, vec![]).await;
+    api.resolve_proposal(&ctx, proposal.id, true).await.unwrap();
+    assert_eq!(drafts(&fx).await, 1, "the person's approval still executed");
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 2).await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Cancelled, "{ended:?}");
+    // The continuation was cancelled before any second model turn: the run
+    // never produced a final answer, and the scripted model still holds it.
+    let events = sup::run_events(&fx, &ctx, run_id).await;
+    assert!(
+        !events.iter().any(|e| e == "message.completed"),
+        "{events:?}"
+    );
+    assert_eq!(events.last().map(String::as_str), Some("run.cancelled"));
+    assert!(model.last_request().is_some(), "the first segment ran");
+}
+
+/// With no provider configured the run stops with the standing code.
+#[tokio::test]
+async fn no_model_provider_fails_the_run_model_not_configured() {
+    let Some(fx) = sup::sme_support::fixture("lane-no-lm").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-no-lm").await;
+    let engine = RunnerEngine::new(Arc::clone(&fx.harness.registry), None, Fanout::default());
+    let lane = lane_over(&fx, engine, limits(2, 1));
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-no-lm").await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "model_not_configured");
+}
+
+/// A run that spends past its fixed token budget stops.
+#[tokio::test]
+async fn a_run_over_its_token_budget_fails_budget_exceeded() {
+    let Some(fx) = sup::sme_support::fixture("lane-budget").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-budget").await;
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    model.push_response_with_usage(
+        AssistantContent::tool_call("c0", "list_accounts", json!({})),
+        Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            total_tokens: 60_001,
+            cached_input_tokens: 0,
+        },
+    );
+    let lane = lane_over(&fx, engine, limits(2, 1));
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-budget").await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "budget_exceeded");
+    assert_eq!(
+        ended.token_budget,
+        Some(dispatch::TRIGGER_BUDGETS.token_budget)
+    );
+}
+
+/// The lane expires an overdue trigger proposal itself, with no API request to
+/// kick the sweep, and leaves a chat run's overdue proposal to the API.
+#[tokio::test]
+async fn the_lane_expires_overdue_trigger_proposals_and_never_touches_chat_runs() {
+    let Some(fx) = sup::sme_support::fixture("lane-expiry").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-expiry").await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+
+    // A parked chat run with an overdue proposal alongside.
+    let (chat_engine, _model) = sup::scripted_engine_probe(&fx, bill_then_done(fx.vendor_id)).await;
+    let convo = store::create_conversation(&fx.harness.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut request = sup::req("act", "draft it");
+    request.profile = Some("agent.ap_specialist".to_string());
+    let chat = chat_engine
+        .start_run(&ctx, convo.id, request)
+        .await
+        .unwrap();
+    let chat = sup::settle(&fx, &ctx, chat.id).await;
+    assert_eq!(chat.status, RunStatus::AwaitingApproval, "{chat:?}");
+
+    let (lane, _model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-expiry").await;
+    wait_for_status(&fx, run_id, RunStatus::AwaitingApproval).await;
+
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET expires_at = NOW() - INTERVAL '1 minute' \
+             WHERE status = 'pending'",
+            fx.tenant.table("ai_write_proposals")
+        ),
+    )
+    .await;
+    // One pass: the sweep expires the trigger proposal, enqueues its
+    // continuation, and the same pass claims and runs it.
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 2).await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Completed, "{ended:?}");
+    assert_eq!(drafts(&fx).await, 0, "an expired proposal drafts nothing");
+
+    let chat_proposal = sup::query_value(
+        &fx,
+        format!(
+            "SELECT status AS v FROM {} WHERE run_id = '{}'",
+            fx.tenant.table("ai_write_proposals"),
+            chat.id
+        ),
+    )
+    .await;
+    assert_eq!(
+        chat_proposal.as_deref(),
+        Some("pending"),
+        "chat is the API's"
+    );
+}
+
+fn host_cfg(fx: &Fx) -> HostConfig {
+    HostConfig {
+        worker_id: "lane-host".to_string(),
+        principal: fx.copilot_ctx.principal().id(),
+        poll_ms: 50,
+        claim: claim_spec(),
+        heartbeat_ms: 1,
+        tenant_refresh_ms: 1,
+        tenant_allowlist: Some(vec![fx.tenant.tenant_id]),
+        schema_epoch: WORKER_SCHEMA_EPOCH,
+    }
+}
+
+/// A pass hands the run to the lane and returns long before the model answers;
+/// the `--once` shape (pass, then drain) then waits for it and completes it.
+#[tokio::test]
+async fn a_pass_returns_before_a_slow_run_finishes_and_drain_completes_it() {
+    let Some(fx) = sup::sme_support::fixture("lane-host-drain").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-host").await;
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    model.push_stream(
+        vec!["all clear.".to_string()],
+        StdDuration::from_millis(1500),
+        Usage::new(),
+    );
+    let host = jobs::standard_host_with_runner(
+        Arc::clone(&fx.harness.registry),
+        host_cfg(&fx),
+        &[],
+        Arc::new(engine),
+        limits(2, 1),
+    );
+
+    let started = std::time::Instant::now();
+    host.run_pass().await.expect("pass");
+    assert!(
+        started.elapsed() < StdDuration::from_millis(1200),
+        "the pass waited for the model: {:?}",
+        started.elapsed()
+    );
+    let run_id = run_for_key(&fx, "doc-host").await;
+    assert!(!run_row(&fx, run_id).await.status.is_terminal());
+
+    host.drain(StdDuration::from_secs(30)).await;
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Completed);
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 1);
+    assert_eq!(job_count(&fx, "LEASED").await, 0);
+}
+
+/// A drain with no grace ends what is still running, visibly: the run fails as
+/// interrupted, its job is finalised, and no job this worker claimed stays
+/// leased.
+#[tokio::test]
+async fn a_drain_with_no_grace_fails_the_run_interrupted_and_finalises_the_job() {
+    let Some(fx) = sup::sme_support::fixture("lane-host-grace0").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-grace").await;
+    let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
+    slow_turn(&model, 30);
+    let host = jobs::standard_host_with_runner(
+        Arc::clone(&fx.harness.registry),
+        host_cfg(&fx),
+        &[],
+        Arc::new(engine),
+        limits(2, 1),
+    );
+    host.run_pass().await.expect("pass");
+    let run_id = run_for_key(&fx, "doc-grace").await;
+    wait_for_status(&fx, run_id, RunStatus::Running).await;
+
+    host.drain(StdDuration::ZERO).await;
+    let ended = run_row(&fx, run_id).await;
+    assert_eq!(ended.status, RunStatus::Failed, "{ended:?}");
+    assert_eq!(error_code(&ended), "interrupted");
+    assert_eq!(job_count(&fx, "LEASED").await, 0);
+    assert_eq!(job_count(&fx, "SUCCEEDED").await, 1);
 }

@@ -1033,3 +1033,110 @@ async fn readiness_epoch_gate() {
     let r_self = readiness_for(&fx, 99, 60_000).await;
     assert!(r_self.ready);
 }
+
+// ---------------------------------------------------------------------------
+// agent_run_leases_do_not_spend_other_queues_budget — Phase 2c-4. A triggered
+// run is leased for as long as its model thinks, and the lane bounds itself
+// with its own limits, so those leases must not count against the tenant-wide
+// in-flight budget the generic, banking and migration claims share.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn agent_run_leases_do_not_spend_other_queues_budget() {
+    if skip() {
+        return;
+    }
+    let fx = fixture("agent-run-budget").await.expect("fixture");
+
+    // Three live agent.run leases, held by the lane's own claim.
+    for n in 0..3 {
+        plant_job(&fx, new_job(&fx, &format!("run-{n}"), "agent.run", 1)).await;
+    }
+    let entity_id = fx.entity_id;
+    let leased = plant(&fx, move |tx| {
+        Box::pin(async move {
+            queue::claim_for_entity_handler(tx, &claim("lane"), "agent.run", entity_id).await
+        })
+    })
+    .await;
+    assert_eq!(leased.len(), 3);
+    assert_eq!(
+        count_where(&fx, "jobs", "state = 'LEASED' AND lease_expiry > NOW()").await,
+        3
+    );
+
+    // A queue whose in-flight cap is two still gets both of its rows claimed.
+    let tight = ClaimSpec {
+        worker: "generic".into(),
+        limit: 8,
+        lease_ms: 60_000,
+        max_inflight: 2,
+    };
+    for n in 0..2 {
+        plant_job(&fx, new_job(&fx, &format!("generic-{n}"), "test.job", 1)).await;
+    }
+    let spec = tight.clone();
+    let claimed = plant(&fx, move |tx| {
+        Box::pin(
+            async move { queue::claim_for_handlers(tx, &spec, &["test.job".to_string()]).await },
+        )
+    })
+    .await;
+    assert_eq!(claimed.len(), 2, "agent.run leases left the budget whole");
+
+    // Banking and migration lanes: each claims its one row (the rows fail on
+    // purpose, their input names nothing; the claim is what is under test).
+    // The two generic leases above are live too, so the cap of two is already
+    // spent by non-agent leases: free them first.
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "UPDATE {} SET state = 'SUCCEEDED', lease_owner = NULL, lease_expiry = NULL \
+             WHERE handler = 'test.job'",
+            fx.tenant.table("jobs")
+        ))
+        .await
+        .expect("release generic leases");
+    plant_job(
+        &fx,
+        new_job(
+            &fx,
+            "import-1",
+            core_lib::finance::banking::IMPORT_JOB_HANDLER,
+            1,
+        ),
+    )
+    .await;
+    let runs = core_lib::finance::banking::service::run_imports_once(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &tight,
+    )
+    .await
+    .expect("banking lane pass");
+    assert_eq!(runs.len(), 1, "banking claimed past the agent.run leases");
+
+    plant_job(
+        &fx,
+        new_job(
+            &fx,
+            "backfill-1",
+            core_lib::finance::migration::digest::BACKFILL_JOB_HANDLER,
+            1,
+        ),
+    )
+    .await;
+    let batches = core_lib::finance::migration::service::run_backfill_once(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &tight,
+    )
+    .await
+    .expect("migration lane pass");
+    assert_eq!(
+        batches.len(),
+        1,
+        "migration claimed past the agent.run leases"
+    );
+}

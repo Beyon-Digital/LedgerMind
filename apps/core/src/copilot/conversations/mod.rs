@@ -8,12 +8,14 @@
 //! `message.delta` events; `fanout` is the in-process event fanout the SSE endpoint
 //! subscribes to after replaying durable events from SQL; `dispatch` decides,
 //! by run origin, whether a continuation is spawned by the API (chat) or
-//! enqueued for the worker (trigger).
+//! enqueued for the worker (trigger); `lane` is that worker lane, which claims
+//! `agent.run` jobs and runs every model turn of a trigger run.
 
 pub mod attachments;
 pub mod context;
 pub mod dispatch;
 pub mod fanout;
+pub mod lane;
 pub mod prompt;
 pub mod runner;
 pub mod store;

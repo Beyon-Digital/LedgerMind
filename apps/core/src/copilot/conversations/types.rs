@@ -466,5 +466,11 @@ pub mod error_code {
     pub const PROPOSAL_EXPIRED: &str = "proposal_expired";
     /// Cancel arrived while an approved write was dispatching.
     pub const WRITE_IN_PROGRESS: &str = "write_in_progress";
+    /// The person a trigger acts as is no longer allowed to: their membership
+    /// is gone or no longer covers the run.
+    pub const TRIGGER_OWNER_UNAUTHORIZED: &str = "trigger_owner_unauthorized";
+    /// The workspace's data plane is a dedicated database, which the worker
+    /// lane does not run model turns against.
+    pub const TRIGGER_TENANT_UNSUPPORTED: &str = "trigger_tenant_unsupported";
     pub const INTERNAL: &str = "internal";
 }
