@@ -9,9 +9,16 @@
 
 use super::tool::ReachTool;
 
-/// Every registered reach tool. PR-E registers the first three.
+static TOOLS: &[&dyn ReachTool] = &[
+    &super::tools::AR_DRAFT_INVOICE,
+    &super::tools::AP_DRAFT_BILL,
+    &super::tools::AR_DISPUTE_ITEM,
+];
+
+/// Every registered reach tool (slice 1: draft invoice, draft bill, dispute an
+/// open receivable). None posts or moves money.
 pub fn all_tools() -> &'static [&'static dyn ReachTool] {
-    &[]
+    TOOLS
 }
 
 /// The registered tool named `name`, if any.

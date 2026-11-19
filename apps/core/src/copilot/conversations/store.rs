@@ -2798,6 +2798,9 @@ pub async fn park_run_with_proposal(
                 expires_at,
                 skipped,
             } = stage;
+            // A reach write carries a readable preview in its target; the
+            // approval event carries it so the card never has to show raw JSON.
+            let preview = target.as_ref().and_then(|t| t.get("preview")).cloned();
             // The write call's ai_tool_calls row already exists (status
             // 'started' from the shared tool-started bookkeeping) — update
             // it in-tx so the parked set commits atomically.
@@ -2850,7 +2853,7 @@ pub async fn park_run_with_proposal(
                     seq,
                     event::APPROVAL_REQUIRED,
                     json!({"proposal_id": proposal.id, "tool": tool,
-                           "tool_call_id": tool_call_id}),
+                           "tool_call_id": tool_call_id, "preview": preview}),
                 )
                 .await?,
             );

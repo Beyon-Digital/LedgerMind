@@ -20,6 +20,9 @@ use crate::finance::workflow::digest::{content_digest, intent_digest};
 
 /// The 64 KiB envelope bound (`commands/envelope.rs`).
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+/// The readable preview is frozen into the approval; it must stay small enough
+/// for a person to read and for the approval row.
+const MAX_PREVIEW_BYTES: usize = 16 * 1024;
 
 /// A write that has been normalised, decoded, given its facts and digested.
 #[derive(Clone)]
@@ -200,6 +203,11 @@ pub async fn stage_in(
         &payload,
     );
     let readable = tool.readable(&payload, &facts);
+    if readable.to_string().len() > MAX_PREVIEW_BYTES {
+        return Err(ReachError::Invalid(
+            "the change is too large to review in one step".into(),
+        ));
+    }
     Ok(StagedWrite {
         tool,
         op: tool.op(),

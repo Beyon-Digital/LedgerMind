@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_is_empty_until_the_slice_one_tools_land() {
+    fn every_registered_tool_wraps_an_offered_command() {
         // Every registered tool must pass its own decision-table check.
         for t in super::super::registry::all_tools() {
             assert!(

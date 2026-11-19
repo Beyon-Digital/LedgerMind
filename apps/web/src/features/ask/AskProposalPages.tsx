@@ -28,6 +28,7 @@ import {
 import { Link, navigate, replace, useSearch } from "../../lib/router";
 import { Card, ErrorState } from "../common/States";
 import { DecisionKv, DecisionScaffold } from "../common/DecisionScaffold";
+import { ReadablePreview, readablePreview } from "./ReadablePreview";
 
 function useRunParam(): string | null {
   return new URLSearchParams(useSearch()).get("run");
@@ -152,7 +153,7 @@ export function AskProposalPage(): React.JSX.Element {
       />
       {pending ? (
         <DecisionScaffold
-          title={pending.tool}
+          title={readablePreview(pending.preview)?.headline ?? pending.tool}
           body="Check the details below. Your approval applies this proposed change."
           status="Awaiting approval"
           statusTone="warning"
@@ -216,7 +217,18 @@ export function AskProposalPage(): React.JSX.Element {
               }
             />
           </div>
-          {prettyPreview(pending.preview) ? (
+          {readablePreview(pending.preview) ? (
+            <>
+              <Divider style={{ margin: "14px 0" }} />
+              <ReadablePreview
+                preview={
+                  readablePreview(pending.preview) as NonNullable<
+                    ReturnType<typeof readablePreview>
+                  >
+                }
+              />
+            </>
+          ) : prettyPreview(pending.preview) ? (
             <>
               <Divider style={{ margin: "14px 0" }} />
               <Text variant="small" color="tertiary" style={{ display: "block", marginBottom: 6 }}>
