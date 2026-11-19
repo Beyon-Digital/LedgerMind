@@ -18,12 +18,12 @@ pub struct ReachGrant {
 pub static GRANTS: &[ReachGrant] = &[
     ReachGrant {
         profile_id: "agent.ar_specialist",
-        groups: &["receivables"],
+        groups: &["receivables", "memory"],
         writes: true,
     },
     ReachGrant {
         profile_id: "agent.ap_specialist",
-        groups: &["payables"],
+        groups: &["payables", "memory"],
         writes: true,
     },
 ];

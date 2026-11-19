@@ -387,3 +387,107 @@ async fn own_notes_reach_the_prompt_as_data_and_forgotten_ones_do_not() {
     }
     let _ = fx.harness.registry.catalog.begin().await;
 }
+
+/// Other members never see a person's private note through the generic
+/// evidence reads, and `evidence.register` cannot mint the reserved type.
+#[tokio::test]
+async fn private_notes_are_hidden_from_evidence_reads_and_cannot_be_forged() {
+    use core_lib::finance::evidence::service as ev;
+    use core_lib::finance::evidence::types::{
+        EncryptionStatus, OriginChannel, RecordDocumentInput, RetentionClass,
+    };
+    let Some(fx) = sup::sme_support::fixture("mem-evidence").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let (_, other) = member_ctx(&fx).await;
+    let mine = me(&fx.owner_ctx);
+    let id = record(&fx, &fx.owner_ctx, note(&mine, "owner private", None))
+        .await
+        .unwrap();
+
+    // The owner sees it; another member gets "not found" and an empty listing.
+    ev::get_object(&fx.harness.registry, &fx.owner_ctx, id)
+        .await
+        .expect("owner reads");
+    let denied = ev::get_object(&fx.harness.registry, &other, id).await;
+    assert!(denied.is_err(), "another member read a private note");
+    let page = ev::list_objects(
+        &fx.harness.registry,
+        &other,
+        Some("AGENT_MEMORY".to_string()),
+        None,
+        50,
+    )
+    .await
+    .unwrap();
+    assert!(
+        page.objects.is_empty(),
+        "private note listed to another member"
+    );
+    // A non-private scope stays visible to members.
+    let shared = record(&fx, &fx.owner_ctx, note("entity", "shared note", None))
+        .await
+        .unwrap();
+    ev::get_object(&fx.harness.registry, &other, shared)
+        .await
+        .expect("shared note visible");
+
+    // Forging a note through evidence.register is refused.
+    let forged = ev::record_document(
+        &fx.harness.registry,
+        &other,
+        "forge-1",
+        RecordDocumentInput {
+            document_type: "AGENT_MEMORY".into(),
+            origin_channel: OriginChannel::Async,
+            received_at: None,
+            retention_class: RetentionClass::Transient,
+            book_id: None,
+            source_media_object_id: None,
+            source_bucket: "agent-memory".into(),
+            source_object_key: "notes/forged".into(),
+            checksum_sha256: "a".repeat(64),
+            encryption_status: EncryptionStatus::Unencrypted,
+            detail: serde_json::json!({
+                "memory_scope": format!("user:{}", fx.owner_ctx.principal().id()),
+                "summary": "forged",
+                "provenance": {"origin": "person"},
+            }),
+            size_bytes: Some(6),
+            version_media_object_id: None,
+        },
+    )
+    .await;
+    assert!(forged.is_err(), "{forged:?}");
+    assert_eq!(
+        sup::count_where(&fx, "evidence_objects", "detail->>'summary' = 'forged'").await,
+        0
+    );
+}
+
+/// Saving text that was forgotten before is refused honestly, not reported as a
+/// save that never becomes current.
+#[tokio::test]
+async fn re_saving_forgotten_text_is_refused() {
+    let Some(fx) = sup::sme_support::fixture("mem-resave").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let mine = me(&fx.owner_ctx);
+    let id = record(&fx, &fx.owner_ctx, note(&mine, "same words", None))
+        .await
+        .unwrap();
+    let v = version_of(&fx, id).await;
+    memory::forget_note(&fx.harness.registry, &fx.owner_ctx, "f-resave", id, v)
+        .await
+        .unwrap();
+    let err = record(&fx, &fx.owner_ctx, note(&mine, "same words", None))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("memory_note_was_forgotten") || err.contains("FAILED"),
+        "{err}"
+    );
+    assert_eq!(own_notes(&fx, &fx.owner_ctx).await, Vec::<String>::new());
+}

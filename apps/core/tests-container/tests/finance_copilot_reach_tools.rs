@@ -359,3 +359,156 @@ async fn an_unknown_tax_code_is_refused_inline() {
     assert!(why.contains("unknown tax code"), "{why}");
     assert_eq!(drafts(&fx).await, 0);
 }
+
+async fn notes_with(fx: &sup::sme_support::Fx, summary: &str) -> i64 {
+    sup::count_where(
+        fx,
+        "evidence_objects",
+        &format!("document_type = 'AGENT_MEMORY' AND detail->>'summary' = '{summary}'"),
+    )
+    .await
+}
+
+/// A model-written note waits for a person; on approval it is written once, in
+/// the approver's own private scope, tagged as written by the model.
+#[tokio::test]
+async fn memory_remember_parks_then_writes_a_model_note_after_approval() {
+    let Some(fx) = sup::sme_support::fixture("reach-tool-remember").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ar_specialist",
+        "memory.remember",
+        json!({"summary": "  Prefers invoices in INR  "}),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run.id)
+        .await
+        .unwrap()
+        .expect("pending proposal");
+    let preview = &proposal.target.as_ref().expect("target")["preview"];
+    assert_eq!(
+        preview["headline"],
+        json!("Save a note for Copilot"),
+        "{preview}"
+    );
+    assert!(
+        preview["effect"]
+            .as_str()
+            .unwrap_or("")
+            .contains("never as instructions"),
+        "{preview}"
+    );
+    assert_eq!(
+        notes_with(&fx, "Prefers invoices in INR").await,
+        0,
+        "written before approval"
+    );
+
+    engine
+        .resolve_proposal(&ctx, proposal.id, true)
+        .await
+        .unwrap();
+    let settled = sup::settle(&fx, &ctx, run.id).await;
+    assert_eq!(settled.status, RunStatus::Completed, "{settled:?}");
+    assert_eq!(notes_with(&fx, "Prefers invoices in INR").await, 1);
+
+    let mine = format!("user:{}", fx.owner_ctx.principal().id());
+    let row = sup::query_value(
+        &fx,
+        format!(
+            "SELECT detail->>'memory_scope' || '|' || (detail->'provenance'->>'origin') AS v FROM {} \
+             WHERE document_type = 'AGENT_MEMORY'",
+            fx.tenant.table("evidence_objects")
+        ),
+    )
+    .await;
+    assert_eq!(row.as_deref(), Some(format!("{mine}|model").as_str()));
+}
+
+/// Even a workspace policy that ALLOWs every write cannot let a model-written
+/// note skip a person.
+#[tokio::test]
+async fn an_allow_all_policy_still_holds_a_model_written_note_for_a_person() {
+    let Some(fx) = sup::sme_support::fixture("reach-tool-remember-allow").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let exec = core_lib::finance::workflow::service::upsert_policy_set(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        &format!("policy-{}", Uuid::new_v4()),
+        core_lib::finance::workflow::types::NewPolicySet {
+            name: "default".into(),
+            description: None,
+            default_effect: core_lib::finance::workflow::types::PolicyEffect::Allow,
+            rules: vec![],
+            activate: true,
+        },
+    )
+    .await
+    .expect("policy installs");
+    let (core_lib::finance::commands::uow::Execution::Committed { receipt, .. }
+    | core_lib::finance::commands::uow::Execution::Replay { receipt, .. }) = exec;
+    assert_eq!(receipt.state.as_str(), "SUCCEEDED", "{receipt:?}");
+
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (_engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ap_specialist",
+        "memory.remember",
+        json!({"summary": "Allowed by policy?"}),
+    )
+    .await;
+    assert_eq!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    assert_eq!(notes_with(&fx, "Allowed by policy?").await, 0);
+}
+
+/// The model cannot reach another person's memory: it cannot name a scope, and
+/// the tool is invisible to REST and MCP.
+#[tokio::test]
+async fn memory_remember_refuses_a_scope_and_is_invisible_to_rest() {
+    let Some(fx) = sup::sme_support::fixture("reach-tool-remember-scope").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let (_engine, run) = run_with(
+        &fx,
+        &ctx,
+        "agent.ar_specialist",
+        "memory.remember",
+        json!({"summary": "planted", "scope": format!("user:{}", Uuid::new_v4())}),
+    )
+    .await;
+    assert_ne!(run.status, RunStatus::AwaitingApproval, "{run:?}");
+    assert_eq!(notes_with(&fx, "planted").await, 0);
+    let refusal = refused_inline(&fx, &run, "memory.remember").await;
+    assert!(
+        refusal.contains("cannot") || refusal.contains("not") || refusal.contains("scope"),
+        "{refusal}"
+    );
+
+    let out = core_lib::copilot::tools::invoke(
+        &fx.harness.registry,
+        &ctx,
+        "memory.remember",
+        json!({"summary": "via rest"}),
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(out, Err(core_lib::copilot::tools::ToolError::Unknown(_))),
+        "{out:?}"
+    );
+    assert!(core_lib::copilot::tools::tool_specs()
+        .iter()
+        .all(|t| t.name != "memory.remember"));
+}

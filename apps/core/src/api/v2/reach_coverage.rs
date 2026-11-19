@@ -94,19 +94,37 @@ fn excluded_and_floor_rules_agree_with_the_gate() {
 }
 
 #[test]
-fn only_the_slice_one_commands_are_offered() {
+fn only_the_reviewed_commands_are_offered() {
     let offered: BTreeSet<&str> = DECISIONS
         .iter()
         .filter(|r| r.decision.offered_today())
         .map(|r| r.op)
         .collect();
-    let expected: BTreeSet<&str> = ["commercial.document.draft", "receivables.open_item.dispute"]
-        .into_iter()
-        .collect();
+    let expected: BTreeSet<&str> = [
+        "agent.memory.record",
+        "commercial.document.draft",
+        "receivables.open_item.dispute",
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(
         offered, expected,
         "the offered set changed: review the design first"
     );
+}
+
+/// Offered commands that are not financial and so carry no static capability.
+/// Exactly one: a private note, held for a person on every call.
+const NON_FINANCIAL_OFFERS: &[&str] = &["agent.memory.record"];
+
+#[test]
+fn the_non_financial_offer_list_is_exactly_the_memory_note() {
+    assert_eq!(NON_FINANCIAL_OFFERS, &["agent.memory.record"]);
+    let row = DECISIONS
+        .iter()
+        .find(|r| r.op == "agent.memory.record")
+        .expect("row");
+    assert_eq!(row.decision, Decision::Offer);
 }
 
 #[test]
@@ -136,7 +154,10 @@ fn offered_and_planned_ops_pass_the_authority_lints() {
                 r.op
             ));
         }
-        if r.decision == Decision::Offer && policy.capabilities.is_empty() {
+        if r.decision == Decision::Offer
+            && policy.capabilities.is_empty()
+            && !NON_FINANCIAL_OFFERS.contains(&r.op)
+        {
             violations.push(format!("{} is offered but has no static capability", r.op));
         }
     }
@@ -211,6 +232,10 @@ fn offered_services_never_spawn_tasks() {
         (
             "receivables.open_item.dispute",
             include_str!("../../finance/receivables/service.rs"),
+        ),
+        (
+            "agent.memory.record",
+            include_str!("../../finance/copilot/grounding/memory.rs"),
         ),
     ];
     for r in DECISIONS.iter().filter(|r| r.decision == Decision::Offer) {

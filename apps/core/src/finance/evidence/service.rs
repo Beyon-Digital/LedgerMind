@@ -112,6 +112,12 @@ pub async fn record_document(
     idempotency_key: &str,
     input: RecordDocumentInput,
 ) -> Result<Execution, CommandError> {
+    // Agent memory is written only by `agent.memory.record`, which fixes the
+    // scope, owner check and provenance. A registered object could otherwise
+    // forge a note into another person's private scope.
+    if input.document_type == "AGENT_MEMORY" {
+        return Err(CommandError::forbidden("document_type_reserved"));
+    }
     let echo = serde_json::json!({
         "document_type": input.document_type,
         "origin_channel": input.origin_channel.as_str(),

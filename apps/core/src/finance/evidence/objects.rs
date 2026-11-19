@@ -73,6 +73,29 @@ pub(crate) async fn fetch_by_id(
     row.map(|r| object_from(&r)).transpose()
 }
 
+/// Another person's private memory note: an AGENT_MEMORY object in a `user:`
+/// scope that is not the caller's. Generic evidence reads treat it as absent.
+fn is_foreign_private_note(obj: &EvidenceObject, ctx: &ResolvedExecutionContext) -> bool {
+    if obj.document_type != "AGENT_MEMORY" {
+        return false;
+    }
+    let scope = obj
+        .detail
+        .get("memory_scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    scope.starts_with("user:") && scope != own_private_scope(ctx)
+}
+
+/// The caller's own `user:<id>` scope, or an empty string for a service
+/// principal (which owns none).
+fn own_private_scope(ctx: &ResolvedExecutionContext) -> String {
+    match ctx.principal() {
+        crate::finance::authorization::Principal::User(id) => format!("user:{id}"),
+        crate::finance::authorization::Principal::ServicePrincipal(_) => String::new(),
+    }
+}
+
 /// The scope-safe read — a row outside the caller's entity, or pinned to a
 /// book other than the context's bound book, answers `RESOURCE_NOT_FOUND`
 /// (the §9 no-oracle rule: identical to absent).
@@ -84,7 +107,7 @@ pub async fn fetch_in_scope(
     let obj = fetch_by_id(tx, evidence_id)
         .await?
         .ok_or_else(|| EvidenceError::not_found("evidence_object", evidence_id))?;
-    if obj.entity_id != ctx.entity_id() {
+    if obj.entity_id != ctx.entity_id() || is_foreign_private_note(&obj, ctx) {
         return Err(EvidenceError::not_found("evidence_object", evidence_id));
     }
     if let (Some(bound), Some(ctx_book)) = (obj.book_id, ctx.book_id()) {
@@ -255,6 +278,14 @@ pub async fn list(
     let mut sql = format!("SELECT {OBJECT_COLS} FROM evidence_objects WHERE entity_id = $1");
     let mut params: Vec<sea_orm::Value> = vec![ctx.entity_id().into()];
     let mut n = 1;
+    // Another person's private memory notes never appear in a generic listing.
+    n += 1;
+    sql.push_str(&format!(
+        " AND NOT (document_type = 'AGENT_MEMORY' \
+            AND COALESCE(detail->>'memory_scope', '') LIKE 'user:%' \
+            AND COALESCE(detail->>'memory_scope', '') <> ${n})"
+    ));
+    params.push(own_private_scope(ctx).into());
     if let Some(book) = ctx.book_id() {
         n += 1;
         sql.push_str(&format!(" AND (book_id IS NULL OR book_id = ${n})"));

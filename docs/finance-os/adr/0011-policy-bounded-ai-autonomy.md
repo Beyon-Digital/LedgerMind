@@ -33,6 +33,14 @@ Autonomy therefore has to be introduced deliberately, with limits the owner of a
 7. **Audit first, as today.** `TOOL_INVOKED` and `COMMAND_SUBMITTED` audit rows are written before anything is forwarded, and a failed audit write blocks the call. The policy decision, its rule keys and its inputs are stored with the execution.
 8. **Retire what the gate replaces.** Delete `copilot/automation.rs`; remove the self-approval in `act_gate`; route `tools/invoke` and MCP through the gate.
 
+## Amendment (19 November 2026): tools that always need a person
+
+A reach tool may declare `Review::Always`. For such a tool a policy ALLOW is upgraded to a person's approval by the gate, in code, so no workspace policy (including a custom "allow everything" set) can let it run on its own. DENY is never relaxed. This is not a payment or filing floor (item 4) and is not listed there; it is a per-tool property that only ever makes the gate stricter. The gate reuses the floor-rule marker for the hold reason, so such a hold reads `held_for_review:floor_rule` in audit and approval rows.
+
+The first such tool is `memory.remember`: Copilot saving a note about the person it is talking to. A note written by a model can steer later chats, so a person approves every one. Notes are private to that person (`user:<id>` scope, set by the server, never by the model), carry `origin: model`, and are read back only as quoted data, never as instructions. A model can only add a note, never replace or hide one (`supersedes` is not in its schema). A person can forget any note of their own in AI settings; a model can never forget one. The shared approval row (listable by other workspace members) carries no note text: the text is shown only in the chat that asked for it. Other members' private notes are hidden from the generic evidence reads, and `evidence.register` cannot create the reserved `AGENT_MEMORY` type.
+
+Owner sign-off is requested on this amendment. If declined, the tool ships as `Review::Policy` and a custom ALLOW rule could then let a model-written note skip a person.
+
 ## Consequences
 
 - AI writes are no longer advisory-only, and `AGENTS.md` says so. The invariant becomes: every AI write passes the policy gate and is audited before it is forwarded.

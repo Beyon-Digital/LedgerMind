@@ -1,13 +1,16 @@
-//! The slice-1 reach tools (spec `design-2b.md` section 8): chat-only,
-//! non-posting, no money movement. Each one always needs a person's click under
-//! both shipped presets; ALLOW only matters for a policy set the owner writes.
+//! The reach tools (spec `design-2b.md` section 8): chat-only, non-posting, no
+//! money movement. Each needs a person's click under both shipped presets; ALLOW
+//! only matters for a policy set the owner writes, except `memory.remember`,
+//! which is `Review::Always` and so always needs a person.
 
 pub mod common;
 pub mod dispute;
 pub mod draft;
+pub mod memory_remember;
 
 pub use dispute::AR_DISPUTE_ITEM;
 pub use draft::{AP_DRAFT_BILL, AR_DRAFT_INVOICE};
+pub use memory_remember::MEMORY_REMEMBER;
 
 #[cfg(test)]
 mod tests {

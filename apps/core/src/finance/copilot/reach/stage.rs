@@ -35,6 +35,7 @@ pub struct StagedWrite {
     facts: ToolFacts,
     facts_hash: String,
     readable: Value,
+    approval_view: Value,
 }
 
 impl std::fmt::Debug for StagedWrite {
@@ -72,6 +73,10 @@ impl StagedWrite {
     }
     pub fn readable(&self) -> &Value {
         &self.readable
+    }
+    /// The (possibly redacted) view frozen into the shared approval row.
+    pub fn approval_view(&self) -> &Value {
+        &self.approval_view
     }
 }
 
@@ -208,6 +213,7 @@ pub async fn stage_in(
             "the change is too large to review in one step".into(),
         ));
     }
+    let approval_view = tool.approval_view(&payload, &facts);
     Ok(StagedWrite {
         tool,
         op: tool.op(),
@@ -217,5 +223,6 @@ pub async fn stage_in(
         bound_digest: digest,
         facts,
         readable,
+        approval_view,
     })
 }

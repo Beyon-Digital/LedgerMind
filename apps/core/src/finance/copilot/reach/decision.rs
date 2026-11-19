@@ -3,8 +3,8 @@
 /// The decision for one operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Offered to a model today (slice 1), non-posting, judged by the policy
-    /// and by a person's click.
+    /// Offered to a model today, non-posting, judged by the policy and by a
+    /// person's click (or always a person's, for a `Review::Always` tool).
     Offer,
     /// Eligible for a later slice; not offered yet.
     Planned,
