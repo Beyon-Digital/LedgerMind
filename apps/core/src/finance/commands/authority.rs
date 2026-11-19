@@ -519,6 +519,10 @@ static POLICIES: &[(&str, OperationPolicy)] = &[
         "inventory.warehouse.create",
         p(&["entity:manage"], false, &[]),
     ),
+    (
+        "inventory.warehouse.deactivate",
+        p(&["entity:manage"], false, &[]),
+    ),
     ("journal.post", pa(&["journal:post"], true, &[])),
     ("migration.activate", p(&[], false, &[])),
     ("migration.approve", p(&[], false, &[])),

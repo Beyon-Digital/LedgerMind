@@ -562,6 +562,12 @@ pub struct WarehouseCreateSpec {
     pub name: String,
 }
 
+/// `inventory.warehouse.deactivate` — terminal (no reactivate command).
+#[derive(Debug, Clone)]
+pub struct WarehouseDeactivateSpec {
+    pub warehouse_id: Uuid,
+}
+
 /// `inventory.location.create`.
 #[derive(Debug, Clone)]
 pub struct LocationCreateSpec {

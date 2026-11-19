@@ -1,0 +1,326 @@
+//! Database-backed proofs for inventory and order turnaround (roadmap Phase 6,
+//! `.kiro/specs/inventory-orders/`). Slice S1, stock setup: warehouse listing
+//! and deactivation (Property 1), role defaults and the account-role
+//! migration (Property 2), and entity isolation of the new command
+//! (Property 25, deactivate part).
+//!
+//! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
+//!
+//! ```text
+//! LEDGERMIND_TEST_PG_HOST=localhost LEDGERMIND_TEST_PG_USER=postgres \
+//! LEDGERMIND_TEST_PG_PASSWORD=postgres CARGO_INCREMENTAL=0 \
+//! cargo test --test inventory_orders_db
+//! ```
+//!
+//! With the host unset every test prints a notice and passes. The assertions
+//! live in `tests/support/inventory_orders_cases.rs`, shared with the
+//! container suite (`tests-container/tests/inventory_orders.rs`). Here proptest
+//! generates the scenarios (at least 100 cases each, no deadline); the
+//! container crate has no proptest and walks the same scenario space
+//! exhaustively.
+
+#[path = "support/inventory_orders_cases.rs"]
+mod cases;
+
+use cases::{Tenant, World};
+use core_lib::auth::TenantContext;
+use core_lib::config::{DbTarget, Settings};
+use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
+use core_lib::finance::{authorization, context, identity};
+use core_lib::workspaces::OWNER_SCOPES;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, TransactionTrait};
+use sea_orm_migration::MigratorTrait;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// harness (same shape as party_item_data_db.rs)
+// ---------------------------------------------------------------------------
+
+struct TestDb {
+    admin: DatabaseConnection,
+    name: String,
+    registry: DbRegistry,
+}
+
+impl TestDb {
+    async fn create() -> Option<TestDb> {
+        let Ok(host) = std::env::var("LEDGERMIND_TEST_PG_HOST") else {
+            eprintln!("inventory_orders_db: LEDGERMIND_TEST_PG_HOST not set, skipping");
+            return None;
+        };
+        let port: u16 = std::env::var("LEDGERMIND_TEST_PG_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(5432);
+        let user = std::env::var("LEDGERMIND_TEST_PG_USER").unwrap_or_else(|_| "postgres".into());
+        let password = std::env::var("LEDGERMIND_TEST_PG_PASSWORD").unwrap_or_default();
+        let target = |db: &str| DbTarget::new(&host, port, db, &user, &password);
+        let admin = Database::connect(target("postgres").url())
+            .await
+            .expect("connect to the admin database");
+        let name = format!("lm_io_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .expect("create the scratch database");
+        let settings = Settings {
+            global_catalog: target(&name),
+            tenant_pool: target(&name),
+        };
+        let registry = DbRegistry::from_settings(&settings)
+            .await
+            .expect("registry");
+        registry
+            .catalog
+            .execute_unprepared(
+                "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\" WITH SCHEMA public; \
+                 CREATE SCHEMA IF NOT EXISTS global_catalog;",
+            )
+            .await
+            .expect("extension and schema");
+        global_catalog_migration::Migrator::up(&registry.catalog, None)
+            .await
+            .expect("global catalog migrates");
+        registry
+            .catalog
+            .execute_unprepared(authorization::ddl::CATALOG_DDL)
+            .await
+            .expect("catalog authorization ddl");
+        Some(TestDb {
+            admin,
+            name,
+            registry,
+        })
+    }
+
+    async fn finish(self) {
+        let TestDb {
+            admin,
+            name,
+            registry,
+        } = self;
+        drop(registry);
+        let _ = admin
+            .execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+            .await;
+    }
+}
+
+async fn setup_tenant(db: &TestDb) -> Tenant {
+    let reg = &db.registry;
+    let tenant_id = Uuid::new_v4();
+    let schema = format!("tenant_{}", &tenant_id.simple().to_string()[..10]);
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenants (id,name,tier,db_connection_string,target_schema_name) \
+             VALUES ('{tenant_id}','Inventory','STARTUP_POOL',NULL,'{schema}')"
+        ))
+        .await
+        .unwrap();
+    let provisioned = provision_startup_pool_tenant(reg, tenant_id, &schema)
+        .await
+        .expect("provision");
+    assert!(provisioned.success, "{provisioned:?}");
+    reg.tenant_pool
+        .execute_unprepared(&format!(
+            "INSERT INTO {schema}.workspace_preferences \
+             (base_currency,country,fiscal_year_start_month,business_type) VALUES ('EUR','DE',1,'service')"
+        ))
+        .await
+        .unwrap();
+    let owner = Uuid::new_v4();
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{owner}','{owner}@inventory.test','!external-auth','','')"
+        ))
+        .await
+        .unwrap();
+    let scopes = format!(
+        "ARRAY[{}]::text[]",
+        OWNER_SCOPES
+            .iter()
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{owner}','{tenant_id}','COMPANY_OWNER',{scopes})"
+        ))
+        .await
+        .unwrap();
+    let mapped = identity::map_existing_tenant(reg, tenant_id)
+        .await
+        .expect("map tenant");
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.unwrap();
+    tx.execute_unprepared(&format!("SET LOCAL search_path TO \"{schema}\", public"))
+        .await
+        .unwrap();
+    let book = context::provision_primary_book(&tx, mapped.entity_id, "GL", "General ledger")
+        .await
+        .expect("book");
+    tx.commit().await.unwrap();
+
+    let tctx = TenantContext {
+        user_id: owner.to_string(),
+        tenant_id: tenant_id.to_string(),
+        schema_name: schema.clone(),
+        scopes: OWNER_SCOPES.iter().map(|s| s.to_string()).collect(),
+    };
+    let ctx = authorization::resolve_rest(
+        reg,
+        &tctx,
+        &authorization::RequestSelection {
+            entity_id: Some(mapped.entity_id),
+            book_id: Some(book.id),
+            correlation_id: Some("inventory-orders".into()),
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("owner context");
+    Tenant { schema, tctx, ctx }
+}
+
+/// Drive `case` with at least 100 proptest-generated values. The cases are
+/// async and share one tenant, so the runner (which is synchronous) hands each
+/// value to the surrounding runtime.
+fn run_generated<S, F, Fut>(strategy: S, handle: &tokio::runtime::Handle, case: F)
+where
+    S: Strategy,
+    F: Fn(S::Value) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut runner = TestRunner::new(Config {
+        cases: 100,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    runner
+        .run(&strategy, |value| {
+            tokio::task::block_in_place(|| handle.block_on(case(value)));
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+// ---------------------------------------------------------------------------
+// the properties
+// ---------------------------------------------------------------------------
+
+fn scenario() -> impl Strategy<Value = cases::P1Scenario> {
+    (
+        0u8..=3,
+        0u8..=3,
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(received, dispatch_out, cancel_out, dispatch_in, receive_in, extra_location)| {
+                cases::P1Scenario {
+                    received,
+                    dispatch_out,
+                    cancel_out,
+                    dispatch_in,
+                    receive_in,
+                    extra_location,
+                }
+            },
+        )
+}
+
+/// Property 1: Warehouse listing and deactivation.
+///
+/// Validates: Requirements 1.1, 1.2, 10.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_1_warehouse_listing_and_deactivation() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world: World = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(scenario(), &handle, |sc| async move {
+        cases::p1_case(reg, t, w, &sc).await
+    });
+    db.finish().await;
+}
+
+/// Property 1, concurrency: deactivation and receipt cannot both win.
+///
+/// Validates: Requirement 1.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn property_1_deactivation_never_strands_stock() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::p1_deactivation_never_strands_stock(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}
+
+/// Property 2: Role defaults never guess.
+///
+/// Validates: Requirements 1.3, 1.5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_2_role_defaults_never_guess() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(0u8..16, &handle, |mask| async move {
+        cases::p2_case(reg, t, w, mask).await
+    });
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn property_2_the_costing_policy_is_reported_only_once_chosen() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    cases::p2_policy_is_reported_only_once_chosen(&db.registry, &tenant).await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn property_2_migration_keeps_fx_and_intercompany_mappings() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    cases::p2_migration_keeps_every_existing_mapping(&db.registry, &tenant).await;
+    db.finish().await;
+}
+
+/// Property 25, deactivate part: a foreign or unknown warehouse id is the same
+/// `not_found`.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_deactivate_refuses_another_entitys_warehouse() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w) = (&db.registry, &tenant, &world);
+    run_generated(any::<u128>(), &handle, |bits| async move {
+        cases::p25_case(reg, t, w, Uuid::from_u128(bits)).await
+    });
+    db.finish().await;
+}

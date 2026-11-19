@@ -165,6 +165,7 @@ inventory.transfer.cancel	PLANNED
 inventory.transfer.dispatch	PLANNED
 inventory.transfer.receive	ALWAYS
 inventory.warehouse.create	ALWAYS
+inventory.warehouse.deactivate	ALWAYS
 journal.post	GATE_NATIVE
 migration.activate	EXCLUDE
 migration.approve	EXCLUDE

@@ -564,6 +564,9 @@ export interface InventoryInventoryTransferReceiveInput {
 export interface InventoryInventoryWarehouseCreateInput {
   spec: WarehouseCreateSpec;
 }
+export interface InventoryInventoryWarehouseDeactivateInput {
+  warehouse_id: UuidString;
+}
 export interface MigrationMigrationActivateInput {
   operation_id: UuidString;
   approval_id: UuidString;
@@ -2512,6 +2515,10 @@ export const financeV2 = {
     /** POST /api/v2/finance/commands/inventory.warehouse.create */
     inventoryInventoryWarehouseCreate: (input: InventoryInventoryWarehouseCreateInput, idempotencyKey: string, options: CallOptions = {}) =>
       requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.warehouse.create",
+        { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
+    /** POST /api/v2/finance/commands/inventory.warehouse.deactivate */
+    inventoryInventoryWarehouseDeactivate: (input: InventoryInventoryWarehouseDeactivateInput, idempotencyKey: string, options: CallOptions = {}) =>
+      requestJson<ExecutionResult>("/api/v2/finance/commands/inventory.warehouse.deactivate",
         { method: "POST", body: JSON.stringify({ idempotency_key: idempotencyKey, payload: input }) }, options),
     /** POST /api/v2/finance/commands/migration.activate */
     migrationMigrationActivate: (input: MigrationMigrationActivateInput, idempotencyKey: string, options: CallOptions = {}) =>

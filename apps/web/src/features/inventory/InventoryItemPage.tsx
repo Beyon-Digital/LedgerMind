@@ -24,10 +24,11 @@ import {
   type StockBalanceRow,
   type StockMovementRow,
 } from "../../lib/workbench";
-import { WAREHOUSE_LABEL } from "./items";
+import { useWarehouseNames, warehouseName } from "./warehouses";
 
 export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
   const tenant = useActiveTenant();
+  const warehouses = useWarehouseNames();
   const item = useQuery({
     queryKey: [...workspaceKeys.ledger(tenant), "inv-item", id],
     staleTime: stale.accounts,
@@ -98,7 +99,11 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         emptyTitle="No stock"
         emptyBody="This item has no recorded stock balances."
         columns={[
-          { label: "Warehouse", width: "130px", render: () => WAREHOUSE_LABEL },
+          {
+            label: "Warehouse",
+            width: "130px",
+            render: (b) => warehouseName(warehouses, b.warehouse_id),
+          },
           { label: "Physical", width: "110px", align: "right", render: (b) => b.qty_physical },
           { label: "Reserved", width: "110px", align: "right", render: (b) => b.qty_reserved },
           {
@@ -127,7 +132,11 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
         columns={[
           { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
           { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
-          { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+          {
+            label: "Warehouse",
+            width: "110px",
+            render: (m) => warehouseName(warehouses, m.warehouse_id),
+          },
           { label: "Qty change", width: "100px", align: "right", render: (m) => m.qty_delta },
           { label: "Qty after", width: "100px", align: "right", render: (m) => m.qty_after },
           {

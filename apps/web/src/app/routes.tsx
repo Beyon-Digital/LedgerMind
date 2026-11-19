@@ -48,6 +48,7 @@ import { UploadPage } from "../features/money-out/UploadPage";
 import { HomePage } from "../features/home/HomePage";
 import { InventoryPage } from "../features/inventory/InventoryPage";
 import { InventoryItemPage } from "../features/inventory/InventoryItemPage";
+import { WarehousesPage } from "../features/inventory/WarehousesPage";
 import { JournalDetailPage } from "../features/journal/JournalDetailPage";
 import { JournalPage } from "../features/journal/JournalPage";
 import { MoneyPage } from "../features/money/MoneyPage";
@@ -215,6 +216,8 @@ export function RoutePage({ path }: { path: string }): React.JSX.Element {
       return <ReportsPage />;
     case "/app/tools/inventory":
       return <InventoryPage />;
+    case "/app/tools/inventory/warehouses":
+      return <WarehousesPage />;
     case "/app/tools/automations":
       return <AutomationsPage />;
     case "/app/tools/items":

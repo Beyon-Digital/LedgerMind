@@ -65,6 +65,3 @@ export function itemName(names: Map<string, StockItem>, id: string | null | unde
   const found = id ? names.get(id) : undefined;
   return found ? found.name : "Item";
 }
-
-/** Warehouses have no name read yet, so they are labelled by kind only. */
-export const WAREHOUSE_LABEL = "Warehouse";

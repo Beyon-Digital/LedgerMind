@@ -255,11 +255,40 @@ pub async fn get_warehouse(
     entity_id: &Uuid,
     warehouse_id: &Uuid,
 ) -> Result<Option<Warehouse>, InventoryError> {
+    get_warehouse_locked(tx, entity_id, warehouse_id, "").await
+}
+
+/// The warehouse read every command that places stock or a location in it
+/// takes: a shared row lock, so a concurrent deactivation (which takes the
+/// row `FOR UPDATE`) waits for it, and it sees `INACTIVE` once that commits.
+pub async fn get_warehouse_for_share(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    warehouse_id: &Uuid,
+) -> Result<Option<Warehouse>, InventoryError> {
+    get_warehouse_locked(tx, entity_id, warehouse_id, " FOR SHARE").await
+}
+
+/// The deactivation read: an exclusive row lock on the warehouse.
+pub async fn get_warehouse_for_update(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    warehouse_id: &Uuid,
+) -> Result<Option<Warehouse>, InventoryError> {
+    get_warehouse_locked(tx, entity_id, warehouse_id, " FOR UPDATE").await
+}
+
+async fn get_warehouse_locked(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    warehouse_id: &Uuid,
+    lock: &str,
+) -> Result<Option<Warehouse>, InventoryError> {
     let row = tx
         .query_one(ru::stmt(
             &format!(
                 "SELECT {WAREHOUSE_COLUMNS} FROM inv_warehouses \
-                          WHERE warehouse_id = $1::uuid AND entity_id = $2::uuid"
+                          WHERE warehouse_id = $1::uuid AND entity_id = $2::uuid{lock}"
             ),
             vec![
                 warehouse_id.to_string().into(),
@@ -269,6 +298,55 @@ pub async fn get_warehouse(
         .await
         .map_err(InventoryError::storage)?;
     row.map(|r| decode_warehouse(&r)).transpose()
+}
+
+/// Lifecycle update under the warehouse guard (`ACTIVE -> INACTIVE` only,
+/// version +1).
+pub async fn update_warehouse(
+    tx: &DatabaseTransaction,
+    w: &Warehouse,
+) -> Result<(), InventoryError> {
+    tx.execute(ru::stmt(
+        "UPDATE inv_warehouses SET lifecycle = $3, row_version = $4 \
+         WHERE warehouse_id = $1::uuid AND entity_id = $2::uuid",
+        vec![
+            w.warehouse_id.to_string().into(),
+            w.entity_id.to_string().into(),
+            w.lifecycle.as_str().into(),
+            w.row_version.into(),
+        ],
+    ))
+    .await
+    .map_err(InventoryError::storage)?;
+    Ok(())
+}
+
+/// Stock quantities on the warehouse (physical, across items and
+/// locations) and transfers still in transit from or to it. Deactivation
+/// is allowed only when both are zero.
+pub async fn warehouse_holdings(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    warehouse_id: &Uuid,
+) -> Result<(bool, bool), InventoryError> {
+    let row = tx
+        .query_one(ru::stmt(
+            "SELECT EXISTS (SELECT 1 FROM inv_stock_balances \
+                             WHERE entity_id = $1::uuid AND warehouse_id = $2::uuid \
+                               AND qty_physical <> 0) AS has_stock, \
+                    EXISTS (SELECT 1 FROM inv_transfers \
+                             WHERE entity_id = $1::uuid AND state = 'IN_TRANSIT' \
+                               AND (from_warehouse_id = $2::uuid \
+                                    OR to_warehouse_id = $2::uuid)) AS has_transit",
+            vec![
+                entity_id.to_string().into(),
+                warehouse_id.to_string().into(),
+            ],
+        ))
+        .await
+        .map_err(InventoryError::storage)?
+        .ok_or_else(|| InventoryError::dependency("warehouse_holdings_missing"))?;
+    Ok((bool_col(&row, "has_stock")?, bool_col(&row, "has_transit")?))
 }
 
 const LOCATION_COLUMNS: &str = "location_id::text AS location_id, \

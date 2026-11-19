@@ -276,7 +276,7 @@ pub async fn create_location(
     if code.is_empty() {
         return Err(InventoryError::forbidden("code_empty"));
     }
-    let warehouse = rows::get_warehouse(tx, &entity_id, &spec.warehouse_id)
+    let warehouse = rows::get_warehouse_for_share(tx, &entity_id, &spec.warehouse_id)
         .await?
         .ok_or_else(|| InventoryError::not_found("inv_warehouses", spec.warehouse_id))?;
     if warehouse.lifecycle != ResourceLifecycle::Active {
@@ -306,6 +306,44 @@ pub async fn create_location(
         row: location,
         created: true,
     })
+}
+
+/// `inventory.warehouse.deactivate` — the terminal `ACTIVE -> INACTIVE`
+/// step the warehouse guard already permits. The warehouse is resolved
+/// within the caller's entity (a foreign id is the same `not_found` as an
+/// unknown one) and locked `FOR UPDATE`; every movement that places stock
+/// in it holds the row `FOR SHARE`, so the holdings checked below cannot
+/// change underneath the decision. It refuses `warehouse_has_stock` while
+/// any balance holds a quantity and `warehouse_has_transit` while a transfer
+/// from or to it is in transit. Locations keep their own lifecycle: an
+/// inactive warehouse already refuses every movement at its locations.
+pub async fn deactivate_warehouse(
+    tx: &DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    spec: &WarehouseDeactivateSpec,
+) -> Result<Warehouse, InventoryError> {
+    let entity_id = ctx.entity_id();
+    let mut warehouse = rows::get_warehouse_for_update(tx, &entity_id, &spec.warehouse_id)
+        .await?
+        .ok_or_else(|| InventoryError::not_found("inv_warehouses", spec.warehouse_id))?;
+    if warehouse.lifecycle != ResourceLifecycle::Active {
+        return Err(InventoryError::forbidden(format!(
+            "warehouse_inactive:{}",
+            warehouse.warehouse_id
+        )));
+    }
+    let (has_stock, has_transit) =
+        rows::warehouse_holdings(tx, &entity_id, &warehouse.warehouse_id).await?;
+    if has_stock {
+        return Err(InventoryError::forbidden("warehouse_has_stock"));
+    }
+    if has_transit {
+        return Err(InventoryError::forbidden("warehouse_has_transit"));
+    }
+    warehouse.lifecycle = ResourceLifecycle::Inactive;
+    warehouse.row_version += 1;
+    rows::update_warehouse(tx, &warehouse).await?;
+    Ok(warehouse)
 }
 
 /// `inventory.costing_policy.set` — declare the entity's costing policy

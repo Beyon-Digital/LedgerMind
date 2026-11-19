@@ -3,7 +3,7 @@
 //! the item's key, so it cannot change after the item exists.
 
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Dialog,
@@ -27,6 +27,11 @@ import {
   type CatalogItem,
 } from "../suite/api";
 import { CURRENCIES } from "../contacts/partyModel";
+import { refusalSentence } from "../inventory/errors";
+import { createStockItem, getStockDefaults, stockKeys } from "../inventory/stockApi";
+import { usePrimaryBook } from "../../lib/finance";
+import { stale } from "../../lib/query";
+import { queryError } from "../../lib/ui-hooks";
 import {
   TAX_CATEGORY_SUGGESTIONS,
   hsnSacError,
@@ -34,6 +39,7 @@ import {
   taxCategoryError,
   trimPrice,
 } from "./itemModel";
+import { StockTracking, resolveAccounts, type StockAccountDraft } from "./StockTracking";
 
 const reasons: ReadonlyArray<[string, string]> = [
   ["invalid_hsn_sac", "Use 4, 6 or 8 digits for the HSN or SAC code."],
@@ -46,12 +52,30 @@ const reasons: ReadonlyArray<[string, string]> = [
 const sentence = (reason: unknown) => {
   const text = reason instanceof Error ? reason.message : "";
   return (
-    reasons.find(([key]) => text.includes(key))?.[1] ?? (text || "The item could not be saved.")
+    reasons.find(([key]) => text.includes(key))?.[1] ??
+    refusalSentence(reason, text || "The item could not be saved.")
   );
 };
 
 interface StockChoice extends PickerItem {
   sku: string;
+}
+
+interface LinkInput {
+  catalog_item_id: string;
+  inv_item_id: string;
+  expected_version: number;
+}
+
+/** The item and its stock item both exist, but linking them failed. The dialog
+ * keeps what it needs to retry just the link. */
+class StockNotLinked extends Error {
+  constructor(
+    readonly link: LinkInput,
+    reason: unknown,
+  ) {
+    super(reason instanceof Error ? reason.message : "");
+  }
 }
 
 export function ItemDialog({
@@ -80,18 +104,47 @@ export function ItemDialog({
       ? { id: item.inv_item_id, label: item.stock_name ?? "Stock item", sku: item.sku }
       : null,
   );
+  const [trackStock, setTrackStock] = useState(false);
+  const [accountDraft, setAccountDraft] = useState<StockAccountDraft>({});
+  const [linkRetry, setLinkRetry] = useState<LinkInput | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const key = useRef(newAttemptKey("catalog"));
 
+  // A good that is not yet in stock can be tracked: the stock item is created
+  // with this item's code and unit, and linked.
+  const canTrack = kind === "GOOD" && !item?.inv_item_id;
+  const tracking = canTrack && trackStock;
+  const book = usePrimaryBook();
+  const bookId = book.data ?? null;
+  const defaults = useQuery({
+    queryKey: stockKeys.defaults(bookId),
+    staleTime: stale.accounts,
+    enabled: tracking && bookId != null,
+    queryFn: ({ signal }) => getStockDefaults(bookId as string, { signal }),
+  });
+  const accounts = resolveAccounts(accountDraft, defaults.data);
+
   const errors = {
-    sku: skuError(sku),
+    sku:
+      skuError(sku) ??
+      (tracking && sku.trim() !== sku.trim().toUpperCase()
+        ? "Use capital letters for the code of an item you track in stock, for example WID-1."
+        : null),
     label: label.trim() ? null : "Enter a name.",
     hsn: hsnSacError(hsn),
     category: taxCategoryError(category),
     price:
       price.trim() && !/^\d{1,20}(\.\d{1,8})?$/.test(price.trim())
         ? "Enter an amount such as 1500 or 1500.50."
+        : null,
+    unit:
+      tracking && !uom.trim()
+        ? "Enter the unit the stock is counted in, for example EA or KG."
+        : null,
+    accounts:
+      tracking && !(accounts.inventory && accounts.cogs && accounts.adjustment)
+        ? "Choose all three accounts."
         : null,
   };
   const invalid = Object.values(errors).some(Boolean);
@@ -111,6 +164,32 @@ export function ItemDialog({
         },
         key.current,
       );
+      if (tracking && accounts.inventory && accounts.cogs && accounts.adjustment) {
+        // The three keys come from one client key, so a retry replays each step
+        // that already happened and carries on from the one that did not.
+        const made = await createStockItem(
+          {
+            sku: sku.trim(),
+            name: label.trim(),
+            base_uom: uom.trim().toUpperCase(),
+            inventory_account_id: accounts.inventory.id,
+            cogs_account_id: accounts.cogs.id,
+            adjustment_account_id: accounts.adjustment.id,
+          },
+          `${key.current}-stock`,
+        );
+        const link: LinkInput = {
+          catalog_item_id: saved.catalog_item_id,
+          inv_item_id: made.item_id,
+          expected_version: saved.row_version,
+        };
+        try {
+          await linkStockItem(link, `${key.current}-link`);
+        } catch (reason) {
+          throw new StockNotLinked(link, reason);
+        }
+        return;
+      }
       const wanted = kind === "GOOD" ? (stock?.id ?? null) : null;
       if (wanted !== (item?.inv_item_id ?? null)) {
         await linkStockItem(
@@ -128,8 +207,26 @@ export function ItemDialog({
       await client.invalidateQueries({ queryKey: suiteKeys.root() });
       onOpenChange(false);
     },
+    onError: async (reason) => {
+      setError(sentence(reason));
+      if (reason instanceof StockNotLinked) {
+        setLinkRetry(reason.link);
+        // The item and its stock item exist now: let the lists show them.
+        await client.invalidateQueries({ queryKey: suiteKeys.root() });
+      }
+    },
+  });
+
+  const relink = useMutation({
+    mutationFn: (link: LinkInput) => linkStockItem(link, newAttemptKey("catalog-link")),
+    onSuccess: async () => {
+      key.current = newAttemptKey("catalog");
+      await client.invalidateQueries({ queryKey: suiteKeys.root() });
+      onOpenChange(false);
+    },
     onError: (reason) => setError(sentence(reason)),
   });
+  const busy = save.isPending || relink.isPending;
 
   const searchStock = async (q: string, signal: AbortSignal): Promise<StockChoice[]> => {
     const page = await listStockItems({ q: q || undefined, limit: 25 }, { signal });
@@ -137,7 +234,7 @@ export function ItemDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (save.isPending ? undefined : onOpenChange(next))}>
+    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
       {open ? (
         <DialogContent
           title={editing ? "Edit item" : "New item"}
@@ -145,11 +242,16 @@ export function ItemDialog({
           footer={
             <>
               <DialogClose asChild>
-                <Button variant="secondary" disabled={save.isPending}>
-                  Cancel
+                <Button variant="secondary" disabled={busy}>
+                  {linkRetry ? "Close" : "Cancel"}
                 </Button>
               </DialogClose>
-              <Button variant="primary" type="submit" form="item-form" disabled={save.isPending}>
+              <Button
+                variant="primary"
+                type="submit"
+                form="item-form"
+                disabled={busy || linkRetry !== null}
+              >
                 {save.isPending ? "Saving…" : editing ? "Save" : "Create item"}
               </Button>
             </>
@@ -249,7 +351,11 @@ export function ItemDialog({
               </Field>
             </div>
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Unit" help="For example EA or KG.">
+              <Field
+                label="Unit"
+                help="For example EA or KG."
+                error={submitted ? errors.unit : null}
+              >
                 {(c) => (
                   <Input
                     {...c}
@@ -282,7 +388,35 @@ export function ItemDialog({
                 )}
               </Field>
             </div>
-            {kind === "GOOD" && editing ? (
+            {canTrack ? (
+              <div className="flex flex-col gap-4 border-t border-border pt-4">
+                <label className="flex items-center gap-2 text-sm font-medium text-text">
+                  <input
+                    type="checkbox"
+                    data-slot="checkbox"
+                    className="size-4"
+                    checked={trackStock}
+                    disabled={busy || linkRetry !== null}
+                    onChange={(e) => setTrackStock(e.target.checked)}
+                  />
+                  Track stock
+                </label>
+                {tracking ? (
+                  <StockTracking
+                    bookId={bookId}
+                    defaults={defaults.data}
+                    loading={book.isPending || (bookId != null && defaults.isPending)}
+                    error={defaults.error ? queryError(defaults.error) : null}
+                    resolved={accounts}
+                    onPick={(field, choice) =>
+                      setAccountDraft((draft) => ({ ...draft, [field]: choice }))
+                    }
+                    showErrors={submitted}
+                  />
+                ) : null}
+              </div>
+            ) : null}
+            {kind === "GOOD" && editing && !tracking ? (
               <Field label="Stock item" help="Optional. Its code must match this item's code.">
                 {(c) => (
                   <EntityPicker
@@ -299,7 +433,25 @@ export function ItemDialog({
                 )}
               </Field>
             ) : null}
-            {error ? <InlineError message={error} /> : null}
+            {linkRetry ? (
+              <InlineError
+                message={`Stock item created, not linked. ${error ?? ""}`.trim()}
+                action={
+                  <Button
+                    size="compact"
+                    disabled={relink.isPending}
+                    onClick={() => {
+                      setError(null);
+                      relink.mutate(linkRetry);
+                    }}
+                  >
+                    {relink.isPending ? "Linking…" : "Link"}
+                  </Button>
+                }
+              />
+            ) : error ? (
+              <InlineError message={error} />
+            ) : null}
           </form>
         </DialogContent>
       ) : null}

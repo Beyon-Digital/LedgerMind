@@ -23,6 +23,8 @@ use serde_json::{json, Map, Value};
 
 use crate::api::v2::wire::{self, ApiErr, ReadCtx};
 use crate::finance::authorization::capability as cap;
+use crate::finance::commercial::master_data::account_roles;
+use crate::finance::commercial::master_data::types::AccountRole;
 use crate::AppState;
 
 pub static READS: &[(&str, &str, &str)] = &[
@@ -95,6 +97,21 @@ pub static READS: &[(&str, &str, &str)] = &[
         "inventory",
         "list_items",
         "/api/v2/finance/reads/inventory/list_items",
+    ),
+    (
+        "inventory",
+        "list_warehouses",
+        "/api/v2/finance/reads/inventory/list_warehouses",
+    ),
+    (
+        "inventory",
+        "list_locations",
+        "/api/v2/finance/reads/inventory/list_locations",
+    ),
+    (
+        "inventory",
+        "stock_defaults",
+        "/api/v2/finance/reads/inventory/stock_defaults",
     ),
     (
         "projects",
@@ -343,6 +360,65 @@ WHERE i.entity_id = $1::uuid
 LIMIT $6
 "#,
     order: "sku, item_id",
+};
+/// Warehouses of one entity with their location count and on-hand value.
+/// The value is cast to `numeric(28,4)` before the text cast so an empty
+/// warehouse reads `0.0000`, the same four-digit form `format_money` gives.
+pub const Q_LIST_WAREHOUSES: ReadSql = ReadSql {
+    name: "list_warehouses",
+    sql: r#"
+SELECT w.warehouse_id::text AS warehouse_id, w.code, w.name, w.lifecycle, w.row_version,
+       (SELECT COUNT(*) FROM inv_locations l
+         WHERE l.entity_id = w.entity_id AND l.warehouse_id = w.warehouse_id) AS location_count,
+       COALESCE((SELECT SUM(b.value) FROM inv_stock_balances b
+                  WHERE b.entity_id = w.entity_id AND b.warehouse_id = w.warehouse_id), 0)
+         ::numeric(28,4)::text AS on_hand_value
+FROM inv_warehouses w
+WHERE w.entity_id = $1::uuid
+  AND ($2::text IS NULL OR w.lifecycle = $2::text)
+  AND ($3::text IS NULL OR (w.code, w.warehouse_id::text) > ($3::text, $4::text))
+LIMIT $5
+"#,
+    order: "code, warehouse_id",
+};
+/// Locations of one entity, optionally of one warehouse, with the warehouse's
+/// code and name so a table never shows an id.
+pub const Q_LIST_LOCATIONS: ReadSql = ReadSql {
+    name: "list_locations",
+    sql: r#"
+SELECT l.location_id::text AS location_id, l.warehouse_id::text AS warehouse_id,
+       w.code AS warehouse_code, w.name AS warehouse_name,
+       l.code, l.is_default, l.lifecycle, l.row_version
+FROM inv_locations l
+JOIN inv_warehouses w ON w.warehouse_id = l.warehouse_id AND w.entity_id = l.entity_id
+WHERE l.entity_id = $1::uuid
+  AND ($2::text IS NULL OR l.warehouse_id = $2::uuid)
+  AND ($3::text IS NULL OR l.lifecycle = $3::text)
+  AND ($4::text IS NULL OR (w.code, l.code, l.location_id::text) > ($4::text, $5::text, $6::text))
+LIMIT $7
+"#,
+    order: "warehouse_code, code, location_id",
+};
+/// The active costing policy of one (entity, book), if any.
+pub const Q_STOCK_COSTING_POLICY: ReadSql = ReadSql {
+    name: "stock_costing_policy",
+    sql: r#"
+SELECT p.policy_id::text AS policy_id, p.method, p.version, p.effective_from::text AS effective_from
+FROM inv_costing_policies p
+WHERE p.entity_id = $1::uuid AND p.book_id = $2::uuid AND p.is_active
+LIMIT 1
+"#,
+    order: "policy_id",
+};
+/// The chart account a role resolved to, shown by number and name.
+pub const Q_STOCK_ACCOUNT: ReadSql = ReadSql {
+    name: "stock_account",
+    sql: r#"
+SELECT a.id::text AS account_id, a.account_number, a.account_name
+FROM chart_of_accounts a
+WHERE a.id = $1::uuid
+"#,
+    order: "account_id",
 };
 pub const Q_LIST_PROJECTS: ReadSql = ReadSql {
     name: "list_projects",
@@ -1142,6 +1218,141 @@ async fn list_items(
     .await
 }
 
+/// Capabilities that may read the stock setup (warehouses, locations and the
+/// account defaults): the same set as `inventory/list_items`.
+const STOCK_SETUP_READ: &[&str] = &[
+    cap::PARTY_READ,
+    cap::REPORT_EXPORT,
+    cap::INVOICE_DRAFT,
+    cap::BILL_DRAFT,
+];
+
+/// `inventory/list_warehouses` — the entity's warehouses by code and name with
+/// location count and on-hand value. `lifecycle` is `ACTIVE`, `INACTIVE` or
+/// `ANY` (the default, so an inactive warehouse stays visible by its status).
+async fn list_warehouses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .filter(|l| l.as_str() != "ANY");
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 2)?;
+            let mut params = vec![s(r.entity().to_string()), opt(lifecycle)];
+            params.extend(cursor_values(&after, 2));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_WAREHOUSES.sql, Q_LIST_WAREHOUSES.order, params).await?;
+            Ok(finish(items, limit, &["code", "warehouse_id"]))
+        })
+    })
+    .await
+}
+
+/// `inventory/list_locations` — the entity's locations, or one warehouse's
+/// when `warehouse_id` is given, each with its warehouse's code and name.
+async fn list_locations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let warehouse = uuid_text(r.q_uuid("warehouse_id")?);
+            let lifecycle = one_of(
+                r.q_string("lifecycle")?,
+                "lifecycle",
+                &["ACTIVE", "INACTIVE", "ANY"],
+            )?
+            .filter(|l| l.as_str() != "ANY");
+            let limit = r.limit(50)?;
+            let after = decode_cursor(r.cursor()?, 3)?;
+            let mut params = vec![s(r.entity().to_string()), opt(warehouse), opt(lifecycle)];
+            params.extend(cursor_values(&after, 3));
+            params.push(DbValue::BigInt(Some(limit + 1)));
+            let items = rows(tx, Q_LIST_LOCATIONS.sql, Q_LIST_LOCATIONS.order, params).await?;
+            Ok(finish(
+                items,
+                limit,
+                &["warehouse_code", "code", "location_id"],
+            ))
+        })
+    })
+    .await
+}
+
+/// `inventory/stock_defaults` — what the stock setup screens prefill for the
+/// scoped book: the account each of the four stock roles resolves to
+/// (`null` when the role is unmapped — nothing is ever guessed) and the active
+/// costing policy (`null` before one is chosen).
+async fn stock_defaults(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Map<String, Value>>,
+) -> Response {
+    wire::read_tx(state, headers, query, |r, tx| {
+        Box::pin(async move {
+            need_any(r, STOCK_SETUP_READ)?;
+            let book = r
+                .book()
+                .ok_or_else(|| ApiErr::invalid_field("book_id", "required"))?;
+            stock_defaults_value(tx, r.entity(), book).await
+        })
+    })
+    .await
+}
+
+/// The body of `inventory/stock_defaults` for one (entity, book). Each role
+/// resolves through `account_roles::resolve_account` and nothing else, so an
+/// unmapped role is `null` however an account in the chart happens to be named.
+pub async fn stock_defaults_value(
+    tx: &DatabaseTransaction,
+    entity_id: uuid::Uuid,
+    book_id: uuid::Uuid,
+) -> Result<Value, ApiErr> {
+    let mut accounts = Map::new();
+    for role in AccountRole::STOCK_ROLES {
+        let resolved = account_roles::resolve_account(tx, book_id, role, None).await?;
+        let account = match resolved {
+            Some(id) => rows(
+                tx,
+                Q_STOCK_ACCOUNT.sql,
+                Q_STOCK_ACCOUNT.order,
+                vec![s(id.to_string())],
+            )
+            .await?
+            .into_iter()
+            .next()
+            .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        accounts.insert(role.as_str().to_lowercase(), account);
+    }
+    let policy = rows(
+        tx,
+        Q_STOCK_COSTING_POLICY.sql,
+        Q_STOCK_COSTING_POLICY.order,
+        vec![s(entity_id.to_string()), s(book_id.to_string())],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .unwrap_or(Value::Null);
+    Ok(json!({
+        "book_id": book_id.to_string(),
+        "accounts": Value::Object(accounts),
+        "costing_policy": policy,
+    }))
+}
+
 /// `projects/list_projects`. A RESTRICTED project is listed only for callers
 /// holding `audit:read`.
 async fn list_projects(
@@ -1226,6 +1437,10 @@ pub fn all_queries() -> Vec<(String, String, String)> {
         &Q_LIST_STAGED_ROWS,
         &Q_LIST_CLAIMS,
         &Q_LIST_ITEMS,
+        &Q_LIST_WAREHOUSES,
+        &Q_LIST_LOCATIONS,
+        &Q_STOCK_COSTING_POLICY,
+        &Q_STOCK_ACCOUNT,
         &Q_LIST_PROJECTS,
         &Q_SEARCH_ACCOUNTS,
     ]
@@ -1299,6 +1514,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/reads/inventory/list_items",
             get(list_items),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/list_warehouses",
+            get(list_warehouses),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/list_locations",
+            get(list_locations),
+        )
+        .route(
+            "/api/v2/finance/reads/inventory/stock_defaults",
+            get(stock_defaults),
         )
         .route(
             "/api/v2/finance/reads/projects/list_projects",

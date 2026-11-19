@@ -489,9 +489,24 @@ pub enum AccountRole {
     TaxReceivable,
     BankFees,
     Suspense,
+    /// Stock on hand (inventory spec 1.5). The FX and intercompany roles
+    /// stay string constants in their own lanes.
+    Inventory,
+    Cogs,
+    StockAdjustment,
+    /// Goods received not invoiced.
+    Grni,
 }
 
 impl AccountRole {
+    /// The roles the inventory setup screens prefill, in display order.
+    pub const STOCK_ROLES: [AccountRole; 4] = [
+        AccountRole::Inventory,
+        AccountRole::Cogs,
+        AccountRole::StockAdjustment,
+        AccountRole::Grni,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AccountRole::ArControl => "AR_CONTROL",
@@ -504,6 +519,10 @@ impl AccountRole {
             AccountRole::TaxReceivable => "TAX_RECEIVABLE",
             AccountRole::BankFees => "BANK_FEES",
             AccountRole::Suspense => "SUSPENSE",
+            AccountRole::Inventory => "INVENTORY",
+            AccountRole::Cogs => "COGS",
+            AccountRole::StockAdjustment => "STOCK_ADJUSTMENT",
+            AccountRole::Grni => "GRNI",
         }
     }
 
@@ -519,6 +538,10 @@ impl AccountRole {
             "TAX_RECEIVABLE" => Some(AccountRole::TaxReceivable),
             "BANK_FEES" => Some(AccountRole::BankFees),
             "SUSPENSE" => Some(AccountRole::Suspense),
+            "INVENTORY" => Some(AccountRole::Inventory),
+            "COGS" => Some(AccountRole::Cogs),
+            "STOCK_ADJUSTMENT" => Some(AccountRole::StockAdjustment),
+            "GRNI" => Some(AccountRole::Grni),
             _ => None,
         }
     }

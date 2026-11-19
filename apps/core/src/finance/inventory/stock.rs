@@ -147,7 +147,9 @@ pub async fn resolve_stock_site(
     warehouse_id: &Uuid,
     location_id: Option<&Uuid>,
 ) -> Result<(Warehouse, Location), InventoryError> {
-    let warehouse = rows::get_warehouse(tx, entity_id, warehouse_id)
+    // Shared lock: a concurrent `inventory.warehouse.deactivate` waits for
+    // this movement, and a movement that starts after it sees INACTIVE.
+    let warehouse = rows::get_warehouse_for_share(tx, entity_id, warehouse_id)
         .await?
         .ok_or_else(|| InventoryError::not_found("inv_warehouses", warehouse_id))?;
     if warehouse.lifecycle != ResourceLifecycle::Active {

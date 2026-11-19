@@ -286,6 +286,34 @@ async fn c_inventory_warehouse_create(
     .await
 }
 
+async fn c_inventory_warehouse_deactivate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    wire::command(
+        state,
+        headers,
+        body,
+        "inventory.warehouse.deactivate",
+        |c| {
+            Box::pin(async move {
+                let spec_v = crate::finance::inventory::types::WarehouseDeactivateSpec {
+                    warehouse_id: c.uuid("warehouse_id")?,
+                };
+                Ok(crate::finance::inventory::service::deactivate_warehouse(
+                    c.registry,
+                    c.ctx,
+                    c.key(),
+                    spec_v,
+                )
+                .await?)
+            })
+        },
+    )
+    .await
+}
+
 async fn r_inventory_get_item(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -692,6 +720,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v2/finance/commands/inventory.warehouse.create",
             post(c_inventory_warehouse_create),
+        )
+        .route(
+            "/api/v2/finance/commands/inventory.warehouse.deactivate",
+            post(c_inventory_warehouse_deactivate),
         )
         .route(
             "/api/v2/finance/reads/inventory/get_item",

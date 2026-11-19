@@ -190,3 +190,56 @@ it("labels balances with the item name and a plain warehouse label", async () =>
   expect(screen.getAllByText("Warehouse").length).toBeGreaterThan(1);
   expect(document.body.textContent).not.toMatch(/aaaaaaaa|cccccccc/);
 });
+
+it("shows each warehouse by its name in balances and transfers", async () => {
+  const north = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const south = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const warehouse = (id: string, code: string, name: string) => ({
+    warehouse_id: id,
+    code,
+    name,
+    lifecycle: "ACTIVE",
+    row_version: 0,
+    location_count: 1,
+    on_hand_value: "0.0000",
+  });
+  handler = (url) => {
+    if (url.pathname.endsWith("/inventory/list_items")) return listItems(url);
+    if (url.pathname.endsWith("/inventory/list_warehouses"))
+      return page([warehouse(north, "N", "North depot"), warehouse(south, "S", "South depot")]);
+    if (url.pathname.endsWith("/inventory/list_balances"))
+      return page([
+        {
+          item_id: WIDGET.item_id,
+          warehouse_id: north,
+          location_id: null,
+          qty_physical: "12.0000",
+          qty_reserved: "2.0000",
+          unit_cost: "40.0000",
+          value: "480.0000",
+          last_movement_seq: 4,
+        },
+      ]);
+    if (url.pathname.endsWith("/inventory/list_transfers"))
+      return page([
+        {
+          transfer_id: "t1",
+          item_id: WIDGET.item_id,
+          from_warehouse_id: north,
+          to_warehouse_id: south,
+          qty_shipped: "3.0000",
+          qty_received: "0.0000",
+          state: "IN_TRANSIT",
+          dispatch_date: "2026-11-01",
+        },
+      ]);
+    return page([]);
+  };
+  view();
+  await userEvent.click(screen.getByRole("tab", { name: "Balances" }));
+  expect(await screen.findByText("North depot")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: "Transfers" }));
+  expect(await screen.findByText("South depot")).toBeInTheDocument();
+  expect(screen.getByText("North depot")).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/cccccccc|dddddddd/);
+});

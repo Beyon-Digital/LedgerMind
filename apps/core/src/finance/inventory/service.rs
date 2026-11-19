@@ -39,6 +39,7 @@ use super::types::*;
 pub const OP_ITEM_CREATE: &str = "inventory.item.create";
 pub const OP_ITEM_UPDATE: &str = "inventory.item.update";
 pub const OP_WAREHOUSE_CREATE: &str = "inventory.warehouse.create";
+pub const OP_WAREHOUSE_DEACTIVATE: &str = "inventory.warehouse.deactivate";
 pub const OP_LOCATION_CREATE: &str = "inventory.location.create";
 pub const OP_POLICY_SET: &str = "inventory.costing_policy.set";
 pub const OP_SOURCE_DOC_REGISTER: &str = "inventory.source_document.register";
@@ -461,6 +462,56 @@ pub async fn create_location(
                     "warehouse_id": out.row.warehouse_id.to_string(),
                     "code": out.row.code,
                     "created": out.created,
+                }),
+                bids,
+                effects,
+            ))
+        })
+    })
+    .await
+    .map_err(InventoryError::from)
+}
+
+/// `inventory.warehouse.deactivate` — `entity:manage`. Terminal: there is
+/// no reactivate command, and the warehouse guard permits only
+/// `ACTIVE -> INACTIVE`.
+pub async fn deactivate_warehouse(
+    registry: &DbRegistry,
+    ctx: &ResolvedExecutionContext,
+    idempotency_key: &str,
+    spec: WarehouseDeactivateSpec,
+) -> Result<Execution, InventoryError> {
+    require(ctx, capability::ENTITY_MANAGE)?;
+    let env = envelope(
+        ctx,
+        OP_WAREHOUSE_DEACTIVATE,
+        idempotency_key,
+        serde_json::json!({ "warehouse_id": spec.warehouse_id.to_string() }),
+        Some(CommandTarget {
+            resource_kind: "warehouse".to_string(),
+            resource_id: spec.warehouse_id.to_string(),
+            expected_version: None,
+        }),
+        None,
+    );
+    uow::execute(registry, ctx, env, move |tx, inv| {
+        Box::pin(async move {
+            let w = master::deactivate_warehouse(tx, &inv.context, &spec)
+                .await
+                .map_err(InventoryError::into_command)?;
+            let bids = vec![bid(EFFECT_WAREHOUSE, w.warehouse_id)];
+            let effects = vec![effect(
+                EFFECT_WAREHOUSE,
+                "warehouse:0".into(),
+                None,
+                Some(w.warehouse_id.to_string()),
+            )];
+            Ok(uow::succeeded(
+                serde_json::json!({
+                    "warehouse_id": w.warehouse_id.to_string(),
+                    "code": w.code,
+                    "lifecycle": w.lifecycle.as_str(),
+                    "row_version": w.row_version,
                 }),
                 bids,
                 effects,

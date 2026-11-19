@@ -61,12 +61,13 @@ pub mod types;
 pub use ddl::TENANT_DDL;
 pub use error::InventoryError;
 pub use service::{
-    adjust, create_item, create_location, create_warehouse, get_balance, get_costing_policy,
-    get_item, get_movement, get_reservation, get_transfer, issue, list_balances, list_movements,
-    list_reservations, list_transfers, receipt, register_source_document, release_reservation,
-    reserve, set_costing_policy, transfer_cancel, transfer_dispatch, transfer_receive, update_item,
-    OP_ADJUST, OP_ISSUE, OP_ITEM_CREATE, OP_ITEM_UPDATE, OP_LOCATION_CREATE, OP_POLICY_SET,
-    OP_RECEIPT, OP_RELEASE, OP_RESERVE, OP_SOURCE_DOC_REGISTER, OP_TRANSFER_CANCEL,
-    OP_TRANSFER_DISPATCH, OP_TRANSFER_RECEIVE, OP_WAREHOUSE_CREATE,
+    adjust, create_item, create_location, create_warehouse, deactivate_warehouse, get_balance,
+    get_costing_policy, get_item, get_movement, get_reservation, get_transfer, issue,
+    list_balances, list_movements, list_reservations, list_transfers, receipt,
+    register_source_document, release_reservation, reserve, set_costing_policy, transfer_cancel,
+    transfer_dispatch, transfer_receive, update_item, OP_ADJUST, OP_ISSUE, OP_ITEM_CREATE,
+    OP_ITEM_UPDATE, OP_LOCATION_CREATE, OP_POLICY_SET, OP_RECEIPT, OP_RELEASE, OP_RESERVE,
+    OP_SOURCE_DOC_REGISTER, OP_TRANSFER_CANCEL, OP_TRANSFER_DISPATCH, OP_TRANSFER_RECEIVE,
+    OP_WAREHOUSE_CREATE, OP_WAREHOUSE_DEACTIVATE,
 };
 pub use types::*;

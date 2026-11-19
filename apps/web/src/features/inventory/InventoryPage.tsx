@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { Badge, Select } from "@finops/ui";
+import { Badge, Button, Select } from "@finops/ui";
 import { EmptyState, EntityPicker, Field } from "@finops/ui/primitives";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
@@ -38,13 +38,8 @@ import {
 } from "../../lib/workbench";
 
 import { ItemsList, itemPath } from "./ItemsList";
-import {
-  WAREHOUSE_LABEL,
-  itemName,
-  searchItemChoices,
-  useItemNames,
-  type ItemChoice,
-} from "./items";
+import { itemName, searchItemChoices, useItemNames, type ItemChoice } from "./items";
+import { WAREHOUSES_PATH, useWarehouseNames, warehouseName } from "./warehouses";
 
 type InvTab = "items" | "balances" | "movements" | "reservations" | "transfers";
 
@@ -55,6 +50,7 @@ export function InventoryPage(): React.JSX.Element {
   const [item, setItem] = useState<ItemChoice | null>(null);
   const itemId = item?.id ?? null;
   const names = useItemNames();
+  const warehouses = useWarehouseNames();
   const [reservationState, setReservationState] = useState("");
   const [transferState, setTransferState] = useState("");
 
@@ -104,6 +100,11 @@ export function InventoryPage(): React.JSX.Element {
     <Workbench
       title="Stock and costs"
       subtitle="On-hand quantities, movements, and valuation — by item and warehouse."
+      actions={
+        <Button variant="ghost" onClick={() => navigate(WAREHOUSES_PATH)}>
+          Warehouses
+        </Button>
+      }
       scope={
         <>
           <BookScopeSelect scope={scope} />
@@ -162,7 +163,11 @@ export function InventoryPage(): React.JSX.Element {
           subtitle="Physical and reserved quantities per item/warehouse."
           columns={[
             { label: "Item", width: "2fr", render: (b) => itemName(names, b.item_id) },
-            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "Warehouse",
+              width: "140px",
+              render: (b) => warehouseName(warehouses, b.warehouse_id),
+            },
             { label: "Physical", width: "110px", align: "right", render: (b) => b.qty_physical },
             { label: "Reserved", width: "110px", align: "right", render: (b) => b.qty_reserved },
             {
@@ -198,7 +203,11 @@ export function InventoryPage(): React.JSX.Element {
           columns={[
             { label: "Date", width: "110px", render: (m) => fmtDate(m.accounting_date) },
             { label: "Kind", width: "130px", render: (m) => titleCase(m.kind) },
-            { label: "Warehouse", width: "110px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "Warehouse",
+              width: "140px",
+              render: (m) => warehouseName(warehouses, m.warehouse_id),
+            },
             { label: "Qty change", width: "100px", align: "right", render: (m) => m.qty_delta },
             { label: "Qty after", width: "100px", align: "right", render: (m) => m.qty_after },
             {
@@ -267,8 +276,16 @@ export function InventoryPage(): React.JSX.Element {
           subtitle="Warehouse-to-warehouse stock movements."
           columns={[
             { label: "Item", width: "2fr", render: (t) => itemName(names, t.item_id) },
-            { label: "From", width: "100px", render: () => WAREHOUSE_LABEL },
-            { label: "To", width: "100px", render: () => WAREHOUSE_LABEL },
+            {
+              label: "From",
+              width: "140px",
+              render: (t) => warehouseName(warehouses, t.from_warehouse_id),
+            },
+            {
+              label: "To",
+              width: "140px",
+              render: (t) => warehouseName(warehouses, t.to_warehouse_id),
+            },
             { label: "Shipped", width: "90px", align: "right", render: (t) => t.qty_shipped },
             { label: "Received", width: "90px", align: "right", render: (t) => t.qty_received },
             {
