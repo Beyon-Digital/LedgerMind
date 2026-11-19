@@ -36,6 +36,8 @@ fn to_unit_completion_response<T>(response: CompletionResponse<T>) -> Completion
 pub struct TestCompletionModel {
     responses: Arc<Mutex<VecDeque<AssistantContent>>>,
     last_request: Arc<Mutex<Option<CompletionRequest>>>,
+    // LEDGERMIND PATCH: scripted usage per response so token budgets are testable.
+    usages: Arc<Mutex<VecDeque<Usage>>>,
 }
 
 impl TestCompletionModel {
@@ -43,7 +45,18 @@ impl TestCompletionModel {
         Self {
             responses: Arc::new(Mutex::new(responses.into_iter().collect())),
             last_request: Arc::new(Mutex::new(None)),
+            usages: Arc::new(Mutex::new(VecDeque::new())),
         }
+    }
+
+    /// LEDGERMIND PATCH: queue a response that reports `usage`.
+    pub fn push_response_with_usage(&self, response: AssistantContent, usage: Usage) {
+        self.responses.lock().unwrap().push_back(response);
+        let mut usages = self.usages.lock().unwrap();
+        while usages.len() + 1 < self.responses.lock().unwrap().len() {
+            usages.push_back(Usage::new());
+        }
+        usages.push_back(usage);
     }
 
     pub fn push_response(&self, response: AssistantContent) {
@@ -64,9 +77,10 @@ impl CompletionProvider for TestCompletionModel {
         let response = self.responses.lock().unwrap().pop_front().ok_or_else(|| {
             CompletionError::ResponseError("test response queue is empty".to_string())
         })?;
+        let usage = self.usages.lock().unwrap().pop_front().unwrap_or_else(Usage::new);
         Ok(CompletionResponse {
             choice: OneOrMany::one(response),
-            usage: Usage::new(),
+            usage,
             raw_response: (),
             message_id: None,
         })
