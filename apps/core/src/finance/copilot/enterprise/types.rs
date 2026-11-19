@@ -83,11 +83,16 @@ pub const MAX_JOB_RESULT_BYTES: usize = 8 * 1024;
 pub const MAX_EVAL_SUMMARY_CASES: usize = 256;
 /// The longest one eval case may wait on its provider.
 pub const EVAL_CASE_TIMEOUT_MS: i64 = 60_000;
-/// A slice scores no further case once less than this remains of its window.
+/// A slice whose renewed lease leaves a window shorter than this has no time
+/// for any case.
 pub const EVAL_MIN_CASE_WINDOW_MS: i64 = 10_000;
 /// Kept back twice: between the job's lease expiry and the slice deadline,
 /// and between the slice deadline and a case's provider timeout.
 pub const EVAL_LEASE_MARGIN_MS: i64 = 5_000;
+/// Kept back from every case timeout for the slice's own work before its
+/// first case (renewing the lease, loading the cursor's cases), so the
+/// first case of every slice starts with the full timeout.
+pub const EVAL_SLICE_SLACK_MS: i64 = 2_000;
 /// This many failed provider calls in a row end the run FAILED.
 pub const EVAL_MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// This many slices in a row that score nothing end the run FAILED.

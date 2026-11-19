@@ -19,11 +19,14 @@
 //!   * a failed provider call still scores its case (failed) and charges
 //!     the adapter's conservative estimate, so the token cap binds; three
 //!     failures in a row end the run FAILED (`eval_provider_failing:*`);
-//!   * a run is worked in slices bounded by the job's lease, measured on
-//!     the database clock: a slice stops before a case it has no time for,
-//!     records a keyset cursor in `summary`, and enqueues the next slice
-//!     under the run's row lock; three slices in a row that score nothing
-//!     end the run FAILED (`eval_no_progress`);
+//!   * a run is worked in slices bounded by the job's lease: each slice
+//!     renews its own job's lease for the granted length on the database
+//!     clock (so its place in a claim batch never costs it time), gives
+//!     every case the same timeout from that length, stops before a case
+//!     that no longer fits with the whole timeout, records a keyset cursor
+//!     in `summary`, and enqueues the next slice under the run's row lock;
+//!     three slices in a row that score nothing (a lease too short for any
+//!     case) end the run FAILED (`eval_no_progress`);
 //!   * a run never stays QUEUED or RUNNING on an error that will not go
 //!     away: an adapter refusal ends it FAILED with the refusal as the
 //!     reason, and the handler turns a permanent error or the last attempt's
@@ -745,10 +748,19 @@ pub enum SliceStep {
 }
 
 /// The decision before each case, in order: the breaker, then the envelope,
-/// then whether any case is left, then whether the slice still has time.
-/// The time check comes last, so a slice boundary never changes how a run
-/// ends.
-pub fn slice_step(p: &EvalProgress, caps: &EvalCaps, has_case: bool, window_ms: i64) -> SliceStep {
+/// then whether any case is left, then whether the slice still has time for
+/// a case with the slice's whole `case_timeout` (from [`case_timeout_ms`];
+/// `None` when the lease leaves no time for any case). The time check comes
+/// last, so a slice boundary never changes how a run ends, and a case is
+/// never started with a shortened timeout: one that does not fit waits for
+/// the next slice.
+pub fn slice_step(
+    p: &EvalProgress,
+    caps: &EvalCaps,
+    has_case: bool,
+    window_left_ms: i64,
+    case_timeout: Option<i64>,
+) -> SliceStep {
     if p.consecutive_failures >= EVAL_MAX_CONSECUTIVE_FAILURES {
         let kind = p.last_failure.unwrap_or(ProviderFailure::Error);
         return SliceStep::Finish(EvalFinish::Failed(format!(
@@ -762,9 +774,11 @@ pub fn slice_step(p: &EvalProgress, caps: &EvalCaps, has_case: bool, window_ms: 
     if !has_case || p.cases_scored >= caps.max_cases {
         return SliceStep::Finish(EvalFinish::Completed);
     }
-    match case_timeout_ms(window_ms) {
-        Some(timeout_ms) => SliceStep::Score { timeout_ms },
-        None => SliceStep::Yield,
+    match case_timeout {
+        Some(timeout_ms) if case_fits(window_left_ms, timeout_ms) => {
+            SliceStep::Score { timeout_ms }
+        }
+        _ => SliceStep::Yield,
     }
 }
 
@@ -792,22 +806,30 @@ pub fn end_slice(p: &mut EvalProgress, scored_in_slice: u32) -> SliceEnd {
     SliceEnd::Continue
 }
 
-/// The time a slice may spend, from the lease time the database reports
-/// left: the lease minus the margin, never negative.
-pub fn slice_window_ms(lease_remaining_ms: i64) -> i64 {
-    lease_remaining_ms
-        .saturating_sub(EVAL_LEASE_MARGIN_MS)
-        .max(0)
+/// The time a slice may spend, from the lease the slice renewed for itself
+/// (the job's granted lease length, read from the database): the lease
+/// minus the margin, never negative.
+pub fn slice_window_ms(lease_ms: i64) -> i64 {
+    lease_ms.saturating_sub(EVAL_LEASE_MARGIN_MS).max(0)
 }
 
-/// The provider timeout for the next case, or `None` when the window is too
-/// short to start one.
+/// The provider timeout every case of a slice gets, from the slice's whole
+/// window, or `None` when the window is too short for any case. It depends
+/// only on the granted lease length, so a case's timeout (and with it the
+/// case's verdict and charge) never depends on where a slice boundary falls.
 pub fn case_timeout_ms(window_ms: i64) -> Option<i64> {
     if window_ms < EVAL_MIN_CASE_WINDOW_MS {
         None
     } else {
-        Some((window_ms - EVAL_LEASE_MARGIN_MS).min(EVAL_CASE_TIMEOUT_MS))
+        Some((window_ms - EVAL_LEASE_MARGIN_MS - EVAL_SLICE_SLACK_MS).min(EVAL_CASE_TIMEOUT_MS))
     }
+}
+
+/// Whether a case with `timeout_ms` can still start with `window_left_ms`
+/// of the slice left: the driver's guard (the timeout plus the margin) must
+/// end inside the window.
+pub fn case_fits(window_left_ms: i64, timeout_ms: i64) -> bool {
+    window_left_ms >= timeout_ms.saturating_add(EVAL_LEASE_MARGIN_MS)
 }
 
 /// The continuation job's dedupe key for slice `slice_seq` (the first
@@ -865,30 +887,60 @@ async fn load_run(
     row.as_ref().map(decode_run).transpose()
 }
 
-/// The job's lease as the database sees it now, and whether a cancel was
-/// requested since the claim.
-struct SliceLease {
-    remaining_ms: i64,
-    cancel_requested: bool,
+/// What a slice holds once it has its job row: either a cancel was
+/// requested since the claim, or the lease was renewed for this slice.
+enum SliceLease {
+    Cancelled,
+    /// The job's granted lease length, which the lease now runs for from
+    /// the renewal.
+    Renewed {
+        lease_ms: i64,
+    },
 }
 
-async fn slice_lease(
+/// Lock the slice's own job row (fenced: a reclaimed job is
+/// `eval_lease_lost`) and, unless a cancel was requested, renew its lease
+/// for the job's granted length on the database clock. Every job of a claim
+/// batch shares one lease expiry and the worker handles them one after
+/// another, so a slice that measured the batch's lease would get whatever
+/// time the jobs before it left; the renewal gives every slice the same
+/// window wherever it sits in the batch. The granted length is
+/// `lease_expiry - updated_at`: the claim, `queue::heartbeat` and this
+/// renewal write both from one instant. The renewal commits (or rolls back)
+/// with the slice; the row lock keeps any other claim off the job until
+/// then.
+async fn renew_slice_lease(
     tx: &DatabaseTransaction,
     job: &JobRow,
 ) -> Result<SliceLease, EnterpriseError> {
     let row = tx
         .query_one(stmt(
-            "SELECT COALESCE((EXTRACT(EPOCH FROM (lease_expiry - clock_timestamp())) \
-               * 1000)::bigint, 0) AS remaining_ms, cancel_requested \
-             FROM jobs WHERE job_id = $1::uuid AND fencing = $2",
+            "SELECT cancel_requested FROM jobs \
+             WHERE job_id = $1::uuid AND fencing = $2 AND state = 'LEASED' \
+             FOR UPDATE",
             vec![job.job_id.to_string().into(), job.fencing.into()],
         ))
         .await
         .map_err(EnterpriseError::storage)?
         .ok_or_else(|| EnterpriseError::retryable("eval_lease_lost"))?;
-    Ok(SliceLease {
-        remaining_ms: opt_i64(&row, "remaining_ms")?,
-        cancel_requested: opt_bool(&row, "cancel_requested")?,
+    if job.cancel_requested || opt_bool(&row, "cancel_requested")? {
+        return Ok(SliceLease::Cancelled);
+    }
+    let row = tx
+        .query_one(stmt(
+            "UPDATE jobs j SET lease_expiry = c.t + (j.lease_expiry - j.updated_at), \
+               updated_at = c.t \
+             FROM (SELECT clock_timestamp() AS t) c \
+             WHERE j.job_id = $1::uuid AND j.fencing = $2 AND j.state = 'LEASED' \
+             RETURNING COALESCE((EXTRACT(EPOCH FROM (j.lease_expiry - j.updated_at)) \
+               * 1000)::bigint, 0) AS lease_ms",
+            vec![job.job_id.to_string().into(), job.fencing.into()],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?
+        .ok_or_else(|| EnterpriseError::retryable("eval_lease_lost"))?;
+    Ok(SliceLease::Renewed {
+        lease_ms: opt_i64(&row, "lease_ms")?,
     })
 }
 
@@ -1002,8 +1054,9 @@ async fn write_slice(
 }
 
 /// One slice of `agent.eval.run`, inside the job's transaction. Loads the run
-/// under a row lock, honours a cancel, scores cases in `case_key` order from
-/// the persisted cursor while the lease window allows, and either ends the
+/// under a row lock, honours a cancel, renews the job's lease for this slice,
+/// scores cases in `case_key` order from the persisted cursor while the
+/// renewed window has room for a whole case timeout, and either ends the
 /// run or enqueues the next slice under the same lock. A terminal row is
 /// returned as stored, so a re-delivered job is idempotent.
 pub async fn run_eval(
@@ -1025,8 +1078,11 @@ pub async fn run_eval(
         });
     }
 
-    let lease = slice_lease(tx, job).await?;
-    if lease.cancel_requested || job.cancel_requested {
+    let lease = renew_slice_lease(tx, job).await?;
+    // The slice's clock starts once its lease is renewed; what follows
+    // before the first case is covered by `EVAL_SLICE_SLACK_MS`.
+    let started = Instant::now();
+    let SliceLease::Renewed { lease_ms } = lease else {
         tx.execute(stmt(
             "UPDATE agent_eval_runs SET state = 'CANCELLED', finished_utc = NOW(), \
              row_version = row_version + 1 \
@@ -1042,7 +1098,7 @@ pub async fn run_eval(
             run,
             continuation: None,
         });
-    }
+    };
 
     let dataset_src = tx
         .query_one(stmt(
@@ -1090,12 +1146,20 @@ pub async fn run_eval(
         Vec::new()
     };
     let target = eval_target(&run, tenant_id);
-    let deadline = Instant::now() + millis(slice_window_ms(lease.remaining_ms));
+    let window_ms = slice_window_ms(lease_ms);
+    let deadline = started + millis(window_ms);
+    let case_timeout = case_timeout_ms(window_ms);
 
     let mut next = 0usize;
     let mut scored = 0u32;
     let stopped = loop {
-        match slice_step(&progress, &caps, next < cases.len(), ms_until(deadline)) {
+        match slice_step(
+            &progress,
+            &caps,
+            next < cases.len(),
+            ms_until(deadline),
+            case_timeout,
+        ) {
             SliceStep::Finish(finish) => break Some(finish),
             SliceStep::Yield => break None,
             SliceStep::Score { timeout_ms } => {
@@ -1300,20 +1364,36 @@ mod tests {
     };
 
     #[test]
-    fn the_window_comes_from_the_database_reported_lease() {
+    fn the_window_and_the_case_timeout_come_from_the_granted_lease() {
         assert_eq!(slice_window_ms(30_000), 25_000);
         assert_eq!(slice_window_ms(5_000), 0);
         assert_eq!(slice_window_ms(-2_000), 0);
         assert_eq!(slice_window_ms(i64::MIN), 0);
         assert_eq!(case_timeout_ms(9_999), None);
-        assert_eq!(case_timeout_ms(10_000), Some(5_000));
-        assert_eq!(case_timeout_ms(30_000), Some(25_000));
-        assert_eq!(case_timeout_ms(65_000), Some(60_000));
+        assert_eq!(case_timeout_ms(10_000), Some(3_000));
+        assert_eq!(case_timeout_ms(30_000), Some(23_000));
+        assert_eq!(case_timeout_ms(67_000), Some(60_000));
         assert_eq!(case_timeout_ms(600_000), Some(60_000));
-        // A 60 s lease leaves 55 s: one case gets a 50 s timeout.
-        assert_eq!(case_timeout_ms(slice_window_ms(60_000)), Some(50_000));
+        // The default 30 s lease leaves 25 s: every case gets 18 s.
+        assert_eq!(case_timeout_ms(slice_window_ms(30_000)), Some(18_000));
+        // A 120 s lease gives every case the full 60 s.
+        assert_eq!(case_timeout_ms(slice_window_ms(120_000)), Some(60_000));
         // A 14 s lease leaves 9 s: no case starts.
         assert_eq!(case_timeout_ms(slice_window_ms(14_000)), None);
+    }
+
+    #[test]
+    fn the_first_case_of_a_slice_always_fits_with_the_whole_timeout() {
+        for lease_ms in [15_000, 17_000, 30_000, 60_000, 120_000, 600_000] {
+            let window = slice_window_ms(lease_ms);
+            let timeout = case_timeout_ms(window).expect("a case fits");
+            // Anything up to the slack may run before the first case.
+            assert!(case_fits(window - EVAL_SLICE_SLACK_MS, timeout));
+            assert!(case_fits(window, timeout));
+        }
+        assert!(case_fits(23_000, 18_000));
+        assert!(!case_fits(22_999, 18_000));
+        assert!(!case_fits(i64::MIN, 18_000));
     }
 
     #[test]
@@ -1389,7 +1469,7 @@ mod tests {
         let mut p = EvalProgress::default();
         for key in ["a", "b", "c"] {
             assert!(matches!(
-                slice_step(&p, &CAPS, true, 60_000),
+                slice_step(&p, &CAPS, true, 60_000, Some(20_000)),
                 SliceStep::Score { .. }
             ));
             apply_case(
@@ -1403,7 +1483,7 @@ mod tests {
         }
         // 1 200 tokens is past the cap too, and no time is left.
         assert_eq!(
-            slice_step(&p, &CAPS, true, 0),
+            slice_step(&p, &CAPS, true, 0, Some(20_000)),
             SliceStep::Finish(EvalFinish::Failed(
                 "eval_provider_failing:provider_error".into()
             ))
@@ -1417,25 +1497,39 @@ mod tests {
             ..EvalProgress::default()
         };
         assert_eq!(
-            slice_step(&spent, &CAPS, true, 0),
+            slice_step(&spent, &CAPS, true, 0, None),
             SliceStep::Finish(EvalFinish::BudgetExhausted)
         );
         let fresh = EvalProgress::default();
         assert_eq!(
-            slice_step(&fresh, &CAPS, false, 0),
+            slice_step(&fresh, &CAPS, false, 0, None),
             SliceStep::Finish(EvalFinish::Completed)
         );
-        assert_eq!(slice_step(&fresh, &CAPS, true, 9_000), SliceStep::Yield);
         assert_eq!(
-            slice_step(&fresh, &CAPS, true, 20_000),
+            slice_step(&fresh, &CAPS, true, 20_000, Some(15_000)),
             SliceStep::Score { timeout_ms: 15_000 }
+        );
+        // A case that no longer fits waits for the next slice instead of
+        // starting with a shorter timeout.
+        assert_eq!(
+            slice_step(&fresh, &CAPS, true, 19_999, Some(15_000)),
+            SliceStep::Yield
+        );
+        assert_eq!(
+            slice_step(&fresh, &CAPS, true, 9_000, Some(3_000)),
+            SliceStep::Score { timeout_ms: 3_000 }
+        );
+        // A lease with no time for any case never scores one.
+        assert_eq!(
+            slice_step(&fresh, &CAPS, true, 600_000, None),
+            SliceStep::Yield
         );
         let full = EvalProgress {
             cases_scored: 10,
             ..EvalProgress::default()
         };
         assert_eq!(
-            slice_step(&full, &CAPS, true, 20_000),
+            slice_step(&full, &CAPS, true, 20_000, Some(15_000)),
             SliceStep::Finish(EvalFinish::Completed)
         );
     }

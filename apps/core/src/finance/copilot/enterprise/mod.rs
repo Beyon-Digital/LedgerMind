@@ -63,9 +63,9 @@ pub use agent_triggers::{
 };
 pub use error::EnterpriseError;
 pub use evals::{
-    apply_case, bounded_reason, case_timeout_ms, continuation_dedupe_key, end_slice, slice_step,
-    slice_window_ms, CaseOutcome, EvalCaps, EvalFinish, EvalProgress, ModelAdapter, SliceEnd,
-    SliceStep,
+    apply_case, bounded_reason, case_fits, case_timeout_ms, continuation_dedupe_key, end_slice,
+    slice_step, slice_window_ms, CaseOutcome, EvalCaps, EvalFinish, EvalProgress, ModelAdapter,
+    SliceEnd, SliceStep,
 };
 pub use handlers::{register_handlers, AutomationRunHandler, EvalRunHandler};
 pub use profiles::{

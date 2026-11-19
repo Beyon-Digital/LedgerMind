@@ -1199,11 +1199,12 @@ async fn eval_run_budget_exhausts_instead_of_overrunning() {
 type Script = dyn Fn(usize, &EvalCaseRow) -> Result<ModelResponse, AdapterError> + Send + Sync;
 
 /// A scripted adapter that waits `delay` before every answer, counts its
-/// calls and records the tenant each call was made for.
+/// calls and records the tenant and the timeout each call was made with.
 struct SliceAdapter {
     delay: Duration,
     calls: AtomicUsize,
     tenants: std::sync::Mutex<Vec<Option<Uuid>>>,
+    timeouts: std::sync::Mutex<Vec<Duration>>,
     script: Box<Script>,
 }
 
@@ -1219,6 +1220,7 @@ impl SliceAdapter {
             delay,
             calls: AtomicUsize::new(0),
             tenants: std::sync::Mutex::new(Vec::new()),
+            timeouts: std::sync::Mutex::new(Vec::new()),
             script: Box::new(script),
         })
     }
@@ -1238,6 +1240,7 @@ impl ModelAdapter for SliceAdapter {
     ) -> Pin<Box<dyn Future<Output = Result<ModelResponse, AdapterError>> + Send + 'a>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         self.tenants.lock().unwrap().push(target.tenant_id);
+        self.timeouts.lock().unwrap().push(timeout);
         assert!(timeout > Duration::ZERO && timeout <= Duration::from_secs(60));
         Box::pin(async move {
             tokio::time::sleep(self.delay).await;
@@ -1261,10 +1264,12 @@ fn keyed_answer(case: &EvalCaseRow) -> Result<ModelResponse, AdapterError> {
     })
 }
 
-/// One case per slice: a 17 s lease leaves a 12 s window, so the first case
-/// starts, and after a 2.5 s answer less than the 10 s minimum is left.
+/// One case per slice: a 17 s lease leaves a 12 s window and every case a
+/// 5 s timeout, so the first case starts, and after a 2.5 s answer less than
+/// the 10 s that timeout and its margin need is left.
 const SLICE_LEASE_MS: i64 = 17_000;
 const SLICE_DELAY: Duration = Duration::from_millis(2_500);
+const SLICE_CASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A 14 s lease leaves a 9 s window: no case can start.
 const IDLE_LEASE_MS: i64 = 14_000;
 
@@ -1520,6 +1525,54 @@ async fn a_sliced_eval_run_completes_with_the_same_summary_as_one_pass() {
         .unwrap()
         .iter()
         .all(|t| *t == Some(fx.tenant.tenant_id)));
+}
+
+/// Two runs claimed in one batch share that batch's lease expiry, and the
+/// worker handles their slices one after another. Each slice renews its own
+/// job's lease, so the second run's slice is not starved by the first's: both
+/// runs progress every pass and complete, with no idle slice, and every case
+/// gets the same timeout.
+#[tokio::test]
+async fn concurrent_eval_runs_in_one_claim_batch_both_progress() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-batch").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let long_set = eval_dataset(&fx, "batch-long", 4).await;
+    let short_set = eval_dataset(&fx, "batch-short", 2).await;
+    // The long run is queued first, so its slice leads every batch.
+    let (long_id, _) = queue_eval(&fx, "a03-batch-long", long_set, 10_000).await;
+    let (short_id, _) = queue_eval(&fx, "a03-batch-short", short_set, 10_000).await;
+
+    let adapter = SliceAdapter::new(SLICE_DELAY, |_, c| keyed_answer(c));
+    let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 8).await;
+    assert_eq!(
+        claims(&reports),
+        vec![2, 2, 1, 1, 0],
+        "both runs score a case in every shared batch"
+    );
+    assert!(reports.iter().all(|r| r.dead_lettered == 0 && r.retried == 0));
+
+    let long = eval_run(&fx, long_id).await;
+    assert_eq!(long["state"], "COMPLETED");
+    assert_eq!(long["cases_scored"], 4);
+    assert_eq!(long["summary"]["idle_slices"], 0);
+    let short = eval_run(&fx, short_id).await;
+    assert_eq!(short["state"], "COMPLETED", "the trailing run is not starved");
+    assert_eq!(short["cases_scored"], 2);
+    assert_eq!(short["cases_passed"], 1);
+    assert_eq!(short["tokens"], 210);
+    assert_eq!(short["summary"]["idle_slices"], 0);
+    assert_eq!(short["summary"]["slice_seq"], 1);
+
+    assert_eq!(adapter.calls(), 6);
+    assert!(adapter
+        .timeouts
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|t| *t == SLICE_CASE_TIMEOUT));
 }
 
 /// An adapter that refuses on the second slice ends the run FAILED with

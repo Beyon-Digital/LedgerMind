@@ -3,7 +3,8 @@
 //! module's source and have no proptest.
 //!
 //! The simulation below drives the same pure functions the worker's slice
-//! loop calls (`slice_step`, `apply_case`, `end_slice`), and carries progress
+//! loop calls (`slice_window_ms`, `case_timeout_ms`, `slice_step`,
+//! `apply_case`, `end_slice`), and carries progress
 //! between slices only through the persisted `summary` jsonb
 //! (`EvalProgress::summary` then `EvalProgress::restore`), exactly as one job
 //! hands a run to the next.
@@ -11,13 +12,14 @@
 use proptest::prelude::*;
 
 use super::enterprise::{
-    apply_case, end_slice, slice_step, CaseOutcome, CaseVerdict, EvalCaps, EvalFinish,
-    EvalProgress, ProviderFailure, SliceEnd, SliceStep, EVAL_CASE_TIMEOUT_MS, EVAL_LEASE_MARGIN_MS,
-    EVAL_MAX_CONSECUTIVE_FAILURES, EVAL_MAX_IDLE_SLICES, EVAL_MIN_CASE_WINDOW_MS, MAX_EVAL_CASES,
+    apply_case, case_fits, case_timeout_ms, end_slice, slice_step, slice_window_ms, CaseOutcome,
+    CaseVerdict, EvalCaps, EvalFinish, EvalProgress, ProviderFailure, SliceEnd, SliceStep,
+    EVAL_CASE_TIMEOUT_MS, EVAL_LEASE_MARGIN_MS, EVAL_MAX_CONSECUTIVE_FAILURES,
+    EVAL_MAX_IDLE_SLICES, EVAL_MIN_CASE_WINDOW_MS, EVAL_SLICE_SLACK_MS, MAX_EVAL_CASES,
     MAX_EVAL_COST_MICROS, MAX_EVAL_TOKENS,
 };
 
-/// What the scripted provider does for one case.
+/// What the scripted provider answers for one case, given the time.
 #[derive(Debug, Clone)]
 enum Scripted {
     Ok {
@@ -32,10 +34,28 @@ enum Scripted {
     },
 }
 
-impl Scripted {
-    fn outcome(&self, case_key: &str) -> CaseOutcome {
-        match self {
-            Self::Ok {
+/// One case as the provider sees it: what it answers, how long it takes,
+/// and what a call that runs out of time is charged.
+#[derive(Debug, Clone)]
+struct Case {
+    answer: Scripted,
+    latency_ms: i64,
+    timeout_charge: i64,
+}
+
+impl Case {
+    /// The provider's outcome under `timeout_ms`: a call slower than its
+    /// timeout ends `timeout` with its charge, as a real provider does.
+    fn outcome(&self, case_key: &str, timeout_ms: i64) -> CaseOutcome {
+        if self.latency_ms > timeout_ms {
+            return CaseOutcome::ProviderFailed {
+                case_key: case_key.to_string(),
+                kind: ProviderFailure::Timeout,
+                charged_tokens: self.timeout_charge,
+            };
+        }
+        match &self.answer {
+            Scripted::Ok {
                 passed,
                 claims,
                 tokens,
@@ -49,22 +69,18 @@ impl Scripted {
                 tokens: *tokens,
                 cost_micros: *cost,
             },
-            Self::Fail { kind, charge } => CaseOutcome::ProviderFailed {
+            Scripted::Fail { kind, charge } => CaseOutcome::ProviderFailed {
                 case_key: case_key.to_string(),
                 kind: *kind,
                 charged_tokens: *charge,
             },
         }
     }
-}
 
-/// One slice's clock: the first `fits` cases see a window long enough to
-/// start, every later check sees a window that is too short.
-#[derive(Debug, Clone)]
-struct SliceClock {
-    fits: usize,
-    long_ms: i64,
-    short_ms: i64,
+    /// The time the call holds the slice: never past its timeout.
+    fn spent_ms(&self, timeout_ms: i64) -> i64 {
+        self.latency_ms.min(timeout_ms)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,24 +96,40 @@ struct Sim {
     /// Slices in a row that yielded having scored nothing, when the run
     /// ended.
     trailing_idle: u32,
+    /// Whether any slice yielded having scored nothing.
+    any_idle: bool,
 }
 
 fn key(i: usize) -> String {
     format!("case-{i:05}")
 }
 
-/// Run the slice loop. `clocks = None` is the single pass: one slice that
-/// never runs out of time.
+/// How the run is driven.
+#[derive(Debug, Clone, Copy)]
+enum Drive<'a> {
+    /// One slice that never runs out of time, every case with `timeout_ms`.
+    OnePass { timeout_ms: i64 },
+    /// Slices of a job whose granted lease is `lease_ms`; slice `n` spends
+    /// `startup_ms[n % len]` before its first case.
+    Sliced {
+        lease_ms: i64,
+        startup_ms: &'a [i64],
+    },
+}
+
+/// Run the slice loop the worker runs, carrying progress between slices
+/// only through the persisted summary.
 fn simulate(
     caps: &EvalCaps,
-    script: &[Scripted],
-    clocks: Option<&[SliceClock]>,
+    cases: &[Case],
+    drive: Drive<'_>,
     cancel_before_slice: Option<usize>,
     model: &str,
 ) -> Result<Sim, TestCaseError> {
     let mut p = EvalProgress::default();
     let mut slice = 0usize;
     let mut trailing_idle = 0u32;
+    let mut any_idle = false;
     loop {
         prop_assert!(slice < 10_000, "the slice loop is bounded");
         if cancel_before_slice == Some(slice) {
@@ -105,6 +137,7 @@ fn simulate(
                 end: End::Cancelled,
                 progress: p,
                 trailing_idle,
+                any_idle,
             });
         }
         // The worker resumes from the persisted summary only.
@@ -116,41 +149,59 @@ fn simulate(
             p.unsupported_claims,
             &p.summary(model, None),
         );
-        let clock = clocks.map(|c| c[slice % c.len()].clone());
+        // Every slice renews its lease, so its window and its case timeout
+        // come from the granted length alone.
+        let (mut left, timeout) = match drive {
+            Drive::OnePass { timeout_ms } => (i64::MAX / 2, Some(timeout_ms)),
+            Drive::Sliced {
+                lease_ms,
+                startup_ms,
+            } => {
+                let window = slice_window_ms(lease_ms);
+                (
+                    window - startup_ms[slice % startup_ms.len()],
+                    case_timeout_ms(window),
+                )
+            }
+        };
         // Keyset resume: the next case is the one after the cursor.
         let mut next = match &p.cursor {
-            Some(k) => script
+            Some(k) => cases
                 .iter()
                 .enumerate()
                 .position(|(i, _)| &key(i) == k)
                 .map(|i| i + 1)
-                .unwrap_or(script.len()),
+                .unwrap_or(cases.len()),
             None => 0,
         };
         let room = usize::try_from(caps.max_cases.saturating_sub(p.cases_scored)).unwrap_or(0);
-        let last = next.saturating_add(room).min(script.len());
+        let last = next.saturating_add(room).min(cases.len());
         let mut scored_here = 0u32;
         let stopped = loop {
-            let window = match &clock {
-                None => 3_600_000,
-                Some(c) if (scored_here as usize) < c.fits => c.long_ms,
-                Some(c) => c.short_ms,
-            };
-            match slice_step(&p, caps, next < last, window) {
+            match slice_step(&p, caps, next < last, left, timeout) {
                 SliceStep::Finish(f) => break Some(f),
                 SliceStep::Yield => break None,
                 SliceStep::Score { timeout_ms } => {
-                    // A case only starts with time for it, inside the window.
-                    prop_assert!(timeout_ms >= EVAL_MIN_CASE_WINDOW_MS - EVAL_LEASE_MARGIN_MS);
+                    // Every case of the run gets the same timeout, whole,
+                    // and its guard ends inside the window.
+                    prop_assert_eq!(Some(timeout_ms), timeout);
+                    prop_assert!(
+                        timeout_ms
+                            >= EVAL_MIN_CASE_WINDOW_MS - EVAL_LEASE_MARGIN_MS - EVAL_SLICE_SLACK_MS
+                    );
                     prop_assert!(timeout_ms <= EVAL_CASE_TIMEOUT_MS);
-                    prop_assert!(timeout_ms <= window - EVAL_LEASE_MARGIN_MS);
+                    prop_assert!(case_fits(left, timeout_ms));
                     // Once a cap is reached, no further case is scored.
                     prop_assert!(p.tokens < caps.max_tokens);
                     prop_assert!(p.cost_micros < caps.max_cost_micros);
                     prop_assert!(p.cases_scored < caps.max_cases);
                     prop_assert!(p.consecutive_failures < EVAL_MAX_CONSECUTIVE_FAILURES);
                     let before = p.clone();
-                    apply_case(&mut p, &script[next].outcome(&key(next)));
+                    let case = &cases[next];
+                    apply_case(&mut p, &case.outcome(&key(next), timeout_ms));
+                    left -= case.spent_ms(timeout_ms);
+                    // The slice never overruns its window.
+                    prop_assert!(left >= 0);
                     // Counters never decrease.
                     prop_assert!(p.tokens >= before.tokens);
                     prop_assert!(p.cost_micros >= before.cost_micros);
@@ -164,6 +215,7 @@ fn simulate(
         };
         if stopped.is_none() && scored_here == 0 {
             trailing_idle += 1;
+            any_idle = true;
         } else {
             trailing_idle = 0;
         }
@@ -179,6 +231,7 @@ fn simulate(
                 end: End::Finished(f),
                 progress: p,
                 trailing_idle,
+                any_idle,
             });
         }
         slice += 1;
@@ -196,6 +249,19 @@ fn scripted() -> impl Strategy<Value = Scripted> {
     ]
 }
 
+fn case() -> impl Strategy<Value = Case> {
+    (
+        scripted(),
+        prop_oneof![4 => 0i64..20_000, 1 => 0i64..90_000],
+        -5i64..3_000,
+    )
+        .prop_map(|(answer, latency_ms, timeout_charge)| Case {
+            answer,
+            latency_ms,
+            timeout_charge,
+        })
+}
+
 fn caps() -> impl Strategy<Value = EvalCaps> {
     (
         prop_oneof![1i64..20_000, 1i64..=MAX_EVAL_TOKENS],
@@ -209,17 +275,10 @@ fn caps() -> impl Strategy<Value = EvalCaps> {
         })
 }
 
-fn clock() -> impl Strategy<Value = SliceClock> {
-    (
-        prop_oneof![1 => Just(0usize), 3 => 1usize..5],
-        EVAL_MIN_CASE_WINDOW_MS..600_000,
-        0i64..EVAL_MIN_CASE_WINDOW_MS,
-    )
-        .prop_map(|(fits, long_ms, short_ms)| SliceClock {
-            fits,
-            long_ms,
-            short_ms,
-        })
+/// A granted lease: sometimes too short for any case, mostly long enough,
+/// up to well past the case timeout.
+fn lease() -> impl Strategy<Value = i64> {
+    prop_oneof![1 => 0i64..15_000, 4 => 15_000i64..200_000]
 }
 
 /// The run-level result two drivings must agree on.
@@ -241,28 +300,61 @@ proptest! {
 
     /// Property 15: sliced eval equivalence under caps, charges, breaker and
     /// cancel. For any caps within `MAX_EVAL_*`, any per-case provider
-    /// outcomes (answers with spend, timeouts and errors with a charge), any
-    /// slice windows (including slices with no time for a case) and an
-    /// optional cancel between slices: processing in slices gives the same
-    /// state, counters and verdicts as one pass (unless the run was
-    /// cancelled or ran out of progress); `cases_scored <= max_cases`; no
-    /// case is scored once a cap is reached; counters never decrease; three
-    /// consecutive provider failures always end the run FAILED; three idle
-    /// slices always end it FAILED; no case is scored after a cancel.
+    /// behaviour (answers with spend, errors with a charge, and latencies
+    /// that may exceed the case timeout, which then times out with a
+    /// charge), any granted lease (including one with no time for a case),
+    /// any work a slice does before its first case up to the slack, and an
+    /// optional cancel between slices: every case gets the same timeout
+    /// from the lease and never starts unless that whole timeout fits, so
+    /// processing in slices gives the same state, counters and verdicts as
+    /// one pass with that timeout (unless the run was cancelled); a lease
+    /// with time for a case never has an idle slice, and one without ends
+    /// FAILED `eval_no_progress` after exactly three idle slices having
+    /// scored nothing; `cases_scored <= max_cases`; no case is scored once a
+    /// cap is reached; counters never decrease; three consecutive provider
+    /// failures always end the run FAILED; no case is scored after a cancel.
     /// Validates: Requirements 5.2
     #[test]
     fn sliced_eval_matches_one_pass_and_stays_bounded(
         caps in caps(),
-        script in proptest::collection::vec(scripted(), 1..30),
-        clocks in proptest::collection::vec(clock(), 1..6),
+        cases in proptest::collection::vec(case(), 1..30),
+        lease_ms in lease(),
+        startup_ms in proptest::collection::vec(0i64..=EVAL_SLICE_SLACK_MS, 1..6),
         cancel in proptest::option::weighted(0.2, 0usize..6),
     ) {
-        let whole = simulate(&caps, &script, None, None, "m")?;
-        let sliced = simulate(&caps, &script, Some(&clocks), cancel, "m")?;
+        let sliced = simulate(
+            &caps,
+            &cases,
+            Drive::Sliced { lease_ms, startup_ms: &startup_ms },
+            cancel,
+            "m",
+        )?;
+        prop_assert!(sliced.progress.cases_scored <= caps.max_cases);
+        prop_assert!(sliced.progress.tokens >= 0 && sliced.progress.cost_micros >= 0);
+        let no_progress = matches!(
+            &sliced.end,
+            End::Finished(EvalFinish::Failed(r)) if r == "eval_no_progress"
+        );
 
+        let Some(timeout_ms) = case_timeout_ms(slice_window_ms(lease_ms)) else {
+            // No time for any case: nothing is ever scored or charged, and
+            // the third idle slice ends the run.
+            prop_assert_eq!(sliced.progress.cases_scored, 0);
+            prop_assert_eq!(sliced.progress.tokens, 0);
+            if sliced.end != End::Cancelled {
+                prop_assert!(no_progress);
+                prop_assert_eq!(sliced.trailing_idle, EVAL_MAX_IDLE_SLICES);
+            }
+            return Ok(());
+        };
+
+        // A lease with time for a case never idles, wherever the slice
+        // boundaries fall.
+        prop_assert!(!sliced.any_idle);
+        prop_assert!(!no_progress);
+
+        let whole = simulate(&caps, &cases, Drive::OnePass { timeout_ms }, None, "m")?;
         for sim in [&whole, &sliced] {
-            prop_assert!(sim.progress.cases_scored <= caps.max_cases);
-            prop_assert!(sim.progress.tokens >= 0 && sim.progress.cost_micros >= 0);
             // Three failures in a row always end the run FAILED, naming the
             // kind of the last one.
             if sim.progress.consecutive_failures >= EVAL_MAX_CONSECUTIVE_FAILURES {
@@ -277,22 +369,6 @@ proptest! {
             }
         }
 
-        // The single pass never yields, so it never idles.
-        prop_assert!(!matches!(
-            &whole.end,
-            End::Finished(EvalFinish::Failed(r)) if r == "eval_no_progress"
-        ));
-
-        // Three idle slices in a row end the run FAILED, and only they do.
-        let no_progress = matches!(
-            &sliced.end,
-            End::Finished(EvalFinish::Failed(r)) if r == "eval_no_progress"
-        );
-        prop_assert_eq!(no_progress, sliced.trailing_idle >= EVAL_MAX_IDLE_SLICES);
-        if no_progress {
-            prop_assert_eq!(sliced.trailing_idle, EVAL_MAX_IDLE_SLICES);
-        }
-
         match &sliced.end {
             End::Cancelled => {
                 // No case is scored after a cancel: the run stops where the
@@ -301,9 +377,6 @@ proptest! {
                 prop_assert!(sliced.progress.tokens <= whole.progress.tokens);
                 let n = sliced.progress.verdicts.len();
                 prop_assert_eq!(&sliced.progress.verdicts[..], &whole.progress.verdicts[..n]);
-            }
-            _ if no_progress => {
-                prop_assert!(sliced.progress.cases_scored <= whole.progress.cases_scored);
             }
             _ => prop_assert_eq!(result(&sliced), result(&whole)),
         }
