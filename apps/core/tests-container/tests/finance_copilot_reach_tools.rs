@@ -17,7 +17,7 @@ mod finance_harness;
 mod sup;
 
 use core_lib::copilot::conversations::dispatch;
-use core_lib::copilot::conversations::runner::RunnerEngine;
+use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine};
 use core_lib::copilot::conversations::store;
 use core_lib::copilot::conversations::types::{Run, RunMode, RunOrigin, RunStatus, TriggerKind};
 use rig::completion::AssistantContent;
@@ -624,10 +624,107 @@ async fn agent_run_jobs(fx: &sup::sme_support::Fx, run_id: Uuid) -> i64 {
     .await
 }
 
-/// Long enough that a wrongly spawned turn (the scripted LM answers at once)
-/// would have completed the run.
-async fn let_a_spawned_turn_finish() {
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+/// An engine standing for an API process, with a handle on its scripted model.
+/// A trigger run's model turns belong to the worker lane, so nothing this engine
+/// does for a trigger run may ever reach its model.
+async fn api_engine(fx: &sup::sme_support::Fx) -> (RunnerEngine, dsir::TestCompletionModel) {
+    sup::scripted_engine_probe(fx, vec![AssistantContent::text("done.")]).await
+}
+
+/// Requirement 4.4: the API process asked its model for nothing and the run is
+/// still waiting for the worker. The scripted model records every completion
+/// request, so a spawned turn is seen the moment it reaches the model, not only
+/// when it finishes; the window is polled so a spawned turn fails the test as
+/// soon as it shows.
+async fn assert_no_turn_spawned(
+    fx: &sup::sme_support::Fx,
+    ctx: &core_lib::auth::TenantContext,
+    run_id: Uuid,
+    api_model: &dsir::TestCompletionModel,
+) {
+    for _ in 0..40 {
+        assert!(
+            api_model.last_request().is_none(),
+            "the API asked the model for a turn of trigger run {run_id}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let after = run_state(fx, ctx, run_id).await;
+    assert_eq!(after.status, RunStatus::Running, "{after:?}");
+}
+
+/// Wait for the one continuation job of a run (an API process commits it
+/// asynchronously after a sweep or a recovery).
+async fn wait_for_continuation_job(fx: &sup::sme_support::Fx, run_id: Uuid) {
+    for _ in 0..200 {
+        if agent_run_jobs(fx, run_id).await == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no agent.run continuation job was enqueued for run {run_id}");
+}
+
+/// The job is the run's one continuation, keyed by the run and its resume.
+async fn assert_one_continuation_job(
+    fx: &sup::sme_support::Fx,
+    ctx: &core_lib::auth::TenantContext,
+    run_id: Uuid,
+) {
+    let resumed = run_state(fx, ctx, run_id).await;
+    let job = sup::query_value(
+        fx,
+        format!(
+            "SELECT state::text || '|' || dedupe_key AS v FROM {} \
+             WHERE handler = 'agent.run' AND input->>'run_id' = '{run_id}'",
+            fx.tenant.table("jobs"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        job.as_deref(),
+        Some(
+            format!(
+                "QUEUED|{}",
+                dispatch::continuation_dedupe_key(run_id, resumed.last_sequence)
+            )
+            .as_str()
+        )
+    );
+}
+
+/// Approve and claim a parked trigger write, then age the rows so a freshly
+/// booted engine's recovery owns them: the process died with the write claimed.
+async fn claimed_then_stranded(
+    fx: &sup::sme_support::Fx,
+    ctx: &core_lib::auth::TenantContext,
+    run: &Run,
+    proposal: &core_lib::copilot::conversations::types::WriteProposal,
+) {
+    store::resolve_proposal(&fx.harness.registry, ctx, proposal.id, true)
+        .await
+        .unwrap()
+        .expect("approve CAS wins");
+    let (_claimed, execution) = store::claim_execution(&fx.harness.registry, ctx, proposal.id)
+        .await
+        .unwrap()
+        .expect("claim wins");
+    assert_eq!(execution.effect_kind, "gate");
+    for sql in [
+        format!(
+            "UPDATE {} SET updated_at = NOW() - INTERVAL '1 hour' WHERE id = '{}'",
+            fx.tenant.table("ai_executions"),
+            execution.id
+        ),
+        format!(
+            "UPDATE {} SET started_at = NOW() - INTERVAL '1 hour', \
+             updated_at = NOW() - INTERVAL '1 hour' WHERE id = '{}'",
+            fx.tenant.table("ai_runs"),
+            run.id
+        ),
+    ] {
+        sup::exec_sql(fx, sql).await;
+    }
 }
 
 /// The approved write runs in the API at the click, on the TRIGGER channel with
@@ -640,27 +737,20 @@ async fn approving_a_trigger_proposal_executes_it_and_enqueues_one_continuation(
     };
     sup::activate(&fx).await;
     let ctx = trigger_ctx(&fx);
-    let (engine, run, proposal) =
+    let (worker, run, proposal) =
         parked_trigger_run(&fx, &ctx, "trigger:approve", bill_then_done(fx.vendor_id)).await;
+    let (api, api_model) = api_engine(&fx).await;
     assert_eq!(run.origin, RunOrigin::Trigger);
     assert_eq!(run.mode, RunMode::Act);
     assert_eq!(run.profile.as_deref(), Some("agent.ap_specialist"));
     assert_eq!(drafts(&fx).await, 0, "write before approval");
     assert_eq!(agent_run_jobs(&fx, run.id).await, 0);
 
-    engine
-        .resolve_proposal(&ctx, proposal.id, true)
-        .await
-        .unwrap();
+    api.resolve_proposal(&ctx, proposal.id, true).await.unwrap();
     assert_eq!(drafts(&fx).await, 1, "the click executed the draft once");
-    let_a_spawned_turn_finish().await;
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
 
     let resumed = run_state(&fx, &ctx, run.id).await;
-    assert_eq!(
-        resumed.status,
-        RunStatus::Running,
-        "the API spawned a turn for a trigger run: {resumed:?}"
-    );
     assert_eq!(agent_run_jobs(&fx, run.id).await, 1);
     let job = sup::query_value(
         &fx,
@@ -711,7 +801,7 @@ async fn approving_a_trigger_proposal_executes_it_and_enqueues_one_continuation(
 
     // The worker lane drives the continuation: the same execute call the lane
     // makes completes the run from the recorded tool result.
-    engine.execute(&ctx, run.id).await;
+    worker.execute(&ctx, run.id).await;
     assert_eq!(
         run_state(&fx, &ctx, run.id).await.status,
         RunStatus::Completed
@@ -824,15 +914,13 @@ async fn rejecting_a_trigger_proposal_enqueues_one_continuation_and_spawns_nothi
     };
     sup::activate(&fx).await;
     let ctx = trigger_ctx(&fx);
-    let (engine, run, proposal) =
+    let (_worker, run, proposal) =
         parked_trigger_run(&fx, &ctx, "trigger:reject", bill_then_done(fx.vendor_id)).await;
-    engine
-        .resolve_proposal(&ctx, proposal.id, false)
+    let (api, api_model) = api_engine(&fx).await;
+    api.resolve_proposal(&ctx, proposal.id, false)
         .await
         .unwrap();
-    let_a_spawned_turn_finish().await;
-    let after = run_state(&fx, &ctx, run.id).await;
-    assert_eq!(after.status, RunStatus::Running, "{after:?}");
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
     assert_eq!(agent_run_jobs(&fx, run.id).await, 1);
     assert_eq!(drafts(&fx).await, 0);
     let messages = store::list_messages(&fx.harness.registry, &ctx, run.conversation_id, 50)
@@ -850,8 +938,9 @@ async fn an_expired_trigger_proposal_enqueues_one_continuation_and_spawns_nothin
     };
     sup::activate(&fx).await;
     let ctx = trigger_ctx(&fx);
-    let (engine, run, proposal) =
+    let (_worker, run, proposal) =
         parked_trigger_run(&fx, &ctx, "trigger:expire", bill_then_done(fx.vendor_id)).await;
+    let (api, api_model) = api_engine(&fx).await;
     sup::exec_sql(
         &fx,
         format!(
@@ -861,17 +950,9 @@ async fn an_expired_trigger_proposal_enqueues_one_continuation_and_spawns_nothin
         ),
     )
     .await;
-    engine.sweep_expired_once(&ctx);
-    for _ in 0..200 {
-        if agent_run_jobs(&fx, run.id).await == 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    let_a_spawned_turn_finish().await;
-    assert_eq!(agent_run_jobs(&fx, run.id).await, 1);
-    let after = run_state(&fx, &ctx, run.id).await;
-    assert_eq!(after.status, RunStatus::Running, "{after:?}");
+    api.sweep_expired_once(&ctx);
+    wait_for_continuation_job(&fx, run.id).await;
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
     // A second sweep finds nothing and adds no second job.
     let again = store::sweep_expired_proposals(&fx.harness.registry, &ctx)
         .await
@@ -890,7 +971,7 @@ async fn a_stranded_trigger_approval_is_continued_by_a_queued_job() {
     };
     sup::activate(&fx).await;
     let ctx = trigger_ctx(&fx);
-    let (_engine, run, proposal) =
+    let (_worker, run, proposal) =
         parked_trigger_run(&fx, &ctx, "trigger:stranded", bill_then_done(fx.vendor_id)).await;
     for sql in [
         format!(
@@ -909,18 +990,10 @@ async fn a_stranded_trigger_approval_is_continued_by_a_queued_job() {
         sup::exec_sql(&fx, sql).await;
     }
     // A fresh engine (fresh boot instant) whose model would answer at once.
-    let engine2 = sup::scripted_engine(&fx, vec![AssistantContent::text("done.")]).await;
-    engine2.recover_once(&ctx);
-    for _ in 0..200 {
-        if agent_run_jobs(&fx, run.id).await == 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    let_a_spawned_turn_finish().await;
-    assert_eq!(agent_run_jobs(&fx, run.id).await, 1);
-    let after = run_state(&fx, &ctx, run.id).await;
-    assert_eq!(after.status, RunStatus::Running, "{after:?}");
+    let (api, api_model) = api_engine(&fx).await;
+    api.recover_once(&ctx);
+    wait_for_continuation_job(&fx, run.id).await;
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
     let stale = store::get_proposal(&fx.harness.registry, &ctx, proposal.id)
         .await
         .unwrap();
@@ -929,6 +1002,143 @@ async fn a_stranded_trigger_approval_is_continued_by_a_queued_job() {
         core_lib::copilot::conversations::types::ProposalStatus::Stale
     );
     assert_eq!(drafts(&fx).await, 0, "the stranded write was re-dispatched");
+}
+
+/// Restart recovery of a write that was claimed and dispatched but never settled
+/// re-dispatches it under the same execution id (exactly one draft), settles it
+/// on the TRIGGER channel and continues the run through its job, never through a
+/// turn the recovering API process spawns (`Spawned::retry_execution`).
+#[tokio::test]
+async fn a_dispatched_trigger_write_is_retried_once_and_continued_by_a_queued_job() {
+    let Some(fx) = sup::sme_support::fixture("trigger-retry").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = trigger_ctx(&fx);
+    let (_worker, run, proposal) =
+        parked_trigger_run(&fx, &ctx, "trigger:retry", bill_then_done(fx.vendor_id)).await;
+    claimed_then_stranded(&fx, &ctx, &run, &proposal).await;
+    assert_eq!(drafts(&fx).await, 0, "the claim alone writes nothing");
+
+    let (api, api_model) = api_engine(&fx).await;
+    api.recover_once(&ctx);
+    wait_for_continuation_job(&fx, run.id).await;
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
+
+    assert_eq!(drafts(&fx).await, 1, "the redispatch drafted exactly once");
+    let settled = store::get_proposal(&fx.harness.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.status,
+        core_lib::copilot::conversations::types::ProposalStatus::Executed
+    );
+    let events = sup::run_events(&fx, &ctx, run.id).await;
+    assert!(
+        events.iter().any(|e| e == "proposal.executed"),
+        "{events:?}"
+    );
+    assert_one_continuation_job(&fx, &ctx, run.id).await;
+    assert!(
+        sup::count_where(
+            &fx,
+            "policy_decisions",
+            "input_facts->>'agent_channel' IS DISTINCT FROM 'TRIGGER'"
+        )
+        .await
+            == 0,
+        "the retried write was judged on another channel"
+    );
+}
+
+/// A receipt that committed whose settle was lost is replayed from the receipt:
+/// nothing is dispatched again, and the run is continued by its job
+/// (`Spawned::settle_replay`).
+#[tokio::test]
+async fn a_committed_trigger_receipt_is_replayed_and_continued_by_a_queued_job() {
+    let Some(fx) = sup::sme_support::fixture("trigger-replay").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = trigger_ctx(&fx);
+    let (_worker, run, proposal) =
+        parked_trigger_run(&fx, &ctx, "trigger:replay", bill_then_done(fx.vendor_id)).await;
+    claimed_then_stranded(&fx, &ctx, &run, &proposal).await;
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET state = 'committed', result = '{{\"drafted\": true}}'::jsonb, \
+             completed_at = NOW() - INTERVAL '1 hour' WHERE id = '{}'",
+            fx.tenant.table("ai_executions"),
+            proposal.id
+        ),
+    )
+    .await;
+
+    let (api, api_model) = api_engine(&fx).await;
+    api.recover_once(&ctx);
+    wait_for_continuation_job(&fx, run.id).await;
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
+
+    assert_eq!(drafts(&fx).await, 0, "a replayed settle dispatches nothing");
+    let settled = store::get_proposal(&fx.harness.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.status,
+        core_lib::copilot::conversations::types::ProposalStatus::Executed
+    );
+    let events = sup::run_events(&fx, &ctx, run.id).await;
+    assert!(
+        events.iter().any(|e| e == "proposal.executed"),
+        "{events:?}"
+    );
+    assert_one_continuation_job(&fx, &ctx, run.id).await;
+}
+
+/// An approval by someone who lacks the tool's scope never claims or dispatches
+/// the write; the denial goes back to the run, and a trigger run is continued by
+/// its job rather than by a turn this API process spawns.
+#[tokio::test]
+async fn a_scope_denied_trigger_approval_is_continued_by_a_queued_job() {
+    let Some(fx) = sup::sme_support::fixture("trigger-denied").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    let ctx = trigger_ctx(&fx);
+    let (_worker, run, proposal) =
+        parked_trigger_run(&fx, &ctx, "trigger:denied", bill_then_done(fx.vendor_id)).await;
+    let (api, api_model) = api_engine(&fx).await;
+
+    let weak = sup::owner_tctx(&fx, &["copilot:write"]);
+    let refused = api.resolve_proposal(&weak, proposal.id, true).await;
+    assert!(
+        matches!(&refused, Err(ResolveError::Denied(scope)) if scope == "ledger:write"),
+        "{refused:?}"
+    );
+    assert_no_turn_spawned(&fx, &ctx, run.id, &api_model).await;
+
+    assert_eq!(agent_run_jobs(&fx, run.id).await, 1);
+    assert_one_continuation_job(&fx, &ctx, run.id).await;
+    assert_eq!(drafts(&fx).await, 0, "a denied approval wrote");
+    assert_eq!(
+        sup::count_where(&fx, "ai_executions", &format!("run_id = '{}'", run.id)).await,
+        0,
+        "a denied approval was claimed"
+    );
+    let settled = store::get_proposal(&fx.harness.registry, &ctx, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.status,
+        core_lib::copilot::conversations::types::ProposalStatus::Failed
+    );
+    let messages = store::list_messages(&fx.harness.registry, &ctx, run.conversation_id, 50)
+        .await
+        .unwrap();
+    assert!(messages
+        .iter()
+        .any(|m| m.role == "tool" && m.content["result"]["error"] == json!("denied")));
 }
 
 /// Whatever the model names, a document-trigger run can stage only a payables
