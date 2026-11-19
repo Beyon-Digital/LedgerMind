@@ -72,6 +72,8 @@ const fn pa(
 
 /// The sorted registry — `operation` → policy.
 static POLICIES: &[(&str, OperationPolicy)] = &[
+    ("agent.activity.acknowledge", p(&[], false, &[])),
+    ("agent.activity.undo", p(&[], false, &[])),
     ("agent.ap_specialist", p(&[], false, &[])),
     ("agent.ar_specialist", p(&[], false, &[])),
     ("agent.automation.activate", p(&[], false, &[])),

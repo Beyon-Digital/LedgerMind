@@ -154,6 +154,7 @@ async fn seaorm_sets_cover_alembic_head_ddl() {
             "agent_eval_datasets",
             "agent_eval_runs",
             "ai_action_audit",
+            "ai_activity_followups",
             "ai_automation_definitions",
             "ai_automation_runs",
             "ai_chat_sessions",

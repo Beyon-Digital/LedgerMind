@@ -1,0 +1,289 @@
+//! Database-backed proofs for Done for you, undo and "Looks right" (roadmap
+//! phase 3d, requirements 1.1 to 1.8, `.kiro/specs/ai-first-surface/`).
+//!
+//! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
+//!
+//! ```text
+//! LEDGERMIND_TEST_PG_HOST=localhost LEDGERMIND_TEST_PG_USER=postgres \
+//! LEDGERMIND_TEST_PG_PASSWORD=postgres CARGO_INCREMENTAL=0 \
+//! cargo test --test ai_first_surface_db
+//! ```
+//!
+//! With the host unset every test prints a notice and passes. The assertions
+//! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
+//! suite (`tests-container/tests/ai_first_surface.rs`). Properties 11, 13 and 15
+//! are driven here by proptest over one shared database each.
+
+#[path = "support/ai_first_surface_cases.rs"]
+mod cases;
+
+use cases::{
+    AckCall, AckCase, Call, Channel, MembershipCase, Outcome, UndoCase, When, Who, World, CAP_UNITS,
+};
+use core_lib::config::{DbTarget, Settings};
+use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
+use core_lib::finance::authorization;
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+use sea_orm_migration::MigratorTrait;
+use uuid::Uuid;
+
+struct TestDb {
+    admin: DatabaseConnection,
+    name: String,
+    registry: DbRegistry,
+}
+
+impl TestDb {
+    async fn create() -> Option<TestDb> {
+        let Ok(host) = std::env::var("LEDGERMIND_TEST_PG_HOST") else {
+            eprintln!("ai_first_surface_db: LEDGERMIND_TEST_PG_HOST not set, skipping");
+            return None;
+        };
+        let port: u16 = std::env::var("LEDGERMIND_TEST_PG_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(5432);
+        let user = std::env::var("LEDGERMIND_TEST_PG_USER").unwrap_or_else(|_| "postgres".into());
+        let password = std::env::var("LEDGERMIND_TEST_PG_PASSWORD").unwrap_or_default();
+        let target = |db: &str| DbTarget::new(&host, port, db, &user, &password);
+        let admin = Database::connect(target("postgres").url())
+            .await
+            .expect("connect to the admin database");
+        let name = format!("lm_afs_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        admin
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .expect("create the scratch database");
+        let settings = Settings {
+            global_catalog: target(&name),
+            tenant_pool: target(&name),
+        };
+        let registry = DbRegistry::from_settings(&settings)
+            .await
+            .expect("registry");
+        registry
+            .catalog
+            .execute_unprepared(
+                "CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\" WITH SCHEMA public; \
+                 CREATE SCHEMA IF NOT EXISTS global_catalog;",
+            )
+            .await
+            .expect("extension and schema");
+        global_catalog_migration::Migrator::up(&registry.catalog, None)
+            .await
+            .expect("global catalog migrates");
+        registry
+            .catalog
+            .execute_unprepared(authorization::ddl::CATALOG_DDL)
+            .await
+            .expect("catalog authorization ddl");
+        Some(TestDb {
+            admin,
+            name,
+            registry,
+        })
+    }
+
+    async fn finish(self) {
+        let TestDb {
+            admin,
+            name,
+            registry,
+        } = self;
+        drop(registry);
+        let _ = admin
+            .execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+            .await;
+    }
+}
+
+async fn setup_world(db: &TestDb) -> World {
+    let reg = &db.registry;
+    let tenant_id = Uuid::new_v4();
+    let schema = format!("tenant_{}", &tenant_id.simple().to_string()[..10]);
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenants (id,name,tier,db_connection_string,target_schema_name) \
+             VALUES ('{tenant_id}','Surface','STARTUP_POOL',NULL,'{schema}')"
+        ))
+        .await
+        .unwrap();
+    let provisioned = provision_startup_pool_tenant(reg, tenant_id, &schema)
+        .await
+        .expect("provision");
+    assert!(provisioned.success, "{provisioned:?}");
+    cases::provision(reg, tenant_id, &schema).await
+}
+
+/// The examples that are not properties, each on the one tenant.
+#[tokio::test]
+async fn the_examples_hold_against_real_postgres() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let world = setup_world(&db).await;
+    let reg = &db.registry;
+    cases::a_service_principal_cannot_undo_or_acknowledge(reg, &world).await;
+    cases::a_borrowed_key_changes_nothing(reg, &world).await;
+    cases::what_is_not_done_for_you_is_not_found(reg, &world).await;
+    cases::a_failure_between_the_compensator_and_the_follow_up_is_completed_by_a_retry(reg, &world)
+        .await;
+    db.finish().await;
+}
+
+/// The fixed corpus: the property cases the generators are built around, once.
+#[tokio::test]
+async fn the_corpus_holds() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let world = setup_world(&db).await;
+    for case in cases::corpus_membership() {
+        cases::p11_membership(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_undo() {
+        cases::p13_undo_once(&db.registry, &world, &case).await;
+    }
+    for case in cases::corpus_ack() {
+        cases::p15_acknowledge_once(&db.registry, &world, &case).await;
+    }
+    db.finish().await;
+}
+
+fn who() -> impl Strategy<Value = Who> {
+    prop_oneof![
+        3 => Just(Who::Owner),
+        2 => Just(Who::Manager),
+        2 => Just(Who::Clerk),
+        1 => Just(Who::Blind),
+    ]
+}
+
+fn outcome() -> impl Strategy<Value = Outcome> {
+    prop_oneof![
+        3 => Just(Outcome::AllowedByPolicy(Channel::Rest)),
+        3 => Just(Outcome::AllowedByPolicy(Channel::Mcp)),
+        2 => Just(Outcome::ApprovedByPerson),
+        2 => Just(Outcome::Held),
+        1 => Just(Outcome::Refused),
+        1 => Just(Outcome::Failed),
+        1 => Just(Outcome::Forged),
+    ]
+}
+
+/// Run `body` once per generated case on one shared database and world.
+fn drive<T: std::fmt::Debug>(
+    cases: u32,
+    strategy: impl Strategy<Value = T>,
+    body: impl Fn(&tokio::runtime::Runtime, &DbRegistry, &World, T),
+) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(db) = runtime.block_on(TestDb::create()) else {
+        return;
+    };
+    let world = runtime.block_on(setup_world(&db));
+    let mut runner = TestRunner::new(Config {
+        cases,
+        max_shrink_iters: 8,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let outcome = runner.run(&strategy, |case| {
+        body(&runtime, &db.registry, &world, case);
+        Ok(())
+    });
+    runtime.block_on(db.finish());
+    if let Err(failure) = outcome {
+        panic!("{failure}");
+    }
+}
+
+/// Property 11: done-for-you membership. For generated outcomes (allowed by
+/// policy over REST and MCP, approved by a person, held, refused, failed, and a
+/// forged request that borrows the markers), an approval is listed iff it is an
+/// AI approval (`copilot:` reference on the copilot channel) decided by a POLICY
+/// step and consumed by a SUCCEEDED receipt.
+/// Validates: Requirements 1.2, 1.1.
+#[test]
+fn p11_done_for_you_membership() {
+    drive(
+        100,
+        (
+            prop::collection::vec((outcome(), 1u64..=25_000_000), 1..=4),
+            1usize..=5,
+        )
+            .prop_map(|(steps, page)| MembershipCase { steps, page }),
+        |rt, reg, world, case| rt.block_on(cases::p11_membership(reg, world, &case)),
+    );
+}
+
+fn when() -> impl Strategy<Value = When> {
+    prop_oneof![
+        3 => Just(When::Default),
+        3 => Just(When::OpenB),
+        1 => Just(When::Closed),
+        1 => Just(When::Uncovered),
+    ]
+}
+
+/// Property 13: undo once, by state. For generated interleavings of
+/// `agent.activity.undo` calls by generated members with generated keys and
+/// dates (including refused dates followed by retries), there is at most one
+/// compensating effect per approval; an UNDONE follow-up exists only if the
+/// record is compensated; every call after compensation answers "already
+/// undone"; a refused attempt writes nothing; a member without the
+/// compensator's capability changes nothing.
+/// Validates: Requirements 1.3, 1.5, 1.8.
+#[test]
+fn p13_undo_once_by_state() {
+    drive(
+        120,
+        (
+            1u64..=CAP_UNITS,
+            prop::bool::weighted(0.15),
+            prop::bool::weighted(0.2),
+            prop::collection::vec(
+                (who(), when(), 0usize..3).prop_map(|(who, when, slot)| Call { who, when, slot }),
+                1..=5,
+            ),
+        )
+            .prop_map(|(units, tax, separately, calls)| UndoCase {
+                units,
+                tax,
+                separately,
+                calls,
+            }),
+        |rt, reg, world, case| rt.block_on(cases::p13_undo_once(reg, world, &case)),
+    );
+}
+
+/// Property 15: acknowledge is append-only and once. For generated sequences of
+/// acknowledge calls by generated members with generated keys, exactly one
+/// REVIEWED row exists per approval with the first caller as actor; later calls
+/// change nothing and report the first; UPDATE and DELETE on
+/// `ai_activity_followups` are refused by the trigger.
+/// Validates: Requirements 1.7.
+#[test]
+fn p15_acknowledge_is_append_only_and_once() {
+    drive(
+        100,
+        (
+            1usize..=2,
+            prop::collection::vec(
+                (who(), 0usize..3, 0usize..2).prop_map(|(who, slot, target)| AckCall {
+                    who,
+                    slot,
+                    target,
+                }),
+                1..=6,
+            ),
+        )
+            .prop_map(|(writes, calls)| AckCase { writes, calls }),
+        |rt, reg, world, case| rt.block_on(cases::p15_acknowledge_once(reg, world, &case)),
+    );
+}

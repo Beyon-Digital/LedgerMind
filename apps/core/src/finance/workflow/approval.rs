@@ -176,6 +176,36 @@ pub async fn get_for_update(
     row.map(|r| decode(&r)).transpose()
 }
 
+/// The approvals of one entity named in `ids`, in one statement.
+pub async fn get_many(
+    tx: &DatabaseTransaction,
+    entity_id: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<ApprovalRow>, WorkflowError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = sea_orm::Value::Array(
+        sea_orm::sea_query::ArrayType::String,
+        Some(Box::new(
+            ids.iter()
+                .map(|i| sea_orm::Value::from(i.to_string()))
+                .collect(),
+        )),
+    );
+    let rows = tx
+        .query_all(stmt(
+            &format!(
+                "SELECT {COLUMNS} FROM approvals \
+                 WHERE entity_id = $1::uuid AND approval_id = ANY($2::uuid[]) \
+                 ORDER BY created_at DESC, approval_id"
+            ),
+            vec![entity_id.to_string().into(), ids],
+        ))
+        .await?;
+    rows.iter().map(decode).collect()
+}
+
 pub async fn list(
     tx: &DatabaseTransaction,
     entity_id: Uuid,

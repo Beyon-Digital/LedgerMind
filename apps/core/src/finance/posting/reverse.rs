@@ -52,11 +52,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::DbRegistry;
-use crate::finance::authorization::{
-    mint_claim, ClaimBinding, Principal, ResolvedExecutionContext,
-};
+use crate::finance::authorization::{mint_claim, ClaimBinding, ResolvedExecutionContext};
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::error::CommandError;
+use crate::finance::commands::principal::require_user_principal;
 use crate::finance::commands::uow::{self, Execution};
 use crate::finance::commands::SourceRef;
 use crate::finance::context::{self, AccountingDate, CurrencyCode, FiscalPeriod, Money};
@@ -140,16 +139,6 @@ impl ReverseJournal {
     }
 }
 
-/// The command is a person's undo: a service principal (a worker or an
-/// integration), even one whose role grants `journal:adjust`, is refused here
-/// because the AI gate's exclusion only runs inside the gate, not on the route.
-fn require_person(ctx: &ResolvedExecutionContext) -> Result<(), CommandError> {
-    match ctx.principal() {
-        Principal::User(_) => Ok(()),
-        Principal::ServicePrincipal(_) => Err(CommandError::forbidden("person_required")),
-    }
-}
-
 /// Reverse one posted journal in one unit of work, as the person the context
 /// resolves (`journal:adjust`, a claim minted here as the `journal.post` route
 /// does). Every refusal happens before any write; a retry with the same key
@@ -159,7 +148,7 @@ pub async fn reverse_journal(
     ctx: &ResolvedExecutionContext,
     input: ReverseJournal,
 ) -> Result<Execution, CommandError> {
-    require_person(ctx)?;
+    require_user_principal(ctx)?;
     let book_id = ctx
         .book_id()
         .ok_or_else(|| CommandError::from(PostingError::forbidden("book_unresolved")))?;

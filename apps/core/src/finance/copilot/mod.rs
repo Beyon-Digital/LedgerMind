@@ -13,6 +13,7 @@
 //! `presets` holds the autonomy presets as ordinary policy-set data.
 
 pub mod act_gate;
+pub mod activity;
 pub mod enterprise;
 pub mod grounding;
 pub mod presets;

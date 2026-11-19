@@ -473,6 +473,242 @@ async fn v2_journal_reverse_is_mounted_typed_and_capability_gated() {
     );
 }
 
+/// Phase 3d over HTTP: Done for you, undo and "Looks right" are advertised and
+/// typed. An AI journal the workspace policy allowed on its own is listed with
+/// its words, reviewed once, undone once (a replay answers from the receipt, a
+/// second key says "already"), and a person without `journal:adjust` is refused
+/// without a write.
+#[tokio::test]
+async fn v2_done_for_you_undo_and_acknowledge_are_mounted_typed_and_person_only() {
+    use axum::http::StatusCode;
+    use core_lib::auth::TenantContext;
+    use core_lib::finance::copilot::act_gate::{self, ActVerdict, Origin};
+    use core_lib::finance::copilot::presets;
+
+    let Some(fx) = fixture("v2activity").await else {
+        return;
+    };
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "UPDATE {} SET migration_state = 'ACTIVE'",
+            fx.tenant.table("legal_entity_profile")
+        ))
+        .await
+        .expect("activate the canonical lane");
+    let tctx = TenantContext {
+        user_id: fx.owner.to_string(),
+        tenant_id: fx.tenant.tenant_id.to_string(),
+        schema_name: fx.tenant.schema.clone(),
+        scopes: OWNER_PLUS.iter().map(|s| s.to_string()).collect(),
+    };
+    let owner_ctx = authorization::resolve_rest(
+        &fx.harness.registry,
+        &tctx,
+        &authorization::RequestSelection {
+            entity_id: Some(fx.entity_id),
+            book_id: Some(fx.book_id),
+            correlation_id: None,
+            causation_id: None,
+        },
+    )
+    .await
+    .expect("owner context");
+    core_lib::finance::workflow::service::upsert_policy_set(
+        &fx.harness.registry,
+        &owner_ctx,
+        "policy-routine",
+        presets::routine_on_its_own("1000.0000", "USD").unwrap(),
+    )
+    .await
+    .expect("routine preset installs");
+    let write = |amount: &'static str| {
+        let registry = fx.harness.registry.clone();
+        let tctx = tctx.clone();
+        async move {
+            let out = act_gate::submit_journal(
+                &registry,
+                &tctx,
+                "submit_journal_entry",
+                &json!({
+                    "description": "copilot gate journal",
+                    "value_date": "2026-06-15",
+                    "lines": [
+                        {"account_number": "1000", "debit": amount, "credit": "0.0000"},
+                        {"account_number": "4000", "debit": "0.0000", "credit": amount}
+                    ]
+                }),
+                None,
+                Origin::Rest,
+            )
+            .await
+            .expect("the gate runs");
+            assert_eq!(out.verdict, ActVerdict::Committed, "{out:?}");
+            out.approval_id.expect("approval").to_string()
+        }
+    };
+    let first = write("25.0000").await;
+
+    let (status, caps) = get(&fx, "/api/v2/finance/capabilities").await;
+    assert_eq!(status, StatusCode::OK, "{caps}");
+    for op in ["agent.activity.undo", "agent.activity.acknowledge"] {
+        let advertised = caps["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["operation"] == op)
+            .unwrap_or_else(|| panic!("{op} advertised"));
+        assert_eq!(advertised["available"], true, "{advertised}");
+        assert_eq!(advertised["claim_required"], false, "{advertised}");
+    }
+    assert!(
+        caps["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["route"] == "/api/v2/finance/reads/copilot/done_for_you"),
+        "{caps}"
+    );
+
+    let (status, page) = get(&fx, "/api/v2/finance/reads/copilot/done_for_you").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let data = &page["data"];
+    assert_eq!(data["window_days"], 30, "{page}");
+    assert_eq!(data["unreviewed"], 1, "{page}");
+    let item = &data["items"][0];
+    assert_eq!(item["approval_id"], first.as_str(), "{page}");
+    assert_eq!(item["state"], "done");
+    assert_eq!(item["amount"], "25.0000");
+    assert_eq!(item["currency"], "USD");
+    assert_eq!(item["channel"], "REST");
+    assert_eq!(item["rule"]["outcome_words"], "Done on its own");
+    assert_eq!(item["readable"]["version"], 2);
+    assert_eq!(item["undo"]["available"], true);
+    assert_eq!(item["undo"]["compensator"], "journal.reverse");
+    assert_eq!(item["record"]["kind"], "journal");
+
+    let (status, body) = get(
+        &fx,
+        "/api/v2/finance/reads/copilot/done_for_you?cursor=not-a-cursor",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["field"], "cursor");
+
+    // "Looks right": once, by state.
+    let (status, body) = cmd(
+        &fx,
+        "agent.activity.acknowledge",
+        "ack-1",
+        json!({"approval_id": first}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["result"]["already"], false, "{body}");
+    assert_eq!(body["receipt"]["result"]["by"], fx.owner.to_string());
+    let (status, body) = cmd(
+        &fx,
+        "agent.activity.acknowledge",
+        "ack-2",
+        json!({"approval_id": first}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["result"]["already"], true, "{body}");
+    let (_, page) = get(&fx, "/api/v2/finance/reads/copilot/done_for_you").await;
+    assert_eq!(page["data"]["unreviewed"], 0, "{page}");
+    assert_eq!(page["data"]["items"][0]["state"], "reviewed", "{page}");
+
+    // Malformed and unknown requests are typed.
+    let (status, body) = cmd(
+        &fx,
+        "agent.activity.undo",
+        "undo-bad",
+        json!({"approval_id": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["field"], "approval_id");
+    let (status, body) = cmd(
+        &fx,
+        "agent.activity.undo",
+        "undo-unknown",
+        json!({"approval_id": Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "RESOURCE_NOT_FOUND");
+
+    // Undo: once; the same key replays; another key says "already".
+    let request = json!({"approval_id": first});
+    let (status, body) = cmd(&fx, "agent.activity.undo", "undo-1", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["receipt"]["operation"], "agent.activity.undo");
+    assert_eq!(body["receipt"]["state"], "SUCCEEDED");
+    assert_eq!(body["receipt"]["result"]["already"], false, "{body}");
+    assert_eq!(body["receipt"]["result"]["state"], "undone", "{body}");
+    let reversal = body["receipt"]["result"]["compensating_record"]["id"]
+        .as_str()
+        .expect("the reversal's id")
+        .to_string();
+    let (status, read) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/posting/get_journal?id={reversal}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let (status, replay) = cmd(&fx, "agent.activity.undo", "undo-1", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["replayed"], true, "{replay}");
+    assert_eq!(
+        replay["receipt"]["command_id"],
+        body["receipt"]["command_id"]
+    );
+    let (status, again) = cmd(&fx, "agent.activity.undo", "undo-2", request).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["receipt"]["result"]["already"], true, "{again}");
+    let (_, page) = get(&fx, "/api/v2/finance/reads/copilot/done_for_you").await;
+    assert_eq!(page["data"]["items"][0]["state"], "undone", "{page}");
+    assert_eq!(page["data"]["items"][0]["undo"]["available"], false);
+
+    // Without journal:adjust the command is forbidden and writes nothing.
+    let second = write("40.0000").await;
+    fx.harness
+        .catalog_exec(&format!(
+            "UPDATE global_catalog.entity_memberships SET role='DATA_ENTRY', \
+             authorization_version=authorization_version+1 \
+             WHERE entity_id='{}' AND user_id='{}'",
+            fx.entity_id, fx.owner
+        ))
+        .await;
+    let (status, body) = cmd(
+        &fx,
+        "agent.activity.undo",
+        "undo-denied",
+        json!({"approval_id": second}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["error"]["reason"], "capability:journal.reverse",
+        "{body}"
+    );
+    let (_, page) = get(&fx, "/api/v2/finance/reads/copilot/done_for_you").await;
+    let held_back = page["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["approval_id"] == second.as_str())
+        .expect("listed");
+    assert_eq!(held_back["state"], "done", "{held_back}");
+    assert_eq!(held_back["undo"]["available"], false, "{held_back}");
+    assert_eq!(
+        held_back["undo"]["words"],
+        "Undo needs permission to adjust journals"
+    );
+}
+
 #[tokio::test]
 async fn v2_typed_contracts_recovery_and_isolation() {
     let Some(fx) = fixture("v2contracts").await else {

@@ -46,7 +46,7 @@ mod finance {
     // paths through — module paths plus the flattened `SourceRef` re-export.
     pub mod commands {
         pub use crate::envelope::SourceRef;
-        pub use crate::{digest, envelope, error, types, uow};
+        pub use crate::{digest, envelope, error, principal, types, uow};
     }
 }
 
@@ -71,6 +71,9 @@ pub mod envelope;
 #[allow(dead_code)]
 #[path = "../../src/finance/commands/error.rs"]
 pub mod error;
+#[allow(dead_code)]
+#[path = "../../src/finance/commands/principal.rs"]
+pub mod principal;
 #[allow(dead_code)]
 #[path = "../../src/finance/commands/receipts.rs"]
 pub mod receipts;

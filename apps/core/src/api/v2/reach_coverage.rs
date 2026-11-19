@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{ops, suite, tax};
+use super::{activity, ops, suite, tax};
 use crate::finance::commands::authority;
 use crate::finance::copilot::act_gate::{excluded_reason, is_floor_operation};
 use crate::finance::copilot::reach::{decision_for, Decision, DECISIONS};
@@ -18,6 +18,7 @@ fn universe() -> BTreeSet<&'static str> {
         .chain(ops::INTERNAL.iter())
         .chain(suite::OPS.iter())
         .chain(tax::OPS.iter())
+        .chain(activity::OPS.iter())
         .copied()
         .collect()
 }

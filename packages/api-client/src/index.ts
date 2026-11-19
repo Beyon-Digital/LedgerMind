@@ -120,6 +120,19 @@ export type {
   RuleWords,
   ApprovalWords,
 } from "./readable";
+export type {
+  AgentActivityAcknowledgeInput,
+  AgentActivityAcknowledgeResult,
+  AgentActivityUndoInput,
+  AgentActivityUndoResult,
+  DoneForYouAction,
+  DoneForYouItem,
+  DoneForYouPage,
+  DoneForYouPerson,
+  DoneForYouRecord,
+  DoneForYouState,
+  DoneForYouUndo,
+} from "./activity";
 export * from "./gst";
 export * from "./gmail";
 

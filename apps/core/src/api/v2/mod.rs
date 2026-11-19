@@ -2,6 +2,7 @@
 #![allow(clippy::all)]
 #![allow(unused_imports)]
 #![allow(dead_code)]
+pub mod activity;
 pub mod approval_words;
 pub mod domains;
 mod errs;
@@ -29,5 +30,6 @@ pub fn v2_router() -> Router<AppState> {
         .merge(readmodels::router())
         .merge(extraction::router())
         .merge(tax::router())
+        .merge(activity::router())
         .merge(suite::router())
 }

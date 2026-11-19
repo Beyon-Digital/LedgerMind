@@ -1,3 +1,5 @@
+agent.activity.acknowledge	EXCLUDE
+agent.activity.undo	EXCLUDE
 agent.ap_specialist	NOT_FOR_MODEL
 agent.ar_specialist	NOT_FOR_MODEL
 agent.automation.activate	EXCLUDE

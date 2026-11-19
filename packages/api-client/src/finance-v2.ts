@@ -14,6 +14,11 @@ import { requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { financeV2 } from "./finance-v2.generated";
 import type {
+  AgentActivityAcknowledgeInput,
+  AgentActivityUndoInput,
+  DoneForYouPage,
+} from "./activity";
+import type {
   ExecutionResult,
   JsonRecord,
   JsonValue,
@@ -228,6 +233,43 @@ export const financeV2Api = {
       options,
     ),
 
+  /** POST /commands/agent.activity.undo — person-only: undoes one thing
+   * Copilot did on its own by running the write's compensator as the caller. */
+  agentActivityUndo: (
+    input: AgentActivityUndoInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.activity.undo",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
+  /** POST /commands/agent.activity.acknowledge — person-only: "Looks right". */
+  agentActivityAcknowledge: (
+    input: AgentActivityAcknowledgeInput,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ) =>
+    requestJson<ExecutionResult>(
+      "/api/v2/finance/commands/agent.activity.acknowledge",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey,
+          payload: input,
+        }),
+      },
+      options,
+    ),
+
   // ---- meta ----
   capabilities: (options: CallOptions = {}) =>
     requestJson<JsonValue>("/api/v2/finance/capabilities", {}, options),
@@ -309,6 +351,19 @@ export const financeV2Api = {
   // ---- canonical core read models (committed state + watermark) ----
   // Every /reads/* handler responds via `wrap_read` → `{ok:true,data:…}`.
   reads: {
+    /** The last 30 days of AI writes the workspace policy let through on
+     * their own, newest first, for what the caller may see. */
+    doneForYou: async (
+      params: { limit?: number; cursor?: string } = {},
+      options: CallOptions = {},
+    ) =>
+      unwrapV2Read<DoneForYouPage>(
+        await requestJson<JsonValue>(
+          `/api/v2/finance/reads/copilot/done_for_you${q(params)}`,
+          {},
+          options,
+        ),
+      ),
     books: async (options: CallOptions = {}) =>
       unwrapV2Read<{ items: BookRead[] }>(
         await requestJson<JsonValue>(

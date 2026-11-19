@@ -8,6 +8,8 @@
 use super::decision::{Decision, Row};
 
 pub static DECISIONS: &[Row] = &[
+    Row { op: "agent.activity.acknowledge", decision: Decision::Exclude, reason: "A person's review of AI work; the model never marks its own work as reviewed. Excluded by prefix." },
+    Row { op: "agent.activity.undo", decision: Decision::Exclude, reason: "A person's undo of AI work; the model never undoes its own work. Excluded by prefix." },
     Row { op: "agent.ap_specialist", decision: Decision::NotForModel, reason: "internal worker or event op" },
     Row { op: "agent.ar_specialist", decision: Decision::NotForModel, reason: "internal worker or event op" },
     Row { op: "agent.automation.activate", decision: Decision::Exclude, reason: "Excluded by prefix agent.automation.* (act_gate.rs:103-104). The boundary table lists no capability (A:77) but the ha..." },

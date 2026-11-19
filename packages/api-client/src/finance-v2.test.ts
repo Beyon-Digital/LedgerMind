@@ -94,12 +94,77 @@ describe("finance-v2 typed client", () => {
     });
   });
 
+  it("posts agent.activity.undo and acknowledge with the caller's key and reads done_for_you unwrapped", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(200, EXECUTION))
+      .mockResolvedValueOnce(jsonResponse(200, EXECUTION))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [],
+            next_cursor: null,
+            unreviewed: 0,
+            window_days: 30,
+          },
+        }),
+      );
+    wire(fetchMock as unknown as typeof fetch);
+
+    const approval = "66666666-6666-4666-8666-666666666666";
+    await financeV2Api.agentActivityUndo(
+      { approval_id: approval, accounting_date: "2026-10-06" },
+      "undo-1",
+    );
+    await financeV2Api.agentActivityAcknowledge(
+      { approval_id: approval },
+      "ack-1",
+    );
+    const page = await financeV2Api.reads.doneForYou({
+      limit: 20,
+      cursor: "abc",
+    });
+    expect(page).toEqual({
+      items: [],
+      next_cursor: null,
+      unreviewed: 0,
+      window_days: 30,
+    });
+
+    const calls = fetchMock.mock.calls as unknown as [
+      [string, RequestInit],
+      [string, RequestInit],
+      [string, RequestInit],
+    ];
+    expect(calls[0][0]).toBe(
+      `${BASE}/api/v2/finance/commands/agent.activity.undo`,
+    );
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({
+      idempotency_key: "undo-1",
+      payload: { approval_id: approval, accounting_date: "2026-10-06" },
+    });
+    expect(calls[1][0]).toBe(
+      `${BASE}/api/v2/finance/commands/agent.activity.acknowledge`,
+    );
+    expect(JSON.parse(calls[1][1].body as string)).toEqual({
+      idempotency_key: "ack-1",
+      payload: { approval_id: approval },
+    });
+    expect(calls[2][0]).toBe(
+      `${BASE}/api/v2/finance/reads/copilot/done_for_you?limit=20&cursor=abc`,
+    );
+  });
+
   it("covers the mounted command surface mechanically (one method per op)", () => {
-    // 298 mounted generated ops + the journal.post and journal.reverse
-    // claim-mint handlers.
+    // 298 mounted generated ops + the hand-written journal.post and
+    // journal.reverse claim-mint handlers and the two person-only
+    // agent.activity commands.
     expect(Object.keys(financeV2.commands).length).toBe(298);
     expect(typeof financeV2Api.journalPost).toBe("function");
     expect(typeof financeV2Api.journalReverse).toBe("function");
+    expect(typeof financeV2Api.agentActivityUndo).toBe("function");
+    expect(typeof financeV2Api.agentActivityAcknowledge).toBe("function");
     expect(Object.keys(financeV2.reads).length).toBeGreaterThanOrEqual(200);
   });
 

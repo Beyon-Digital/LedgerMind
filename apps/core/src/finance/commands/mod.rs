@@ -21,6 +21,9 @@ pub mod digest;
 pub mod effects;
 pub mod envelope;
 pub mod error;
+pub mod principal;
+#[cfg(test)]
+mod principal_tests;
 pub mod receipts;
 pub mod types;
 pub mod uow;
@@ -30,6 +33,7 @@ pub use envelope::{
     MAX_IDEMPOTENCY_KEY_LEN, MAX_PAYLOAD_BYTES, MAX_SOURCE_REFS,
 };
 pub use error::CommandError;
+pub use principal::{require_user_principal, PERSON_ONLY_OPS};
 pub use types::{
     AuditEvent, AuditPhase, BusinessId, CommandEffect, CommandReceipt, HandlerOutcome, NewEffect,
     OutcomeKind, ReceiptState,
