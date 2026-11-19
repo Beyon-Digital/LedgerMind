@@ -2317,7 +2317,8 @@ impl Spawned {
                     model.is_some(),
                 );
                 // The stop names where to act: the admin console on a server,
-                // AI settings in the local app, or another model.
+                // Workspace settings, Connections in the local app, or another
+                // model.
                 let local = std::env::var(crate::local::LOCAL_MODE_ENV).ok();
                 match (built, resolve_failure(failure, local.as_deref())) {
                     (Some(lm), None) => lm,
@@ -2573,8 +2574,9 @@ mod tests {
     // (each `ResolveFailure` and a resolved run) and any value of the local
     // mode marker, `resolve_failure` is `None` only for a resolved run; every
     // failure stops with `model_not_configured` and a non-empty detail that
-    // names a place to act: the admin console on a server, AI settings in the
-    // local app, or another model when the chosen one is gone.
+    // names a place to act: the admin console on a server, the Cloud AI
+    // connect control under Workspace settings, Connections in the local app,
+    // or another model when the chosen one is gone.
     // Validates: Requirements 5.3
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
@@ -2605,12 +2607,14 @@ mod tests {
                     let (code, detail) = stop.expect("a failure always stops the run");
                     proptest::prop_assert_eq!(code, error_code::MODEL_NOT_CONFIGURED);
                     proptest::prop_assert!(!detail.trim().is_empty());
-                    let place = match failure {
-                        ResolveFailure::ModelNotOffered => "Pick another model",
-                        _ if local_app => "AI settings",
-                        _ => "admin console",
+                    let places: &[&str] = match failure {
+                        ResolveFailure::ModelNotOffered => &["Pick another model"],
+                        _ if local_app => &crate::copilot::lm::NO_PROVIDER_LOCAL_PATH,
+                        _ => &["admin console"],
                     };
-                    proptest::prop_assert!(detail.contains(place), "{} lacks {}", detail, place);
+                    for place in places {
+                        proptest::prop_assert!(detail.contains(place), "{} lacks {}", detail, place);
+                    }
                 }
             }
         }

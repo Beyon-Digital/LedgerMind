@@ -480,10 +480,17 @@ pub fn classify_resolution(
     }
 }
 
-/// What a person reads when the local app has no provider: the local app
-/// connects one itself, under AI settings.
-pub const NO_PROVIDER_DETAIL_LOCAL: &str =
-    "No AI provider is configured. Connect one in AI settings in this app.";
+/// What a person reads when the local app has no provider. The only control
+/// that connects one is the Cloud AI card's "Connect cloud AI" button under
+/// Workspace settings, Connections (`apps/web/src/features/settings/SettingsPage.tsx`);
+/// AI settings only lists models. The words name the computer running
+/// LedgerMind because a paired phone shows them too and has no such control.
+pub const NO_PROVIDER_DETAIL_LOCAL: &str = "No AI provider is configured. On the computer running LedgerMind, open Workspace settings, then Connections, and choose Connect cloud AI.";
+/// The labels [`NO_PROVIDER_DETAIL_LOCAL`] walks through, in order, as the web
+/// settings page renders them. `SettingsPage.test.tsx` checks the page against
+/// the same labels.
+pub const NO_PROVIDER_LOCAL_PATH: [&str; 3] =
+    ["Workspace settings", "Connections", "Connect cloud AI"];
 /// What a person reads when a server has no provider: only a platform
 /// administrator can choose one, in the admin console.
 pub const NO_PROVIDER_DETAIL_SERVER: &str = "No AI provider is configured. A platform administrator sets one in the admin console under AI providers.";
@@ -1470,7 +1477,17 @@ mod tests {
         for server in [None, Some(""), Some("  "), Some("0"), Some("FALSE")] {
             assert_eq!(no_provider_detail_for(server), NO_PROVIDER_DETAIL_SERVER);
         }
-        assert!(NO_PROVIDER_DETAIL_LOCAL.contains("AI settings"));
+        // The local words walk the settings page's own labels in order and
+        // never send the person to AI settings, which cannot connect one.
+        let mut rest = NO_PROVIDER_DETAIL_LOCAL;
+        for label in NO_PROVIDER_LOCAL_PATH {
+            let at = rest
+                .find(label)
+                .unwrap_or_else(|| panic!("local detail lacks {label:?} in order"));
+            rest = &rest[at + label.len()..];
+        }
+        assert!(!NO_PROVIDER_DETAIL_LOCAL.contains("AI settings"));
+        assert!(!NO_PROVIDER_DETAIL_LOCAL.contains("this app"));
         assert!(NO_PROVIDER_DETAIL_SERVER.contains("admin console"));
         assert!(NO_PROVIDER_DETAIL_SERVER.contains("AI providers"));
     }
