@@ -29,16 +29,49 @@ pub const CONTEXT_PREAMBLE: &str =
 /// Byte cap for the conversation summary block.
 pub const SUMMARY_MAX_BYTES: usize = 4 * 1024;
 
-/// Strip control characters except newline and tab, and neutralise any literal
-/// opening or closing of `tag` so a body cannot end its own block.
+/// Strip control characters and invisible formatting (except newline and tab),
+/// and neutralise any opening or closing of `tag` so a body cannot end its own
+/// block: matched case-insensitively, with optional spaces after `<` or `</`,
+/// and for the fullwidth `＜`.
 fn sanitise(text: &str, tag: &str) -> String {
-    let cleaned: String = text
+    let cleaned: Vec<char> = text
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|c| {
+            (!c.is_control() || *c == '\n' || *c == '\t')
+                && !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
+        })
         .collect();
-    cleaned
-        .replace(&format!("</{tag}"), &format!("‹/{tag}"))
-        .replace(&format!("<{tag}"), &format!("‹{tag}"))
+    let tag_chars: Vec<char> = tag.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < cleaned.len() {
+        let c = cleaned[i];
+        if c == '<' || c == '＜' {
+            let mut j = i + 1;
+            while j < cleaned.len() && cleaned[j].is_whitespace() {
+                j += 1;
+            }
+            if j < cleaned.len() && (cleaned[j] == '/' || cleaned[j] == '／') {
+                j += 1;
+                while j < cleaned.len() && cleaned[j].is_whitespace() {
+                    j += 1;
+                }
+            }
+            let matches_tag = cleaned.len() >= j + tag_chars.len()
+                && cleaned[j..j + tag_chars.len()]
+                    .iter()
+                    .zip(&tag_chars)
+                    .all(|(a, b)| a.to_ascii_lowercase() == *b);
+            if matches_tag {
+                out.push('‹');
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 /// Cut `s` to at most `max_bytes` on a char boundary, marking the cut.

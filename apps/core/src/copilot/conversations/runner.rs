@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::auth::TenantContext;
 use crate::copilot::capabilities;
+use crate::copilot::conversations::attachments;
 use crate::copilot::conversations::fanout::Fanout;
 use crate::copilot::conversations::store;
 use crate::copilot::conversations::types::{error_code, event, *};
@@ -192,6 +193,23 @@ impl RunnerEngine {
             }
         }
 
+        // Attachments must be real, visible media of this workspace, and the
+        // caller must be allowed to read media at all. Checked before any run
+        // row exists.
+        if let Some(ids) = attachment_ids.as_array().filter(|a| !a.is_empty()) {
+            if !ctx.scopes.iter().any(|s| s == "media:read") {
+                return Err(StartError::Invalid("attachment not found".into()));
+            }
+            for id in ids.iter().filter_map(Value::as_str) {
+                if crate::media::get_object(&self.registry, ctx, id)
+                    .await
+                    .is_err()
+                {
+                    return Err(StartError::Invalid("attachment not found".into()));
+                }
+            }
+        }
+
         // A caller-supplied model_id must be one the configured provider
         // advertises — unchecked, the name doubles as an arbitrary azure
         // deployment / hosted-model selector.
@@ -313,7 +331,7 @@ impl RunnerEngine {
     /// caller's task.
     async fn execute_inner(
         registry: &Arc<DbRegistry>,
-        media_backend: Option<&MediaBackend>,
+        media_backend: Option<&Arc<MediaBackend>>,
         fanout: &Fanout,
         lm: &dsir::LM,
         ctx: &TenantContext,
@@ -371,7 +389,7 @@ impl RunnerEngine {
             }
         }
 
-        let mut chat = build_chat(registry, ctx, &conversation, &run).await?;
+        let mut chat = build_chat(registry, ctx, &conversation, &run, media_backend).await?;
         // LM-PAR-05: capability-gated advertised set — `sme.*` tools only
         // reach the model when this context canonically resolves and holds
         // their declared capabilities.
@@ -642,7 +660,7 @@ impl RunnerEngine {
                             ctx,
                             &name,
                             arguments.clone(),
-                            media_backend,
+                            media_backend.map(|b| &**b),
                             None,
                         )
                         .await;
@@ -1445,6 +1463,7 @@ async fn build_chat(
     ctx: &TenantContext,
     conversation: &Conversation,
     run: &Run,
+    media_backend: Option<&Arc<MediaBackend>>,
 ) -> Result<dsir::Chat, RunError> {
     // ONE system string (rules, mode, workspace profile). dsir keeps only the
     // first system message, so nothing else may be a system message.
@@ -1469,9 +1488,88 @@ async fn build_chat(
     let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
         .await
         .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
-    // list is newest-first — replay oldest→newest.
+    // list is newest-first — replay oldest→newest. Attachment text rides in the
+    // user turn that attached it, as quoted data; only the run's own (newest
+    // user) message may start an extraction, older ones read the cache.
+    let extractor: Option<Arc<dyn attachments::AttachmentExtractor>> =
+        media_backend.map(|backend| {
+            Arc::new(attachments::MediaExtractor {
+                registry: Arc::clone(registry),
+                ctx: ctx.clone(),
+                backend: Arc::clone(backend),
+            }) as Arc<dyn attachments::AttachmentExtractor>
+        });
+    let can_read = ctx.scopes.iter().any(|s| s == "media:read");
+    let own_message = recent.iter().find(|m| m.role == "user").map(|m| m.id);
+    // Attachments are read newest message first within a per-prompt budget:
+    // only the newest few messages' attachments are read at all, and the total
+    // text one prompt carries is bounded, so a long conversation of attachment
+    // turns cannot grow the request (or the reads before it) without limit.
+    let mut sections: std::collections::HashMap<Uuid, String> = std::collections::HashMap::new();
+    let mut spent = 0usize;
+    let mut read_messages = 0usize;
+    for msg in recent.iter().filter(|m| m.role == "user") {
+        let ids: Vec<String> = msg
+            .attachment_ids
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ids.is_empty() {
+            continue;
+        }
+        if read_messages >= attachments::MAX_ATTACHMENT_MESSAGES
+            || spent >= attachments::PROMPT_ATTACHMENT_BYTES
+        {
+            sections.insert(msg.id, attachments::EARLIER_OMITTED.to_string());
+            continue;
+        }
+        read_messages += 1;
+        let rendered = match &extractor {
+            Some(extractor) => {
+                attachments::attachment_texts(
+                    &ctx.tenant_id,
+                    extractor,
+                    &ids,
+                    can_read,
+                    own_message == Some(msg.id),
+                    attachments::EXTRACT_TIMEOUT,
+                )
+                .await
+            }
+            // No media backend wired: say so rather than pretend.
+            None => ids
+                .iter()
+                .map(|id| attachments::Rendered {
+                    id: id.clone(),
+                    name: String::new(),
+                    content_type: String::new(),
+                    body: attachments::NOT_READABLE.to_string(),
+                })
+                .collect(),
+        };
+        if let Some(section) = attachments::render_attachments(&rendered) {
+            spent += section.len();
+            sections.insert(msg.id, section);
+        }
+    }
     for msg in recent.iter().rev() {
-        messages.extend(message_to_chat(msg));
+        if let Some(section) = sections.get(&msg.id) {
+            let mut with = msg.clone();
+            let text = with
+                .content
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            with.content = json!({"type": "text", "text": format!("{text}\n\n{section}")});
+            messages.extend(message_to_chat(&with));
+        } else {
+            messages.extend(message_to_chat(msg));
+        }
     }
     Ok(dsir::Chat::new(messages))
 }
@@ -1910,7 +2008,7 @@ impl Spawned {
         };
         let result = RunnerEngine::execute_inner(
             &self.registry,
-            self.media_backend.as_deref(),
+            self.media_backend.as_ref(),
             &self.fanout,
             &lm,
             &self.ctx,
@@ -1985,7 +2083,9 @@ pub struct StartRunRequest {
     /// [`types::ContextRef`] for the grounding contract).
     #[serde(default)]
     pub context_refs: Option<Vec<ContextRef>>,
-    /// Media attachment ids — same storage-only contract as `context_refs`.
+    /// Media attachment ids. Each must be visible media of this workspace and the
+    /// caller needs `media:read`; their text reaches the model as quoted data in
+    /// the user turn (`attachments.rs`). `context_refs` stay audit-only.
     #[serde(default)]
     pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]

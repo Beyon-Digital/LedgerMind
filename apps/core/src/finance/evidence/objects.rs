@@ -266,6 +266,42 @@ pub async fn record(
     })
 }
 
+/// The newest live evidence object registered for a media object, matched on
+/// the media id AND its checksum (`objects::record` refuses evidence whose
+/// checksum differs from its source media's, so the match is exact). Uses
+/// `idx_evidence_objects_checksum`. Redacted objects never match. Book-bound
+/// contexts see entity-wide and their own book's rows only.
+pub async fn latest_for_source_media(
+    tx: &sea_orm::DatabaseTransaction,
+    ctx: &ResolvedExecutionContext,
+    media_id: Uuid,
+    media_checksum: &str,
+) -> Result<Option<EvidenceObject>, EvidenceError> {
+    let mut sql = format!(
+        "SELECT {OBJECT_COLS} FROM evidence_objects \
+         WHERE entity_id = $1 AND checksum_sha256 = $2 \
+           AND source_media_object_id = $3 AND redacted_at IS NULL"
+    );
+    let mut params: Vec<sea_orm::Value> = vec![
+        ctx.entity_id().into(),
+        media_checksum.to_string().into(),
+        media_id.into(),
+    ];
+    if let Some(book) = ctx.book_id() {
+        sql.push_str(" AND (book_id IS NULL OR book_id = $4)");
+        params.push(book.into());
+    }
+    sql.push_str(" ORDER BY created_at DESC, evidence_id DESC LIMIT 1");
+    let row = tx
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            &sql,
+            params,
+        ))
+        .await?;
+    row.map(|r| object_from(&r)).transpose()
+}
+
 /// Entity-wide listing with keyset pagination (§9.7) — newest first.
 /// Book-bound contexts see entity-wide + their book's rows only.
 pub async fn list(
