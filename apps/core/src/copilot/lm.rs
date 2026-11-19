@@ -337,6 +337,41 @@ pub fn catalog_model_ids(settings: &LMSettings) -> Vec<String> {
     }
 }
 
+/// The provider kind a client sees: the `provider_id` `GET
+/// /api/v1/copilot/models` publishes (`mock`, `azure_openai`, `hosted`; an
+/// admin console provider of kind openai is `hosted`). `None` for a provider
+/// the catalog does not advertise. The admin console's provider code is not a
+/// kind: it is used only for accounting ([`provider_label`]).
+pub fn provider_kind(settings: &LMSettings) -> Option<&'static str> {
+    match settings.provider.as_str() {
+        PROVIDER_MOCK => Some(PROVIDER_MOCK),
+        PROVIDER_AZURE_OPENAI => Some(PROVIDER_AZURE_OPENAI),
+        PROVIDER_HOSTED => Some(PROVIDER_HOSTED),
+        _ => None,
+    }
+}
+
+/// The models `GET /api/v1/copilot/models` lists for `settings`, each with
+/// its capabilities. Live evals compare a run's provider with the same
+/// [`provider_kind`], so a tenant can queue what this list shows.
+pub fn advertised_models(settings: &LMSettings) -> Vec<serde_json::Value> {
+    let Some(kind) = provider_kind(settings) else {
+        return Vec::new();
+    };
+    let model_id = match kind {
+        PROVIDER_AZURE_OPENAI => settings
+            .param(AZURE_OPENAI_DEPLOYMENT_ENV)
+            .unwrap_or("deployment"),
+        PROVIDER_HOSTED => settings.param(HOSTED_MODEL).unwrap_or("ledgermind-copilot"),
+        _ => "openai:gpt-4o-mini",
+    };
+    vec![serde_json::json!({
+        "provider_id": kind, "model_id": model_id,
+        "tools": true, "structured_output": true, "vision": false,
+        "available": true, "auto_default": true,
+    })]
+}
+
 /// Build the LM honoring a per-request model override: the run's recorded
 /// `model_id` selects the deployment/model on providers that accept one
 /// (azure_openai → deployment, hosted → model). `mock` ignores the override
@@ -1286,6 +1321,43 @@ mod tests {
         let label = provider_label(&settings);
         assert_eq!(label.chars().count(), PROVIDER_LABEL_MAX);
         assert_eq!(label, "é".repeat(PROVIDER_LABEL_MAX));
+    }
+
+    /// The kind live evals compare with is exactly the `provider_id` the
+    /// models endpoint publishes, for every kind, whatever the admin code.
+    #[test]
+    fn provider_kind_is_the_provider_id_the_models_endpoint_publishes() {
+        let azure = LMSettings {
+            provider: PROVIDER_AZURE_OPENAI.to_string(),
+            params: BTreeMap::from([(AZURE_OPENAI_DEPLOYMENT_ENV.to_string(), "dep".to_string())]),
+        };
+        let mock = LMSettings {
+            provider: PROVIDER_MOCK.to_string(),
+            params: BTreeMap::new(),
+        };
+        let mut hosted = hosted_settings("https://x.example/v1", "m", "k");
+        hosted.params.insert(
+            PLATFORM_PROVIDER_CODE_PARAM.to_string(),
+            "openai-main".into(),
+        );
+        for (settings, kind, model) in [
+            (&mock, PROVIDER_MOCK, "openai:gpt-4o-mini"),
+            (&azure, PROVIDER_AZURE_OPENAI, "dep"),
+            (&hosted, PROVIDER_HOSTED, "m"),
+        ] {
+            let models = advertised_models(settings);
+            assert_eq!(models.len(), 1);
+            assert_eq!(provider_kind(settings), Some(kind));
+            assert_eq!(models[0]["provider_id"], kind);
+            assert_eq!(models[0]["model_id"], model);
+            assert!(catalog_model_ids(settings).iter().any(|m| m == model));
+        }
+        let other = LMSettings {
+            provider: "other".to_string(),
+            params: BTreeMap::new(),
+        };
+        assert_eq!(provider_kind(&other), None);
+        assert!(advertised_models(&other).is_empty());
     }
 
     #[tokio::test]

@@ -101,6 +101,11 @@ pub const EVAL_MAX_IDLE_SLICES: u32 = 3;
 pub const EVAL_CONTINUATION_MAX_ATTEMPTS: i32 = 3;
 /// Longest `summary.reason` an eval run records.
 pub const MAX_EVAL_REASON_LEN: usize = 200;
+/// Tokens one workspace may hold in eval runs over a rolling 24 hours: a
+/// queued or running run reserves its `max_tokens`, a finished one counts
+/// what it spent. Unset, blank or not a positive integer:
+/// [`MAX_EVAL_TOKENS`].
+pub const EVAL_TENANT_DAILY_TOKENS_ENV: &str = "LEDGERMIND_EVAL_TENANT_DAILY_TOKENS";
 
 // ---------------------------------------------------------------------------
 // Automation vocabulary

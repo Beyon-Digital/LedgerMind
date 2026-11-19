@@ -38,7 +38,11 @@
 //!     substrate never calls a provider itself. A run is worked in
 //!     lease-bounded slices, failed provider calls are charged, a breaker
 //!     and an idle limit end a stuck run FAILED, and a cancel waits for
-//!     the in-flight slice.
+//!     the in-flight slice. The live adapter (`live_adapter`) asks the
+//!     platform model with no tools, only for allowlisted workspaces and
+//!     only for the advertised provider kind and a catalog model; a
+//!     workspace's queued evals are held under a rolling 24-hour token
+//!     ceiling.
 //!
 //! Money/rules stay deterministic — agents propose, humans approve,
 //! the runtime enforces.
@@ -49,6 +53,7 @@ mod evals;
 mod gate;
 mod handlers;
 mod legacy;
+mod live_adapter;
 mod profiles;
 mod rowutil;
 mod schedules;
@@ -64,10 +69,11 @@ pub use agent_triggers::{
 pub use error::EnterpriseError;
 pub use evals::{
     apply_case, bounded_reason, case_fits, case_timeout_ms, continuation_dedupe_key, end_slice,
-    slice_step, slice_window_ms, CaseOutcome, EvalCaps, EvalFinish, EvalProgress, ModelAdapter,
-    SliceEnd, SliceStep,
+    eval_daily_token_ceiling, slice_step, slice_window_ms, within_daily_ceiling, CaseOutcome,
+    EvalCaps, EvalFinish, EvalProgress, ModelAdapter, SliceEnd, SliceStep,
 };
 pub use handlers::{register_handlers, AutomationRunHandler, EvalRunHandler};
+pub use live_adapter::*;
 pub use profiles::{
     profile, profiles, validate_profiles, AgentProfile, PrincipalClass, PROFILE_AP_SPECIALIST,
     PROFILE_AR_SPECIALIST, PROFILE_CLOSE_ASSISTANT, PROFILE_CONTROLLER_REVIEWER, PROFILE_VERSION,

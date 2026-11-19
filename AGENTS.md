@@ -86,8 +86,23 @@ toolchain:
   `Authentication-Results` writer trusted), `INBOUND_EMAIL_POLL_SECS`
   (10-3600, default 60). With the host set, a missing or bad variable stops
   `core-worker` at boot, as does combining it with `FINANCE_WORKER_TENANTS`;
-  it also needs the media backend. Importing `core_lib` needs none of these;
-  starting the binary does.
+  it also needs the media backend.
+  Optional live model evals (2e-6, `core-worker` only, off by default):
+  `LEDGERMIND_EVAL_LIVE` (`1`/`true`/`yes`/`on` binds the live adapter to the
+  platform provider; anything else ends every eval run FAILED
+  `eval_model_unbound`), `LEDGERMIND_EVAL_LIVE_TENANTS` (UUID CSV of the
+  workspaces allowed live calls; unset = none, `eval_live_not_enabled_for_tenant`;
+  unparsable = every run `eval_live_tenants_invalid`). Live mode needs
+  `FINANCE_WORKER_LEASE_MS` >= 120000, else every run ends
+  `eval_lease_too_short` (a startup warning names the lease). The other
+  refusals are `eval_provider_unconfigured`, `eval_provider_mismatch` (the run's
+  provider must be the `provider_id` `GET /api/v1/copilot/models` lists),
+  `eval_model_not_in_catalog`, `eval_case_question_missing` and
+  `eval_model_build_failed`. `LEDGERMIND_EVAL_TENANT_DAILY_TOKENS` (API;
+  positive integer, default 10000000) caps a workspace's eval tokens over a
+  rolling 24 hours: queueing past it is FORBIDDEN `eval_tenant_ceiling:<n>`.
+  Runbook: `docs/finance-os/operations/live-evals.md`.
+  Importing `core_lib` needs none of these; starting the binary does.
 
 - REST perimeter post-HC11: financial routes are the canonical
   `/api/v2/finance/*` (commands `/api/v2/finance/ops`, typed reads

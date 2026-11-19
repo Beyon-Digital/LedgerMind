@@ -22,4 +22,6 @@ pub mod sme;
 #[cfg(test)]
 mod eval_properties;
 #[cfg(test)]
+mod live_eval_properties;
+#[cfg(test)]
 mod trigger_properties;

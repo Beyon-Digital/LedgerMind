@@ -1923,38 +1923,9 @@ async fn copilot_models(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(pair) => pair,
         Err(r) => return r,
     };
-    let configured = copilot::lm::effective_lm_settings().ok();
-    let mut models = Vec::new();
-    if let Some(settings) = &configured {
-        match settings.provider.as_str() {
-            copilot::lm::PROVIDER_MOCK => models.push(serde_json::json!({
-                "provider_id": "mock", "model_id": "openai:gpt-4o-mini",
-                "tools": true, "structured_output": true, "vision": false,
-                "available": true, "auto_default": true,
-            })),
-            copilot::lm::PROVIDER_AZURE_OPENAI => {
-                let deployment = settings
-                    .param(copilot::lm::AZURE_OPENAI_DEPLOYMENT_ENV)
-                    .unwrap_or("deployment");
-                models.push(serde_json::json!({
-                    "provider_id": "azure_openai", "model_id": deployment,
-                    "tools": true, "structured_output": true, "vision": false,
-                    "available": true, "auto_default": true,
-                }));
-            }
-            copilot::lm::PROVIDER_HOSTED => {
-                let model = settings
-                    .param(copilot::lm::HOSTED_MODEL)
-                    .unwrap_or("ledgermind-copilot");
-                models.push(serde_json::json!({
-                    "provider_id": "hosted", "model_id": model,
-                    "tools": true, "structured_output": true, "vision": false,
-                    "available": true, "auto_default": true,
-                }));
-            }
-            _ => {}
-        }
-    }
+    let models = copilot::lm::effective_lm_settings()
+        .map(|settings| copilot::lm::advertised_models(&settings))
+        .unwrap_or_default();
     Json(serde_json::json!({
         "models": models,
         "auto": models.first().cloned().unwrap_or(serde_json::Value::Null),

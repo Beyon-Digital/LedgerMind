@@ -393,6 +393,13 @@ pub async fn queue_run(
             dataset.provenance.as_str()
         )));
     }
+    reserve_daily_tokens(
+        tx,
+        tenant_id,
+        new.max_tokens,
+        eval_daily_token_ceiling(std::env::var(EVAL_TENANT_DAILY_TOKENS_ENV).ok().as_deref()),
+    )
+    .await?;
 
     let run_id = Uuid::new_v4();
     let (kind, id) = (ctx.principal().kind_str(), ctx.principal().id());
@@ -452,6 +459,62 @@ pub async fn queue_run(
         .await?
         .ok_or_else(|| EnterpriseError::dependency("eval_run_vanished"))?;
     Ok((row, enq.job_id))
+}
+
+/// The workspace's rolling 24-hour eval token ceiling from the raw
+/// [`EVAL_TENANT_DAILY_TOKENS_ENV`] value: a positive integer, else
+/// [`MAX_EVAL_TOKENS`].
+pub fn eval_daily_token_ceiling(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(MAX_EVAL_TOKENS)
+}
+
+/// Whether a new run's `max_tokens` fits beside what the workspace already
+/// holds in the window.
+pub fn within_daily_ceiling(reserved: i64, new_max_tokens: i64, ceiling: i64) -> bool {
+    reserved.saturating_add(new_max_tokens) <= ceiling
+}
+
+/// Refuse a run whose `max_tokens` would take the workspace's eval tokens of
+/// the last 24 hours past `ceiling` (`eval_tenant_ceiling:<ceiling>`). A
+/// queued or running run holds its whole `max_tokens`; a finished one counts
+/// the tokens it spent (charged failures included). The transaction-scoped
+/// advisory lock serializes concurrent queues of one workspace, and each
+/// statement under READ COMMITTED sees the runs a queue before it committed,
+/// so two queues cannot both pass on the same headroom.
+async fn reserve_daily_tokens(
+    tx: &DatabaseTransaction,
+    tenant_id: &Uuid,
+    new_max_tokens: i64,
+    ceiling: i64,
+) -> Result<(), EnterpriseError> {
+    tx.query_one(stmt(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        vec![format!("agent-eval-queue:{tenant_id}").into()],
+    ))
+    .await
+    .map_err(EnterpriseError::storage)?;
+    let row = tx
+        .query_one(stmt(
+            "SELECT COALESCE(SUM(CASE WHEN state IN ('QUEUED','RUNNING') \
+             THEN max_tokens ELSE tokens END), 0)::bigint AS reserved \
+             FROM agent_eval_runs WHERE created_utc >= NOW() - interval '24 hours'",
+            vec![],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?
+        .ok_or_else(|| EnterpriseError::dependency("eval_reservation_unread"))?;
+    let reserved: i64 = row
+        .try_get("", "reserved")
+        .map_err(EnterpriseError::storage)?;
+    if within_daily_ceiling(reserved, new_max_tokens, ceiling) {
+        Ok(())
+    } else {
+        Err(EnterpriseError::forbidden(format!(
+            "eval_tenant_ceiling:{ceiling}"
+        )))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1581,6 +1644,27 @@ mod tests {
             EvalProgress::restore(0, 0, 0, 0, 0, &serde_json::json!({})),
             EvalProgress::default()
         );
+    }
+
+    #[test]
+    fn the_daily_ceiling_is_a_positive_integer_or_the_run_cap() {
+        assert_eq!(eval_daily_token_ceiling(None), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("  ")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("0")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("-5")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("1e6")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some("2.5")), MAX_EVAL_TOKENS);
+        assert_eq!(eval_daily_token_ceiling(Some(" 250000 ")), 250_000);
+        assert_eq!(eval_daily_token_ceiling(Some("50000000")), 50_000_000);
+    }
+
+    #[test]
+    fn a_run_fits_only_inside_the_ceiling() {
+        assert!(within_daily_ceiling(0, MAX_EVAL_TOKENS, MAX_EVAL_TOKENS));
+        assert!(within_daily_ceiling(4, 6, 10));
+        assert!(!within_daily_ceiling(5, 6, 10));
+        assert!(!within_daily_ceiling(i64::MAX, 1, i64::MAX - 1));
     }
 
     #[test]

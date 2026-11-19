@@ -40,6 +40,9 @@ mod errors {
 mod render {
     pub use core_lib::render::*;
 }
+mod copilot {
+    pub use core_lib::copilot::*;
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
@@ -1339,22 +1342,47 @@ async fn eval_dataset(fx: &Fx, name: &str, n: usize) -> Uuid {
 
 /// Queue a run; returns (run_id, first job_id).
 async fn queue_eval(fx: &Fx, idem: &str, dataset_id: Uuid, max_tokens: i64) -> (Uuid, Uuid) {
-    let res = queue_eval_run(
+    queue_eval_for(fx, idem, dataset_id, max_tokens, "scripted", "a03-test").await
+}
+
+/// The command that queues a run for `provider` and `model`.
+async fn try_queue_eval(
+    fx: &Fx,
+    idem: &str,
+    dataset_id: Uuid,
+    max_tokens: i64,
+    provider: &str,
+    model: &str,
+) -> Result<Execution, EnterpriseError> {
+    queue_eval_run(
         &fx.harness.registry,
         &fx.owner_ctx,
         idem,
         &NewEvalRun {
             dataset_id,
             profile_id: None,
-            provider: "scripted".into(),
-            model: "a03-test".into(),
+            provider: provider.into(),
+            model: model.into(),
             max_cost_micros: 1_000_000,
             max_tokens,
             max_cases: 10,
         },
     )
     .await
-    .expect("queue");
+}
+
+/// Queue a run for `provider` and `model`; returns (run_id, first job_id).
+async fn queue_eval_for(
+    fx: &Fx,
+    idem: &str,
+    dataset_id: Uuid,
+    max_tokens: i64,
+    provider: &str,
+    model: &str,
+) -> (Uuid, Uuid) {
+    let res = try_queue_eval(fx, idem, dataset_id, max_tokens, provider, model)
+        .await
+        .expect("queue");
     (
         id_of(&committed_result(&res)["run"]["run_id"]),
         id_of(&committed_result(&res)["job_id"]),
@@ -1552,14 +1580,19 @@ async fn concurrent_eval_runs_in_one_claim_batch_both_progress() {
         vec![2, 2, 1, 1, 0],
         "both runs score a case in every shared batch"
     );
-    assert!(reports.iter().all(|r| r.dead_lettered == 0 && r.retried == 0));
+    assert!(reports
+        .iter()
+        .all(|r| r.dead_lettered == 0 && r.retried == 0));
 
     let long = eval_run(&fx, long_id).await;
     assert_eq!(long["state"], "COMPLETED");
     assert_eq!(long["cases_scored"], 4);
     assert_eq!(long["summary"]["idle_slices"], 0);
     let short = eval_run(&fx, short_id).await;
-    assert_eq!(short["state"], "COMPLETED", "the trailing run is not starved");
+    assert_eq!(
+        short["state"], "COMPLETED",
+        "the trailing run is not starved"
+    );
     assert_eq!(short["cases_scored"], 2);
     assert_eq!(short["cases_passed"], 1);
     assert_eq!(short["tokens"], 210);
@@ -1597,7 +1630,9 @@ async fn a_refusal_on_a_later_slice_fails_the_run_and_keeps_earlier_spend() {
     });
     let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 8).await;
     assert_eq!(claims(&reports), vec![1, 1, 0]);
-    assert!(reports.iter().all(|r| r.dead_lettered == 0 && r.retried == 0));
+    assert!(reports
+        .iter()
+        .all(|r| r.dead_lettered == 0 && r.retried == 0));
 
     let run = eval_run(&fx, run_id).await;
     assert_eq!(run["state"], "FAILED");
@@ -1704,7 +1739,11 @@ async fn a_cancel_between_slices_sticks_and_a_stale_cancel_conflicts() {
     assert_eq!(again.expect_err("terminal").code(), FORBIDDEN);
 
     let reports = drive(&fx, &ex.worker_ctx, adapter.clone(), SLICE_LEASE_MS, 3).await;
-    assert_eq!(claims(&reports), vec![0], "the cancelled slice is never claimed");
+    assert_eq!(
+        claims(&reports),
+        vec![0],
+        "the cancelled slice is never claimed"
+    );
     let run = eval_run(&fx, run_id).await;
     assert_eq!(run["state"], "CANCELLED");
     assert_eq!(run["tokens"], 100);
@@ -1833,4 +1872,394 @@ async fn a_permanent_slice_error_rolls_back_the_slice_and_fails_the_run() {
     let (state, attempts, _, result) = job_detail(&fx, job_id).await;
     assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
     assert_eq!(result.expect("result")["state"], "FAILED");
+}
+
+// ---------------------------------------------------------------------------
+// 2e-6 — the live model adapter: kind-matched, workspace-enabled, and every
+// workspace's evals held under a rolling 24-hour token ceiling
+// ---------------------------------------------------------------------------
+
+/// The settings of a provider of `kind` with no credentials.
+fn settings_of(kind: &str) -> core_lib::copilot::lm::LMSettings {
+    core_lib::copilot::lm::LMSettings {
+        provider: kind.to_string(),
+        params: std::collections::BTreeMap::new(),
+    }
+}
+
+/// A scripted provider: `describe` reports the kind `kind_at(n)` gives for its
+/// n-th call (with that kind's catalog), and every model it builds serves one
+/// shared script after waiting `delay`. No network, no process-global
+/// settings.
+struct LiveSource {
+    script: dsir::TestCompletionModel,
+    delay: Duration,
+    kind_at: Box<dyn Fn(usize) -> &'static str + Send + Sync>,
+    describes: AtomicUsize,
+    builds: AtomicUsize,
+}
+
+impl LiveSource {
+    fn new(
+        script: dsir::TestCompletionModel,
+        delay: Duration,
+        kind_at: impl Fn(usize) -> &'static str + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            script,
+            delay,
+            kind_at: Box::new(kind_at),
+            describes: AtomicUsize::new(0),
+            builds: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl EvalLmSource for LiveSource {
+    fn describe(&self) -> Option<ProviderCatalog> {
+        let n = self.describes.fetch_add(1, Ordering::SeqCst);
+        ProviderCatalog::of(settings_of((self.kind_at)(n)))
+    }
+
+    fn build<'a>(
+        &'a self,
+        _catalog: &'a ProviderCatalog,
+        _model: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<dsir::LM>> + Send + 'a>> {
+        self.builds.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            dsir::LM::builder()
+                .base_url("http://127.0.0.1:9".to_string())
+                .api_key("unused".to_string())
+                .build()
+                .await
+                .ok()?
+                .with_client(dsir::LMClient::Test(self.script.clone()))
+                .await
+                .ok()
+        })
+    }
+}
+
+fn scripted_usage(input: u64, output: u64) -> rig::completion::Usage {
+    let mut usage = rig::completion::Usage::new();
+    usage.input_tokens = input;
+    usage.output_tokens = output;
+    usage.total_tokens = input + output;
+    usage
+}
+
+/// Three scripted answers (cases "0" and "2" pass, "1" misses the word),
+/// reporting 52, 50 and 54 tokens.
+fn three_answers() -> dsir::TestCompletionModel {
+    dsir::TestCompletionModel::with_usage(
+        [
+            rig::completion::AssistantContent::text("the answer"),
+            rig::completion::AssistantContent::text("no idea"),
+            rig::completion::AssistantContent::text("The answer, again"),
+        ],
+        vec![
+            scripted_usage(40, 12),
+            scripted_usage(41, 9),
+            scripted_usage(39, 15),
+        ],
+    )
+}
+
+/// The provider_id and model_id the models endpoint lists for `kind`.
+fn advertised(kind: &str) -> (String, String) {
+    let models = core_lib::copilot::lm::advertised_models(&settings_of(kind));
+    let first = models.first().expect("an advertised model");
+    (
+        first["provider_id"]
+            .as_str()
+            .expect("provider_id")
+            .to_string(),
+        first["model_id"].as_str().expect("model_id").to_string(),
+    )
+}
+
+/// A run queued with exactly what `GET /api/v1/copilot/models` lists for the
+/// mock kind is asked of the live model, answers are scored, and the run is
+/// charged the usage the provider reported (and no cost).
+#[tokio::test]
+async fn a_live_run_on_the_advertised_model_completes_with_the_reported_usage() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-live").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "live", 3).await;
+    let (provider, model) = advertised("mock");
+    assert_eq!(provider, "mock");
+    let (run_id, job_id) =
+        queue_eval_for(&fx, "a03-live-q", dataset_id, 10_000, &provider, &model).await;
+
+    let script = three_answers();
+    let source = LiveSource::new(script.clone(), Duration::ZERO, |_| "mock");
+    let adapter = Arc::new(LiveModelAdapter::new(
+        source.clone(),
+        std::collections::HashSet::from([fx.tenant.tenant_id]),
+    ));
+    let reports = drive(&fx, &ex.worker_ctx, adapter, 60_000, 4).await;
+    assert_eq!(claims(&reports), vec![1, 0]);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "COMPLETED");
+    assert_eq!(run["cases_scored"], 3);
+    assert_eq!(run["cases_passed"], 2);
+    assert_eq!(run["tokens"], 156, "the reported usage, 52 + 50 + 54");
+    assert_eq!(run["cost_micros"], 0);
+    assert!(finished(&fx, run_id).await);
+    assert_eq!(source.builds.load(Ordering::SeqCst), 3);
+    let request = script.last_request().expect("a provider request");
+    assert!(request.tools.is_empty(), "a case is asked with no tools");
+    assert_eq!(
+        request.max_tokens,
+        Some(u64::from(EVAL_MAX_COMPLETION_TOKENS))
+    );
+    let (state, attempts, _, _) = job_detail(&fx, job_id).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+}
+
+/// A run for another provider kind than the configured one is refused before
+/// any model is built: FAILED `eval_provider_mismatch`, the job succeeded, and
+/// the row is not left RUNNING.
+#[tokio::test]
+async fn a_live_run_for_another_provider_kind_fails_with_a_mismatch() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-live-kind").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "live-kind", 2).await;
+    let (run_id, job_id) = queue_eval_for(
+        &fx,
+        "a03-live-kind-q",
+        dataset_id,
+        10_000,
+        "azure_openai",
+        "openai:gpt-4o-mini",
+    )
+    .await;
+
+    let source = LiveSource::new(three_answers(), Duration::ZERO, |_| "mock");
+    let adapter = Arc::new(LiveModelAdapter::new(
+        source.clone(),
+        std::collections::HashSet::from([fx.tenant.tenant_id]),
+    ));
+    let reports = drive(&fx, &ex.worker_ctx, adapter, 60_000, 4).await;
+    assert_eq!(claims(&reports), vec![1, 0]);
+    assert!(reports
+        .iter()
+        .all(|r| r.dead_lettered == 0 && r.retried == 0));
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], REFUSE_PROVIDER_MISMATCH);
+    assert_eq!(run["cases_scored"], 0);
+    assert_eq!(run["tokens"], 0);
+    assert!(finished(&fx, run_id).await);
+    assert_eq!(source.builds.load(Ordering::SeqCst), 0);
+    let (state, attempts, _, result) = job_detail(&fx, job_id).await;
+    assert_eq!((state.as_str(), attempts), ("SUCCEEDED", 0));
+    assert_eq!(result.expect("result")["reason"], REFUSE_PROVIDER_MISMATCH);
+}
+
+/// A workspace that is not on the worker's allowlist never reaches the
+/// provider: FAILED `eval_live_not_enabled_for_tenant`.
+#[tokio::test]
+async fn a_live_run_from_a_workspace_not_on_the_allowlist_is_refused() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-live-tenant").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "live-tenant", 2).await;
+    let (provider, model) = advertised("mock");
+    let (run_id, job_id) = queue_eval_for(
+        &fx,
+        "a03-live-tenant-q",
+        dataset_id,
+        10_000,
+        &provider,
+        &model,
+    )
+    .await;
+
+    let source = LiveSource::new(three_answers(), Duration::ZERO, |_| "mock");
+    let adapter = Arc::new(LiveModelAdapter::new(
+        source.clone(),
+        std::collections::HashSet::from([Uuid::new_v4()]),
+    ));
+    let reports = drive(&fx, &ex.worker_ctx, adapter, 60_000, 4).await;
+    assert_eq!(claims(&reports), vec![1, 0]);
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], REFUSE_TENANT_NOT_ENABLED);
+    assert_eq!(run["tokens"], 0);
+    assert_eq!(source.describes.load(Ordering::SeqCst), 0);
+    assert_eq!(source.builds.load(Ordering::SeqCst), 0);
+    assert_eq!(job_detail(&fx, job_id).await.0, "SUCCEEDED");
+}
+
+/// The provider changes kind after the first slice: the next slice is refused
+/// with a mismatch, the run ends FAILED, and the first slice's reported
+/// tokens stay charged.
+#[tokio::test]
+async fn a_provider_swapped_between_slices_fails_the_run_and_keeps_its_spend() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-live-swap").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "live-swap", 3).await;
+    let (provider, model) = advertised("mock");
+    let (run_id, _) = queue_eval_for(
+        &fx,
+        "a03-live-swap-q",
+        dataset_id,
+        10_000,
+        &provider,
+        &model,
+    )
+    .await;
+
+    // A 2.5 s answer under the 17 s lease: one case per slice.
+    let source = LiveSource::new(three_answers(), SLICE_DELAY, |n| {
+        if n == 0 {
+            "mock"
+        } else {
+            "azure_openai"
+        }
+    });
+    let adapter = Arc::new(LiveModelAdapter::new(
+        source.clone(),
+        std::collections::HashSet::from([fx.tenant.tenant_id]),
+    ));
+    let reports = drive(&fx, &ex.worker_ctx, adapter, SLICE_LEASE_MS, 8).await;
+    assert_eq!(claims(&reports), vec![1, 1, 0]);
+    assert!(reports
+        .iter()
+        .all(|r| r.dead_lettered == 0 && r.retried == 0));
+
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "FAILED");
+    assert_eq!(run["summary"]["reason"], REFUSE_PROVIDER_MISMATCH);
+    assert_eq!(run["cases_scored"], 1);
+    assert_eq!(run["cases_passed"], 1);
+    assert_eq!(run["tokens"], 52, "slice 1's reported tokens are kept");
+    assert!(finished(&fx, run_id).await);
+    assert_eq!(source.builds.load(Ordering::SeqCst), 1);
+    let s1 = job_by_key(&fx, &format!("agent-eval:{run_id}:s1"))
+        .await
+        .expect("slice 2 job");
+    let (state, _, _, result) = job_detail(&fx, s1).await;
+    assert_eq!(state, "SUCCEEDED");
+    assert_eq!(result.expect("result")["reason"], REFUSE_PROVIDER_MISMATCH);
+}
+
+/// Insert a QUEUED run reserving `max_tokens`, created `hours_ago`.
+async fn backdated_run(fx: &Fx, dataset_id: Uuid, max_tokens: i64, hours_ago: i64) {
+    fx.harness
+        .pool_conn()
+        .await
+        .execute_unprepared(&format!(
+            "INSERT INTO {} (run_id, entity_id, dataset_id, provider, model, \
+             max_cost_micros, max_tokens, max_cases, state, created_by_kind, \
+             created_by_id, created_utc) VALUES ('{}', '{}', '{dataset_id}', \
+             'mock', 'm', 1, {max_tokens}, 1, 'QUEUED', 'USER', 'x', \
+             NOW() - interval '{hours_ago} hours')",
+            fx.tenant.table("agent_eval_runs"),
+            Uuid::new_v4(),
+            fx.entity_id,
+        ))
+        .await
+        .expect("backdated run");
+}
+
+/// A workspace's eval runs of the last 24 hours share one token ceiling: a
+/// queued or running run holds its whole `max_tokens`, a finished one what it
+/// spent, a run older than the window nothing. A queue past the ceiling is
+/// refused, and of two concurrent queues that only fit one at a time exactly
+/// one passes.
+#[tokio::test]
+async fn a_workspace_cannot_queue_eval_tokens_past_its_daily_ceiling() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-ceiling").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let _ex = support::enterprise_setup(&fx).await;
+    let dataset_id = eval_dataset(&fx, "ceiling", 1).await;
+    let ceiling = eval_daily_token_ceiling(None);
+    assert_eq!(ceiling, MAX_EVAL_TOKENS);
+    let refusal = format!("eval_tenant_ceiling:{ceiling}");
+
+    // Outside the window: a day-old reservation does not count.
+    backdated_run(&fx, dataset_id, MAX_EVAL_TOKENS, 25).await;
+    let (big, _) = queue_eval(&fx, "a03-ceiling-big", dataset_id, MAX_EVAL_TOKENS).await;
+
+    // The whole ceiling is held by the queued run.
+    let err = try_queue_eval(
+        &fx,
+        "a03-ceiling-one",
+        dataset_id,
+        1,
+        "scripted",
+        "a03-test",
+    )
+    .await;
+    assert_eq!(err_code(&err), FORBIDDEN);
+    assert_eq!(err_reason(&err), refusal);
+
+    // A finished run counts what it spent (nothing here), not its envelope.
+    let version = row_version_of(&eval_run(&fx, big).await["row_version"]);
+    cancel_eval_run(&fx.harness.registry, &fx.owner_ctx, big, version)
+        .await
+        .expect("cancel");
+    let (_six, _) = queue_eval(&fx, "a03-ceiling-six", dataset_id, 6_000_000).await;
+
+    // 6M held: two 3M queues fit one at a time.
+    let (first, second) = tokio::join!(
+        try_queue_eval(
+            &fx,
+            "a03-ceiling-a",
+            dataset_id,
+            3_000_000,
+            "scripted",
+            "a03-test"
+        ),
+        try_queue_eval(
+            &fx,
+            "a03-ceiling-b",
+            dataset_id,
+            3_000_000,
+            "scripted",
+            "a03-test"
+        ),
+    );
+    let outcomes = [&first, &second];
+    assert_eq!(
+        outcomes.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "exactly one concurrent queue fits"
+    );
+    let refused = outcomes.iter().find(|r| r.is_err()).expect("one refused");
+    assert_eq!(err_code(refused), FORBIDDEN);
+    assert_eq!(err_reason(refused), refusal);
+
+    // 9M held: 1M more fits exactly, then nothing does.
+    queue_eval(&fx, "a03-ceiling-last", dataset_id, 1_000_000).await;
+    let err = try_queue_eval(
+        &fx,
+        "a03-ceiling-over",
+        dataset_id,
+        1,
+        "scripted",
+        "a03-test",
+    )
+    .await;
+    assert_eq!(err_reason(&err), refusal);
 }
