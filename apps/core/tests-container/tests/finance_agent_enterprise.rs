@@ -2161,17 +2161,98 @@ async fn a_provider_swapped_between_slices_fails_the_run_and_keeps_its_spend() {
     assert_eq!(result.expect("result")["reason"], REFUSE_PROVIDER_MISMATCH);
 }
 
-/// Insert a QUEUED run reserving `max_tokens`, created `hours_ago`.
-async fn backdated_run(fx: &Fx, dataset_id: Uuid, max_tokens: i64, hours_ago: i64) {
+/// A provider that reports no usage (rig turns a missing `usage` object into
+/// zeros) is charged the estimate for every answer, never nothing; and a run
+/// whose next case's prompt alone would use the tokens left ends
+/// BUDGET_EXHAUSTED without asking it, building no model and spending nothing.
+#[tokio::test]
+async fn a_live_run_charges_unreported_usage_and_never_asks_a_prompt_it_cannot_afford() {
+    let Some(mut fx) = support::sme_fx::fixture("a03-live-unreported").await else {
+        return;
+    };
+    support::sme_fx::seed_domain(&mut fx).await;
+    let ex = support::enterprise_setup(&fx).await;
+    let (provider, model) = advertised("mock");
+    let tenants = std::collections::HashSet::from([fx.tenant.tenant_id]);
+
+    let dataset_id = eval_dataset(&fx, "live-unreported", 3).await;
+    let (run_id, _) = queue_eval_for(
+        &fx,
+        "a03-live-unreported-q",
+        dataset_id,
+        20_000,
+        &provider,
+        &model,
+    )
+    .await;
+    let silent = dsir::TestCompletionModel::with_usage(
+        [
+            rig::completion::AssistantContent::text("the answer"),
+            rig::completion::AssistantContent::text("the answer"),
+            rig::completion::AssistantContent::text("the answer"),
+        ],
+        vec![rig::completion::Usage::new(); 3],
+    );
+    let source = LiveSource::new(silent, Duration::ZERO, |_| "mock");
+    let adapter = Arc::new(LiveModelAdapter::new(source.clone(), tenants.clone()));
+    drive(&fx, &ex.worker_ctx, adapter, 60_000, 4).await;
+    let run = eval_run(&fx, run_id).await;
+    assert_eq!(run["state"], "COMPLETED");
+    assert_eq!(run["cases_scored"], 3);
+    let estimate: i64 = ["q:0", "q:1", "q:2"]
+        .iter()
+        .map(|q| failure_charge(q, EVAL_MAX_COMPLETION_TOKENS))
+        .sum();
+    assert_eq!(
+        run["tokens"], estimate,
+        "unreported usage is charged the estimate"
+    );
+    assert_eq!(source.builds.load(Ordering::SeqCst), 3);
+
+    // 50 tokens cannot cover the instructions' estimate: nothing is asked.
+    let tight = eval_dataset(&fx, "live-tight", 2).await;
+    assert!(prompt_estimate("q:0") >= 50);
+    let (tight_run, tight_job) =
+        queue_eval_for(&fx, "a03-live-tight-q", tight, 50, &provider, &model).await;
+    let source = LiveSource::new(three_answers(), Duration::ZERO, |_| "mock");
+    let adapter = Arc::new(LiveModelAdapter::new(source.clone(), tenants));
+    let reports = drive(&fx, &ex.worker_ctx, adapter, 60_000, 4).await;
+    assert!(reports
+        .iter()
+        .all(|r| r.dead_lettered == 0 && r.retried == 0));
+    let run = eval_run(&fx, tight_run).await;
+    assert_eq!(run["state"], "BUDGET_EXHAUSTED");
+    assert_eq!(run["cases_scored"], 0);
+    assert_eq!(run["tokens"], 0);
+    assert!(finished(&fx, tight_run).await);
+    assert_eq!(source.builds.load(Ordering::SeqCst), 0);
+    assert_eq!(job_detail(&fx, tight_job).await.0, "SUCCEEDED");
+}
+
+/// Insert a run in `state` with `max_tokens` and `tokens` spent, created
+/// `created_hours_ago` and, when given, finished `finished_hours_ago`.
+async fn backdated_run(
+    fx: &Fx,
+    dataset_id: Uuid,
+    state: &str,
+    max_tokens: i64,
+    tokens: i64,
+    created_hours_ago: i64,
+    finished_hours_ago: Option<i64>,
+) {
+    let finished = finished_hours_ago.map_or_else(
+        || "NULL".to_string(),
+        |h| format!("NOW() - interval '{h} hours'"),
+    );
     fx.harness
         .pool_conn()
         .await
         .execute_unprepared(&format!(
             "INSERT INTO {} (run_id, entity_id, dataset_id, provider, model, \
-             max_cost_micros, max_tokens, max_cases, state, created_by_kind, \
-             created_by_id, created_utc) VALUES ('{}', '{}', '{dataset_id}', \
-             'mock', 'm', 1, {max_tokens}, 1, 'QUEUED', 'USER', 'x', \
-             NOW() - interval '{hours_ago} hours')",
+             max_cost_micros, max_tokens, max_cases, state, tokens, created_by_kind, \
+             created_by_id, created_utc, finished_utc) VALUES ('{}', '{}', '{dataset_id}', \
+             'mock', 'm', 1, {max_tokens}, 1, '{state}', {tokens}, 'USER', 'x', \
+             NOW() - interval '{created_hours_ago} hours', {finished})",
             fx.tenant.table("agent_eval_runs"),
             Uuid::new_v4(),
             fx.entity_id,
@@ -2180,11 +2261,12 @@ async fn backdated_run(fx: &Fx, dataset_id: Uuid, max_tokens: i64, hours_ago: i6
         .expect("backdated run");
 }
 
-/// A workspace's eval runs of the last 24 hours share one token ceiling: a
-/// queued or running run holds its whole `max_tokens`, a finished one what it
-/// spent, a run older than the window nothing. A queue past the ceiling is
-/// refused, and of two concurrent queues that only fit one at a time exactly
-/// one passes.
+/// A workspace's eval runs share one token ceiling over a rolling 24 hours:
+/// a queued or running run holds its whole `max_tokens` however old it is
+/// (it can still spend them), a finished one counts what it spent while it
+/// finished within the window, and a run that finished before the window
+/// counts nothing. A queue past the ceiling is refused, and of two
+/// concurrent queues that only fit one at a time exactly one passes.
 #[tokio::test]
 async fn a_workspace_cannot_queue_eval_tokens_past_its_daily_ceiling() {
     let Some(mut fx) = support::sme_fx::fixture("a03-ceiling").await else {
@@ -2197,11 +2279,47 @@ async fn a_workspace_cannot_queue_eval_tokens_past_its_daily_ceiling() {
     assert_eq!(ceiling, MAX_EVAL_TOKENS);
     let refusal = format!("eval_tenant_ceiling:{ceiling}");
 
-    // Outside the window: a day-old reservation does not count.
-    backdated_run(&fx, dataset_id, MAX_EVAL_TOKENS, 25).await;
-    let (big, _) = queue_eval(&fx, "a03-ceiling-big", dataset_id, MAX_EVAL_TOKENS).await;
+    // Finished before the window: the whole ceiling spent a day ago counts
+    // nothing.
+    backdated_run(
+        &fx,
+        dataset_id,
+        "COMPLETED",
+        MAX_EVAL_TOKENS,
+        MAX_EVAL_TOKENS,
+        26,
+        Some(25),
+    )
+    .await;
+    // Created before the window but finished inside it: its spend counts.
+    backdated_run(
+        &fx,
+        dataset_id,
+        "COMPLETED",
+        2_000_000,
+        1_000_000,
+        30,
+        Some(23),
+    )
+    .await;
+    // Queued a day ago and never picked up: it still holds its envelope.
+    backdated_run(&fx, dataset_id, "QUEUED", 3_000_000, 0, 25, None).await;
 
-    // The whole ceiling is held by the queued run.
+    // 4M held: 6M more fills the ceiling exactly.
+    let err = try_queue_eval(
+        &fx,
+        "a03-ceiling-over-stale",
+        dataset_id,
+        6_000_001,
+        "scripted",
+        "a03-test",
+    )
+    .await;
+    assert_eq!(err_code(&err), FORBIDDEN);
+    assert_eq!(err_reason(&err), refusal);
+    let (big, _) = queue_eval(&fx, "a03-ceiling-big", dataset_id, 6_000_000).await;
+
+    // The whole ceiling is held.
     let err = try_queue_eval(
         &fx,
         "a03-ceiling-one",
@@ -2219,7 +2337,7 @@ async fn a_workspace_cannot_queue_eval_tokens_past_its_daily_ceiling() {
     cancel_eval_run(&fx.harness.registry, &fx.owner_ctx, big, version)
         .await
         .expect("cancel");
-    let (_six, _) = queue_eval(&fx, "a03-ceiling-six", dataset_id, 6_000_000).await;
+    let (_two, _) = queue_eval(&fx, "a03-ceiling-two", dataset_id, 2_000_000).await;
 
     // 6M held: two 3M queues fit one at a time.
     let (first, second) = tokio::join!(

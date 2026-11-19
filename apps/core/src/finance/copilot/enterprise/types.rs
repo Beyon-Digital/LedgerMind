@@ -735,6 +735,9 @@ pub enum AdapterError {
         kind: ProviderFailure,
         charged_tokens: i64,
     },
+    /// The case's prompt alone would use the tokens the run has left, so it
+    /// was not asked and nothing was spent. The run ends BUDGET_EXHAUSTED.
+    OverBudget,
 }
 
 impl AdapterError {

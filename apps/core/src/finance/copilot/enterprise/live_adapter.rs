@@ -22,6 +22,10 @@
 //!   6. `eval_model_build_failed`: the model cannot be built from the
 //!      settings that were checked.
 //!
+//! Before the model is built, a case whose prompt estimate ([`prompt_estimate`])
+//! leaves no token of the run's remaining envelope for an answer is not asked
+//! ([`AdapterError::OverBudget`]): the run ends BUDGET_EXHAUSTED.
+//!
 //! The worker binds this adapter only when [`EVAL_LIVE_ENV`] is on, and
 //! refuses every run with `eval_lease_too_short` when the worker's lease
 //! (`FINANCE_WORKER_LEASE_MS`) is below [`EVAL_MIN_LIVE_LEASE_MS`], or with
@@ -30,12 +34,15 @@
 //! ends `eval_model_unbound`.
 //!
 //! Spend: the call's completion is capped at [`EVAL_MAX_COMPLETION_TOKENS`]
-//! (and at the tokens left in the run's envelope); an answer is charged the
-//! provider's reported total; a timeout or provider error is charged
-//! [`failure_charge`], the prompt estimate plus the completion cap, so the
-//! run's token cap binds even when nothing is reported. `cost_micros` is 0
-//! (owner decision 1, default: no price table), so spend is bounded by the
-//! per-run token cap, the workspace's rolling 24-hour reservation
+//! and at what the run's envelope has left after the prompt estimate, so the
+//! prompt estimate plus the completion cap never exceeds the tokens left. An
+//! answer is charged the provider's reported total when the provider reports
+//! the completion ([`answer_charge`]); an answer without that report, a
+//! timeout and a provider error are charged [`failure_charge`], the prompt
+//! estimate plus the completion cap, so the run's token cap binds whether or
+//! not usage is reported. `cost_micros` is 0 (owner decision 1, default: no
+//! price table), so spend is bounded by the per-run token cap, the
+//! workspace's rolling 24-hour reservation
 //! (`LEDGERMIND_EVAL_TENANT_DAILY_TOKENS`) and the allowlist.
 //!
 //! The adapter only asks and reports: it holds no database handle and sends
@@ -182,29 +189,51 @@ pub fn eval_chat(question: &str) -> (dsir::Chat, Vec<Arc<dyn rig::tool::ToolDyn>
     )
 }
 
-/// The completion cap for a case: the tokens left in the run's envelope,
-/// at least 1 and at most [`EVAL_MAX_COMPLETION_TOKENS`].
-pub fn completion_cap(max_tokens: i64) -> u32 {
-    let cap = max_tokens.clamp(1, i64::from(EVAL_MAX_COMPLETION_TOKENS));
-    u32::try_from(cap).unwrap_or(EVAL_MAX_COMPLETION_TOKENS)
-}
-
-/// What a case whose call timed out or failed is charged: a third of a
-/// token per prompt character, rounded up, plus the whole completion cap.
-pub fn failure_charge(question: &str, completion_cap: u32) -> i64 {
+/// The tokens a case's prompt is estimated to take: a third of a token per
+/// character of the instructions and the question, rounded up.
+pub fn prompt_estimate(question: &str) -> i64 {
     let chars = EVAL_SYSTEM_PROMPT
         .chars()
         .count()
         .saturating_add(question.chars().count());
-    i64::try_from(chars.div_ceil(3))
-        .unwrap_or(i64::MAX)
-        .saturating_add(i64::from(completion_cap))
+    i64::try_from(chars.div_ceil(3)).unwrap_or(i64::MAX)
+}
+
+/// The completion cap for a case: the tokens left in the run's envelope
+/// (`max_tokens`) after the prompt estimate, at most
+/// [`EVAL_MAX_COMPLETION_TOKENS`]; `None` when the prompt estimate leaves no
+/// token for an answer, so the case is not asked.
+pub fn completion_cap(max_tokens: i64, prompt_estimate: i64) -> Option<u32> {
+    let left = max_tokens.saturating_sub(prompt_estimate);
+    if left < 1 {
+        return None;
+    }
+    u32::try_from(left.min(i64::from(EVAL_MAX_COMPLETION_TOKENS))).ok()
+}
+
+/// What a case is charged when the provider's usage is not known (a timeout,
+/// a provider error, or an answer whose completion was not reported): the
+/// prompt estimate plus the whole completion cap.
+pub fn failure_charge(question: &str, completion_cap: u32) -> i64 {
+    prompt_estimate(question).saturating_add(i64::from(completion_cap))
 }
 
 /// The tokens an answer is charged: the provider's total (prompt plus
-/// completion when it reports none), saturating.
-pub fn response_tokens(usage: &dsir::LmUsage) -> i64 {
-    UsageDelta::from_lm(usage).total
+/// completion when it reports no total), saturating, when the report covers
+/// the completion; otherwise `unreported`. A report covers the completion
+/// when it counts completion tokens, when its total exceeds the prompt, or
+/// when the answer is empty. A missing `usage` object (all zero) or a
+/// prompt-only report is therefore charged `unreported`.
+pub fn answer_charge(usage: &dsir::LmUsage, answer: &str, unreported: i64) -> i64 {
+    let covers_completion = usage.completion_tokens > 0
+        || usage.total_tokens > usage.prompt_tokens
+        || answer.is_empty();
+    let reported = UsageDelta::from_lm(usage).total;
+    if covers_completion && reported > 0 {
+        reported
+    } else {
+        unreported
+    }
 }
 
 /// The live adapter (module doc).
@@ -232,7 +261,8 @@ impl LiveModelAdapter {
             .map_err(AdapterError::refused)?;
         let question =
             eval_question(case).ok_or_else(|| AdapterError::refused(REFUSE_QUESTION_MISSING))?;
-        let cap = completion_cap(max_tokens);
+        let cap = completion_cap(max_tokens, prompt_estimate(question))
+            .ok_or(AdapterError::OverBudget)?;
         let charged_tokens = failure_charge(question, cap);
         let call = async {
             let mut model = self
@@ -257,9 +287,11 @@ impl LiveModelAdapter {
                     kind: ProviderFailure::Timeout,
                     charged_tokens,
                 })??;
+        let answer = response.output.content();
+        let tokens = answer_charge(&response.usage, &answer, charged_tokens);
         Ok(ModelResponse {
-            answer: response.output.content(),
-            tokens: response_tokens(&response.usage),
+            answer,
+            tokens,
             cost_micros: 0,
         })
     }
@@ -392,47 +424,91 @@ mod tests {
     }
 
     #[test]
-    fn the_completion_cap_is_clamped() {
-        assert_eq!(completion_cap(i64::MIN), 1);
-        assert_eq!(completion_cap(0), 1);
-        assert_eq!(completion_cap(1), 1);
-        assert_eq!(completion_cap(300), 300);
-        assert_eq!(completion_cap(4096), EVAL_MAX_COMPLETION_TOKENS);
-        assert_eq!(completion_cap(i64::MAX), EVAL_MAX_COMPLETION_TOKENS);
+    fn the_completion_cap_is_what_the_prompt_leaves_clamped() {
+        assert_eq!(completion_cap(i64::MIN, 0), None);
+        assert_eq!(completion_cap(0, 0), None);
+        assert_eq!(completion_cap(1, 0), Some(1));
+        assert_eq!(completion_cap(300, 0), Some(300));
+        assert_eq!(completion_cap(300, 100), Some(200));
+        assert_eq!(completion_cap(100, 100), None);
+        assert_eq!(completion_cap(1, 100), None);
+        assert_eq!(completion_cap(4096, 0), Some(EVAL_MAX_COMPLETION_TOKENS));
+        assert_eq!(
+            completion_cap(i64::MAX, 90),
+            Some(EVAL_MAX_COMPLETION_TOKENS)
+        );
+        assert_eq!(completion_cap(i64::MAX, i64::MAX), None);
     }
 
     #[test]
-    fn a_failure_is_charged_at_least_the_completion_cap() {
+    fn a_failure_is_charged_the_prompt_estimate_and_the_completion_cap() {
         let prompt = EVAL_SYSTEM_PROMPT.chars().count();
         let long = "q".repeat(9_999);
         for (question, cap) in [("", 1), ("é?", 4096), (long.as_str(), 77)] {
+            let chars = prompt + question.chars().count();
+            assert_eq!(prompt_estimate(question), chars.div_ceil(3) as i64);
             let charge = failure_charge(question, cap);
             assert!(charge >= i64::from(cap));
-            let chars = prompt + question.chars().count();
-            assert_eq!(charge, i64::from(cap) + chars.div_ceil(3) as i64);
+            assert_eq!(charge, i64::from(cap) + prompt_estimate(question));
+        }
+    }
+
+    /// Whatever the question and the tokens left, a case is either not asked
+    /// or its worst-case charge fits in what is left.
+    #[test]
+    fn a_case_asked_never_risks_more_than_the_tokens_left() {
+        let lengths = [0usize, 1, 7, 300, 4_000, 400_000];
+        let lefts = [
+            i64::MIN,
+            -1,
+            0,
+            1,
+            50,
+            91,
+            92,
+            100,
+            1_000,
+            4_200,
+            10_000,
+            i64::MAX,
+        ];
+        for len in lengths {
+            let question = "q".repeat(len);
+            for left in lefts {
+                match completion_cap(left, prompt_estimate(&question)) {
+                    None => assert!(left <= prompt_estimate(&question)),
+                    Some(cap) => {
+                        assert!((1..=EVAL_MAX_COMPLETION_TOKENS).contains(&cap));
+                        assert!(failure_charge(&question, cap) <= left);
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn answer_tokens_saturate_and_fall_back_to_prompt_plus_completion() {
-        let huge = dsir::LmUsage {
-            prompt_tokens: u64::MAX,
-            completion_tokens: u64::MAX,
-            total_tokens: u64::MAX,
+    fn an_answer_is_charged_its_reported_usage_only_when_the_completion_is_reported() {
+        let lm_usage = |prompt_tokens, completion_tokens, total_tokens| dsir::LmUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
         };
-        assert_eq!(response_tokens(&huge), i64::MAX);
-        let no_total = dsir::LmUsage {
-            prompt_tokens: u64::MAX,
-            completion_tokens: 5,
-            total_tokens: 0,
-        };
-        assert_eq!(response_tokens(&no_total), i64::MAX);
-        let split = dsir::LmUsage {
-            prompt_tokens: 30,
-            completion_tokens: 12,
-            total_tokens: 0,
-        };
-        assert_eq!(response_tokens(&split), 42);
+        let huge = lm_usage(u64::MAX, u64::MAX, u64::MAX);
+        assert_eq!(answer_charge(&huge, "a", 9), i64::MAX);
+        assert_eq!(answer_charge(&lm_usage(u64::MAX, 5, 0), "a", 9), i64::MAX);
+        assert_eq!(answer_charge(&lm_usage(30, 12, 0), "a", 9), 42);
+        assert_eq!(answer_charge(&lm_usage(30, 12, 50), "a", 9), 50);
+        // A total above the prompt counts the completion even without a split.
+        assert_eq!(answer_charge(&lm_usage(0, 0, 50), "a", 9), 50);
+        assert_eq!(answer_charge(&lm_usage(30, 0, 50), "a", 9), 50);
+        // No usage object at all: the estimate.
+        assert_eq!(answer_charge(&lm_usage(0, 0, 0), "a", 9_000), 9_000);
+        // A prompt-only report misses the completion: the estimate.
+        assert_eq!(answer_charge(&lm_usage(30, 0, 0), "a", 9_000), 9_000);
+        assert_eq!(answer_charge(&lm_usage(30, 0, 30), "a", 9_000), 9_000);
+        // An empty answer has no completion to miss.
+        assert_eq!(answer_charge(&lm_usage(30, 0, 30), "", 9_000), 30);
+        assert_eq!(answer_charge(&lm_usage(0, 0, 0), "", 9_000), 9_000);
     }
 
     #[test]
@@ -495,11 +571,66 @@ mod tests {
         assert_eq!(source.builds.load(Ordering::SeqCst), 1);
     }
 
+    /// A provider that returns no `usage` (rig turns that into zero usage)
+    /// is charged the estimate, never 0.
+    #[tokio::test]
+    async fn an_answer_without_reported_usage_is_charged_the_estimate() {
+        let tenant = Uuid::new_v4();
+        let model = dsir::TestCompletionModel::with_usage(
+            [rig::completion::AssistantContent::text("the answer")],
+            vec![usage(0, 0, 0)],
+        );
+        let adapter = LiveModelAdapter::new(
+            Scripted::new(model, Duration::ZERO),
+            HashSet::from([tenant]),
+        );
+        let response = adapter
+            .evaluate(
+                &case(serde_json::json!({"question": "What is due?"})),
+                &target(tenant),
+                9_000,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("answered");
+        assert_eq!(response.answer, "the answer");
+        assert_eq!(
+            response.tokens,
+            failure_charge("What is due?", EVAL_MAX_COMPLETION_TOKENS)
+        );
+    }
+
+    /// A case whose prompt alone would use what the run has left is not
+    /// asked: no model is built and nothing is charged.
+    #[tokio::test]
+    async fn a_case_whose_prompt_exceeds_the_tokens_left_is_not_asked() {
+        let tenant = Uuid::new_v4();
+        let source = Scripted::new(
+            dsir::TestCompletionModel::new([rig::completion::AssistantContent::text("x")]),
+            Duration::ZERO,
+        );
+        let adapter = LiveModelAdapter::new(source.clone(), HashSet::from([tenant]));
+        let long = "q".repeat(400_000);
+        let c = case(serde_json::json!({ "question": long }));
+        for left in [1, prompt_estimate(&long)] {
+            assert_eq!(
+                adapter
+                    .evaluate(&c, &target(tenant), left, Duration::from_secs(5))
+                    .await
+                    .expect_err("over budget"),
+                AdapterError::OverBudget
+            );
+        }
+        assert_eq!(source.builds.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn a_failed_or_slow_call_is_charged_the_estimate() {
         let tenant = Uuid::new_v4();
         let c = case(serde_json::json!({"question": "What is due?"}));
-        let charge = failure_charge("What is due?", 300);
+        let cap = completion_cap(300, prompt_estimate("What is due?")).expect("room to answer");
+        let charge = failure_charge("What is due?", cap);
+        assert!(charge <= 300);
 
         // An empty script is a provider error.
         let failing = LiveModelAdapter::new(

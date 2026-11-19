@@ -100,7 +100,10 @@ toolchain:
   `eval_model_not_in_catalog`, `eval_case_question_missing` and
   `eval_model_build_failed`. `LEDGERMIND_EVAL_TENANT_DAILY_TOKENS` (API;
   positive integer, default 10000000) caps a workspace's eval tokens over a
-  rolling 24 hours: queueing past it is FORBIDDEN `eval_tenant_ceiling:<n>`.
+  rolling 24 hours (queued and running runs hold their whole `max_tokens`
+  whatever their age): queueing past it is FORBIDDEN `eval_tenant_ceiling:<n>`.
+  Every worker registers the eval job, so every `core-worker` that can claim a
+  workspace's jobs needs the same eval settings.
   Runbook: `docs/finance-os/operations/live-evals.md`.
   Importing `core_lib` needs none of these; starting the binary does.
 

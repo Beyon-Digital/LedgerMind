@@ -478,8 +478,10 @@ pub fn within_daily_ceiling(reserved: i64, new_max_tokens: i64, ceiling: i64) ->
 
 /// Refuse a run whose `max_tokens` would take the workspace's eval tokens of
 /// the last 24 hours past `ceiling` (`eval_tenant_ceiling:<ceiling>`). A
-/// queued or running run holds its whole `max_tokens`; a finished one counts
-/// the tokens it spent (charged failures included). The transaction-scoped
+/// queued or running run holds its whole `max_tokens` however long ago it was
+/// queued, since it can still spend them; a finished one counts the tokens it
+/// spent (charged failures included) while it finished (or, with no finish
+/// time, was created) within the window. The transaction-scoped
 /// advisory lock serializes concurrent queues of one workspace, and each
 /// statement under READ COMMITTED sees the runs a queue before it committed,
 /// so two queues cannot both pass on the same headroom.
@@ -499,7 +501,8 @@ async fn reserve_daily_tokens(
         .query_one(stmt(
             "SELECT COALESCE(SUM(CASE WHEN state IN ('QUEUED','RUNNING') \
              THEN max_tokens ELSE tokens END), 0)::bigint AS reserved \
-             FROM agent_eval_runs WHERE created_utc >= NOW() - interval '24 hours'",
+             FROM agent_eval_runs WHERE state IN ('QUEUED','RUNNING') \
+             OR COALESCE(finished_utc, created_utc) >= NOW() - interval '24 hours'",
             vec![],
         ))
         .await
@@ -1024,14 +1027,15 @@ fn millis(ms: i64) -> Duration {
 /// driver also stops waiting `EVAL_LEASE_MARGIN_MS` later, which still ends
 /// inside the slice window. An adapter that has to be stopped that way did
 /// not report its spend, so the case is charged every token it was granted.
-/// `Err` carries a refusal reason.
+/// `Err` carries how the run ends instead: FAILED with a refusal's reason,
+/// or BUDGET_EXHAUSTED when the case cannot be asked within the tokens left.
 async fn ask(
     adapter: &dyn ModelAdapter,
     case: &EvalCaseRow,
     target: &EvalTarget,
     granted_tokens: i64,
     timeout_ms: i64,
-) -> Result<CaseOutcome, String> {
+) -> Result<CaseOutcome, EvalFinish> {
     let guard = millis(timeout_ms.saturating_add(EVAL_LEASE_MARGIN_MS));
     ask_within(
         adapter,
@@ -1051,7 +1055,7 @@ async fn ask_within(
     granted_tokens: i64,
     timeout: Duration,
     guard: Duration,
-) -> Result<CaseOutcome, String> {
+) -> Result<CaseOutcome, EvalFinish> {
     let call = adapter.evaluate(case, target, granted_tokens, timeout);
     match tokio::time::timeout(guard, call).await {
         Ok(Ok(resp)) => Ok(CaseOutcome::Answered {
@@ -1067,7 +1071,10 @@ async fn ask_within(
             kind,
             charged_tokens,
         }),
-        Ok(Err(AdapterError::Refused { reason })) => Err(bounded_reason(&reason)),
+        Ok(Err(AdapterError::Refused { reason })) => {
+            Err(EvalFinish::Failed(bounded_reason(&reason)))
+        }
+        Ok(Err(AdapterError::OverBudget)) => Err(EvalFinish::BudgetExhausted),
         Err(_) => Ok(CaseOutcome::ProviderFailed {
             case_key: case.case_key.clone(),
             kind: ProviderFailure::Timeout,
@@ -1234,7 +1241,7 @@ pub async fn run_eval(
                         next += 1;
                         scored += 1;
                     }
-                    Err(reason) => break Some(EvalFinish::Failed(reason)),
+                    Err(finish) => break Some(finish),
                 }
             }
         }
@@ -1720,7 +1727,13 @@ mod tests {
         );
         assert_eq!(
             ask(&refusing, &c, &t, 100, 50_000).await,
-            Err("eval_model_unbound".to_string())
+            Err(EvalFinish::Failed("eval_model_unbound".to_string()))
+        );
+
+        let over_budget = Fixed(Err(AdapterError::OverBudget), Duration::ZERO);
+        assert_eq!(
+            ask(&over_budget, &c, &t, 1, 50_000).await,
+            Err(EvalFinish::BudgetExhausted)
         );
 
         // An adapter that overruns its timeout is stopped and charged every

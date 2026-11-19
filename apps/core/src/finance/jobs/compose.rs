@@ -63,7 +63,11 @@ use super::{ClaimSpec, JobsError};
 // the allowlisted workspaces (`LEDGERMIND_EVAL_LIVE_TENANTS`), or every run
 // is refused when the worker's lease is too short for a live case or the
 // allowlist does not parse. Every refusal ends the run FAILED with its reason
-// and completes the job; nothing is left QUEUED or RUNNING.
+// and completes the job; nothing is left QUEUED or RUNNING. Every book
+// registers `agent.eval.run` whatever its binding (so a fleet with evals off
+// still ends runs instead of leaving them queued), and the claim does not
+// choose by job type, so every worker that can claim a workspace's jobs must
+// carry the same eval settings (docs/finance-os/operations/live-evals.md).
 // ---------------------------------------------------------------------------
 
 /// How a worker binds evals, decided from configuration alone.
