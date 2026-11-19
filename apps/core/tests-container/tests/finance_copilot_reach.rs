@@ -1146,6 +1146,7 @@ async fn a_redispatch_after_the_write_landed_replays_the_receipt() {
         proposal.payload.clone(),
         parked.as_ref(),
         proposal.id,
+        core_lib::finance::copilot::act_gate::Origin::Human,
     )
     .await
     .unwrap();

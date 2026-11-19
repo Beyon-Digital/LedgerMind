@@ -10,6 +10,7 @@ mod common;
 use common::{create_database, settings_for, start_postgres};
 use core_lib::accounting::{self, AccountSpec};
 use core_lib::auth::TenantContext;
+use core_lib::copilot::conversations::dispatch;
 use core_lib::copilot::conversations::fanout::Fanout;
 use core_lib::copilot::conversations::runner::{ResolveError, RunnerEngine, StartRunRequest};
 use core_lib::copilot::conversations::store;
@@ -2712,4 +2713,375 @@ async fn external_failure_mid_stream_leaves_no_delta_above_run_failed() {
         run.error.as_ref().and_then(|e| e["code"].as_str()),
         Some("interrupted")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2c-2: trigger-origin runs (run origin, creation seam, recovery)
+// ---------------------------------------------------------------------------
+
+/// An inert automation row to authorise trigger runs (the `ai_runs.automation_id`
+/// foreign key).
+async fn trigger_automation(fx: &Fixture) -> uuid::Uuid {
+    let id = uuid::Uuid::new_v4();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{id}', '{}', '{}', 'trigger-test-{id}', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                fx.schema,
+                fx.tenant,
+                uuid::Uuid::new_v4(),
+                uuid::Uuid::new_v4()
+            ),
+        ))
+        .await
+        .unwrap();
+    id
+}
+
+async fn new_trigger(
+    fx: &Fixture,
+    ctx: &TenantContext,
+    kind: TriggerKind,
+    key: &str,
+    subject: serde_json::Value,
+) -> (Run, bool) {
+    store::create_trigger_run(
+        &fx.registry,
+        ctx,
+        store::NewTriggerRun {
+            automation_id: trigger_automation(fx).await,
+            kind,
+            entity_id: uuid::Uuid::new_v4(),
+            subject,
+            dedupe_key: key.to_string(),
+        },
+    )
+    .await
+    .expect("trigger run")
+}
+
+// Validates: a trigger run is created once per job key, with the kind's fixed
+// mode, profile, budgets and initiating message; chat runs stay chat.
+#[tokio::test]
+async fn trigger_run_creation_is_idempotent_and_fixed_by_its_kind() {
+    let fx = setup("cpr_trigger_create").await;
+    let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+    let version = uuid::Uuid::new_v4().to_string();
+    let subject = json!({"evidence_version_id": version, "extraction_run_id": "x1"});
+
+    let (run, created) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:v1",
+        subject.clone(),
+    )
+    .await;
+    assert!(created);
+    assert_eq!(run.origin, RunOrigin::Trigger);
+    assert_eq!(run.status, RunStatus::Queued);
+    assert_eq!(run.mode, RunMode::Act);
+    assert_eq!(run.profile.as_deref(), Some("agent.ap_specialist"));
+    assert_eq!(run.trigger_kind, Some(TriggerKind::DocumentRegistered));
+    assert_eq!(run.trigger_subject, Some(subject.clone()));
+    assert!(run.automation_id.is_some() && run.trigger_entity_id.is_some());
+    assert_eq!(run.step_budget, 8);
+    assert_eq!(run.tool_call_budget, 6);
+    assert_eq!(run.token_budget, Some(60_000));
+    assert_eq!(
+        run.idempotency_key.as_deref(),
+        Some("agent.run:document:v1")
+    );
+    let left = (run.deadline.expect("deadline") - chrono::Utc::now()).num_seconds();
+    assert!((290..=300).contains(&left), "deadline in {left}s");
+
+    // The same key again: the same run, nothing written.
+    let (again, created_again) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DocumentRegistered,
+        "agent.run:document:v1",
+        subject,
+    )
+    .await;
+    assert!(!created_again);
+    assert_eq!(again.id, run.id);
+    assert_eq!(fx.count("ai_conversations").await, 1);
+    assert_eq!(fx.count("ai_runs").await, 1);
+    assert_eq!(fx.count("ai_messages").await, 1);
+
+    // The initiating message is the kind's fixed instruction plus the pinned ref.
+    let messages = store::list_messages(&fx.registry, &ctx, run.conversation_id, 10)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].content["type"], json!("trigger"));
+    assert_eq!(messages[0].content["kind"], json!("DOCUMENT_REGISTERED"));
+    assert_eq!(
+        messages[0].content["text"],
+        json!(dispatch::kind_instruction(TriggerKind::DocumentRegistered))
+    );
+    assert_eq!(
+        messages[0].context_refs,
+        json!([{"kind": "evidence_version", "id": version}])
+    );
+
+    // Another key is another conversation; the other kinds are read-only runs.
+    let (bank, created_bank) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::BankImportCommitted,
+        "agent.run:bank:b1",
+        json!({"import_id": "b1"}),
+    )
+    .await;
+    assert!(created_bank);
+    assert_ne!(bank.conversation_id, run.conversation_id);
+    assert_eq!(bank.mode, RunMode::Analyze);
+    assert_eq!(bank.profile, None);
+
+    // Only the run-as owner can see it.
+    let other = fx.other_ctx(&["ledger:read"]);
+    assert!(store::get_run(&fx.registry, &other, run.id).await.is_err());
+
+    // A chat run is still chat, with no trigger fields.
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let (chat, _) = store::create_run_and_message(
+        &fx.registry,
+        &ctx,
+        convo.id,
+        store::NewRun {
+            profile: None,
+            mode: RunMode::Ask,
+            provider_id: None,
+            model_id: None,
+            step_budget: 16,
+            tool_call_budget: 8,
+            token_budget: None,
+            deadline: None,
+            idempotency_key: None,
+        },
+        store::NewMessage {
+            run_id: None,
+            role: "user",
+            content: json!({"type": "text", "text": "hi"}),
+            context_refs: json!([]),
+            attachment_ids: json!([]),
+            model_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(chat.origin, RunOrigin::Chat);
+    assert!(chat.automation_id.is_none() && chat.trigger_kind.is_none());
+    assert!(chat.trigger_entity_id.is_none() && chat.trigger_subject.is_none());
+}
+
+// Validates: the table refuses a half-formed origin (a trigger run without its
+// automation or entity, a chat run carrying trigger fields, an unknown kind).
+#[tokio::test]
+async fn the_origin_check_refuses_half_formed_runs() {
+    let fx = setup("cpr_trigger_check").await;
+    let ctx = fx.ctx(&["ledger:read"]);
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let automation = trigger_automation(&fx).await;
+    let entity = uuid::Uuid::new_v4();
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    let insert = |origin: &str,
+                  automation: Option<uuid::Uuid>,
+                  kind: Option<&str>,
+                  entity: Option<uuid::Uuid>| {
+        let quote = |v: Option<String>| v.map_or("NULL".to_string(), |v| format!("'{v}'"));
+        format!(
+            "INSERT INTO \"{}\".ai_runs (id, conversation_id, status, mode, \
+             proposed_by_user_id, origin, automation_id, trigger_kind, trigger_entity_id) \
+             VALUES ('{}', '{}', 'queued', 'ask', '{}', '{origin}', {}, {}, {})",
+            fx.schema,
+            uuid::Uuid::new_v4(),
+            convo.id,
+            uuid::Uuid::new_v4(),
+            quote(automation.map(|a| a.to_string())),
+            quote(kind.map(str::to_string)),
+            quote(entity.map(|e| e.to_string())),
+        )
+    };
+    // The well-formed trigger row is accepted, so every refusal below is the
+    // origin check and nothing else.
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            insert(
+                "trigger",
+                Some(automation),
+                Some("DAILY_SWEEP"),
+                Some(entity),
+            ),
+        ))
+        .await
+        .expect("a well-formed trigger row");
+    for (label, sql) in [
+        (
+            "trigger without automation",
+            insert("trigger", None, Some("DAILY_SWEEP"), Some(entity)),
+        ),
+        (
+            "trigger without entity",
+            insert("trigger", Some(automation), Some("DAILY_SWEEP"), None),
+        ),
+        (
+            "trigger with an unknown kind",
+            insert("trigger", Some(automation), Some("WEEKLY"), Some(entity)),
+        ),
+        (
+            "chat carrying a trigger kind",
+            insert("chat", None, Some("DAILY_SWEEP"), None),
+        ),
+        (
+            "chat carrying an automation",
+            insert("chat", Some(automation), None, None),
+        ),
+    ] {
+        let outcome = dedicated
+            .execute(Statement::from_string(DbBackend::Postgres, sql))
+            .await;
+        let message = outcome.expect_err(label).to_string();
+        assert!(message.contains("ck_ai_runs_origin"), "{label}: {message}");
+    }
+}
+
+// Validates: Requirements 4.4: a trigger run found running or queued at boot is
+// left to the worker (its job lease owns it); a chat run is still failed or
+// re-executed by the sweep.
+#[tokio::test]
+async fn restart_recovery_leaves_trigger_runs_to_the_worker() {
+    let fx = setup("cpr_trigger_recover").await;
+    let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+    let (trigger_queued, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:queued",
+        json!({"date": "2026-11-19"}),
+    )
+    .await;
+    let (trigger_running, _) = new_trigger(
+        &fx,
+        &ctx,
+        TriggerKind::DailySweep,
+        "agent.run:daily:running",
+        json!({"date": "2026-11-20"}),
+    )
+    .await;
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        trigger_running.id,
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+
+    let convo = store::create_conversation(&fx.registry, &ctx, None)
+        .await
+        .unwrap();
+    let mut chat_ids = Vec::new();
+    for key in ["chat-queued", "chat-running"] {
+        let (chat, _) = store::create_run_and_message(
+            &fx.registry,
+            &ctx,
+            convo.id,
+            store::NewRun {
+                profile: None,
+                mode: RunMode::Ask,
+                provider_id: None,
+                model_id: None,
+                step_budget: 16,
+                tool_call_budget: 8,
+                token_budget: None,
+                deadline: None,
+                idempotency_key: Some(key.to_string()),
+            },
+            store::NewMessage {
+                run_id: None,
+                role: "user",
+                content: json!({"type": "text", "text": key}),
+                context_refs: json!([]),
+                attachment_ids: json!([]),
+                model_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        chat_ids.push(chat.id);
+    }
+    store::transition_run(
+        &fx.registry,
+        &ctx,
+        chat_ids[1],
+        &[RunStatus::Queued],
+        RunStatus::Running,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("queued to running");
+
+    let dedicated = fx
+        .registry
+        .dedicated_tenant_pool_connection()
+        .await
+        .unwrap();
+    dedicated
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE \"{}\".ai_runs SET started_at = NOW() - INTERVAL '1 hour', \
+                 updated_at = NOW() - INTERVAL '1 hour'",
+                fx.schema
+            ),
+        ))
+        .await
+        .unwrap();
+
+    let plan = store::recover_after_boot(&fx.registry, &ctx, chrono::Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.queued.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![chat_ids[0]],
+        "only the chat run is re-executed"
+    );
+    assert_eq!(plan.interrupted, vec![chat_ids[1]]);
+
+    let status = |id| {
+        let registry = fx.registry.clone();
+        let ctx = ctx.clone();
+        async move { store::get_run(&registry, &ctx, id).await.unwrap().status }
+    };
+    assert_eq!(status(trigger_queued.id).await, RunStatus::Queued);
+    assert_eq!(status(trigger_running.id).await, RunStatus::Running);
+    assert_eq!(status(chat_ids[1]).await, RunStatus::Failed);
+    assert_eq!(status(chat_ids[0]).await, RunStatus::Queued);
 }

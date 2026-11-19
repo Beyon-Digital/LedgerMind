@@ -40,6 +40,71 @@ impl RunMode {
     }
 }
 
+/// Where a run came from. A chat run starts from a person's message and its
+/// continuations are driven by the API process that handled the click; a
+/// trigger run is started by the platform and every model turn of it runs in
+/// the worker (Phase 2c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunOrigin {
+    Chat,
+    Trigger,
+}
+
+impl RunOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RunOrigin::Chat => "chat",
+            RunOrigin::Trigger => "trigger",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "chat" => Some(RunOrigin::Chat),
+            "trigger" => Some(RunOrigin::Trigger),
+            _ => None,
+        }
+    }
+}
+
+/// What started a trigger run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TriggerKind {
+    /// A document was parsed into a supplier bill or receipt.
+    DocumentRegistered,
+    /// A bank import committed.
+    BankImportCommitted,
+    /// The daily sweep of overdue and aging work.
+    DailySweep,
+}
+
+impl TriggerKind {
+    pub const ALL: [TriggerKind; 3] = [
+        TriggerKind::DocumentRegistered,
+        TriggerKind::BankImportCommitted,
+        TriggerKind::DailySweep,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TriggerKind::DocumentRegistered => "DOCUMENT_REGISTERED",
+            TriggerKind::BankImportCommitted => "BANK_IMPORT_COMMITTED",
+            TriggerKind::DailySweep => "DAILY_SWEEP",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "DOCUMENT_REGISTERED" => Some(TriggerKind::DocumentRegistered),
+            "BANK_IMPORT_COMMITTED" => Some(TriggerKind::BankImportCommitted),
+            "DAILY_SWEEP" => Some(TriggerKind::DailySweep),
+            _ => None,
+        }
+    }
+}
+
 /// Durable run lifecycle. A run is terminal iff `finished_at` is set;
 /// `status` mirrors that rule (terminal vocab below).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +314,21 @@ pub struct Run {
     pub error: Option<Value>,
     pub idempotency_key: Option<String>,
     pub proposed_by_user_id: Uuid,
+    /// Where the run came from. Decides who drives its continuations: the API
+    /// process for chat, the worker (through an `agent.run` job) for trigger.
+    pub origin: RunOrigin,
+    /// The automation row that authorised a trigger run; `None` for chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_kind: Option<TriggerKind>,
+    /// The entity a trigger run is scoped to (the job's entity).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_entity_id: Option<Uuid>,
+    /// The ids the trigger pinned (for example the evidence version and the
+    /// parser's extraction run). Never model output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger_subject: Option<Value>,
     /// The agent profile this run executes under (Phase 2b). Chosen when the
     /// run starts, persisted, and the only source reach tools are offered,
     /// staged, approved and executed against. `None` = no reach tools.

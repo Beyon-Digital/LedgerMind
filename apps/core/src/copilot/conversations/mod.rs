@@ -6,10 +6,13 @@
 //! `runner` is the provider-neutral run loop (model → tools → proposals →
 //! resume); `stream` coalesces streamed model text into durable
 //! `message.delta` events; `fanout` is the in-process event fanout the SSE endpoint
-//! subscribes to after replaying durable events from SQL.
+//! subscribes to after replaying durable events from SQL; `dispatch` decides,
+//! by run origin, whether a continuation is spawned by the API (chat) or
+//! enqueued for the worker (trigger).
 
 pub mod attachments;
 pub mod context;
+pub mod dispatch;
 pub mod fanout;
 pub mod prompt;
 pub mod runner;

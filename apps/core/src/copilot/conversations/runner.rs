@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::auth::TenantContext;
 use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
+use crate::copilot::conversations::dispatch::{self, Dispatch};
 use crate::copilot::conversations::fanout::Fanout;
 use crate::copilot::conversations::store;
 use crate::copilot::conversations::stream;
@@ -398,8 +399,39 @@ impl RunnerEngine {
         // Phase 2b: reach tools come ONLY from the profile persisted on the run
         // row, filtered by the same predicate that gates staging and execution.
         let binding = ReachBinding::from_run(run.profile.as_deref(), run.mode);
-        if let Some(b) = &binding {
-            specs.extend(reach::gate::specs_for(b, reach_tools, &ctx.scopes));
+        // Phase 2c: a triggered run is offered only read-only tools and the one
+        // reach group its kind may stage from; every other write spec (for
+        // example submit_journal_entry) is dropped. The same kind bounds what
+        // may be staged below.
+        let trigger_kind = run
+            .trigger_kind
+            .filter(|_| run.origin == RunOrigin::Trigger);
+        match run.origin {
+            RunOrigin::Chat => {
+                if let Some(b) = &binding {
+                    specs.extend(reach::gate::specs_for(b, reach_tools, &ctx.scopes));
+                }
+            }
+            RunOrigin::Trigger => {
+                let Some(kind) = trigger_kind else {
+                    return fail_run(
+                        registry,
+                        ctx,
+                        fanout,
+                        run_id,
+                        error_code::INTERNAL,
+                        "a trigger run has no trigger kind",
+                    )
+                    .await;
+                };
+                specs = dispatch::trigger_tool_filter(
+                    kind,
+                    specs,
+                    reach_tools,
+                    binding.as_ref(),
+                    &ctx.scopes,
+                );
+            }
         }
         let adapters: Vec<Arc<dyn rig::tool::ToolDyn>> = specs
             .iter()
@@ -634,6 +666,8 @@ impl RunnerEngine {
                         t.name() == name.as_str()
                             && reach::gate::check(b, *t).is_ok()
                             && ctx.scopes.iter().any(|s| s == t.required_scope())
+                            && trigger_kind
+                                .is_none_or(|kind| dispatch::trigger_reach_permits(kind, *t))
                     })
                 });
                 let reach_stage = match (&binding, reach_tool) {
@@ -652,7 +686,7 @@ impl RunnerEngine {
                             ctx,
                             staged,
                             b,
-                            crate::finance::copilot::act_gate::Origin::Human,
+                            dispatch::stage_origin(run.origin),
                         )
                         .await
                         {
@@ -1054,6 +1088,7 @@ impl RunnerEngine {
                         won.tool_call_id,
                         json!({"error": "denied", "scope": required}),
                         provider_call_id,
+                        dispatch::Event::Approve,
                     )
                     .await?;
                 return Err(ResolveError::Denied(required.to_string()));
@@ -1140,6 +1175,7 @@ impl RunnerEngine {
                     claimed.tool_call_id,
                     result_payload,
                     provider_call_id,
+                    dispatch::Event::Approve,
                 )
                 .await?;
         } else {
@@ -1153,6 +1189,7 @@ impl RunnerEngine {
                     won.tool_call_id,
                     json!({"error": "rejected_by_user"}),
                     provider_call_id,
+                    dispatch::Event::Reject,
                 )
                 .await?;
         }
@@ -1187,6 +1224,18 @@ async fn invoke_proposal(
         if let Err(e) = reach::gate::check(&binding, reach_tool) {
             return Err(tools::ToolError::Service(format!("refused: {e}")));
         }
+        // A triggered run may only execute what its kind may stage, whatever
+        // was parked: the origin and kind come from the RUN ROW.
+        if let Some(kind) = run
+            .trigger_kind
+            .filter(|_| run.origin == RunOrigin::Trigger)
+        {
+            if !dispatch::trigger_reach_permits(kind, reach_tool) {
+                return Err(tools::ToolError::Service(
+                    "refused: the trigger may not run this tool".to_string(),
+                ));
+            }
+        }
         let parked = tools::ParkedBinding::from_target(target);
         return tools::invoke_reach(
             registry,
@@ -1196,6 +1245,7 @@ async fn invoke_proposal(
             payload,
             parked.as_ref(),
             execution_id,
+            dispatch::execute_origin(run.origin),
         )
         .await;
     }
@@ -1836,6 +1886,7 @@ impl Spawned {
                     proposal.tool_call_id,
                     json!({"error": error_code::INTERRUPTED, "detail": "write outcome was not recorded before restart — verify state before retrying"}),
                     None,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await;
         }
@@ -1900,6 +1951,7 @@ impl Spawned {
                     execution.tool_call_id,
                     execution.result.clone().unwrap_or(Value::Null),
                     None,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await?;
             }
@@ -1978,6 +2030,7 @@ impl Spawned {
                     execution.tool_call_id,
                     payload,
                     provider_call_id,
+                    dispatch::Event::StrandedApproval,
                 )
                 .await?;
             }
@@ -2002,12 +2055,14 @@ impl Spawned {
             for event in &item.events {
                 self.fanout.publish(event);
             }
-            let mut spawned = self.clone();
-            spawned.ctx = self.owner_ctx(item.owner_user_id);
-            let run_id = item.proposal.run_id;
-            tokio::spawn(async move {
-                spawned.execute(run_id).await;
-            });
+            if item.dispatch == Dispatch::Spawn {
+                let mut spawned = self.clone();
+                spawned.ctx = self.owner_ctx(item.owner_user_id);
+                let run_id = item.proposal.run_id;
+                tokio::spawn(async move {
+                    spawned.execute(run_id).await;
+                });
+            }
         }
         true
     }
@@ -2022,6 +2077,7 @@ impl Spawned {
         tool_call_id: Uuid,
         result: Value,
         provider_call_id: Option<String>,
+        why: dispatch::Event,
     ) -> Result<(), ResolveError> {
         let run = store::get_run(&self.registry, &self.ctx, run_id)
             .await
@@ -2044,16 +2100,21 @@ impl Spawned {
                 attachment_ids: json!([]),
                 model_id: None,
             },
+            why,
         )
         .await
         .map_err(ResolveError::Store)?
         {
-            store::ResumeOutcome::Resumed(_run, event) => {
+            store::ResumeOutcome::Resumed(_run, event, how) => {
                 self.fanout.publish(&event);
-                let engine = self.clone();
-                tokio::spawn(async move {
-                    engine.execute(run_id).await;
-                });
+                // A chat run's next turn runs here; a trigger run's job was
+                // enqueued with the resume and the worker lane runs it.
+                if how == Dispatch::Spawn {
+                    let engine = self.clone();
+                    tokio::spawn(async move {
+                        engine.execute(run_id).await;
+                    });
+                }
             }
             store::ResumeOutcome::CancelRequested(_run) => {
                 // Honor the recorded request: settle already committed the

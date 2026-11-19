@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::TenantContext;
+use crate::copilot::conversations::dispatch::{self, Dispatch};
 use crate::copilot::conversations::types::*;
 use crate::copilot::errors::CopilotStoreError;
 use crate::db::{self, DbRegistry};
@@ -158,9 +159,29 @@ fn message_from(row: &sea_orm::QueryResult) -> Result<Message> {
     })
 }
 
+fn tenant_uuid(ctx: &TenantContext) -> Result<Uuid> {
+    Uuid::parse_str(&ctx.tenant_id).map_err(|e| storage_err(format!("tenant_id not a uuid: {e}")))
+}
+
+fn opt_uuid_col(row: &sea_orm::QueryResult, key: &str) -> Result<Option<Uuid>> {
+    row.try_get::<Option<String>>("", key)
+        .map_err(db_err)?
+        .map(|s| Uuid::parse_str(&s).map_err(|e| storage_err(e.to_string())))
+        .transpose()
+}
+
 fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
     let status_raw: String = row.try_get("", "status").map_err(db_err)?;
     let mode_raw: String = row.try_get("", "mode").map_err(db_err)?;
+    let origin_raw: String = row.try_get("", "origin").map_err(db_err)?;
+    let trigger_kind = row
+        .try_get::<Option<String>>("", "trigger_kind")
+        .map_err(db_err)?
+        .map(|raw| {
+            TriggerKind::parse(&raw)
+                .ok_or_else(|| storage_err(format!("unknown trigger kind {raw}")))
+        })
+        .transpose()?;
     Ok(Run {
         id: Uuid::parse_str(&row.try_get::<String>("", "id").map_err(db_err)?)
             .map_err(|e| storage_err(e.to_string()))?,
@@ -208,6 +229,12 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
                 .map_err(db_err)?,
         )
         .map_err(|e| storage_err(e.to_string()))?,
+        origin: RunOrigin::parse(&origin_raw)
+            .ok_or_else(|| storage_err(format!("unknown run origin {origin_raw}")))?,
+        automation_id: opt_uuid_col(row, "automation_id")?,
+        trigger_kind,
+        trigger_entity_id: opt_uuid_col(row, "trigger_entity_id")?,
+        trigger_subject: opt_json(row, "trigger_subject")?,
         profile: row
             .try_get::<Option<String>>("", "profile")
             .map_err(db_err)?,
@@ -343,6 +370,8 @@ const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id
      tool_call_budget, token_budget::bigint AS token_budget, tokens_used::bigint AS tokens_used, \
      steps_used, deadline, error, \
      idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, profile, \
+     origin, automation_id::text AS automation_id, trigger_kind, \
+     trigger_entity_id::text AS trigger_entity_id, trigger_subject, \
      cancellation_requested_at, started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
@@ -367,6 +396,8 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.tool_call_budget, r.token_budget::bigint AS token_budget, \
      r.tokens_used::bigint AS tokens_used, r.steps_used, r.deadline, r.error, \
      r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, r.profile, \
+     r.origin, r.automation_id::text AS automation_id, r.trigger_kind, \
+     r.trigger_entity_id::text AS trigger_entity_id, r.trigger_subject, \
      r.cancellation_requested_at, r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
     "e.run_id::text AS run_id, e.sequence::bigint AS sequence, e.event_type, e.data, e.created_at";
@@ -1042,6 +1073,160 @@ pub async fn create_run(
     .await
 }
 
+/// A run the platform starts, not a person (Phase 2c). The conversation belongs
+/// to the run-as user: the `ctx` passed to [`create_trigger_run`].
+#[derive(Debug, Clone)]
+pub struct NewTriggerRun {
+    /// The automation row that authorised the run.
+    pub automation_id: Uuid,
+    pub kind: TriggerKind,
+    /// The entity the run is scoped to (the `agent.run` job's entity).
+    pub entity_id: Uuid,
+    /// The ids the trigger pinned (never model output).
+    pub subject: Value,
+    /// The `agent.run` job's dedupe key. The conversation id and the run's
+    /// idempotency key both derive from it, so a job claimed twice after a
+    /// lease expiry reaches the same conversation and the same run.
+    pub dedupe_key: String,
+}
+
+/// Create a trigger-origin run, its conversation and its initiating message in
+/// one transaction. Idempotent on `dedupe_key`: a second call returns the
+/// existing run with `created = false` and writes nothing. Mode, profile and
+/// the fixed budgets come from `dispatch`; the deadline starts now. The run is
+/// `queued`: the worker lane executes it, and restart recovery never does.
+pub async fn create_trigger_run(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    new: NewTriggerRun,
+) -> Result<(Run, bool)> {
+    let owner = owner_uuid(ctx)?;
+    let tenant = tenant_uuid(ctx)?;
+    let conversation_id = dispatch::trigger_conversation_id(&tenant, &new.dedupe_key);
+    let run_id = Uuid::new_v4();
+    let message_id = Uuid::new_v4();
+    let kind = new.kind;
+    let budgets = dispatch::TRIGGER_BUDGETS;
+    let mode = dispatch::kind_mode(kind);
+    let profile = dispatch::kind_profile(kind).map(str::to_string);
+    let context_refs = dispatch::kind_context_refs(kind, &new.subject);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            crate::db::observe::execute(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "INSERT INTO ai_conversations (id, owner_user_id, title) \
+                     VALUES ($1::uuid, $2::uuid, $3) ON CONFLICT (id) DO NOTHING",
+                    [
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                        dispatch::kind_title(kind).into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let inserted = crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    format!(
+                        "INSERT INTO ai_runs \
+                         (id, conversation_id, status, mode, step_budget, tool_call_budget, \
+                          token_budget, deadline, idempotency_key, proposed_by_user_id, \
+                          profile, origin, automation_id, trigger_kind, trigger_entity_id, \
+                          trigger_subject) \
+                         SELECT $1::uuid, c.id, 'queued', $2, $3, $4, $5, \
+                                NOW() + $6::bigint * INTERVAL '1 second', $7, \
+                                c.owner_user_id, $8, 'trigger', $9::uuid, $10, $11::uuid, \
+                                $12::jsonb \
+                         FROM ai_conversations c \
+                         WHERE c.id = $13::uuid AND c.owner_user_id = $14::uuid \
+                         ON CONFLICT (conversation_id, idempotency_key) \
+                             WHERE idempotency_key IS NOT NULL \
+                         DO NOTHING \
+                         RETURNING {RUN_COLS}"
+                    ),
+                    [
+                        run_id.to_string().into(),
+                        mode.as_str().into(),
+                        budgets.step_budget.into(),
+                        budgets.tool_call_budget.into(),
+                        budgets.token_budget.into(),
+                        budgets.deadline_secs.into(),
+                        new.dedupe_key.clone().into(),
+                        profile.into(),
+                        new.automation_id.to_string().into(),
+                        kind.as_str().into(),
+                        new.entity_id.to_string().into(),
+                        sjson(new.subject.clone()),
+                        conversation_id.to_string().into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?;
+            let (run, created) = match inserted {
+                Some(row) => (run_from(&row)?, true),
+                None => {
+                    let row = crate::db::observe::query_one(
+                        tx,
+                        Statement::from_sql_and_values(
+                            DbBackend::Postgres,
+                            format!(
+                                "SELECT {RUN_COLS_R} FROM ai_runs r \
+                                 JOIN ai_conversations c ON c.id = r.conversation_id \
+                                 WHERE r.conversation_id = $1::uuid \
+                                 AND r.idempotency_key = $2 \
+                                 AND c.owner_user_id = $3::uuid"
+                            ),
+                            [
+                                conversation_id.to_string().into(),
+                                new.dedupe_key.clone().into(),
+                                owner.to_string().into(),
+                            ],
+                        ),
+                    )
+                    .await
+                    .map_err(db_err)?
+                    .ok_or_else(|| not_found(format!("trigger run {}", new.dedupe_key)))?;
+                    (run_from(&row)?, false)
+                }
+            };
+            if created {
+                crate::db::observe::execute(
+                    tx,
+                    Statement::from_sql_and_values(
+                        DbBackend::Postgres,
+                        "INSERT INTO ai_messages \
+                         (id, conversation_id, run_id, role, content, context_refs, \
+                          attachment_ids) \
+                         VALUES ($1::uuid, $2::uuid, $3::uuid, 'user', $4::jsonb, \
+                                 $5::jsonb, '[]'::jsonb)",
+                        [
+                            message_id.to_string().into(),
+                            conversation_id.to_string().into(),
+                            run.id.to_string().into(),
+                            sjson(json!({
+                                "type": "trigger",
+                                "kind": kind.as_str(),
+                                "text": dispatch::kind_instruction(kind),
+                            })),
+                            sjson(context_refs),
+                        ],
+                    ),
+                )
+                .await
+                .map_err(db_err)?;
+            }
+            Ok((run, created))
+        })
+    })
+    .await
+}
+
 /// Fetch one run scoped to the acting owner (via its conversation).
 pub async fn get_run(registry: &DbRegistry, ctx: &TenantContext, run_id: Uuid) -> Result<Run> {
     let owner = owner_uuid(ctx)?;
@@ -1294,10 +1479,14 @@ pub async fn recover_after_boot(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
+                    // Chat only: a trigger run's job lease owns it, and the
+                    // worker's reclaim rule (not an API process) decides its
+                    // fate after a restart.
                     "UPDATE ai_runs SET status = 'failed', \
                          error = '{\"code\":\"interrupted\"}'::jsonb, \
                          finished_at = NOW(), updated_at = NOW() \
-                     WHERE status = 'running' AND updated_at < $1::timestamptz \
+                     WHERE status = 'running' AND origin = 'chat' \
+                     AND updated_at < $1::timestamptz \
                      RETURNING id::text AS id",
                     [sval(boot)],
                 ),
@@ -1490,7 +1679,8 @@ pub async fn recover_after_boot(
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     "SELECT id::text AS id FROM ai_runs \
-                     WHERE status = 'queued' AND started_at < $1::timestamptz \
+                     WHERE status = 'queued' AND origin = 'chat' \
+                     AND started_at < $1::timestamptz \
                      ORDER BY started_at ASC",
                     [sval(boot)],
                 ),
@@ -3089,8 +3279,10 @@ pub async fn fail_run_with_event(
 
 /// What `resume_run_with_tool_result` decided.
 pub enum ResumeOutcome {
-    /// Run is `running` again; carries the committed `run.resumed` event.
-    Resumed(Run, RunEvent),
+    /// Run is `running` again; carries the committed `run.resumed` event and
+    /// how it continues: spawned by the caller (chat) or already enqueued as an
+    /// `agent.run` job in the same commit (trigger).
+    Resumed(Run, RunEvent, Dispatch),
     /// The run was already terminal (cancel/fail won first) — nothing was
     /// persisted; the tool result must NOT be replayed to the model.
     Terminal,
@@ -3103,15 +3295,22 @@ pub enum ResumeOutcome {
 /// `awaiting_approval | executing → running`, persist the provider-visible
 /// tool_result message, and commit the `run.resumed` event — one tx
 /// (P0 §I/§J). The transcript row is part of the same commit, so the model
-/// can never observe a resume without its tool result being replayable.
+/// can never observe a resume without its tool result being replayable. For a
+/// trigger run the continuation `agent.run` job commits in the same
+/// transaction (`event` decides how, through `dispatch::route`), so a resumed
+/// trigger run can never exist without the job that will run it. The run's
+/// deadline is NOT touched here: the worker lane resets it when it claims the
+/// job, because a reset made now would still expire while the job queues.
 pub async fn resume_run_with_tool_result(
     registry: &DbRegistry,
     ctx: &TenantContext,
     run_id: Uuid,
     conversation_id: Uuid,
     tool_result_message: NewMessage,
+    event: dispatch::Event,
 ) -> Result<ResumeOutcome> {
     let owner = owner_uuid(ctx)?;
+    let tenant = tenant_uuid(ctx)?;
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let run_row = crate::db::observe::query_one(
@@ -3158,13 +3357,35 @@ pub async fn resume_run_with_tool_result(
                 return Ok(ResumeOutcome::Terminal);
             };
             insert_message_tx(tx, conversation_id, &tool_result_message).await?;
-            let event =
+            let resumed =
                 insert_event_tx(tx, run_id, run.last_sequence, event::RUN_RESUMED, json!({}))
                     .await?;
-            Ok(ResumeOutcome::Resumed(run, event))
+            let how = continue_run_tx(tx, &tenant, &run, event).await?;
+            Ok(ResumeOutcome::Resumed(run, resumed, how))
         })
     })
     .await
+}
+
+/// Decide how a just-resumed run continues, inside the resume's transaction. A
+/// chat run is spawned by the caller after commit. A trigger run's continuation
+/// job is enqueued here, so it commits or rolls back with the state change.
+async fn continue_run_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    tenant: &Uuid,
+    run: &Run,
+    event: dispatch::Event,
+) -> Result<Dispatch> {
+    let how = dispatch::route(run.origin, event)
+        .ok_or_else(|| storage_err(format!("{event:?} does not continue a run")))?;
+    if how == Dispatch::Enqueued {
+        let job = dispatch::continuation_job(run)
+            .ok_or_else(|| storage_err("a trigger run has no entity to enqueue under"))?;
+        crate::finance::jobs::queue::enqueue(tx, tenant, &job)
+            .await
+            .map_err(|e| storage_err(format!("enqueue agent.run: {}: {}", e.code(), e.reason())))?;
+    }
+    Ok(how)
 }
 
 /// Insert one message inside an existing transaction (message + the
@@ -3260,6 +3481,9 @@ pub struct ExpiredWork {
     /// proposal.expired + run.resumed in committed sequence order — the
     /// engine publishes them to live subscribers after the sweep commits.
     pub events: Vec<RunEvent>,
+    /// Chat: the engine spawns the next turn. Trigger: the continuation job
+    /// was enqueued in the sweep's own transaction.
+    pub dispatch: Dispatch,
 }
 
 /// Sweep proposals whose `expires_at` has elapsed: `pending` AND
@@ -3273,6 +3497,7 @@ pub async fn sweep_expired_proposals(
     registry: &DbRegistry,
     ctx: &TenantContext,
 ) -> Result<Vec<ExpiredWork>> {
+    let tenant = tenant_uuid(ctx)?;
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let rows = crate::db::observe::query_all(
@@ -3406,11 +3631,13 @@ pub async fn sweep_expired_proposals(
                     )
                     .await?,
                 );
+                let how = continue_run_tx(tx, &tenant, &run, dispatch::Event::Expiry).await?;
                 out.push(ExpiredWork {
                     proposal,
                     owner_user_id: owner,
                     conversation_id,
                     events,
+                    dispatch: how,
                 });
             }
             Ok(out)

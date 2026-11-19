@@ -78,8 +78,13 @@ pub enum Origin {
     Rest,
     /// MCP `tools/call` — no person decided.
     Mcp,
-    /// A triggered or scheduled run — no person decided.
+    /// A triggered or scheduled run at stage time: the write is being
+    /// evaluated against policy and no person has decided yet.
     Trigger,
+    /// A person approved a write a triggered run staged. Their click is the
+    /// human decision, exactly as for chat, recorded on the TRIGGER channel so
+    /// policy rules and the audit trail still see where it came from.
+    TriggerApproved,
 }
 
 impl Origin {
@@ -89,13 +94,13 @@ impl Origin {
             Origin::Human => "CHAT",
             Origin::Rest => "REST",
             Origin::Mcp => "MCP",
-            Origin::Trigger => "TRIGGER",
+            Origin::Trigger | Origin::TriggerApproved => "TRIGGER",
         }
     }
 
     /// A person's decision was already captured for this dispatch.
     pub fn has_human_decision(self) -> bool {
-        matches!(self, Origin::Human)
+        matches!(self, Origin::Human | Origin::TriggerApproved)
     }
 }
 
@@ -1767,7 +1772,11 @@ mod tests {
         assert_eq!(Origin::Rest.channel_fact(), "REST");
         assert_eq!(Origin::Mcp.channel_fact(), "MCP");
         assert_eq!(Origin::Trigger.channel_fact(), "TRIGGER");
+        assert_eq!(Origin::TriggerApproved.channel_fact(), "TRIGGER");
         assert!(Origin::Human.has_human_decision());
+        assert!(Origin::TriggerApproved.has_human_decision());
         assert!(!Origin::Rest.has_human_decision());
+        assert!(!Origin::Mcp.has_human_decision());
+        assert!(!Origin::Trigger.has_human_decision());
     }
 }

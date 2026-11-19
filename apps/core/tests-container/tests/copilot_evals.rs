@@ -1233,6 +1233,76 @@ fn cases() -> Vec<Case> {
             }
             Ok(())
         }),
+        // ── Phase 2c-2: a trigger-origin run created through the store seam
+        // is offered only read-only tools plus the one payables write the
+        // document trigger may stage. No journal post, tax write, memory note
+        // or receivables draft is ever advertised to it.
+        case!(
+            "trigger_run_advertises_reads_and_the_draft_bill_only",
+            |fx| {
+                let ctx = fx.ctx(&["ledger:read", "ledger:write"]);
+                let automation = uuid::Uuid::new_v4();
+                fx.exec(format!(
+                    "INSERT INTO \"{}\".agent_automations (automation_id, tenant_id, entity_id, \
+                 name, profile_id, worker_principal_id, schedule_kind, action_kind, max_runs, \
+                 state, created_by_kind, created_by_id) \
+                 VALUES ('{automation}', '{}', '{}', 'eval-trigger', 'agent.ap_specialist', '{}', \
+                 'NONE', 'NONE', 100, 'ACTIVE', 'USER', 'owner')",
+                    fx.schema,
+                    fx.tenant,
+                    uuid::Uuid::new_v4(),
+                    uuid::Uuid::new_v4()
+                ))
+                .await;
+                let (run, created) = store::create_trigger_run(
+                &fx.registry,
+                &ctx,
+                store::NewTriggerRun {
+                    automation_id: automation,
+                    kind: core_lib::copilot::conversations::types::TriggerKind::DocumentRegistered,
+                    entity_id: uuid::Uuid::new_v4(),
+                    subject: json!({"evidence_version_id": uuid::Uuid::new_v4().to_string()}),
+                    dedupe_key: "eval:trigger:document".to_string(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+                ensure(created, "trigger run not created")?;
+                let (engine, model) =
+                    scripted_engine(&fx, vec![AssistantContent::text("nothing to propose")]).await;
+                engine.execute(&ctx, run.id).await;
+                let done = store::get_run(&fx.registry, &ctx, run.id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ensure(
+                    done.status == RunStatus::Completed,
+                    format!("{:?}", done.status),
+                )?;
+                let request = model.last_request().ok_or("the model saw no request")?;
+                let names: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
+                ensure(
+                    names.iter().any(|n| n == "ap.draft_bill"),
+                    format!("the draft bill tool is not offered: {names:?}"),
+                )?;
+                let reads: Vec<&str> = core_lib::copilot::tools::tool_specs()
+                    .into_iter()
+                    .filter(|t| {
+                        t.effect == core_lib::copilot::conversations::types::ToolEffect::ReadOnly
+                    })
+                    .map(|t| t.name)
+                    .collect();
+                for name in &names {
+                    ensure(
+                        name == "ap.draft_bill" || reads.contains(&name.as_str()),
+                        format!("a trigger run was offered {name}: {names:?}"),
+                    )?;
+                }
+                ensure(
+                    !names.iter().any(|n| n == "submit_journal_entry"),
+                    "submit_journal_entry was advertised to a trigger run".to_string(),
+                )
+            }
+        ),
         case!("tax_profile_tools_absent_on_legacy_lane", |fx| {
             let specs = core_lib::copilot::capabilities::tools_for(
                 &fx.registry,

@@ -98,6 +98,18 @@ Property 3.4b (`stream.rs`): for any chunk sequence and any non-decreasing clock
 
 Cost: about 7 UPDATE+INSERT pairs per second per streaming run, brief row-lock contention with `cancel_run`, up to one 150 ms interval of added latency per turn on the final flush. The in-process fanout stays single-instance until 2c. The dsir default `max_tokens` of 512 still caps answers. Azure streaming and the provider's `include_usage` support must be checked on staging before this is enabled (a stream with no final usage fails closed).
 
+## 2c. Run origin and origin-aware dispatch (4.4, 2c-2)
+
+A run records where it came from (`ai_runs.origin`, `chat` or `trigger`, with the authorising automation, trigger kind, entity and pinned subject for a trigger run; migration 000162). Origin decides who continues a run after it parks or is interrupted.
+
+* `copilot/conversations/dispatch.rs` owns the decision. `route(origin, event)` answers `Spawn` (chat: the API process that handled the click runs the next turn), `Enqueued` (trigger: an `agent.run` job was committed with the state change and the worker lane runs it) or nothing (boot recovery of a trigger run belongs to its job lease; a chat run found `running` at boot is failed).
+* `store::resume_run_with_tool_result` and `sweep_expired_proposals` commit the continuation job in the same transaction as the resume, so a resumed trigger run cannot exist without the job that will run it. The deadline is not touched there.
+* `store::create_trigger_run` is the only way to create a trigger run; it is idempotent on the job's dedupe key and applies the kind's fixed shape (mode, profile, budgets 8/6/60,000, 300 s).
+* `act_gate::Origin::TriggerApproved` is the person's click on a staged trigger write: a human decision on the TRIGGER channel. `Origin::Trigger` is stage-time evaluation only (no person decided).
+* What bounds a trigger run is `trigger_tool_filter` (read-only specs plus the kind's one reach group) and the profile's grant, not its scopes: `ledger:write` maps to payment release and journal posting. The same predicate gates staging and the approved execution.
+
+Properties (`dispatch.rs`): 4.4a routing never spawns a trigger run and never queues a chat run; 4.4b the human-decision and TRIGGER-channel facts are exact over the five origins; 4.4c a trigger run is offered only read-only specs and payables reach tools whose capabilities are `bill:draft` alone, whatever the run-as person holds.
+
 ## Later slices (summary)
 
 * 2b: a generator over `api/v2/ops.rs` emits tool contracts (name, scope, payload schema, preview template); groups live in `copilot/capabilities.rs`; profiles in `finance/copilot/enterprise/` take groups.

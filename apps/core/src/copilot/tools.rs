@@ -468,12 +468,15 @@ impl ParkedBinding {
     }
 }
 
-/// Execute an approved reach write (a chat proposal a person approved).
+/// Execute an approved reach write (a proposal a person approved). `origin`
+/// is derived from the RUN ROW by the caller (`dispatch::execute_origin`): a
+/// chat approval runs as Human, a triggered run's approval as TriggerApproved.
 ///
 /// The parked payload is the NORMALISED payload the person saw. It is staged
 /// again from scratch, and the digest and facts hash must equal what was parked:
 /// a click authorises exactly what was shown or nothing (`preview_stale`). Then
 /// the write runs through the governed gate with the person's decision.
+#[allow(clippy::too_many_arguments)]
 pub async fn invoke_reach(
     registry: &DbRegistry,
     ctx: &TenantContext,
@@ -482,6 +485,7 @@ pub async fn invoke_reach(
     parked_payload: Value,
     parked: Option<&ParkedBinding>,
     execution_id: Uuid,
+    origin: Origin,
 ) -> Result<ToolInvocation, ToolError> {
     let name = tool.name();
     let scope = tool.required_scope();
@@ -581,16 +585,10 @@ pub async fn invoke_reach(
     if staged.facts_hash() != parked.facts_hash {
         return Ok(stale("preview_stale:facts_changed"));
     }
-    let submit = command_gate::submit_reach(
-        registry,
-        ctx,
-        &staged,
-        binding,
-        Some(execution_id),
-        Origin::Human,
-    )
-    .await
-    .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
+    let submit =
+        command_gate::submit_reach(registry, ctx, &staged, binding, Some(execution_id), origin)
+            .await
+            .map_err(|e: CopilotStoreError| ToolError::Service(e.to_string()))?;
     let deduplicated = submit.act.as_ref().map(|a| a.deduplicated).unwrap_or(false);
     let business_ids = submit
         .act
