@@ -315,6 +315,18 @@ export interface AutomationRead {
   state: string;
   runs_count: number;
   next_due_at: string | null;
+  /** `TOOL_READ`, `TOOL_PREVIEW`, `AGENT_RUN` or `NONE`. */
+  action_kind: string;
+  /** The typed action payload; an agent run holds `{trigger, daily_cap}`. */
+  action: Record<string, unknown>;
+  max_runs: number;
+  /** Compare-and-set token every state change must send back. */
+  row_version: number;
+  /** The person an agent run acts as (whoever turned it on); null otherwise. */
+  run_as_user_id: string | null;
+  /** The UTC day `runs_today` counts, and runs queued on it. */
+  runs_day: string | null;
+  runs_today: number;
 }
 
 export async function listAutomations(options: CallOptions = {}): Promise<AutomationRead[]> {

@@ -2420,3 +2420,88 @@ async fn v2_gst_drafts_are_versioned_idempotent_and_review_only() {
         .await
         .is_err());
 }
+
+/// The exact wire the web panel sends: a trigger is registered with no worker
+/// principal, turned on by the person calling (who becomes the person it acts
+/// as), read back, paused, and a stale version is a conflict.
+#[tokio::test]
+async fn v2_triggers_are_turned_on_and_paused_through_the_public_surface() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2-triggers").await else {
+        return;
+    };
+    let register = json!({
+        "name": "AI trigger: documents you upload",
+        "profile_id": "agent.ap_specialist",
+        "book_id": null,
+        "schedule_kind": "EVENT",
+        "schedule": {},
+        "action_kind": "AGENT_RUN",
+        "action": {"trigger": "DOCUMENT_REGISTERED", "daily_cap": 50},
+        "approval_mode": "REQUIRED",
+        "max_runs": 10000,
+    });
+    let (status, body) = cmd(
+        &fx,
+        "agent.automation.register",
+        "trig-reg",
+        register.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let automation = &body["receipt"]["result"]["automation"];
+    assert_eq!(automation["state"], "NEEDS_REVIEW");
+    assert!(automation["worker_principal_id"].is_null());
+    let id = automation["automation_id"].as_str().unwrap().to_string();
+
+    // A worker principal on an agent run is refused.
+    let mut with_worker = register.clone();
+    with_worker["name"] = json!("other");
+    with_worker["worker_principal_id"] = json!(Uuid::new_v4());
+    let (status, _) = cmd(&fx, "agent.automation.register", "trig-worker", with_worker).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let stale = json!({"automation_id": id, "expect_version": 99});
+    let (status, _) = cmd(&fx, "agent.automation.activate", "trig-stale", stale).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let version = automation["row_version"].as_i64().unwrap();
+    let (status, body) = cmd(
+        &fx,
+        "agent.automation.activate",
+        "trig-on",
+        json!({"automation_id": id, "expect_version": version}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let on = &body["receipt"]["result"]["automation"];
+    assert_eq!(on["state"], "ACTIVE");
+    assert_eq!(on["run_as_user_id"], fx.owner.to_string());
+
+    // The list the panel reads carries what it renders.
+    let (status, list) = get(&fx, "/api/v2/finance/reads/copilot/list_automations").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let row = list["data"]["items"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["automation_id"] == json!(id)))
+        .expect("the trigger is listed");
+    assert_eq!(row["action_kind"], "AGENT_RUN");
+    assert_eq!(row["action"]["trigger"], "DOCUMENT_REGISTERED");
+    assert_eq!(row["run_as_user_id"], fx.owner.to_string());
+    assert_eq!(row["runs_today"], 0);
+    assert!(row["runs_day"].is_null());
+    assert_eq!(row["max_runs"], 10000);
+
+    let (status, body) = cmd(
+        &fx,
+        "agent.automation.suspend",
+        "trig-off",
+        json!({"automation_id": id, "expect_version": on["row_version"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["receipt"]["result"]["automation"]["state"],
+        "SUSPENDED"
+    );
+}

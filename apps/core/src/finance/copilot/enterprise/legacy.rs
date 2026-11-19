@@ -114,6 +114,7 @@ fn map_steps(steps: &serde_json::Value, unmapped: &mut Vec<String>) {
 fn map_action(
     action: &serde_json::Value,
     profile: &profiles::AgentProfile,
+    schedule_kind: ScheduleKind,
     unmapped: &mut Vec<String>,
 ) -> (ActionKind, serde_json::Value) {
     let obj = action.as_object();
@@ -145,7 +146,7 @@ fn map_action(
                 "tool_id": tool_id,
                 "args": payload.get("args").cloned().unwrap_or_else(|| json!({})),
             });
-            match super::schedules::validate_action(profile, kind, &mapped_action) {
+            match super::schedules::validate_action(profile, schedule_kind, kind, &mapped_action) {
                 Ok(()) => (kind, mapped_action),
                 Err(e) => {
                     unmapped.push(format!("action_unmapped:profile_denied:{}", e.reason()));
@@ -223,7 +224,7 @@ pub async fn import(
     let mut unmapped: Vec<String> = Vec::new();
     let (schedule_kind, schedule) = map_trigger(&legacy.trigger, &mut unmapped);
     map_steps(&legacy.steps, &mut unmapped);
-    let (action_kind, action) = map_action(&legacy.action, profile, &mut unmapped);
+    let (action_kind, action) = map_action(&legacy.action, profile, schedule_kind, &mut unmapped);
 
     let mapped = unmapped.is_empty();
     let state = if mapped {

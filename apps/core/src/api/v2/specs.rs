@@ -543,7 +543,7 @@ pub fn decode_newautomation_v(
     Ok(crate::finance::copilot::enterprise::NewAutomation {
         name: string_field(v, "name")?,
         profile_id: string_field(v, "profile_id")?,
-        worker_principal_id: uuid_field(v, "worker_principal_id")?,
+        worker_principal_id: opt_uuid_field(v, "worker_principal_id")?,
         book_id: opt_uuid_field(v, "book_id")?,
         schedule_kind: enum_field::<crate::finance::copilot::enterprise::ScheduleKind>(
             v,

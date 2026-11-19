@@ -300,6 +300,13 @@ export function readSessionAccessToken(): string | null {
     return null;
   }
 }
+/** The signed-in person's id as the API knows them (the same claim the server
+ * reads as the caller), or null when there is no session. Used only to tell
+ * "you" from someone else in a list; never sent anywhere. */
+export function sessionUserId(): string | null {
+  const token = readSessionAccessToken();
+  return token ? (jwtIdentity(token) ?? null) : null;
+}
 export function authSessionId(): string | null {
   if (!isLocalRuntime()) {
     try {

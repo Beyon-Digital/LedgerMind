@@ -18,3 +18,6 @@ pub mod grounding;
 pub mod presets;
 pub mod reach;
 pub mod sme;
+
+#[cfg(test)]
+mod trigger_properties;

@@ -40,6 +40,7 @@ Slices ship as separate pull requests in this order: 2a, 2b, 2d, 2c, 2e. 2b and 
 4.3 WHEN a daily sweep runs THEN it SHALL list overdue and upcoming items and queue exceptions for review.
 4.4 WHEN a run is triggered THEN it SHALL execute in the worker, not the API process, with progress events delivered across instances; a crash SHALL leave the run resumable or failed, never silently lost.
 4.5 WHEN the hosted image is built THEN OCR SHALL be enabled; email-in SHALL register attachments as documents for the sender's workspace only after the sender is verified.
+4.6 WHEN a person turns a trigger on THEN the runs it starts SHALL act as that person (membership re-checked on every run), SHALL be limited by a per-day cap and a lifetime run budget spent when a run is queued (a replayed event spends nothing), and no AI path SHALL register, activate or resume a trigger. Whatever a triggered run drafts SHALL wait for a person's approval.
 
 ## 2e. Accountability (B8)
 

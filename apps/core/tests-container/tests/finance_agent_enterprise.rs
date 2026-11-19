@@ -241,7 +241,7 @@ fn scan_automation(
     NewAutomation {
         name: name.to_string(),
         profile_id: profile.to_string(),
-        worker_principal_id: worker,
+        worker_principal_id: Some(worker),
         book_id: None,
         schedule_kind: ScheduleKind::Interval,
         schedule: json!({"every_secs": every_secs,
@@ -629,7 +629,7 @@ async fn emitted_preview_is_an_artifact_never_a_ledger_write() {
     let new = NewAutomation {
         name: "pay-prep".into(),
         profile_id: PROFILE_AP_SPECIALIST.to_string(),
-        worker_principal_id: ex.worker_principal_id,
+        worker_principal_id: Some(ex.worker_principal_id),
         book_id: Some(fx.book_id),
         schedule_kind: ScheduleKind::Once,
         schedule: json!({"at": "2026-06-01T00:00:00Z"}),

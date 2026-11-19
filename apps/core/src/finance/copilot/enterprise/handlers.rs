@@ -122,6 +122,11 @@ impl AutomationRunHandler {
         if row.cancel_requested {
             return Ok(json!({"skipped": "automation_cancel_requested"}));
         }
+        // An agent run is queued as `agent.run`, never as this handler's job;
+        // a row of that kind reaching here has nothing for this handler to do.
+        if row.action_kind == ActionKind::AgentRun {
+            return Ok(json!({"skipped": "action_agent_run"}));
+        }
         if row.action_kind == ActionKind::None {
             return Ok(json!({"skipped": "action_inert"}));
         }
@@ -133,7 +138,7 @@ impl AutomationRunHandler {
             code: vocab::FEATURE_UNAVAILABLE.to_string(),
             reason: format!("unknown_profile:{}", row.profile_id),
         })?;
-        schedules::validate_action(profile, row.action_kind, &row.action)
+        schedules::validate_action(profile, row.schedule_kind, row.action_kind, &row.action)
             .map_err(|e| failure_for(&e))?;
 
         // Resolve the pinned service principal — membership re-verified
@@ -144,9 +149,14 @@ impl AutomationRunHandler {
             correlation_id: Some(format!("agent-automation:{}", row.automation_id)),
             causation_id: job.causation_id.clone(),
         };
+        let worker_principal_id = row.worker_principal_id.ok_or_else(|| Failure {
+            class: FailureClass::Permanent,
+            code: vocab::FORBIDDEN.to_string(),
+            reason: "job_input_invalid:worker_principal_id".to_string(),
+        })?;
         let ctx = resolve_worker(
             self.registry.as_ref(),
-            row.worker_principal_id,
+            worker_principal_id,
             row.tenant_id,
             &selection,
         )

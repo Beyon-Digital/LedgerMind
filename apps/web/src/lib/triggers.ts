@@ -1,0 +1,253 @@
+//! Work the AI starts by itself: the three triggers, how to read their state
+//! from the automations list, and how to turn one on or pause it.
+//!
+//! A trigger is an automation whose action is `AGENT_RUN`. Turning one on
+//! registers it if the workspace has none yet and then activates it; the
+//! person who activates it is the person it acts as. Pausing suspends it.
+//! Every change sends the row's `expected_version`, and a change that lost a
+//! race is retried once on a fresh read.
+
+import {
+  ApiError,
+  commandIdempotencyKey,
+  financeV2Api,
+  type CallOptions,
+  type JsonRecord,
+} from "@finops/api-client";
+
+import type { AutomationRead } from "./finance";
+
+export type TriggerKind = "DOCUMENT_REGISTERED" | "BANK_IMPORT_COMMITTED" | "DAILY_SWEEP";
+
+export interface TriggerDef {
+  kind: TriggerKind;
+  /** The automation name; unique per workspace entity. */
+  name: string;
+  title: string;
+  body: string;
+  /** The agent profile the row records (the server checks it per trigger). */
+  profile_id: string;
+  schedule_kind: "EVENT" | "DAILY";
+  schedule: JsonRecord;
+  /** The most runs one UTC day may start. */
+  daily_cap: number;
+}
+
+/** A trigger's lifetime budget when the UI sets one up (the server's ceiling). */
+export const TRIGGER_MAX_RUNS = 10_000;
+
+export const TRIGGERS: readonly TriggerDef[] = [
+  {
+    kind: "DOCUMENT_REGISTERED",
+    name: "AI trigger: documents you upload",
+    title: "Documents you upload",
+    body: "Reads a new bill or receipt and drafts a bill from it.",
+    profile_id: "agent.ap_specialist",
+    schedule_kind: "EVENT",
+    schedule: {},
+    daily_cap: 50,
+  },
+  {
+    kind: "BANK_IMPORT_COMMITTED",
+    name: "AI trigger: bank imports",
+    title: "Bank imports",
+    body: "Looks over a committed bank import and suggests matches.",
+    profile_id: "agent.controller_reviewer",
+    schedule_kind: "EVENT",
+    schedule: {},
+    daily_cap: 20,
+  },
+  {
+    kind: "DAILY_SWEEP",
+    name: "AI trigger: daily review",
+    title: "Daily review",
+    body: "Once a day, lists what is overdue or coming up and flags exceptions.",
+    profile_id: "agent.controller_reviewer",
+    schedule_kind: "DAILY",
+    schedule: { hour_utc: 3 },
+    daily_cap: 1,
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Reading state
+// ---------------------------------------------------------------------------
+
+/** What a person sees: always a word, never colour alone. */
+export type TriggerStatus = "on" | "paused" | "not_set_up" | "limit_reached";
+
+export const STATUS_LABEL: Record<TriggerStatus, string> = {
+  on: "On",
+  paused: "Paused",
+  not_set_up: "Not set up",
+  limit_reached: "Run limit reached",
+};
+
+/** The live row of one trigger kind, newest first, or undefined. */
+export function findTrigger(
+  rows: readonly AutomationRead[],
+  kind: TriggerKind,
+): AutomationRead | undefined {
+  return rows.find(
+    (row) =>
+      row.action_kind === "AGENT_RUN" && row.action?.trigger === kind && row.state !== "CANCELLED",
+  );
+}
+
+export function triggerStatus(row: AutomationRead | undefined): TriggerStatus {
+  switch (row?.state) {
+    case "ACTIVE":
+      return "on";
+    case "SUSPENDED":
+      return "paused";
+    case "EXHAUSTED":
+      return "limit_reached";
+    default:
+      // Never registered, registered but never turned on, or disabled.
+      return "not_set_up";
+  }
+}
+
+/** The day cap a row carries, falling back to the trigger's default. */
+export function dailyCap(row: AutomationRead | undefined, def: TriggerDef): number {
+  const cap = row?.action?.daily_cap;
+  return typeof cap === "number" && Number.isFinite(cap) ? cap : def.daily_cap;
+}
+
+/** Runs started today (UTC). A counter from an earlier day is zero. */
+export function runsToday(row: AutomationRead | undefined, now: Date = new Date()): number {
+  if (!row || row.runs_day !== now.toISOString().slice(0, 10)) return 0;
+  return row.runs_today;
+}
+
+/** Who the trigger acts as. The API has no directory of names, so the person
+ * who turned it on reads as "You" and anyone else as a teammate. */
+export function runsAs(row: AutomationRead | undefined, me: string | null): string | null {
+  if (!row?.run_as_user_id) return null;
+  return me !== null && row.run_as_user_id === me ? "You" : "Another team member";
+}
+
+// ---------------------------------------------------------------------------
+// Changing state
+// ---------------------------------------------------------------------------
+
+/** Why a change did not happen, in a form the screen can word. */
+export type TriggerFailure = "forbidden" | "changed" | "failed";
+
+export class TriggerError extends Error {
+  constructor(readonly kind: TriggerFailure) {
+    super(kind);
+    this.name = "TriggerError";
+  }
+}
+
+function classify(code: string | null | undefined, status?: number): TriggerFailure {
+  if (status === 403 || code === "FORBIDDEN") return "forbidden";
+  if (status === 409 || /VERSION_CONFLICT|IDEMPOTENCY_CONFLICT/.test(code ?? "")) return "changed";
+  return "failed";
+}
+
+interface Receipt {
+  state?: string;
+  error_code?: string | null;
+  result?: { automation?: AutomationRead } | null;
+}
+
+/** Post one automation command and return the automation it answered with. */
+async function post(
+  operation: string,
+  payload: JsonRecord,
+  options: CallOptions,
+): Promise<AutomationRead> {
+  // The key is derived from the payload, so a retry of the same attempt
+  // replays the recorded result instead of acting twice.
+  const key = commandIdempotencyKey(operation, payload);
+  let receipt: Receipt | undefined;
+  try {
+    receipt = (await financeV2Api.commandWithRecovery(operation, payload, key, options))
+      .receipt as unknown as Receipt;
+  } catch (e) {
+    throw new TriggerError(e instanceof ApiError ? classify(e.code, e.status) : "failed");
+  }
+  const automation = receipt?.result?.automation;
+  if (receipt?.state !== "SUCCEEDED" || !automation) {
+    throw new TriggerError(classify(receipt?.error_code));
+  }
+  return automation;
+}
+
+function register(def: TriggerDef, options: CallOptions): Promise<AutomationRead> {
+  return post(
+    "agent.automation.register",
+    {
+      name: def.name,
+      profile_id: def.profile_id,
+      book_id: null,
+      schedule_kind: def.schedule_kind,
+      schedule: def.schedule,
+      action_kind: "AGENT_RUN",
+      action: { trigger: def.kind, daily_cap: def.daily_cap },
+      approval_mode: "REQUIRED",
+      max_runs: TRIGGER_MAX_RUNS,
+    },
+    options,
+  );
+}
+
+function transition(
+  operation: "agent.automation.activate" | "agent.automation.suspend",
+  row: Pick<AutomationRead, "automation_id" | "row_version">,
+  options: CallOptions,
+): Promise<AutomationRead> {
+  return post(
+    operation,
+    { automation_id: row.automation_id, expect_version: row.row_version },
+    options,
+  );
+}
+
+/** Run `attempt` on the row we have; if it lost a race, read again and try once
+ * more on what is there now. */
+async function withOneRetry(
+  row: AutomationRead | undefined,
+  kind: TriggerKind,
+  refetch: () => Promise<readonly AutomationRead[]>,
+  attempt: (row: AutomationRead | undefined) => Promise<AutomationRead>,
+): Promise<AutomationRead> {
+  try {
+    return await attempt(row);
+  } catch (e) {
+    if (!(e instanceof TriggerError) || e.kind !== "changed") throw e;
+    return attempt(findTrigger(await refetch(), kind));
+  }
+}
+
+/** Turn a trigger on: register it if the workspace has none, then activate. */
+export function turnOnTrigger(
+  def: TriggerDef,
+  row: AutomationRead | undefined,
+  refetch: () => Promise<readonly AutomationRead[]>,
+  options: CallOptions = {},
+): Promise<AutomationRead> {
+  return withOneRetry(row, def.kind, refetch, async (current) => {
+    // Someone else turned it on while we were looking: nothing left to do.
+    if (current?.state === "ACTIVE") return current;
+    const registered = current ?? (await register(def, options));
+    return transition("agent.automation.activate", registered, options);
+  });
+}
+
+/** Pause a trigger that is on. */
+export function pauseTrigger(
+  row: AutomationRead,
+  kind: TriggerKind,
+  refetch: () => Promise<readonly AutomationRead[]>,
+  options: CallOptions = {},
+): Promise<AutomationRead> {
+  return withOneRetry(row, kind, refetch, async (current) => {
+    if (!current) throw new TriggerError("changed");
+    // Already paused by someone else: nothing left to do.
+    if (current.state !== "ACTIVE") return current;
+    return transition("agent.automation.suspend", current, options);
+  });
+}

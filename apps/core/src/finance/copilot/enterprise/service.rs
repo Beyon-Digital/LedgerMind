@@ -20,6 +20,7 @@ use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow::{self, Execution};
 
+use super::agent_triggers;
 use super::error::EnterpriseError;
 use super::evals;
 use super::legacy;
@@ -82,7 +83,7 @@ fn automation_view(row: &AutomationRow) -> Value {
         "automation_id": row.automation_id.to_string(),
         "name": row.name,
         "profile_id": row.profile_id,
-        "worker_principal_id": row.worker_principal_id.to_string(),
+        "worker_principal_id": row.worker_principal_id.map(|u| u.to_string()),
         "schedule_kind": row.schedule_kind.as_str(),
         "schedule": row.schedule,
         "action_kind": row.action_kind.as_str(),
@@ -97,6 +98,9 @@ fn automation_view(row: &AutomationRow) -> Value {
         "import_report": row.import_report,
         "next_due_at": row.next_due_at.map(|t| t.to_rfc3339()),
         "last_job_id": row.last_job_id.map(|u| u.to_string()),
+        "run_as_user_id": row.run_as_user_id.map(|u| u.to_string()),
+        "runs_day": row.runs_day.map(|d| d.to_string()),
+        "runs_today": row.runs_today,
         "row_version": row.row_version,
     })
 }
@@ -151,6 +155,13 @@ pub async fn register_automation(
     new: &NewAutomation,
 ) -> Result<Execution, EnterpriseError> {
     require(ctx, capability::POLICY_MANAGE)?;
+    // An agent run acts as a person with the capabilities its trigger's work
+    // needs, so registering one also needs them (the document trigger drafts
+    // bills).
+    if new.action_kind == ActionKind::AgentRun {
+        let trigger = agent_triggers::parse_action(&new.action)?.trigger;
+        agent_triggers::register_gate(|cap| ctx.has_capability(cap), trigger)?;
+    }
     let env = envelope(
         ctx,
         command::AUTOMATION_REGISTER,
@@ -158,7 +169,7 @@ pub async fn register_automation(
         json!({
             "name": new.name,
             "profile_id": new.profile_id,
-            "worker_principal_id": new.worker_principal_id.to_string(),
+            "worker_principal_id": new.worker_principal_id.map(|u| u.to_string()),
             "book_id": new.book_id.map(|u| u.to_string()),
             "schedule_kind": new.schedule_kind.as_str(),
             "schedule": new.schedule,
