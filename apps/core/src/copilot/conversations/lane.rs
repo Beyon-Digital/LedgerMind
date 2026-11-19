@@ -984,18 +984,31 @@ impl Inner {
             tracing::warn!(run_id = %run.id, "agent.run could not start a segment: {e}");
             return self.infrastructure_error(scope, Some(&run), kind).await;
         }
+        // Where this segment's events start: a `run.resumed` after it means a
+        // person resumed the run while this segment was still finishing, and
+        // the continuation job they queued owns it from then on.
+        let segment_start = match store::get_run(&self.registry, &ctx, run.id).await {
+            Ok(run) => run.last_sequence,
+            Err(e) => {
+                tracing::warn!(run_id = %run.id, "agent.run could not read the segment start: {e}");
+                return self.infrastructure_error(scope, Some(&run), kind).await;
+            }
+        };
 
         self.runner.execute(&ctx, run.id).await;
 
         // A segment ends parked or finished. Anything else would be a run
-        // stranded `running` with no job left to resume it: end it visibly.
+        // stranded `running` with no job left to resume it: end it visibly,
+        // unless a person resumed it meanwhile (the fenced failure leaves that
+        // run to its continuation job).
         let mut status = self.status_of(&ctx, run.id).await;
         if status == RunStatus::Running.as_str() || status == RunStatus::Queued.as_str() {
             let _ = self
                 .runner
-                .fail_run(
+                .fail_stranded_run(
                     &ctx,
                     run.id,
+                    segment_start,
                     error_code::INTERNAL,
                     "the run stopped without finishing or waiting for approval",
                 )

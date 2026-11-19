@@ -182,6 +182,36 @@ impl RunnerEngine {
         }
     }
 
+    /// Fail a run a worker segment left stranded (`queued` or `running` with no
+    /// `run.resumed` after `segment_start_sequence`) and publish the event.
+    /// Returns whether this call ended it; a run that was parked, finished or
+    /// resumed by a person in the meantime is left to whoever owns it now.
+    pub async fn fail_stranded_run(
+        &self,
+        ctx: &TenantContext,
+        run_id: Uuid,
+        segment_start_sequence: i64,
+        code: &'static str,
+        detail: &str,
+    ) -> Result<bool, CopilotStoreError> {
+        match store::fail_stranded_run_with_event(
+            &self.registry,
+            ctx,
+            run_id,
+            segment_start_sequence,
+            code,
+            detail,
+        )
+        .await?
+        {
+            Some((_run, event)) => {
+                self.fanout.publish(&event);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Cancel a live run with `reason` on its `run.cancelled` event and publish
     /// it. Returns whether the run is now cancelled.
     pub async fn cancel_run_for(

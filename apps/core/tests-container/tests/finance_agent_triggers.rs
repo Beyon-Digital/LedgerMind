@@ -1476,7 +1476,7 @@ async fn a_stolen_lease_drops_the_execution_and_the_old_owner_cannot_complete() 
     sup::activate(&fx).await;
     queued_document_event(&fx, "doc-stolen").await;
     let (engine, model) = sup::scripted_engine_probe(&fx, vec![]).await;
-    slow_turn(&model, 4);
+    slow_turn(&model, 2);
     let lane = lane_over(&fx, engine, limits(2, 1));
     let lane = Lane {
         lane: lane.lane.with_heartbeat(StdDuration::from_millis(50)),
@@ -1536,6 +1536,26 @@ async fn a_stolen_lease_drops_the_execution_and_the_old_owner_cannot_complete() 
     );
     assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Running);
 
+    // The abandoned model turn would have answered after two seconds and
+    // completed the run. Wait past it: the old owner wrote no answer and no
+    // terminal event, so the execution really was dropped rather than merely
+    // refused at finalisation.
+    tokio::time::sleep(StdDuration::from_millis(3_000)).await;
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Running);
+    assert_eq!(
+        sup::count_where(
+            &fx,
+            "ai_run_events",
+            &format!(
+                "run_id = '{run_id}' AND event_type IN \
+                 ('message.completed', 'run.completed', 'run.failed')"
+            ),
+        )
+        .await,
+        0,
+        "a dropped execution writes no answer and no terminal event"
+    );
+
     // Its own completion is refused.
     let ht = fx.harness.begin_tx(&fx.tenant).await;
     let err = queue::complete(
@@ -1551,6 +1571,81 @@ async fn a_stolen_lease_drops_the_execution_and_the_old_owner_cannot_complete() 
     .await
     .expect_err("the old owner lost the lease");
     assert!(err.reason().starts_with("lease_lost"), "{err:?}");
+}
+
+/// A segment that returns with its run still live fails it as stranded, but only
+/// while no person has resumed the run since the segment began: an approval that
+/// lands between the park commit and the segment's final read hands the run to
+/// its continuation job instead of failing it.
+#[tokio::test]
+async fn a_stranded_run_is_failed_only_if_no_person_resumed_it_meanwhile() {
+    let Some(fx) = sup::sme_support::fixture("lane-stranded").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    queued_document_event(&fx, "doc-stranded").await;
+    let (lane, _model) = lane_with_script(&fx, bill_then_done(fx.vendor_id), limits(2, 1)).await;
+    let ctx = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    let worker = trigger_tctx(&fx, owner_person(&fx));
+
+    lane.pass(&fx).await;
+    jobs_finished(&fx, 1).await;
+    let run_id = run_for_key(&fx, "doc-stranded").await;
+    let parked = wait_for_status(&fx, run_id, RunStatus::AwaitingApproval).await;
+    let segment_start = parked.last_sequence;
+    let proposal = store::pending_proposal_for_run(&fx.harness.registry, &ctx, run_id)
+        .await
+        .unwrap()
+        .expect("parked proposal");
+
+    // Parked is a stable end of a segment, never stranded.
+    let none = store::fail_stranded_run_with_event(
+        &fx.harness.registry,
+        &worker,
+        run_id,
+        segment_start,
+        "internal",
+        "stranded",
+    )
+    .await
+    .unwrap();
+    assert!(none.is_none(), "a parked run is not stranded");
+
+    // The person approves while the segment is still finishing: the run is
+    // running again with its continuation queued, and the stale segment's
+    // stranded check must leave it alone.
+    let api = sup::scripted_engine(&fx, vec![]).await;
+    api.resolve_proposal(&ctx, proposal.id, true).await.unwrap();
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Running);
+    assert_eq!(job_count(&fx, "QUEUED").await, 1);
+    let none = store::fail_stranded_run_with_event(
+        &fx.harness.registry,
+        &worker,
+        run_id,
+        segment_start,
+        "internal",
+        "stranded",
+    )
+    .await
+    .unwrap();
+    assert!(none.is_none(), "a resumed run belongs to its continuation");
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Running);
+
+    // A segment that began after that resume and left the run running did
+    // strand it.
+    let resumed = run_row(&fx, run_id).await;
+    let failed = store::fail_stranded_run_with_event(
+        &fx.harness.registry,
+        &worker,
+        run_id,
+        resumed.last_sequence,
+        "internal",
+        "stranded",
+    )
+    .await
+    .unwrap();
+    assert!(failed.is_some(), "no resume since: the run is stranded");
+    assert_eq!(run_row(&fx, run_id).await.status, RunStatus::Failed);
 }
 
 /// The per-workspace limit holds: three queued runs, one slot per workspace,

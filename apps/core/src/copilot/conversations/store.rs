@@ -3341,13 +3341,58 @@ pub async fn fail_run_with_event(
     code: &str,
     message: impl Into<String>,
 ) -> Result<Option<(Run, RunEvent)>> {
+    fail_run_fenced(registry, ctx, run_id, code, message.into(), None).await
+}
+
+/// Fail a run a worker segment left stranded: still `queued` or `running`
+/// when the segment's execution returned, with no `run.resumed` event after
+/// `segment_start_sequence`. A person can approve the parked write between the
+/// segment's park commit and this call; that resume moves the run to `running`
+/// and queues its continuation job in one transaction, so the run is then not
+/// stranded and the continuation, not this segment, owns it. The status, the
+/// resume check and the failure are one statement, so a resume either commits
+/// before it (the run is left alone) or finds the run already failed. Returns
+/// `Ok(None)` when the run was left as it is.
+pub async fn fail_stranded_run_with_event(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    segment_start_sequence: i64,
+    code: &str,
+    message: impl Into<String>,
+) -> Result<Option<(Run, RunEvent)>> {
+    fail_run_fenced(
+        registry,
+        ctx,
+        run_id,
+        code,
+        message.into(),
+        Some(segment_start_sequence),
+    )
+    .await
+}
+
+async fn fail_run_fenced(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    code: &str,
+    message: String,
+    stranded_since: Option<i64>,
+) -> Result<Option<(Run, RunEvent)>> {
     let owner = owner_uuid(ctx)?;
     let code = code.to_string();
-    let from_states: Vec<String> = RunStatus::live()
-        .iter()
-        .map(|s| s.as_str().to_string())
-        .collect();
-    let error = json!({"code": code.clone(), "message": message.into()});
+    let from_states: Vec<String> = match stranded_since {
+        Some(_) => vec![
+            RunStatus::Queued.as_str().to_string(),
+            RunStatus::Running.as_str().to_string(),
+        ],
+        None => RunStatus::live()
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect(),
+    };
+    let error = json!({"code": code.clone(), "message": message});
     scoped(registry, ctx, move |tx| {
         Box::pin(async move {
             let run_row = crate::db::observe::query_one(
@@ -3361,13 +3406,19 @@ pub async fn fail_run_with_event(
                          WHERE id = $1::uuid AND status = ANY($3::varchar[]) \
                          AND conversation_id IN (SELECT id FROM ai_conversations \
                              WHERE owner_user_id = $4::uuid) \
-                         RETURNING {RUN_COLS}"
+                         AND ($5::bigint IS NULL OR NOT EXISTS ( \
+                             SELECT 1 FROM ai_run_events \
+                             WHERE run_id = $1::uuid AND event_type = '{}' \
+                               AND sequence > $5::bigint)) \
+                         RETURNING {RUN_COLS}",
+                        event::RUN_RESUMED
                     ),
                     [
                         run_id.to_string().into(),
                         sjson(error.clone()),
                         from_states.into(),
                         owner.to_string().into(),
+                        stranded_since.into(),
                     ],
                 ),
             )
