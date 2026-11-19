@@ -66,7 +66,11 @@ A single constant list in `act_gate.rs` (`workflow.policy.*`, `workflow.approval
 Numbered from 8 (Properties 1-7 are recorded in `act_gate.rs`, `reach/tools/common.rs` and `reach/tools/mod.rs`).
 
 * P8 capability availability rule (5.4): an operation is available exactly when it is not internal, nothing is missing, and (for the bank-detail store only) the vault is ready; the reason is present exactly when unavailable and follows the precedence internal, capability, scope, vault. Implemented in `api/v2/meta.rs`.
-* P9 usage fold (5.1); P10 effective-record and selector independence (5.1); P11 rollup merge (5.1); P12 sliced eval equivalence under caps, charges, breaker and cancel (5.2); P13 live gate refusal (5.2); P14 no-provider classifier (5.3). Recorded when their slices land.
+* P12 usage fold (5.1): folding `UsageDelta::from_lm` over any provider usages equals the saturating per-call sums (a missing total charged as prompt plus completion); running totals are non-negative and monotone. Implemented in `copilot/conversations/store.rs`.
+* P13 effective record and selector independence (5.1): provider and model labels are total and bounded (63 and 127 characters, a prefix of the source); the first-writer record keeps the first non-null value per column under any interleaving; model selection depends only on the run's selector and the current settings, never on the accounting provider code. Implemented in `copilot/lm.rs`.
+* P14 rollup merge (5.1); P15 sliced eval equivalence under caps, charges, breaker and cancel (5.2); P16 live gate refusal (5.2); P17 no-provider classifier (5.3). Recorded when their slices land.
+
+The 2e numbers after P8 are shifted up by 3 (design-2cde.md's P9 to P14 are P12 to P17 here): 2d recorded Properties 9 and 11 in `conversations/context.rs` and Property 10 in `conversations/runner.rs` first.
 
 (Memory and attachment properties added in 2d are numbered in `design-2cde.md` and in the code that tests them; if their numbers collide with these, shift 2e up by the same offset.)
 

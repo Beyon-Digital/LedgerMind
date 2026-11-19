@@ -334,6 +334,21 @@ pub struct Run {
     /// staged, approved and executed against. `None` = no reach tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The provider that actually served the run (requirement 5.1): the admin
+    /// console's provider code, the provider kind, `override` for an engine
+    /// given its LM directly, or `none` when no settings resolved. Unlike
+    /// `provider_id` and `model_id` (the client's selector, re-read on every
+    /// execution), the effective columns are accounting only and first-writer:
+    /// a resume after the default provider changed keeps the first turn's
+    /// values. Per-turn truth is each assistant message's `model_id`.
+    pub effective_provider_id: Option<String>,
+    /// The model that actually served the run (`lm.model`); `None` until a
+    /// model was built.
+    pub effective_model_id: Option<String>,
+    /// Prompt (input) tokens across the run, summary folds included.
+    pub prompt_tokens: i64,
+    /// Completion (output) tokens across the run, summary folds included.
+    pub completion_tokens: i64,
     /// Set when a cancel arrived while an approved write was dispatching —
     /// the run stays `executing` until the write settles, then honours it.
     pub cancellation_requested_at: Option<DateTime<Utc>>,

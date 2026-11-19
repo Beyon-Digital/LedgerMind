@@ -38,7 +38,8 @@ rust_decimal = "1.37.2"
 dsir = "0.1.1"
 rig-core = "0.31.0"
 
-# Same dsir patch as apps/core/Cargo.toml (this manifest resolves on its own).
+# Same dsir patch as apps/core/Cargo.toml (this manifest resolves on its own),
+# including TestCompletionModel::with_usage for the run accounting evals.
 [patch.crates-io]
 dsir = { path = "../vendor/dsir" }
 

@@ -437,6 +437,9 @@ impl RunnerEngine {
         let run = store::get_run(registry, ctx, run_id)
             .await
             .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+        // Each assistant message records the model that served its turn (the
+        // run's `model_id` is only the client's selector, possibly NULL).
+        let served_model = lm::model_label(lm);
 
         // Terminal or foreign → nothing to do.
         if run.status.is_terminal() {
@@ -628,11 +631,16 @@ impl RunnerEngine {
             })?;
             chat = response.chat.clone();
 
-            // Budget covers the run's CUMULATIVE usage, persisted per call.
-            let tokens_used =
-                store::add_tokens_used(registry, ctx, run_id, response.usage.total_tokens as i64)
-                    .await
-                    .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+            // Budget covers the run's CUMULATIVE usage, persisted per call
+            // with its prompt/completion split (requirement 5.1).
+            let tokens_used = store::add_usage(
+                registry,
+                ctx,
+                run_id,
+                store::UsageDelta::from_lm(&response.usage),
+            )
+            .await
+            .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
             if let Some(budget) = run.token_budget {
                 if tokens_used > budget {
                     return fail_run(
@@ -676,7 +684,7 @@ impl RunnerEngine {
                         content: json!({"type": "text", "text": text}),
                         context_refs: json!([]),
                         attachment_ids: json!([]),
-                        model_id: run.model_id.clone(),
+                        model_id: Some(served_model.clone()),
                     },
                 )
                 .await
@@ -685,7 +693,7 @@ impl RunnerEngine {
                     fanout.publish(&message_event);
                     fanout.publish(&completed_event);
                     let _ = message;
-                    maybe_refresh_summary(registry, ctx, lm, run.conversation_id).await;
+                    maybe_refresh_summary(registry, ctx, lm, run_id, run.conversation_id).await;
                 }
                 // CAS lost → a cancel won during inference; it already
                 // committed run.cancelled — nothing more to emit.
@@ -744,7 +752,7 @@ impl RunnerEngine {
                     }),
                     context_refs: json!([]),
                     attachment_ids: json!([]),
-                    model_id: run.model_id.clone(),
+                    model_id: Some(served_model.clone()),
                 };
 
                 // Dispatch against the MODE-FILTERED spec list — a model can
@@ -916,7 +924,7 @@ impl RunnerEngine {
                                         }),
                                         context_refs: json!([]),
                                         attachment_ids: json!([]),
-                                        model_id: run.model_id.clone(),
+                                        model_id: Some(served_model.clone()),
                                     },
                                     denied_result_message: store::NewMessage {
                                         run_id: Some(run_id),
@@ -1477,6 +1485,7 @@ async fn maybe_refresh_summary(
     registry: &DbRegistry,
     ctx: &TenantContext,
     lm: &dsir::LM,
+    run_id: Uuid,
     conversation_id: Uuid,
 ) {
     let Ok(count) = store::message_count(registry, ctx, conversation_id).await else {
@@ -1549,6 +1558,18 @@ async fn maybe_refresh_summary(
         let Ok(resp) = lm.call(chat, vec![]).await else {
             return;
         };
+        // The fold is metered on the run that triggered it (no budget check:
+        // the run has already completed).
+        if let Err(error) = store::add_usage(
+            registry,
+            ctx,
+            run_id,
+            store::UsageDelta::from_lm(&resp.usage),
+        )
+        .await
+        {
+            tracing::warn!(%run_id, %error, "summary fold usage was not recorded");
+        }
         let summary = resp.output.text_content().trim().to_string();
         if summary.is_empty() {
             return;
@@ -2229,6 +2250,16 @@ impl Spawned {
         Ok(())
     }
 
+    /// Record the run's effective provider and model (first writer wins). A
+    /// failure is logged, never fatal: accounting must not stop a run.
+    async fn record_effective(&self, run_id: Uuid, provider: &str, model: Option<&str>) {
+        if let Err(error) =
+            store::record_run_effective(&self.registry, &self.ctx, run_id, provider, model).await
+        {
+            tracing::warn!(%run_id, %error, "effective provider and model were not recorded");
+        }
+    }
+
     async fn execute(self, run_id: Uuid) {
         // The run's recorded model_id drives inference — a per-run override
         // selects the deployment/model on providers that support it.
@@ -2236,38 +2267,57 @@ impl Spawned {
             .await
             .ok()
             .and_then(|r| r.model_id);
-        // Resolve the LM per run (provider-neutral — no process-global).
-        // The recorded model_id is re-checked against the CURRENT catalog:
-        // provider settings can change between start and execution, and the
-        // stored selector must never name a model the live config doesn't
-        // advertise.
         let lm = match self.lm_override.clone() {
-            Some(lm) => Some(lm),
-            None => match lm::effective_lm_settings() {
-                Ok(settings)
-                    if model_id
-                        .as_deref()
-                        .map(|m| lm::catalog_model_ids(&settings).iter().any(|c| c == m))
-                        .unwrap_or(true) =>
-                {
-                    lm::build_lm_for_model(&settings, model_id.as_deref())
-                        .await
-                        .ok()
+            Some(lm) => {
+                self.record_effective(run_id, lm::PROVIDER_OVERRIDE, Some(&lm::model_label(&lm)))
+                    .await;
+                lm
+            }
+            None => {
+                // Resolve the LM per run (provider-neutral — no process-global).
+                // The recorded model_id is re-checked against the CURRENT
+                // catalog: provider settings can change between start and
+                // execution, and the stored selector must never name a model
+                // the live config doesn't advertise.
+                let settings = lm::effective_lm_settings().ok();
+                let built = match settings.as_ref() {
+                    Some(s) if lm::model_offered(s, model_id.as_deref()) => {
+                        lm::build_lm_for_model(s, model_id.as_deref()).await.ok()
+                    }
+                    _ => None,
+                };
+                // The provider is recorded whenever settings resolve, even
+                // when the catalog check or the build then fails.
+                let provider = settings
+                    .as_ref()
+                    .map_or_else(|| lm::PROVIDER_NONE.to_string(), lm::provider_label);
+                let model = built.as_ref().map(lm::model_label);
+                self.record_effective(run_id, &provider, model.as_deref())
+                    .await;
+                match (
+                    built,
+                    lm::classify_resolution(
+                        settings.as_ref(),
+                        model_id.as_deref(),
+                        model.is_some(),
+                    ),
+                ) {
+                    (Some(lm), None) => lm,
+                    (_, failure) => {
+                        tracing::warn!(%run_id, ?failure, "run could not resolve a model");
+                        let _ = fail_run(
+                            &self.registry,
+                            &self.ctx,
+                            &self.fanout,
+                            run_id,
+                            error_code::MODEL_NOT_CONFIGURED,
+                            "no LM provider configured",
+                        )
+                        .await;
+                        return;
+                    }
                 }
-                _ => None,
-            },
-        };
-        let Some(lm) = lm else {
-            let _ = fail_run(
-                &self.registry,
-                &self.ctx,
-                &self.fanout,
-                run_id,
-                error_code::MODEL_NOT_CONFIGURED,
-                "no LM provider configured",
-            )
-            .await;
-            return;
+            }
         };
         let result = RunnerEngine::execute_inner(
             &self.registry,

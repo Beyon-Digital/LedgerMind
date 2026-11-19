@@ -238,6 +238,16 @@ fn run_from(row: &sea_orm::QueryResult) -> Result<Run> {
         profile: row
             .try_get::<Option<String>>("", "profile")
             .map_err(db_err)?,
+        effective_provider_id: row
+            .try_get::<Option<String>>("", "effective_provider_id")
+            .map_err(db_err)?,
+        effective_model_id: row
+            .try_get::<Option<String>>("", "effective_model_id")
+            .map_err(db_err)?,
+        prompt_tokens: row.try_get::<i64>("", "prompt_tokens").map_err(db_err)?,
+        completion_tokens: row
+            .try_get::<i64>("", "completion_tokens")
+            .map_err(db_err)?,
         cancellation_requested_at: opt_ts_col(row, "cancellation_requested_at")?,
         started_at: ts(row, "started_at")?,
         finished_at: opt_ts_col(row, "finished_at")?,
@@ -372,6 +382,8 @@ const RUN_COLS: &str = "id::text AS id, conversation_id::text AS conversation_id
      idempotency_key, proposed_by_user_id::text AS proposed_by_user_id, profile, \
      origin, automation_id::text AS automation_id, trigger_kind, \
      trigger_entity_id::text AS trigger_entity_id, trigger_subject, \
+     effective_provider_id, effective_model_id, \
+     prompt_tokens::bigint AS prompt_tokens, completion_tokens::bigint AS completion_tokens, \
      cancellation_requested_at, started_at, finished_at, updated_at";
 const EVENT_COLS: &str =
     "run_id::text AS run_id, sequence::bigint AS sequence, event_type, data, created_at";
@@ -398,6 +410,9 @@ const RUN_COLS_R: &str = "r.id::text AS id, r.conversation_id::text AS conversat
      r.idempotency_key, r.proposed_by_user_id::text AS proposed_by_user_id, r.profile, \
      r.origin, r.automation_id::text AS automation_id, r.trigger_kind, \
      r.trigger_entity_id::text AS trigger_entity_id, r.trigger_subject, \
+     r.effective_provider_id, r.effective_model_id, \
+     r.prompt_tokens::bigint AS prompt_tokens, \
+     r.completion_tokens::bigint AS completion_tokens, \
      r.cancellation_requested_at, r.started_at, r.finished_at, r.updated_at";
 const EVENT_COLS_E: &str =
     "e.run_id::text AS run_id, e.sequence::bigint AS sequence, e.event_type, e.data, e.created_at";
@@ -1602,13 +1617,43 @@ pub async fn count_run_tool_calls(
     .await
 }
 
-/// Accumulate token usage onto the run row so `token_budget` covers total run
-/// usage across resumes (not just the current provider call).
-pub async fn add_tokens_used(
+/// The token usage of one model call, as the run row stores it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageDelta {
+    pub prompt: i64,
+    pub completion: i64,
+    pub total: i64,
+}
+
+impl UsageDelta {
+    /// Convert a provider's usage: every counter saturates at `i64::MAX`, and
+    /// a provider that reports no total is charged prompt plus completion.
+    pub fn from_lm(usage: &dsir::LmUsage) -> Self {
+        let clamp = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let prompt = clamp(usage.prompt_tokens);
+        let completion = clamp(usage.completion_tokens);
+        let total = if usage.total_tokens == 0 {
+            prompt.saturating_add(completion)
+        } else {
+            clamp(usage.total_tokens)
+        };
+        Self {
+            prompt,
+            completion,
+            total,
+        }
+    }
+}
+
+/// Accumulate one model call's usage onto the run row (total, prompt and
+/// completion tokens) so `token_budget` covers the whole run across resumes.
+/// Returns the run's new `tokens_used`. Owner-scoped: another person's run is
+/// not found.
+pub async fn add_usage(
     registry: &DbRegistry,
     ctx: &TenantContext,
     run_id: Uuid,
-    delta: i64,
+    delta: UsageDelta,
 ) -> Result<i64> {
     let owner = owner_uuid(ctx)?;
     scoped(registry, ctx, move |tx| {
@@ -1617,12 +1662,17 @@ pub async fn add_tokens_used(
                 tx,
                 Statement::from_sql_and_values(
                     DbBackend::Postgres,
-                    "UPDATE ai_runs SET tokens_used = tokens_used + $1::bigint \
-                     WHERE id = $2::uuid AND conversation_id IN \
-                     (SELECT id FROM ai_conversations WHERE owner_user_id = $3::uuid) \
+                    "UPDATE ai_runs SET \
+                     tokens_used = tokens_used + $1::bigint, \
+                     prompt_tokens = prompt_tokens + $2::bigint, \
+                     completion_tokens = completion_tokens + $3::bigint \
+                     WHERE id = $4::uuid AND conversation_id IN \
+                     (SELECT id FROM ai_conversations WHERE owner_user_id = $5::uuid) \
                      RETURNING tokens_used::bigint AS tokens_used",
                     [
-                        delta.into(),
+                        delta.total.into(),
+                        delta.prompt.into(),
+                        delta.completion.into(),
                         run_id.to_string().into(),
                         owner.to_string().into(),
                     ],
@@ -1631,9 +1681,50 @@ pub async fn add_tokens_used(
             .await
             .map_err(db_err)?
             .ok_or_else(|| not_found(format!("run {run_id}")))?;
-            row.try_get::<i64>("", "tokens_used")
-                .or_else(|_| row.try_get::<i32>("", "tokens_used").map(i64::from))
-                .map_err(db_err)
+            row.try_get::<i64>("", "tokens_used").map_err(db_err)
+        })
+    })
+    .await
+}
+
+/// Record which provider and model actually served a run. First writer wins:
+/// a value already recorded is never replaced, so a resume after the default
+/// provider changed keeps the run's first attribution. Never touches the
+/// client's selector (`provider_id`, `model_id`). Owner-scoped.
+pub async fn record_run_effective(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    run_id: Uuid,
+    provider: &str,
+    model: Option<&str>,
+) -> Result<()> {
+    let owner = owner_uuid(ctx)?;
+    let provider = provider.to_string();
+    let model = model.map(str::to_string);
+    scoped(registry, ctx, move |tx| {
+        Box::pin(async move {
+            crate::db::observe::query_one(
+                tx,
+                Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "UPDATE ai_runs SET \
+                     effective_provider_id = COALESCE(effective_provider_id, $1), \
+                     effective_model_id = COALESCE(effective_model_id, $2) \
+                     WHERE id = $3::uuid AND conversation_id IN \
+                     (SELECT id FROM ai_conversations WHERE owner_user_id = $4::uuid) \
+                     RETURNING id::text AS id",
+                    [
+                        provider.into(),
+                        model.into(),
+                        run_id.to_string().into(),
+                        owner.to_string().into(),
+                    ],
+                ),
+            )
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(format!("run {run_id}")))?;
+            Ok(())
         })
     })
     .await
@@ -3940,4 +4031,116 @@ pub async fn sweep_expired_proposals_in(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UsageDelta;
+    use proptest::prelude::*;
+
+    fn usage(prompt: u64, completion: u64, total: u64) -> dsir::LmUsage {
+        dsir::LmUsage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: total,
+        }
+    }
+
+    #[test]
+    fn usage_delta_saturates_and_falls_back_to_prompt_plus_completion() {
+        assert_eq!(
+            UsageDelta::from_lm(&usage(7, 5, 12)),
+            UsageDelta {
+                prompt: 7,
+                completion: 5,
+                total: 12
+            }
+        );
+        // No total reported: charge prompt + completion.
+        assert_eq!(UsageDelta::from_lm(&usage(7, 5, 0)).total, 12);
+        // A reported total is taken as is, even when it differs from the parts.
+        assert_eq!(UsageDelta::from_lm(&usage(7, 5, 20)).total, 20);
+        // Every counter saturates at i64::MAX instead of wrapping negative.
+        let huge = UsageDelta::from_lm(&usage(u64::MAX, u64::MAX, u64::MAX));
+        assert_eq!(
+            huge,
+            UsageDelta {
+                prompt: i64::MAX,
+                completion: i64::MAX,
+                total: i64::MAX
+            }
+        );
+        assert_eq!(
+            UsageDelta::from_lm(&usage(u64::MAX, 1, 0)).total,
+            i64::MAX,
+            "the fallback sum saturates too"
+        );
+        assert_eq!(UsageDelta::from_lm(&usage(0, 0, 0)), UsageDelta::default());
+    }
+
+    /// The run row's counters as `add_usage` folds them, in exact integers.
+    fn fold(deltas: &[UsageDelta]) -> (i128, i128, i128) {
+        deltas.iter().fold((0, 0, 0), |(p, c, t), d| {
+            (
+                p + i128::from(d.prompt),
+                c + i128::from(d.completion),
+                t + i128::from(d.total),
+            )
+        })
+    }
+
+    // Property 12: usage fold. Folding `UsageDelta::from_lm` over any sequence
+    // of provider usages equals the saturating per-call sums (a missing total
+    // charged as prompt plus completion), every running total is
+    // non-negative, and each counter is monotone non-decreasing.
+    // Validates: Requirements 5.1
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn usage_fold_equals_the_saturating_sums_and_is_monotone(
+            calls in proptest::collection::vec(
+                (
+                    prop_oneof![0u64..1_000_000, Just(u64::MAX), any::<u64>()],
+                    prop_oneof![0u64..1_000_000, Just(u64::MAX), any::<u64>()],
+                    prop_oneof![Just(0u64), 0u64..2_000_000, any::<u64>()],
+                ),
+                0..24,
+            ),
+        ) {
+            let clamp = |n: u64| i128::from(n.min(i64::MAX as u64));
+            let deltas: Vec<UsageDelta> = calls
+                .iter()
+                .map(|&(p, c, t)| UsageDelta::from_lm(&usage(p, c, t)))
+                .collect();
+            for (delta, &(p, c, t)) in deltas.iter().zip(&calls) {
+                prop_assert_eq!(i128::from(delta.prompt), clamp(p));
+                prop_assert_eq!(i128::from(delta.completion), clamp(c));
+                let expected_total = if t == 0 {
+                    (clamp(p) + clamp(c)).min(i128::from(i64::MAX))
+                } else {
+                    clamp(t)
+                };
+                prop_assert_eq!(i128::from(delta.total), expected_total);
+            }
+            let mut previous = (0i128, 0i128, 0i128);
+            for end in 0..=deltas.len() {
+                let running = fold(&deltas[..end]);
+                prop_assert!(running.0 >= 0 && running.1 >= 0 && running.2 >= 0);
+                prop_assert!(running.0 >= previous.0);
+                prop_assert!(running.1 >= previous.1);
+                prop_assert!(running.2 >= previous.2);
+                previous = running;
+            }
+            let expected = calls.iter().fold((0i128, 0i128, 0i128), |acc, &(p, c, t)| {
+                let total = if t == 0 {
+                    (clamp(p) + clamp(c)).min(i128::from(i64::MAX))
+                } else {
+                    clamp(t)
+                };
+                (acc.0 + clamp(p), acc.1 + clamp(c), acc.2 + total)
+            });
+            prop_assert_eq!(fold(&deltas), expected);
+        }
+    }
 }

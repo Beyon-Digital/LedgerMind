@@ -18,6 +18,7 @@ mod m20261119_000162_ai_run_origin;
 mod m20261119_000163_agent_run_automations;
 mod m20261119_000164_agent_run_trigger_slot;
 mod m20261120_000165_inbound_email;
+mod m20261120_000166_ai_run_accounting;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -151,6 +152,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000163_agent_run_automations::Migration),
             Box::new(m20261119_000164_agent_run_trigger_slot::Migration),
             Box::new(m20261120_000165_inbound_email::Migration),
+            Box::new(m20261120_000166_ai_run_accounting::Migration),
         ]
     }
 }

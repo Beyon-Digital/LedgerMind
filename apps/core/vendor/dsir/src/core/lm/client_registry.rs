@@ -161,6 +161,21 @@ impl TestCompletionModel {
         model
     }
 
+    /// LEDGERMIND PATCH: like [`TestCompletionModel::new`], but each popped
+    /// response also reports the usage at the same position. A response with
+    /// no usage left reports `Usage::new()` (zero), as `new` does.
+    pub fn with_usage(
+        responses: impl IntoIterator<Item = AssistantContent>,
+        usage: Vec<Usage>,
+    ) -> Self {
+        let model = Self::default();
+        let mut usage = usage.into_iter();
+        for response in responses {
+            model.push_response_with_usage(response, usage.next().unwrap_or_else(Usage::new));
+        }
+        model
+    }
+
     /// LEDGERMIND PATCH: queue a response that reports `usage`.
     pub fn push_response_with_usage(&self, response: AssistantContent, usage: Usage) {
         self.turns.lock().unwrap().push_back(ScriptedTurn {

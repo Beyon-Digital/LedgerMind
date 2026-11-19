@@ -96,9 +96,11 @@ pub fn hosted_settings(
 
 /// An immutable snapshot of the resolved LM configuration.
 ///
-/// Every `params` value is a credential: the Debug rendering lists parameter
-/// NAMES only so no value can reach a log, trace, or record through an
-/// accidental format (Requirement 2.5).
+/// `params` mixes credentials with a few non-credential keys
+/// ([`WIRE_API_PARAM`], [`PLATFORM_MODEL_IDS_PARAM`],
+/// [`PLATFORM_PROVIDER_CODE_PARAM`]). The Debug rendering lists parameter
+/// NAMES only, so no value of either kind can reach a log, trace, or record
+/// through an accidental format (Requirement 2.5).
 #[derive(Clone, PartialEq, Eq)]
 pub struct LMSettings {
     pub provider: String,
@@ -366,6 +368,82 @@ pub async fn build_lm_for_model(
 /// Optional [`LMSettings::params`] key carrying the advertised model ids of a
 /// platform-managed provider as a JSON array (not a credential).
 pub const PLATFORM_MODEL_IDS_PARAM: &str = "LEDGERMIND_PLATFORM_MODEL_IDS";
+
+/// Optional [`LMSettings::params`] key carrying the admin console's code of a
+/// platform-managed provider (not a credential). It is used only for
+/// accounting: a run records it as its effective provider.
+pub const PLATFORM_PROVIDER_CODE_PARAM: &str = "LEDGERMIND_PLATFORM_PROVIDER_CODE";
+
+/// The effective provider recorded for a run whose engine was given an LM
+/// directly (`RunnerEngine::with_lm`), not resolved from settings.
+pub const PROVIDER_OVERRIDE: &str = "override";
+/// The effective provider recorded for a run that found no LM settings.
+pub const PROVIDER_NONE: &str = "none";
+
+/// Widest recorded provider label (`ai_runs.effective_provider_id`).
+pub const PROVIDER_LABEL_MAX: usize = 63;
+/// Widest recorded model label (`ai_runs.effective_model_id`, `ai_messages.model_id`).
+pub const MODEL_LABEL_MAX: usize = 127;
+
+/// `raw` cut to at most `max` characters, never inside a character.
+fn bounded_label(raw: &str, max: usize) -> String {
+    match raw.char_indices().nth(max) {
+        Some((end, _)) => raw[..end].to_string(),
+        None => raw.to_string(),
+    }
+}
+
+/// The provider a run records: the admin console's provider code when the
+/// settings came from the platform registry, otherwise the provider kind
+/// (`mock`, `azure_openai`, `hosted`). At most 63 characters.
+pub fn provider_label(settings: &LMSettings) -> String {
+    let raw = settings
+        .param(PLATFORM_PROVIDER_CODE_PARAM)
+        .filter(|code| !code.trim().is_empty())
+        .unwrap_or(settings.provider.as_str());
+    bounded_label(raw, PROVIDER_LABEL_MAX)
+}
+
+/// The model a built LM actually serves (`lm.model`), at most 127 characters.
+pub fn model_label(lm: &dsir::LM) -> String {
+    bounded_label(&lm.model, MODEL_LABEL_MAX)
+}
+
+/// Whether a run's selector is servable by `settings`: no selector always is
+/// (the provider's default model); a chosen one must be in the catalog.
+pub fn model_offered(settings: &LMSettings, model_id: Option<&str>) -> bool {
+    model_id.is_none_or(|m| catalog_model_ids(settings).iter().any(|c| c == m))
+}
+
+/// Why a run could not get a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveFailure {
+    /// No LM settings resolve (no platform default and no valid environment).
+    NoSettings,
+    /// The run's chosen `model_id` is not in the current catalog.
+    ModelNotOffered,
+    /// Settings resolve and the model is offered, but the LM cannot be built.
+    BuildFailed,
+}
+
+/// Classify one model resolution: `settings` as resolved (`None` when they
+/// did not), the run's selector, and whether building the LM succeeded.
+/// `None` means the run has a model. The checks run in the order `execute`
+/// performs them, so a missing provider wins over a missing model.
+pub fn classify_resolution(
+    settings: Option<&LMSettings>,
+    model_id: Option<&str>,
+    built: bool,
+) -> Option<ResolveFailure> {
+    match settings {
+        None => Some(ResolveFailure::NoSettings),
+        Some(settings) if !model_offered(settings, model_id) => {
+            Some(ResolveFailure::ModelNotOffered)
+        }
+        Some(_) if !built => Some(ResolveFailure::BuildFailed),
+        Some(_) => None,
+    }
+}
 
 /// Settings of the platform default provider chosen in the admin console.
 /// When present they take precedence over the environment-derived settings.
@@ -1183,6 +1261,216 @@ mod tests {
                 }
                 Ok(())
             })?;
+        }
+    }
+
+    #[test]
+    fn provider_label_prefers_the_platform_code_and_cuts_on_a_char_boundary() {
+        let mut settings = hosted_settings("https://x.example/v1", "m", "k");
+        assert_eq!(provider_label(&settings), PROVIDER_HOSTED);
+        settings.params.insert(
+            PLATFORM_PROVIDER_CODE_PARAM.to_string(),
+            "azure-main".into(),
+        );
+        assert_eq!(provider_label(&settings), "azure-main");
+        // A blank code falls back to the kind.
+        settings
+            .params
+            .insert(PLATFORM_PROVIDER_CODE_PARAM.to_string(), "  ".into());
+        assert_eq!(provider_label(&settings), PROVIDER_HOSTED);
+        // 70 two-byte characters: cut to 63 characters, not 63 bytes.
+        let long = "é".repeat(70);
+        settings
+            .params
+            .insert(PLATFORM_PROVIDER_CODE_PARAM.to_string(), long);
+        let label = provider_label(&settings);
+        assert_eq!(label.chars().count(), PROVIDER_LABEL_MAX);
+        assert_eq!(label, "é".repeat(PROVIDER_LABEL_MAX));
+    }
+
+    #[tokio::test]
+    async fn model_label_is_the_served_model_bounded_to_127_chars() {
+        let mut lm = build_lm(&LMSettings {
+            provider: PROVIDER_MOCK.to_string(),
+            params: BTreeMap::new(),
+        })
+        .await
+        .expect("mock binds");
+        assert_eq!(model_label(&lm), "openai:gpt-4o-mini");
+        lm.model = "ü".repeat(200);
+        assert_eq!(model_label(&lm), "ü".repeat(MODEL_LABEL_MAX));
+    }
+
+    fn catalog_settings(ids: &[&str]) -> LMSettings {
+        let mut settings = hosted_settings("https://x.example/v1", ids[0], "k");
+        settings.params.insert(
+            PLATFORM_MODEL_IDS_PARAM.to_string(),
+            serde_json::to_string(ids).unwrap(),
+        );
+        settings
+    }
+
+    #[test]
+    fn classify_resolution_covers_every_outcome() {
+        let settings = catalog_settings(&["gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(
+            classify_resolution(None, Some("gpt-4o"), false),
+            Some(ResolveFailure::NoSettings)
+        );
+        assert_eq!(
+            classify_resolution(None, None, true),
+            Some(ResolveFailure::NoSettings),
+            "no settings wins even if something was built"
+        );
+        assert_eq!(
+            classify_resolution(Some(&settings), Some("retired-model"), false),
+            Some(ResolveFailure::ModelNotOffered)
+        );
+        assert_eq!(
+            classify_resolution(Some(&settings), Some("gpt-4o"), false),
+            Some(ResolveFailure::BuildFailed)
+        );
+        assert_eq!(
+            classify_resolution(Some(&settings), None, false),
+            Some(ResolveFailure::BuildFailed)
+        );
+        assert_eq!(
+            classify_resolution(Some(&settings), Some("gpt-4o-mini"), true),
+            None
+        );
+        // An auto run (no selector) is always offered the default model.
+        assert_eq!(classify_resolution(Some(&settings), None, true), None);
+    }
+
+    #[tokio::test]
+    async fn test_model_with_usage_reports_each_usage_in_order_and_new_reports_zero() {
+        let usage = |input: u64, output: u64| {
+            let mut usage = rig::completion::Usage::new();
+            usage.input_tokens = input;
+            usage.output_tokens = output;
+            usage.total_tokens = input + output;
+            usage
+        };
+        let model = dsir::TestCompletionModel::with_usage(
+            [
+                rig::completion::AssistantContent::text("first"),
+                rig::completion::AssistantContent::text("second"),
+                rig::completion::AssistantContent::text("third"),
+            ],
+            vec![usage(10, 2), usage(30, 4)],
+        );
+        let (lm, _) = scripted_lm().await;
+        let lm = lm
+            .with_client(dsir::LMClient::Test(model))
+            .await
+            .expect("client swaps");
+        let first = plain_call(&lm).await;
+        assert_eq!(first.output.content(), "first");
+        assert_eq!(
+            (first.usage.prompt_tokens, first.usage.completion_tokens),
+            (10, 2)
+        );
+        let second = plain_call(&lm).await;
+        assert_eq!(second.output.content(), "second");
+        assert_eq!(
+            (second.usage.prompt_tokens, second.usage.completion_tokens),
+            (30, 4)
+        );
+        let third = plain_call(&lm).await;
+        assert_eq!(third.output.content(), "third");
+        assert_eq!(third.usage.total_tokens, 0, "no usage left reports zero");
+
+        let (lm, _) = scripted_lm().await;
+        let plain = dsir::TestCompletionModel::new([rig::completion::AssistantContent::text("x")]);
+        let lm = lm
+            .with_client(dsir::LMClient::Test(plain))
+            .await
+            .expect("client swaps");
+        assert_eq!(plain_call(&lm).await.usage.total_tokens, 0);
+    }
+
+    /// The first-writer rule `record_run_effective` applies in SQL
+    /// (`COALESCE(column, new)`), over one column.
+    fn first_writer(current: Option<String>, new: Option<String>) -> Option<String> {
+        current.or(new)
+    }
+
+    // Property 13: effective record and selector independence. Provider and
+    // model labels are total and bounded (at most 63 and 127 characters,
+    // valid UTF-8, a prefix of the source); the modelled first-writer record
+    // keeps the first non-null value of each column under any interleaving of
+    // writes; and model selection (catalog check and resolution class) is a
+    // function of the run's selector and the current settings only: adding
+    // the accounting provider code to the settings never changes it.
+    // Validates: Requirements 5.1
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn labels_are_bounded_records_keep_the_first_writer_and_selection_ignores_accounting(
+            kind in prop_oneof![
+                Just(PROVIDER_MOCK.to_string()),
+                Just(PROVIDER_AZURE_OPENAI.to_string()),
+                Just(PROVIDER_HOSTED.to_string()),
+                "\\PC{0,80}",
+            ],
+            code in proptest::option::of("\\PC{0,90}"),
+            model in "\\PC{0,200}",
+            writes in proptest::collection::vec(
+                ("\\PC{1,8}", proptest::option::of("\\PC{1,8}")),
+                0..10,
+            ),
+            catalog in proptest::collection::vec("[a-z0-9-]{1,12}", 1..5),
+            selector in proptest::option::of("[a-z0-9-]{1,12}"),
+            built in proptest::bool::ANY,
+        ) {
+            // Labels.
+            let mut settings = LMSettings { provider: kind.clone(), params: BTreeMap::new() };
+            if let Some(code) = &code {
+                settings.params.insert(PLATFORM_PROVIDER_CODE_PARAM.to_string(), code.clone());
+            }
+            let provider = provider_label(&settings);
+            prop_assert!(provider.chars().count() <= PROVIDER_LABEL_MAX);
+            let source = code
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or(kind.as_str());
+            prop_assert!(source.starts_with(provider.as_str()));
+            if source.chars().count() <= PROVIDER_LABEL_MAX {
+                prop_assert_eq!(&provider, source);
+            }
+            let served = bounded_label(&model, MODEL_LABEL_MAX);
+            prop_assert!(served.chars().count() <= MODEL_LABEL_MAX);
+            prop_assert!(model.starts_with(served.as_str()));
+
+            // First writer, per column, under this interleaving.
+            let (mut provider_col, mut model_col) = (None::<String>, None::<String>);
+            for (p, m) in &writes {
+                provider_col = first_writer(provider_col, Some(p.clone()));
+                model_col = first_writer(model_col, m.clone());
+            }
+            prop_assert_eq!(provider_col, writes.first().map(|(p, _)| p.clone()));
+            prop_assert_eq!(model_col, writes.iter().find_map(|(_, m)| m.clone()));
+
+            // Selection ignores the accounting code.
+            let ids: Vec<&str> = catalog.iter().map(String::as_str).collect();
+            let plain = catalog_settings(&ids);
+            let mut accounted = plain.clone();
+            accounted.params.insert(
+                PLATFORM_PROVIDER_CODE_PARAM.to_string(),
+                code.clone().unwrap_or_default(),
+            );
+            let selector = selector.as_deref();
+            prop_assert_eq!(
+                model_offered(&plain, selector),
+                selector.is_none_or(|m| catalog.iter().any(|c| c == m))
+            );
+            prop_assert_eq!(model_offered(&plain, selector), model_offered(&accounted, selector));
+            prop_assert_eq!(catalog_model_ids(&plain), catalog_model_ids(&accounted));
+            prop_assert_eq!(
+                classify_resolution(Some(&plain), selector, built),
+                classify_resolution(Some(&accounted), selector, built)
+            );
         }
     }
 

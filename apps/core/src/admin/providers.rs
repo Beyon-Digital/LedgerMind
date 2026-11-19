@@ -486,7 +486,7 @@ pub(super) fn settings_from_row(
     } else {
         open_secret(row)?
     };
-    let settings = lm_settings_for(
+    let mut settings = lm_settings_for(
         &row.kind,
         row.endpoint.as_deref(),
         row.deployment.as_deref(),
@@ -495,6 +495,11 @@ pub(super) fn settings_from_row(
         secret.as_ref().map(SecretString::expose),
         lm::WireApi::parse(&row.wire_api).unwrap_or_default(),
     )?;
+    // Accounting only: runs record the registry code as their provider.
+    settings.params.insert(
+        lm::PLATFORM_PROVIDER_CODE_PARAM.to_string(),
+        row.code.clone(),
+    );
     Ok((settings, secret))
 }
 
@@ -1208,6 +1213,48 @@ mod tests {
             r#"{"code":"a1","kind":"mock","label":"L","is_default":true}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn settings_from_row_carry_the_provider_code_and_debug_prints_only_names() {
+        let row = ProviderRow {
+            id: Uuid::nil(),
+            code: "platform-mock".into(),
+            kind: "mock".into(),
+            label: "Mock".into(),
+            endpoint: None,
+            deployment: None,
+            api_version: None,
+            model_ids: vec![],
+            enabled: true,
+            is_default: true,
+            secret_hint: None,
+            ciphertext: None,
+            nonce: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            wire_api: "chat_completions".into(),
+            preset: None,
+        };
+        let (settings, secret) = settings_from_row(&row).unwrap();
+        assert!(secret.is_none());
+        assert_eq!(
+            settings.param(lm::PLATFORM_PROVIDER_CODE_PARAM),
+            Some("platform-mock")
+        );
+        assert_eq!(lm::provider_label(&settings), "platform-mock");
+        // The code does not change what the provider serves.
+        assert_eq!(settings.provider, lm::PROVIDER_MOCK);
+        assert_eq!(
+            lm::catalog_model_ids(&settings),
+            ["openai:gpt-4o-mini".to_string()]
+        );
+        let rendered = format!("{settings:?}");
+        assert!(
+            rendered.contains(lm::PLATFORM_PROVIDER_CODE_PARAM),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("platform-mock"), "{rendered}");
     }
 
     #[test]

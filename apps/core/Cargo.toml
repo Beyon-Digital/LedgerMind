@@ -130,6 +130,9 @@ http-body-util = "0.1.3"
 # streamed and non-streamed text agree. A fourth adds
 # TestCompletionModel::push_stream_then_tool_call (a streamed text turn that
 # ends in a tool call), so the runner's per-turn delta ordering is testable.
+# A fifth adds TestCompletionModel::with_usage(responses, usages), each popped
+# response reporting the usage at its position (zero when none is left), so the
+# run's prompt/completion accounting is testable; `new` is unchanged.
 dsir = { path = "vendor/dsir" }
 
 # Slim debug artifacts — the axum+SeaORM+dsir tree produces ~10GB of

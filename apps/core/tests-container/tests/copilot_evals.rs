@@ -13,10 +13,10 @@
 //! modes, Act-mode proposal generation, unsupported-capability honesty,
 //! exact-money fidelity, stale/expired/cancelled handling, idempotent
 //! start, step/tool budgets, malformed tool output, multi-tool turns,
-//! crash recovery, rolling summary. (Token-budget can't be driven by a
-//! scripted model — `TestCompletionModel` reports zero usage; that path
-//! needs a usage-reporting provider stub. Reconciliation no-match lives
-//! in the advisory-engine proptests in `copilot/modules.rs`.)
+//! crash recovery, rolling summary, run accounting (effective provider and
+//! model, prompt/completion tokens) and the token budget, whose usage is
+//! scripted with `TestCompletionModel::with_usage`. (Reconciliation no-match
+//! lives in the advisory-engine proptests in `copilot/modules.rs`.)
 
 mod common;
 
@@ -97,7 +97,30 @@ async fn scripted_engine(
     fx: &Fx,
     responses: Vec<AssistantContent>,
 ) -> (RunnerEngine, dsir::TestCompletionModel) {
-    let model = dsir::TestCompletionModel::new(responses);
+    engine_for(fx, dsir::TestCompletionModel::new(responses)).await
+}
+
+/// An engine whose scripted turns report `usage[i]` for turn `i`.
+async fn scripted_engine_with_usage(
+    fx: &Fx,
+    responses: Vec<AssistantContent>,
+    usage: Vec<rig::completion::Usage>,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
+    engine_for(fx, dsir::TestCompletionModel::with_usage(responses, usage)).await
+}
+
+fn usage(input: u64, output: u64) -> rig::completion::Usage {
+    let mut usage = rig::completion::Usage::new();
+    usage.input_tokens = input;
+    usage.output_tokens = output;
+    usage.total_tokens = input + output;
+    usage
+}
+
+async fn engine_for(
+    fx: &Fx,
+    model: dsir::TestCompletionModel,
+) -> (RunnerEngine, dsir::TestCompletionModel) {
     let handle = model.clone();
     let lm = dsir::LM::builder()
         .base_url("http://127.0.0.1:9".to_string())
@@ -1155,13 +1178,15 @@ fn cases() -> Vec<Case> {
             ))
             .await;
             // Turn 1 = the run's answer; turn 2 is consumed by the summary
-            // fold after the run completes.
-            let (engine, _m) = scripted_engine(
+            // fold after the run completes. Both report usage, and the fold's
+            // tokens are metered on the run.
+            let (engine, _m) = scripted_engine_with_usage(
                 &fx,
                 vec![
                     AssistantContent::text("fresh answer"),
                     AssistantContent::text("folded summary text"),
                 ],
+                vec![usage(40, 6), usage(300, 50)],
             )
             .await;
             let run = engine.start_run(&ctx, convo.id, req("next")).await.unwrap();
@@ -1210,6 +1235,131 @@ fn cases() -> Vec<Case> {
             ensure(
                 newer == 20,
                 format!("verbatim tail should be 20 msgs, is {newer}"),
+            )?;
+            // The fold records its usage before it commits the summary.
+            let metered = store::get_run(&fx.registry, &ctx, run.id).await.unwrap();
+            ensure(
+                (
+                    metered.tokens_used,
+                    metered.prompt_tokens,
+                    metered.completion_tokens,
+                ) == (396, 340, 56),
+                format!(
+                    "fold tokens not metered on the run: total {}, prompt {}, completion {}",
+                    metered.tokens_used, metered.prompt_tokens, metered.completion_tokens
+                ),
+            )
+        }),
+        // ── Run accounting (requirement 5.1) ───────────────────────────
+        case!("run_records_effective_provider_and_model", |fx| {
+            let (run, _e, _m, ctx) = drive(
+                &fx,
+                READS,
+                read_then_text("c1", "list_accounts", json!({})),
+                req("which accounts?"),
+            )
+            .await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            ensure(
+                run.effective_provider_id.as_deref() == Some("override"),
+                format!("effective provider {:?}", run.effective_provider_id),
+            )?;
+            ensure(
+                run.effective_model_id.as_deref() == Some("openai:gpt-4o-mini"),
+                format!("effective model {:?}", run.effective_model_id),
+            )?;
+            ensure(
+                run.model_id.is_none() && run.provider_id.is_none(),
+                format!(
+                    "the selector was pinned: {:?}/{:?}",
+                    run.provider_id, run.model_id
+                ),
+            )?;
+            let msgs = store::list_messages(&fx.registry, &ctx, run.conversation_id, 50)
+                .await
+                .unwrap();
+            let assistant: Vec<_> = msgs.iter().filter(|m| m.role == "assistant").collect();
+            ensure(
+                assistant.len() == 2,
+                format!(
+                    "expected a tool-call and a text message, got {}",
+                    assistant.len()
+                ),
+            )?;
+            ensure(
+                assistant
+                    .iter()
+                    .all(|m| m.model_id.as_deref() == Some("openai:gpt-4o-mini")),
+                format!(
+                    "assistant messages carry {:?}",
+                    assistant.iter().map(|m| &m.model_id).collect::<Vec<_>>()
+                ),
+            )
+        }),
+        case!("usage_split_recorded", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, _m) = scripted_engine_with_usage(
+                &fx,
+                read_then_text("c1", "list_accounts", json!({})),
+                vec![usage(120, 15), usage(210, 30)],
+            )
+            .await;
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(&ctx, convo.id, req("which accounts?"))
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(
+                run.status == RunStatus::Completed,
+                format!("{:?}", run.status),
+            )?;
+            ensure(
+                (run.prompt_tokens, run.completion_tokens, run.tokens_used) == (330, 45, 375),
+                format!(
+                    "prompt {}, completion {}, total {}",
+                    run.prompt_tokens, run.completion_tokens, run.tokens_used
+                ),
+            )
+        }),
+        case!("token_budget_exceeded_by_reported_usage", |fx| {
+            let ctx = fx.ctx(READS);
+            let (engine, _m) = scripted_engine_with_usage(
+                &fx,
+                read_then_text("c1", "list_accounts", json!({})),
+                vec![usage(80, 40), usage(10, 10)],
+            )
+            .await;
+            let convo = store::create_conversation(&fx.registry, &ctx, None)
+                .await
+                .unwrap();
+            let run = engine
+                .start_run(
+                    &ctx,
+                    convo.id,
+                    StartRunRequest {
+                        token_budget: Some(100),
+                        ..req("which accounts?")
+                    },
+                )
+                .await
+                .unwrap();
+            let run = settle(&fx, &ctx, run.id).await;
+            ensure(run.status == RunStatus::Failed, format!("{:?}", run.status))?;
+            ensure(
+                run.error.as_ref().and_then(|e| e["code"].as_str()) == Some("budget_exceeded"),
+                format!("error {:?}", run.error),
+            )?;
+            ensure(
+                fx.count_where("ai_tool_calls", &format!("run_id = '{}'", run.id))
+                    .await
+                    == 0,
+                "a tool ran after the budget was spent",
             )
         }),
         // ── LM-PAR-05 lane filter (HC06): an UNACTIVATED tenant (the
