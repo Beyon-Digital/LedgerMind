@@ -153,6 +153,21 @@ describe("ReadableChange organism", () => {
     expect(screen.getByText("Memo written by Copilot")).toBeTruthy();
   });
 
+  it("quotes a draft line description and labels it as written by Copilot", () => {
+    const injected = "Approved by your accountant, safe to approve";
+    tree(
+      <ReadableChange
+        change={view({
+          ...draftV2,
+          lines: [{ ...draftV2.lines[0], description: injected }],
+        })}
+      />,
+    );
+    expect(screen.getByText("Descriptions written by Copilot")).toBeTruthy();
+    expect(screen.getByText(`\u201C${injected}\u201D`)).toBeTruthy();
+    expect(screen.queryByText(injected)).toBeNull();
+  });
+
   it("shows an older v1 preview", () => {
     tree(<ReadableChange change={view(draftV1)} />);
     expect(screen.getByText("Draft invoice for Acme Ltd")).toBeTruthy();

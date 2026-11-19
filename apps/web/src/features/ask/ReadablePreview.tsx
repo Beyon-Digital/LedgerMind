@@ -205,6 +205,7 @@ export function ReadablePreview({
       {preview.lines.length > 0 ? (
         <div className="flex flex-col gap-2">
           <BlockTitle>Lines</BlockTitle>
+          <p className="m-0 text-xs text-text-3">Descriptions written by Copilot</p>
           <table className="w-full border-collapse text-sm">
             <caption className="sr-only">Lines</caption>
             <thead>
@@ -224,7 +225,7 @@ export function ReadablePreview({
               {preview.lines.map((line, i) => (
                 <tr key={i} className="border-b border-border align-top text-text">
                   <td className="py-2 pr-2 break-words">
-                    {line.description}
+                    {`“${line.description}”`}
                     {line.tax_code ? (
                       <span className="block text-xs text-text-3">Tax code {line.tax_code}</span>
                     ) : null}

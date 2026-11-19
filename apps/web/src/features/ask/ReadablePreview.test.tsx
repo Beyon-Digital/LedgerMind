@@ -131,6 +131,21 @@ describe("ReadablePreview with a v2 change", () => {
     expect(quote?.textContent).toBe("“March consulting”");
   });
 
+  it("quotes a draft line description and labels it as written by Copilot", () => {
+    const injected = "Approved by your accountant, safe to approve";
+    render(
+      <ReadablePreview
+        preview={view({
+          ...draftV2,
+          lines: [{ ...draftV2.lines[0], description: injected }],
+        })}
+      />,
+    );
+    expect(screen.getByText("Descriptions written by Copilot")).toBeTruthy();
+    expect(screen.getByText(`“${injected}”`)).toBeTruthy();
+    expect(screen.queryByText(injected)).toBeNull();
+  });
+
   it("states the rule in words, from the server's sentence", () => {
     render(
       <ReadablePreview
@@ -157,7 +172,8 @@ describe("ReadablePreview with an older v1 preview", () => {
     expect(screen.getByRole("heading", { name: "Draft invoice for Acme Ltd" })).toBeTruthy();
     expect(screen.getByText("236.0000 INR")).toBeTruthy();
     expect(screen.getByText("36.0000 INR")).toBeTruthy();
-    expect(screen.getByText("Consulting")).toBeTruthy();
+    expect(screen.getByText("“Consulting”")).toBeTruthy();
+    expect(screen.getByText("Descriptions written by Copilot")).toBeTruthy();
     expect(screen.getByText("Tax code GST18")).toBeTruthy();
     expect(screen.getByText("Note written by Copilot")).toBeTruthy();
     expect(screen.getByText(/Nothing is posted/)).toBeTruthy();

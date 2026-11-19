@@ -842,6 +842,9 @@ export function ReadableChange({
 
       {change.lines.length > 0 ? (
         <ReadableBlock title="Lines">
+          <NText variant="small" color={colors.textTertiary}>
+            Descriptions written by Copilot
+          </NText>
           {change.lines.map((line, i) => (
             <View
               key={i}
@@ -851,7 +854,7 @@ export function ReadableChange({
               ]}
             >
               <NText variant="label" color={colors.textPrimary}>
-                {line.description}
+                {`\u201C${line.description}\u201D`}
               </NText>
               <ReadableAmountRow small label="Quantity" value={line.quantity} />
               <ReadableAmountRow
