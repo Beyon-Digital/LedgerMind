@@ -197,3 +197,6 @@ macro_rules! db_case {
 db_case!(p1_party_record_round_trips);
 db_case!(p2_editing_an_address_or_channel_by_id_never_adds_a_row);
 db_case!(p1b_default_terms_must_exist_in_the_entity);
+db_case!(p3_tax_identities_are_validated_and_stored_normalized);
+db_case!(p4_state_mismatch_and_missing_gstin_are_warnings_not_errors);
+db_case!(p5_credit_limit_currency_and_treatment_round_trip);

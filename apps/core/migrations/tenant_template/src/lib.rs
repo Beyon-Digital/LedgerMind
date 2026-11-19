@@ -11,6 +11,7 @@ mod m20261029_000155_gst_drafts;
 mod m20261118_000156_bank_detail_vault;
 mod m20261119_000157_party_terms_link;
 mod m20261119_000158_ai_run_profile;
+mod m20261119_000159_party_commercial_fields;
 
 mod m20260824_000101_create_tenant_template_tables;
 mod m20260824_000102_enforce_events_append_only;
@@ -137,6 +138,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261118_000156_bank_detail_vault::Migration),
             Box::new(m20261119_000157_party_terms_link::Migration),
             Box::new(m20261119_000158_ai_run_profile::Migration),
+            Box::new(m20261119_000159_party_commercial_fields::Migration),
         ]
     }
 }

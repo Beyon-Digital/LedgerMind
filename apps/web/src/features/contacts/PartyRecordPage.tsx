@@ -23,7 +23,15 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { AddressDialog, ChannelDialog, DetailsDialog, TaxIdentityDialog } from "./PartyDialogs";
-import { ROLE_LABEL, addressLines, countryLabel, groupAddresses, termsLabel } from "./partyModel";
+import {
+  ROLE_LABEL,
+  addressLines,
+  countryLabel,
+  formatCreditLimit,
+  groupAddresses,
+  taxTreatmentLabel,
+  termsLabel,
+} from "./partyModel";
 
 type Editor =
   | { kind: "details" }
@@ -165,6 +173,20 @@ export function PartyRecordPage({
       {back}
       {header}
       <div className="mt-6 flex max-w-reading flex-col gap-12 px-2">
+        {p.warnings.length > 0 ? (
+          <ul
+            aria-label="Things to check"
+            className="m-0 flex list-none flex-col gap-2 border border-border-strong p-4 rounded-md"
+          >
+            {p.warnings.map((w) => (
+              <li key={`${w.code}-${w.address_id ?? ""}`} className="text-sm text-text">
+                <span className="font-medium">Check: </span>
+                {w.message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
         <Section id="party-summary" title="Summary">
           <dl className="m-0 grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
@@ -187,6 +209,24 @@ export function PartyRecordPage({
               <dt className="text-xs text-text-3">Payment terms</dt>
               <dd className="ml-0 text-sm text-text">
                 {p.default_payment_terms ? termsLabel(p.default_payment_terms) : "No default"}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-1">
+              <dt className="text-xs text-text-3">Tax treatment</dt>
+              <dd className="ml-0 text-sm text-text">{taxTreatmentLabel(p.tax_treatment)}</dd>
+            </div>
+            <div className="flex flex-col gap-1">
+              <dt className="text-xs text-text-3">Credit limit</dt>
+              <dd className="ml-0 text-sm tabular-nums text-text">
+                {p.credit_limit
+                  ? formatCreditLimit(p.credit_limit, p.default_currency)
+                  : "No limit"}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-1">
+              <dt className="text-xs text-text-3">Default currency</dt>
+              <dd className="ml-0 text-sm text-text">
+                {p.default_currency ?? "Workspace currency"}
               </dd>
             </div>
             <div className="flex flex-col gap-1">
@@ -336,6 +376,8 @@ export function PartyRecordPage({
                   </span>
                   <span className="text-xs text-text-3">
                     {t.identity_type} · {countryLabel(t.jurisdiction)}
+                    {t.state_name ? ` · Registered in ${t.state_name}` : ""}
+                    {t.checksum_valid === false ? " · Check this number" : ""}
                   </span>
                 </Row>
               ))}

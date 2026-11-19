@@ -28,6 +28,11 @@ mod db {
 mod errors {
     pub use core_lib::errors::*;
 }
+mod tax {
+    pub mod gst {
+        pub use core_lib::tax::gst::*;
+    }
+}
 mod finance {
     pub mod context {
         pub use core_lib::finance::context::*;
@@ -85,6 +90,9 @@ mod terms;
 #[allow(dead_code)]
 #[path = "../../src/finance/commercial/master_data/types.rs"]
 mod types;
+#[allow(dead_code)]
+#[path = "../../src/finance/commercial/master_data/validate.rs"]
+mod validate;
 
 // The workflow lane's digest — needed to reproduce `bound_intent_digest`
 // the approval binds (the same bytes finance_workflow.rs uses).
@@ -379,6 +387,9 @@ fn create_party_spec(name: &str, roles: &[PartyRoleKind]) -> PartyCreateSpec {
         external_ref: None,
         notes: String::new(),
         default_payment_terms_id: None,
+        credit_limit: None,
+        default_currency: None,
+        tax_treatment: None,
         roles: roles.to_vec(),
         addresses: vec![],
         channels: vec![],
@@ -567,6 +578,9 @@ async fn party_multi_role_lifecycle() {
             status: None,
             notes: None,
             default_payment_terms_id: None,
+            credit_limit: None,
+            default_currency: None,
+            tax_treatment: None,
             open_roles: vec![PartyRoleKind::Payee],
             close_roles: vec![PartyRoleKind::Customer],
             addresses: vec![],
@@ -601,6 +615,9 @@ async fn party_multi_role_lifecycle() {
             status: None,
             notes: None,
             default_payment_terms_id: None,
+            credit_limit: None,
+            default_currency: None,
+            tax_treatment: None,
             open_roles: vec![PartyRoleKind::Customer],
             close_roles: vec![],
             addresses: vec![],
@@ -662,6 +679,9 @@ async fn party_update_version_conflict() {
             status: None,
             notes: None,
             default_payment_terms_id: None,
+            credit_limit: None,
+            default_currency: None,
+            tax_treatment: None,
             open_roles: vec![],
             close_roles: vec![],
             addresses: vec![],
@@ -1327,6 +1347,9 @@ async fn concurrent_party_updates_serialize() {
                 status: None,
                 notes: None,
                 default_payment_terms_id: None,
+                credit_limit: None,
+                default_currency: None,
+                tax_treatment: None,
                 open_roles: vec![],
                 close_roles: vec![],
                 addresses: vec![],
@@ -1349,6 +1372,9 @@ async fn concurrent_party_updates_serialize() {
                 status: None,
                 notes: None,
                 default_payment_terms_id: None,
+                credit_limit: None,
+                default_currency: None,
+                tax_treatment: None,
                 open_roles: vec![],
                 close_roles: vec![],
                 addresses: vec![],

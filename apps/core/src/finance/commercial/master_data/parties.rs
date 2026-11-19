@@ -12,8 +12,9 @@ use super::error::MasterDataError;
 use super::rowutil;
 use super::types::{
     AddressInput, ChannelInput, Party, PartyKind, PartyRole, PartyRoleKind, PartyStatus,
-    TaxIdentityInput,
+    TaxIdentityInput, TaxTreatment,
 };
+use super::validate;
 use crate::finance::commands::uow::Invocation;
 
 // ---------------------------------------------------------------------------
@@ -35,6 +36,14 @@ fn party_from_row(row: sea_orm::QueryResult) -> Result<Party, MasterDataError> {
             rowutil::opt_str(&row, "default_payment_terms_id")?,
             "default_payment_terms_id",
         )?,
+        credit_limit: rowutil::opt_str(&row, "credit_limit")?,
+        default_currency: rowutil::opt_str(&row, "default_currency")?,
+        tax_treatment: rowutil::opt_str(&row, "tax_treatment")?
+            .map(|t| {
+                TaxTreatment::parse(&t)
+                    .ok_or_else(|| MasterDataError::dependency("tax_treatment_decode"))
+            })
+            .transpose()?,
         created_command_id: rowutil::req_uuid(
             rowutil::opt_str(&row, "created_command_id")?,
             "created_command_id",
@@ -54,9 +63,9 @@ fn party_from_row(row: sea_orm::QueryResult) -> Result<Party, MasterDataError> {
 
 const PARTY_SELECT: &str =
     "SELECT party_id::text, entity_id::text, display_name, party_kind, external_ref, \
-     status, notes, default_payment_terms_id::text, created_command_id::text, \
-     created_by_kind, created_by_id::text, created_at, updated_at, row_version::text \
-     FROM parties";
+     status, notes, default_payment_terms_id::text, credit_limit::text, default_currency, \
+     tax_treatment, created_command_id::text, created_by_kind, created_by_id::text, \
+     created_at, updated_at, row_version::text FROM parties";
 
 /// Fetch a party by id.
 pub async fn get(
@@ -227,6 +236,27 @@ fn validate_party_input(
     Ok(())
 }
 
+/// Check the commercial fields of a create or update and return the credit
+/// limit in the exact text the column stores.
+fn check_commercial(
+    credit_limit: Option<&str>,
+    default_currency: Option<&str>,
+) -> Result<Option<String>, MasterDataError> {
+    let credit = credit_limit
+        .map(|c| {
+            validate::parse_credit_limit(c)
+                .map(|d| d.to_string())
+                .map_err(MasterDataError::forbidden)
+        })
+        .transpose()?;
+    if let Some(cur) = default_currency {
+        if !validate::valid_currency(cur) {
+            return Err(MasterDataError::forbidden("invalid_default_currency"));
+        }
+    }
+    Ok(credit)
+}
+
 /// A party's default terms must be a `payment_terms` row of the same entity.
 async fn require_terms(
     tx: &DatabaseTransaction,
@@ -256,11 +286,16 @@ async fn insert_party(
     spec: &super::types::PartyCreateSpec,
 ) -> Result<(), MasterDataError> {
     require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
+    let credit = check_commercial(
+        spec.credit_limit.as_deref(),
+        spec.default_currency.as_deref(),
+    )?;
     tx.execute(rowutil::stmt(
         "INSERT INTO parties (party_id, entity_id, display_name, party_kind, external_ref, \
-         status, notes, default_payment_terms_id, created_command_id, created_by_kind, \
-         created_by_id) \
-         VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'ACTIVE', $6, $10::uuid, $7::uuid, $8, $9::uuid)",
+         status, notes, default_payment_terms_id, credit_limit, default_currency, tax_treatment, \
+         created_command_id, created_by_kind, created_by_id) \
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'ACTIVE', $6, $10::uuid, $11::numeric, $12, $13, \
+                 $7::uuid, $8, $9::uuid)",
         vec![
             party_id.to_string().into(),
             inv.context.entity_id().to_string().into(),
@@ -272,6 +307,9 @@ async fn insert_party(
             inv.context.principal().kind_str().to_string().into(),
             inv.context.principal().id().to_string().into(),
             spec.default_payment_terms_id.map(|u| u.to_string()).into(),
+            credit.into(),
+            spec.default_currency.clone().into(),
+            spec.tax_treatment.map(|t| t.as_str().to_string()).into(),
         ],
     ))
     .await?;
@@ -505,8 +543,15 @@ async fn upsert_tax_identity(
     {
         return Err(MasterDataError::forbidden("invalid_tax_identity_input"));
     }
-    let tax_identity_id =
-        digest::tax_identity_id(&party_id, &input.jurisdiction, &input.identity_type);
+    // Normalized and checked per type (requirement 2.2); an invalid value is
+    // refused with a named reason and nothing is stored.
+    let identity_type = validate::normalize_identity_type(&input.identity_type);
+    let identity_value =
+        validate::check_identity(&input.jurisdiction, &identity_type, &input.identity_value)
+            .map_err(|reason| {
+                MasterDataError::forbidden(format!("invalid_tax_identity:{reason}"))
+            })?;
+    let tax_identity_id = digest::tax_identity_id(&party_id, &input.jurisdiction, &identity_type);
     tx.execute(rowutil::stmt(
         "INSERT INTO party_tax_identities (tax_identity_id, entity_id, party_id, jurisdiction, \
          identity_type, identity_value, valid_from, valid_to) \
@@ -521,8 +566,8 @@ async fn upsert_tax_identity(
             inv.context.entity_id().to_string().into(),
             party_id.to_string().into(),
             input.jurisdiction.clone().into(),
-            input.identity_type.clone().into(),
-            input.identity_value.clone().into(),
+            identity_type.into(),
+            identity_value.into(),
             input.valid_from.clone().into(),
             input.valid_to.clone().into(),
         ],
@@ -655,10 +700,17 @@ pub async fn update(
     }
 
     require_terms(tx, inv.context.entity_id(), spec.default_payment_terms_id).await?;
+    let credit = check_commercial(
+        spec.credit_limit.as_deref(),
+        spec.default_currency.as_deref(),
+    )?;
     tx.execute(rowutil::stmt(
         "UPDATE parties SET display_name = COALESCE($3, display_name), \
          status = COALESCE($4, status), notes = COALESCE($5, notes), \
          default_payment_terms_id = COALESCE($6::uuid, default_payment_terms_id), \
+         credit_limit = COALESCE($7::numeric, credit_limit), \
+         default_currency = COALESCE($8, default_currency), \
+         tax_treatment = COALESCE($9, tax_treatment), \
          updated_at = NOW(), row_version = row_version + 1 \
          WHERE party_id = $1::uuid AND entity_id = $2::uuid",
         vec![
@@ -668,6 +720,9 @@ pub async fn update(
             spec.status.map(|s| s.as_str().to_string()).into(),
             spec.notes.clone().into(),
             spec.default_payment_terms_id.map(|u| u.to_string()).into(),
+            credit.into(),
+            spec.default_currency.clone().into(),
+            spec.tax_treatment.map(|t| t.as_str().to_string()).into(),
         ],
     ))
     .await?;
@@ -691,4 +746,65 @@ pub async fn update(
     get(tx, spec.party_id)
         .await?
         .ok_or_else(|| MasterDataError::dependency("party_update_readback"))
+}
+
+/// The facts the record warnings read, loaded inside the caller's transaction.
+pub async fn facts(
+    tx: &DatabaseTransaction,
+    party_id: Uuid,
+) -> Result<validate::PartyFacts, MasterDataError> {
+    let treatment = tx
+        .query_one(rowutil::stmt(
+            "SELECT tax_treatment FROM parties WHERE party_id = $1::uuid",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .map(|r| rowutil::opt_str(&r, "tax_treatment"))
+        .transpose()?
+        .flatten();
+    let identities = tx
+        .query_all(rowutil::stmt(
+            "SELECT jurisdiction, identity_type, identity_value FROM party_tax_identities \
+             WHERE party_id = $1::uuid ORDER BY jurisdiction, identity_type",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(|r| {
+            Ok((
+                rowutil::req_str(r, "jurisdiction")?,
+                rowutil::req_str(r, "identity_type")?,
+                rowutil::req_str(r, "identity_value")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, MasterDataError>>()?;
+    let addresses = tx
+        .query_all(rowutil::stmt(
+            "SELECT address_id::text, country_code, region FROM party_addresses \
+             WHERE party_id = $1::uuid ORDER BY created_at, address_id",
+            vec![party_id.to_string().into()],
+        ))
+        .await?
+        .iter()
+        .map(|r| {
+            Ok((
+                rowutil::req_str(r, "address_id")?,
+                rowutil::req_str(r, "country_code")?,
+                rowutil::opt_str(r, "region")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, MasterDataError>>()?;
+    Ok(validate::PartyFacts {
+        tax_treatment: treatment,
+        identities,
+        addresses,
+    })
+}
+
+/// The warnings for a party as stored right now (requirements 2.3, 2.4).
+pub async fn warnings_for(
+    tx: &DatabaseTransaction,
+    party_id: Uuid,
+) -> Result<Vec<validate::Warning>, MasterDataError> {
+    Ok(validate::warnings(&facts(tx, party_id).await?))
 }

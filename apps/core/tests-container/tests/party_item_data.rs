@@ -126,3 +126,6 @@ container_case!(
     "party-p2"
 );
 container_case!(p1b_default_terms_must_exist_in_the_entity, "party-p1b");
+container_case!(p3_tax_identities_are_validated_and_stored_normalized, "party-p3");
+container_case!(p4_state_mismatch_and_missing_gstin_are_warnings_not_errors, "party-p4");
+container_case!(p5_credit_limit_currency_and_treatment_round_trip, "party-p5");

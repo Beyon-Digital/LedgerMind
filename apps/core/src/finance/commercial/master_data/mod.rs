@@ -32,6 +32,9 @@ pub mod rowutil;
 pub mod service;
 pub mod terms;
 pub mod types;
+pub mod validate;
+#[cfg(test)]
+mod validate_tests;
 
 mod ddl;
 
@@ -50,5 +53,5 @@ pub use types::{
     ImportReport, ImportSpec, LegacyContactMap, MapOrigin, Party, PartyAddress,
     PartyContactChannel, PartyCreateSpec, PartyKind, PartyRole, PartyRoleKind, PartyStatus,
     PartyTaxIdentity, PartyUpdateSpec, PaymentTerms, Price, PriceInput, TaxIdentityInput,
-    TermsSpec, UomDimension, UomInput,
+    TaxTreatment, TermsSpec, UomDimension, UomInput,
 };
