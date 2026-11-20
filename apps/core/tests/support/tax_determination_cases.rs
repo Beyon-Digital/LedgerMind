@@ -6481,12 +6481,18 @@ pub async fn acceptance_against_the_fixture_pack(reg: &DbRegistry, t: &Tenant) {
         for row in &rows {
             assert_eq!(row.direction.as_deref(), Some("INPUT"));
             assert_eq!(row.tax_source, Some(TaxSource::Determined));
+            // A purchase is taxed at the home state, not the supplier's.
+            assert_eq!(row.place_of_supply.as_deref(), Some("27"), "{label}");
         }
-        let journal: Vec<String> = journal_tax_lines(reg, t, id)
-            .await
-            .into_iter()
-            .map(|l| l.account)
-            .collect();
+        let journal_lines = journal_tax_lines(reg, t, id).await;
+        for line in &journal_lines {
+            assert_eq!(
+                line.tax.as_ref().expect("tax meta")["place_of_supply"],
+                "27",
+                "{label}"
+            );
+        }
+        let journal: Vec<String> = journal_lines.into_iter().map(|l| l.account).collect();
         assert_eq!(
             journal, accounts,
             "{label}: the journal posts where the rows say"

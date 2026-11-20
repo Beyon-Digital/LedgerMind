@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
-use crate::tax::types::TaxCode;
+use crate::tax::types::{TaxCode, TaxDirection};
 
+use super::determine::OUTSIDE_INDIA;
 use super::error::DocumentError;
 use super::rowutil as ru;
 use super::types::{DocumentLine, TaxSource};
@@ -59,11 +60,28 @@ fn supply_of(record: &serde_json::Value) -> Option<String> {
         .then(|| first.to_string())
 }
 
-/// The place of supply a determination record states, as stored on tax rows:
-/// the state or region, else the country when no region is known (an export
-/// is `ZZ`, "unknown or unspecified", outside India).
+/// The place of supply a determination record states, as stored on tax rows.
+///
+/// A sale is taxed where the counterparty is, so the record's counterparty
+/// side is stamped: its state or region, else its country when no region is
+/// known. A purchase is taxed at the home state (an override of a purchase
+/// replaces the home state), so the record's home side is stamped; the
+/// supplier's location is only what it is compared with. An export override
+/// is `ZZ`, "unknown or unspecified", outside India, in either direction.
 fn place_of_supply_of(record: &serde_json::Value) -> Option<String> {
     let place = record.get("place_of_supply")?;
+    let country = place.get("country").and_then(|v| v.as_str());
+    let purchase = record
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .and_then(TaxDirection::parse)
+        == Some(TaxDirection::Input);
+    if purchase && country != Some(OUTSIDE_INDIA) {
+        return record
+            .get("home_region")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+    }
     ["region", "country"]
         .iter()
         .find_map(|key| place.get(*key).and_then(|v| v.as_str()))
@@ -272,6 +290,77 @@ mod tests {
         assert_eq!(
             stamp(serde_json::json!({"country": null, "region": null, "source": "unknown"})),
             None
+        );
+    }
+
+    #[test]
+    fn a_purchase_is_stamped_with_the_home_state_not_the_suppliers() {
+        let stamp = |record: serde_json::Value| {
+            LineTaxStamp::for_line(
+                &line(Some(TaxSource::Determined), Some(record)),
+                Some(&code(true)),
+                None,
+            )
+            .place_of_supply
+        };
+        // Home 27 buys from a Karnataka (29) supplier: taxed at 27.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "INPUT",
+                "home_region": "27",
+                "place_of_supply": {"country": "IN", "region": "29", "source": "gstin"}
+            }))
+            .as_deref(),
+            Some("27")
+        );
+        // A state override on a purchase is carried as the home side.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "INPUT",
+                "home_region": "07",
+                "place_of_supply": {"country": "IN", "region": "29", "source": "override"}
+            }))
+            .as_deref(),
+            Some("07")
+        );
+        // An overseas supplier does not move the place of supply abroad.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "INPUT",
+                "home_region": "27",
+                "place_of_supply": {"country": "US", "region": null, "source": "billing_address"}
+            }))
+            .as_deref(),
+            Some("27")
+        );
+        // An export override is ZZ in either direction.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "INPUT",
+                "home_region": "27",
+                "place_of_supply": {"country": "ZZ", "region": null, "source": "override"}
+            }))
+            .as_deref(),
+            Some("ZZ")
+        );
+        // A purchase whose home state is unknown states none.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "INPUT",
+                "home_region": null,
+                "place_of_supply": {"country": "IN", "region": "29", "source": "gstin"}
+            })),
+            None
+        );
+        // A sale still stamps the counterparty side.
+        assert_eq!(
+            stamp(serde_json::json!({
+                "direction": "OUTPUT",
+                "home_region": "27",
+                "place_of_supply": {"country": "IN", "region": "29", "source": "gstin"}
+            }))
+            .as_deref(),
+            Some("29")
         );
     }
 
