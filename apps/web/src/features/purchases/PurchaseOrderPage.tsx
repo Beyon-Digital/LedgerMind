@@ -71,9 +71,9 @@ function SectionSkeleton({ label }: { label: string }): React.JSX.Element {
  * announced (not shown) under the column headers, and a right-aligned number. */
 function Quantity({ label, value }: { label: string; value: string }): React.JSX.Element {
   return (
-    <div className="flex items-baseline justify-between gap-3 md:col-span-1 md:justify-end">
-      <span className="text-xs text-text-3 md:sr-only">{label}</span>
-      <span className="text-sm tabular-nums text-text">{value}</span>
+    <div className="flex items-baseline justify-between gap-3 @3xl:col-span-1 @3xl:justify-end">
+      <span className="text-xs text-text-3 @3xl:sr-only">{label}</span>
+      <span className="text-sm tabular-nums text-text wrap-anywhere">{value}</span>
     </div>
   );
 }
@@ -90,10 +90,10 @@ function Lines({
   currency: string;
 }) {
   return (
-    <div className="flex flex-col">
+    <div className="@container flex flex-col">
       <div
         aria-hidden="true"
-        className="hidden grid-cols-12 gap-3 border-b border-border pb-2 text-xs text-text-3 md:grid"
+        className="hidden grid-cols-12 gap-3 border-b border-border pb-2 text-xs text-text-3 @3xl:grid"
       >
         <span className="col-span-3">Description</span>
         {COLUMN_HEADS.map((head) => (
@@ -108,9 +108,9 @@ function Lines({
         {lines.map((line) => (
           <li
             key={line.po_line_id}
-            className="grid grid-cols-1 gap-2 border-b border-border py-3 md:grid-cols-12 md:items-baseline md:gap-3"
+            className="grid grid-cols-1 gap-2 border-b border-border py-3 @3xl:grid-cols-12 @3xl:items-baseline @3xl:gap-3"
           >
-            <div className="flex min-w-0 flex-col gap-1 md:col-span-3">
+            <div className="flex min-w-0 flex-col gap-1 @3xl:col-span-3">
               <span className="text-sm font-medium text-text">{line.description}</span>
               <span className="text-xs text-text-3">
                 {[
@@ -128,12 +128,12 @@ function Lines({
             <Quantity label="Returned" value={line.returned_qty} />
             <Quantity label="Billed" value={line.billed_qty} />
             <Quantity label="Cancelled" value={line.cancelled_qty} />
-            <div className="flex items-baseline justify-between gap-3 md:col-span-2 md:justify-end">
-              <span className="text-xs text-text-3 md:sr-only">Unit price</span>
+            <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
+              <span className="text-xs text-text-3 @3xl:sr-only">Unit price</span>
               <span className="text-sm tabular-nums text-text">{priceText(line.unit_price)}</span>
             </div>
-            <div className="flex items-baseline justify-between gap-3 md:col-span-2 md:justify-end">
-              <span className="text-xs text-text-3 md:sr-only">Amount</span>
+            <div className="flex items-baseline justify-between gap-3 @3xl:col-span-2 @3xl:justify-end">
+              <span className="text-xs text-text-3 @3xl:sr-only">Amount</span>
               <span className="text-sm font-medium tabular-nums text-text">
                 {displayMoney(line.extended_amount)}
               </span>
@@ -141,7 +141,7 @@ function Lines({
           </li>
         ))}
       </ul>
-      <p className="m-0 flex items-baseline justify-between gap-3 py-3 text-sm text-text-2 md:justify-end">
+      <p className="m-0 flex items-baseline justify-between gap-3 py-3 text-sm text-text-2 @3xl:justify-end">
         <span>Order total</span>
         <span className="text-base font-semibold tabular-nums text-text">
           {displayMoney(total)} {currency}

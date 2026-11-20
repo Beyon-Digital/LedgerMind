@@ -413,3 +413,18 @@ async fn purchase_order_reads_are_entity_scoped_and_report_progress() {
     .await;
     db.finish().await;
 }
+
+/// A page of orders, receipts or lines starts at the newest (or first) row and
+/// the cursor reaches every row once, even with more rows than a page holds.
+///
+/// Validates: Requirements 3.1, 3.8.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paged_purchase_reads_start_at_the_newest_rows() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let world = cases::world(&db.registry, &tenant, true).await;
+    cases::s3_paged_purchase_reads_start_at_the_newest_rows(&db.registry, &tenant, &world).await;
+    db.finish().await;
+}

@@ -241,3 +241,15 @@ async fn purchase_order_reads_are_entity_scoped_and_report_progress() {
         .await;
     h.shutdown().await;
 }
+
+/// A page of orders, receipts or lines starts at the newest (or first) row and
+/// the cursor reaches every row once, even with more rows than a page holds.
+#[tokio::test]
+async fn paged_purchase_reads_start_at_the_newest_rows() {
+    let Some((h, t)) = boot("inv-s3-paging").await else {
+        return;
+    };
+    let world = cases::world(&h.registry, &t, true).await;
+    cases::s3_paged_purchase_reads_start_at_the_newest_rows(&h.registry, &t, &world).await;
+    h.shutdown().await;
+}

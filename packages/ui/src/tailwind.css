@@ -94,6 +94,9 @@
   --container-lg: 512px;
   --container-xl: 576px;
   --container-2xl: 672px;
+  /* Also the container-query width (@3xl:) at which a list of rows with five or
+   * more figures lays out as a table instead of stacked blocks. */
+  --container-3xl: 832px;
 }
 
 /* Elevation: borders, not shadows. Only overlays (menu, popover, modal) lift. */

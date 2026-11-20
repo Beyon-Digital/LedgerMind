@@ -237,6 +237,18 @@ describe("the purchase order list", () => {
     expect(screen.getAllByRole("button", { name: "New purchase order" })).toHaveLength(1);
   });
 
+  it("lays a row out in columns by the list's own width, not the viewport's", async () => {
+    mount();
+    const list = await screen.findByRole("list", { name: "Purchase orders" });
+    // The sidebar takes 264px from a tablet, so a viewport breakpoint would
+    // squeeze the status badge into a narrow column.
+    expect(list.closest(".\\@container")).not.toBeNull();
+    const link = within(list).getAllByRole("link")[0]!;
+    expect(link.className).toContain("grid-cols-1");
+    expect(link.className).toContain("@3xl:grid-cols-12");
+    expect(link.className).not.toMatch(/(^|\s)md:/);
+  });
+
   it("says an empty workspace has no orders, with the one action in the empty state", async () => {
     orders = () => page([]);
     mount();

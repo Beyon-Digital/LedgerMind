@@ -2356,3 +2356,202 @@ async fn other_entity_of(reg: &DbRegistry, t: &Tenant, s: &PoSeed) -> Uuid {
     .parse()
     .unwrap()
 }
+
+/// Replace the trailing row limit of a read's parameters, so a test can page
+/// with a small page size (the handler asks for one row more than the page).
+fn with_page_size(mut params: Vec<Value>, page: i64) -> Vec<Value> {
+    *params.last_mut().expect("a limit parameter") = limit(page + 1);
+    params
+}
+
+/// Follow a paged read's keyset cursor with `page` rows a page, returning the
+/// ids of every row reached in order and the ids of the first page.
+async fn page_through(
+    reg: &DbRegistry,
+    t: &Tenant,
+    query: &str,
+    params_at: impl Fn(Option<(&str, &str)>) -> Vec<Value>,
+    keys: [&str; 2],
+    page: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen: Vec<String> = Vec::new();
+    let mut first_page: Vec<String> = Vec::new();
+    let mut cursor: Option<(String, String)> = None;
+    loop {
+        let params = with_page_size(
+            params_at(cursor.as_ref().map(|c| (c.0.as_str(), c.1.as_str()))),
+            page as i64,
+        );
+        let mut rows = read(reg, t, query, params).await;
+        let more = rows.len() > page;
+        rows.truncate(page);
+        let ids = ids_of(&rows, keys[1]);
+        if first_page.is_empty() {
+            first_page.clone_from(&ids);
+        }
+        seen.extend(ids);
+        let last = rows
+            .last()
+            .expect("a page is never empty while rows remain");
+        cursor = Some((
+            last[keys[0]].as_str().unwrap().to_string(),
+            last[keys[1]].as_str().unwrap().to_string(),
+        ));
+        if !more {
+            return (seen, first_page);
+        }
+    }
+}
+
+/// A page of the purchase order reads is the newest rows, not whichever rows
+/// the table happened to yield first: with more rows than the page holds, the
+/// first page is the newest, and following the cursor reaches every row once.
+pub async fn s3_paged_purchase_reads_start_at_the_newest_rows(
+    reg: &DbRegistry,
+    t: &Tenant,
+    w: &World,
+) {
+    let s = seed_purchase_orders(reg, t, w).await;
+    let (entity, id) = (w.entity, Uuid::new_v4);
+    let cmd = id();
+
+    // Six later orders, inserted oldest first so a scan returns the oldest first.
+    let extra: Vec<Uuid> = (0..6).map(|_| id()).collect();
+    let values = extra
+        .iter()
+        .enumerate()
+        .map(|(i, po)| {
+            format!(
+                "('{po}', '{entity}', '{}', 'PO-N{i}', 'PO-N{i}', 'EUR', 1.0000, 'DRAFT', '{cmd}', '2026-07-0{}T10:00:00Z')",
+                s.vendor,
+                i + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_purchase_orders \
+               (po_id, entity_id, party_id, po_ref, po_ref_norm, currency, committed_total, lifecycle, created_command_id, created_at) \
+             VALUES {values}"
+        ),
+    )
+    .await;
+    let newest_orders: Vec<String> = extra
+        .iter()
+        .rev()
+        .chain([&s.po_b, &s.po_x, &s.po_a])
+        .map(Uuid::to_string)
+        .collect();
+    let (seen, first_page) = page_through(
+        reg,
+        t,
+        "list_pos",
+        |c| pos_params(entity, [None; 4], c),
+        ["created_at", "po_id"],
+        4,
+    )
+    .await;
+    assert_eq!(
+        first_page,
+        newest_orders[..4],
+        "the first page of orders is the four newest"
+    );
+    assert_eq!(
+        seen, newest_orders,
+        "paging reaches every order once, newest first"
+    );
+
+    // Receipts: five later documents on one order, inserted oldest first.
+    let receipts: Vec<Uuid> = (0..5).map(|_| id()).collect();
+    let values = receipts
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            format!(
+                "('{r}', '{entity}', '{}', 'RECEIPT', 'GRN-N{i}', 'GRN-N{i}', '2026-07-0{}', '{cmd}', 'USER', 'POSTED', '{cmd}')",
+                s.po_b,
+                i + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_receipts \
+               (receipt_id, entity_id, po_id, doc_kind, receipt_ref, ref_norm, doc_date, recorded_by_id, recorded_by_kind, lifecycle, created_command_id) \
+             VALUES {values}"
+        ),
+    )
+    .await;
+    let newest_receipts: Vec<String> = receipts
+        .iter()
+        .rev()
+        .chain([&s.receipt_return, &s.receipt_unstocked, &s.receipt_stocked])
+        .map(Uuid::to_string)
+        .collect();
+    let (seen, first_page) = page_through(
+        reg,
+        t,
+        "list_receipts",
+        |c| receipts_params(entity, [None; 4], c),
+        ["doc_date", "receipt_id"],
+        3,
+    )
+    .await;
+    assert_eq!(
+        first_page,
+        newest_receipts[..3],
+        "the first page of receipts is the three newest"
+    );
+    assert_eq!(
+        seen, newest_receipts,
+        "paging reaches every receipt once, newest first"
+    );
+
+    // Lines: inserted last line first, an order's first lines still come first.
+    let po = extra[0];
+    let values = (1..=6)
+        .rev()
+        .map(|seq| {
+            format!(
+                "('{}', '{entity}', '{po}', {seq}, 'GOODS', 'Line {seq}', NULL, NULL, 1, 1, 1.0000, 0, 0, 0, 0, 0, 1, NULL)",
+                id()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    exec(
+        reg,
+        t,
+        &format!(
+            "INSERT INTO proc_po_lines \
+               (po_line_id, entity_id, po_id, seq, line_kind, description, catalog_item_id, uom_code, ordered_qty, unit_price, \
+                extended_amount, received_qty, returned_qty, billed_qty, billed_value, cancelled_qty, receivable_ceiling, account_id) \
+             VALUES {values}"
+        ),
+    )
+    .await;
+    let seqs = |lines: &[Json]| {
+        lines
+            .iter()
+            .map(|l| l["seq"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let lines_after = |after: Option<&str>| {
+        vec![
+            text(&entity.to_string()),
+            text(&po.to_string()),
+            after.map_or_else(none, text),
+            limit(3),
+        ]
+    };
+    let first = read(reg, t, "list_po_lines", lines_after(None)).await;
+    assert_eq!(seqs(&first), [1, 2, 3], "a page of lines starts at line 1");
+    let rest = read(reg, t, "list_po_lines", lines_after(Some("3"))).await;
+    assert_eq!(seqs(&rest), [4, 5, 6]);
+}

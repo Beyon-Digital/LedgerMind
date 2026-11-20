@@ -262,16 +262,19 @@ describe("a purchase order page", () => {
     expect(screen.getByText("Order total").nextElementSibling).toHaveTextContent("239.4568 EUR");
   });
 
-  it("stacks each line into one block on a phone and uses columns from 768px", async () => {
+  it("stacks each line into one block until the order's own width fits the columns", async () => {
     mount();
     const lines = await screen.findByRole("list", { name: "Order lines" });
+    // The width that counts is the page's, not the viewport's: the sidebar
+    // takes 264px from it on a tablet.
+    expect(lines.closest(".\\@container")).not.toBeNull();
     for (const line of within(lines).getAllByRole("listitem")) {
       expect(line.className).toContain("grid-cols-1");
-      expect(line.className).toContain("md:grid-cols-12");
+      expect(line.className).toContain("@3xl:grid-cols-12");
     }
     // Under the column headings the labels are announced, not shown twice.
     const label = within(lines).getAllByText("Ordered")[0]!;
-    expect(label.className).toContain("md:sr-only");
+    expect(label.className).toContain("@3xl:sr-only");
     // Numbers are right-aligned with tabular numerals.
     expect(label.nextElementSibling!.className).toContain("tabular-nums");
   });

@@ -472,6 +472,7 @@ WHERE p.entity_id = $1::uuid
   AND ($4::text IS NULL OR p.po_id = $4::uuid)
   AND ($5::text IS NULL OR p.po_ref ILIKE $5::text OR v.display_name ILIKE $5::text)
   AND ($6::text IS NULL OR (p.created_at, p.po_id) < ($6::timestamptz, $7::uuid))
+ORDER BY p.created_at DESC, p.po_id DESC
 LIMIT $8
 "#,
     order: "created_at DESC, po_id DESC",
@@ -529,6 +530,7 @@ LEFT JOIN chart_of_accounts a ON a.id = l.account_id
 WHERE l.entity_id = $1::uuid
   AND l.po_id = $2::uuid
   AND ($3::text IS NULL OR l.seq > $3::int)
+ORDER BY l.seq
 LIMIT $4
 "#
     ),
@@ -568,6 +570,7 @@ WHERE r.entity_id = $1::uuid
   AND ($4::text IS NULL OR r.doc_date <= $4::date)
   AND ($5::text IS NULL OR r.doc_kind = $5::text)
   AND ($6::text IS NULL OR (r.doc_date, r.receipt_id) < ($6::date, $7::uuid))
+ORDER BY r.doc_date DESC, r.receipt_id DESC
 LIMIT $8
 "#,
     order: "doc_date DESC, receipt_id DESC",

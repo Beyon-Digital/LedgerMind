@@ -60,9 +60,9 @@ function OrderRow({ order }: { order: PurchaseOrderRow }): React.JSX.Element {
     <li className="border-b border-border">
       <Link
         href={orderPath(order.po_id)}
-        className="grid grid-cols-1 gap-2 py-3 text-text no-underline hover:bg-surface-2 md:grid-cols-12 md:items-center md:gap-3 md:px-2"
+        className="grid grid-cols-1 gap-2 py-3 text-text no-underline hover:bg-surface-2 @3xl:grid-cols-12 @3xl:items-center @3xl:gap-3 @3xl:px-2"
       >
-        <div className="flex min-w-0 flex-col gap-1 md:col-span-4">
+        <div className="flex min-w-0 flex-col gap-1 @3xl:col-span-3">
           <span className="text-sm font-medium text-text">{vendor}</span>
           <span className="text-xs text-text-3">
             {[order.po_ref, fmtDate(order.created_at), plural(order.line_count, "line", "lines")]
@@ -70,14 +70,14 @@ function OrderRow({ order }: { order: PurchaseOrderRow }): React.JSX.Element {
               .join(" · ")}
           </span>
         </div>
-        <div className="md:col-span-2">
+        <div className="@3xl:col-span-3">
           <StatusBadge lifecycle={order.lifecycle} />
         </div>
-        <div className="flex flex-col gap-1 md:col-span-3">
+        <div className="flex flex-col gap-1 @3xl:col-span-3">
           <span className="text-sm text-text-2">{receiptProgress(order)}</span>
           <span className="text-xs text-text-3">{billingProgress(order.billing_state)}</span>
         </div>
-        <div className="text-sm text-text md:col-span-3 md:text-right">
+        <div className="text-sm text-text @3xl:col-span-3 @3xl:text-right">
           <span className="font-medium tabular-nums">{displayMoney(order.committed_total)}</span>{" "}
           <span className="text-text-2">{order.currency}</span>
         </div>
@@ -154,13 +154,13 @@ function OrdersList({
     );
   }
   return (
-    <div className="flex flex-col">
+    <div className="@container flex flex-col">
       <div
         aria-hidden="true"
-        className="hidden grid-cols-12 gap-3 border-b border-border px-2 pb-2 text-xs text-text-3 md:grid"
+        className="hidden grid-cols-12 gap-3 border-b border-border px-2 pb-2 text-xs text-text-3 @3xl:grid"
       >
-        <span className="col-span-4">Vendor</span>
-        <span className="col-span-2">Status</span>
+        <span className="col-span-3">Vendor</span>
+        <span className="col-span-3">Status</span>
         <span className="col-span-3">Received and billed</span>
         <span className="col-span-3 text-right">Total</span>
       </div>
