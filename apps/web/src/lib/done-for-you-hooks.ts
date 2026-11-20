@@ -113,11 +113,17 @@ function resultOf<T>(result: ExecutionResult): T {
   return receipt.result as unknown as T;
 }
 
+/** An HTTP error reads `[CODE] reason (status)`; the reason is what is between
+ * the code and the status. Anything else is already a bare reason. */
+function bareReason(message: string): string {
+  return /^\[[A-Z_]+\] (.*) \(\d{3}\)$/s.exec(message)?.[1] ?? message;
+}
+
 /** The reason a refused command carries, whether it came as a receipt or as an
  * HTTP error. */
 export function refusalReason(error: unknown): string {
   if (error instanceof CommandRefused) return error.reason;
-  if (error instanceof ApiError) return error.message;
+  if (error instanceof ApiError) return bareReason(error.message);
   return error instanceof Error ? error.message : "";
 }
 

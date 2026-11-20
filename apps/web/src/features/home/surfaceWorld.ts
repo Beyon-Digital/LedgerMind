@@ -125,7 +125,7 @@ export interface World {
    * `done_next`, `coming`, `members`. */
   fail: Set<string>;
   /** The receipt a command answers, by operation. Unset answers success. */
-  commands: Record<string, (payload: Record<string, unknown>, key: string) => Receipt>;
+  commands: Record<string, (payload: Record<string, unknown>, key: string) => Receipt | Response>;
   /** A command that waits for this promise before it answers, by operation. */
   hold: Record<string, Promise<void>>;
   /** v1 routes by `METHOD path`. */
@@ -161,6 +161,11 @@ export const refused = (reason: string, code = "FORBIDDEN"): Receipt => ({
   error_code: code,
   error_reason: reason,
 });
+
+/** What the server really does with a refused write: an HTTP error whose body
+ * carries the code and the reason, not a receipt. */
+export const refusedOverHttp = (reason: string, code = "FORBIDDEN", status = 403): Response =>
+  json({ error: { code, reason, next_action: null } }, status);
 
 /** A decided row leaves the server's list: it is named by its own id or by the
  * id its deciding path takes (a bill's, for a bill approval). */
@@ -235,7 +240,9 @@ export function install(world: World): void {
         const request = body as { idempotency_key: string; payload: Record<string, unknown> };
         await world.hold[command[1]];
         const handler = world.commands[command[1]];
-        const receipt = handler ? handler(request.payload, request.idempotency_key) : succeeded({});
+        const answer = handler ? handler(request.payload, request.idempotency_key) : succeeded({});
+        if (answer instanceof Response) return answer;
+        const receipt = answer;
         if (receipt["state"] === "SUCCEEDED") {
           const payload = request.payload;
           settle(world, payload["approval_id"] ?? payload["bill_id"] ?? payload["suggestion_id"]);

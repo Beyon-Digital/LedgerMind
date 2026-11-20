@@ -3,7 +3,7 @@
 //! rule that allowed it and where it stands, in words. A person can undo it, send
 //! it back to Copilot to correct, or say it looks right.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { readableView, type DoneForYouItem } from "@finops/api-client";
 import {
   Badge,
@@ -26,23 +26,35 @@ import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { ReadablePreview } from "../ask/ReadablePreview";
 import { formatAmount, relativeWords } from "../tasks/decisions";
-import { itemTitle, orderForReview, recordHref, standing } from "./doneForYouWords";
+import {
+  compensationLink,
+  itemTitle,
+  orderForReview,
+  recordHref,
+  standing,
+} from "./doneForYouWords";
 import { UndoDialog } from "./UndoDialog";
 
 /** How many rows show before "Show more". */
 const SHOWN = 5;
 
-export function DoneRow({ item }: { item: DoneForYouItem }): React.JSX.Element {
+export function DoneRow({
+  item,
+  onUndo,
+}: {
+  item: DoneForYouItem;
+  onUndo: () => void;
+}): React.JSX.Element {
   const members = useMembers();
   const { ask } = useHandToCopilot();
   const acknowledge = useAcknowledge();
-  const [undoing, setUndoing] = useState(false);
   const title = itemTitle(item);
   const readable = readableView(item.readable);
   const amount = item.amount ? formatAmount(item.amount, item.currency) : null;
   const ran = relativeWords(item.ran_at ?? item.requested_at);
   const line = standing(item, members.data ?? []);
   const href = recordHref(item.record, item.state);
+  const reversal = compensationLink(item);
   const compensated = item.undone !== null || item.compensated !== null;
   const settled = item.state === "done" || item.state === "reviewed";
   const note = !item.undo.available && item.undo.reason !== "compensated" ? item.undo.words : null;
@@ -80,7 +92,7 @@ export function DoneRow({ item }: { item: DoneForYouItem }): React.JSX.Element {
 
       <div className="flex flex-wrap items-center gap-2">
         {item.undo.available ? (
-          <Button size="compact" onClick={() => setUndoing(true)}>
+          <Button size="compact" onClick={onUndo}>
             Undo
           </Button>
         ) : null}
@@ -112,6 +124,15 @@ export function DoneRow({ item }: { item: DoneForYouItem }): React.JSX.Element {
             Open
           </Link>
         ) : null}
+        {reversal ? (
+          <Link
+            href={reversal.href}
+            data-slot="button"
+            className={buttonVariants({ variant: "ghost", size: "compact" })}
+          >
+            {reversal.label}
+          </Link>
+        ) : null}
       </div>
 
       {acknowledge.isError ? (
@@ -133,10 +154,6 @@ export function DoneRow({ item }: { item: DoneForYouItem }): React.JSX.Element {
           }
         />
       ) : null}
-
-      {item.undo.available || undoing ? (
-        <UndoDialog item={item} open={undoing} onOpenChange={setUndoing} />
-      ) : null}
     </li>
   );
 }
@@ -145,7 +162,17 @@ export function DoneForYou(): React.JSX.Element {
   const state = useDoneForYou();
   const { handDocument } = useHandToCopilot();
   const [shown, setShown] = useState(SHOWN);
-  const ordered = orderForReview(state.items);
+  // The row being undone is held by id, outside the visible rows: its answer
+  // stays up while the list refreshes and reorders behind it.
+  const [undoingId, setUndoingId] = useState<string | null>(null);
+  const undoing = state.items.find((item) => item.approval_id === undoingId) ?? null;
+  const unchecked = useRef(new Map<string, boolean>());
+  for (const item of state.items) {
+    if (!unchecked.current.has(item.approval_id)) {
+      unchecked.current.set(item.approval_id, item.state === "done");
+    }
+  }
+  const ordered = orderForReview(state.items, unchecked.current);
   const rows = ordered.slice(0, shown);
   const more = ordered.length > shown || state.hasMore;
 
@@ -196,7 +223,11 @@ export function DoneForYou(): React.JSX.Element {
           ) : null}
           <ul className="flex flex-col border-t border-border">
             {rows.map((item) => (
-              <DoneRow key={item.approval_id} item={item} />
+              <DoneRow
+                key={item.approval_id}
+                item={item}
+                onUndo={() => setUndoingId(item.approval_id)}
+              />
             ))}
           </ul>
           {more && !state.partial ? (
@@ -215,6 +246,16 @@ export function DoneForYou(): React.JSX.Element {
           ) : null}
         </div>
       )}
+      {undoing ? (
+        <UndoDialog
+          key={undoing.approval_id}
+          item={undoing}
+          open
+          onOpenChange={(open) => {
+            if (!open) setUndoingId(null);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

@@ -19,9 +19,15 @@ export function itemTitle(item: Pick<DoneForYouItem, "readable">): string {
 }
 
 /** Rows nobody has checked come first, then the rest, each group in the order
- * the server sent (newest first). The sort is stable. */
-export function orderForReview(items: readonly DoneForYouItem[]): DoneForYouItem[] {
-  return [...items.filter((i) => i.state === "done"), ...items.filter((i) => i.state !== "done")];
+ * the server sent (newest first). The sort is stable. `unchecked` remembers
+ * whether a row was unchecked when it was first seen, so a row a person has just
+ * undone or marked stays where they acted instead of jumping below the others. */
+export function orderForReview(
+  items: readonly DoneForYouItem[],
+  unchecked: ReadonlyMap<string, boolean> = new Map(),
+): DoneForYouItem[] {
+  const first = (item: DoneForYouItem) => unchecked.get(item.approval_id) ?? item.state === "done";
+  return [...items.filter(first), ...items.filter((item) => !first(item))];
 }
 
 /** Where a record lives, when a screen opens it. A discarded draft no longer
@@ -40,6 +46,21 @@ export function recordHref(
     case "open_item":
       return "/app/money/incoming";
   }
+}
+
+/** The record an Undo or a separate reversal wrote, with the words for its link;
+ * `null` when it has no screen of its own (a discarded draft is the same
+ * document, which no longer exists). */
+export function compensationLink(
+  item: Pick<DoneForYouItem, "undone" | "compensated" | "state">,
+): { href: string; label: string } | null {
+  const record = (item.undone ?? item.compensated)?.record ?? null;
+  const href = recordHref(record, item.state);
+  if (!record || !href) return null;
+  return {
+    href,
+    label: record.kind === "journal" ? "Open the reversal" : "Open the resolved item",
+  };
 }
 
 /** A person by name, or "you" for the signed-in member when the member list is

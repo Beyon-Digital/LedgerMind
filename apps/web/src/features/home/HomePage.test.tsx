@@ -23,6 +23,7 @@ import {
   makeWorld,
   needItem,
   refused,
+  refusedOverHttp,
   succeeded,
   ME,
   type World,
@@ -368,6 +369,11 @@ describe("Done for you", () => {
       .getAllByRole("link", { name: "Open" })
       .map((a) => a.getAttribute("href"));
     expect(links).toEqual(["/app/tools/journal/ju", "/app/tools/journal/js"]);
+    // The record the undo or the separate reversal wrote has its own link.
+    const reversals = within(done)
+      .getAllByRole("link", { name: "Open the reversal" })
+      .map((a) => a.getAttribute("href"));
+    expect(reversals).toEqual(["/app/tools/journal/j9", "/app/tools/journal/j8"]);
   });
 
   it("says why Undo is not offered, and still offers Correct and Looks right", async () => {
@@ -467,6 +473,41 @@ describe("Done for you", () => {
     expect(world.calls[0]?.body).toMatchObject({ payload: { approval_id: "d1" } });
   });
 
+  it("keeps a row where the person acted when it moves from unchecked to reviewed", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) =>
+      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
+    );
+    const world = makeWorld({
+      done: rows,
+      unreviewed: 8,
+      commands: {
+        "agent.activity.acknowledge": () => {
+          world.done = rows.map((row, i) =>
+            i === 1
+              ? {
+                  ...row,
+                  state: "reviewed" as const,
+                  state_words: "Reviewed",
+                  reviewed: { by: { user_id: ME, name: "Me" }, at: new Date().toISOString() },
+                }
+              : row,
+          );
+          return succeeded({ approval_id: "i1", already: false, by: ME, at: "now" });
+        },
+      },
+    });
+    renderHome(world);
+    const done = section("Done for you");
+    await within(done).findByText("INR 1.0000");
+    const second = within(done).getAllByRole("listitem")[1] as HTMLElement;
+    await userEvent.click(within(second).getByRole("button", { name: "Looks right" }));
+    expect(await within(second).findByText("Reviewed by you, just now")).toBeVisible();
+    await waitFor(() => expect(world.calls).toHaveLength(1));
+    const after = within(done).getAllByRole("listitem");
+    expect(after[1]).toHaveTextContent("INR 2.0000");
+    expect(after[1]).toHaveTextContent("Reviewed by you, just now");
+  });
+
   it("uses a fresh key for each attempt, so a second person's click is theirs", async () => {
     const keys: string[] = [];
     const world = makeWorld({
@@ -474,7 +515,7 @@ describe("Done for you", () => {
       commands: {
         "agent.activity.acknowledge": (_payload, key) => {
           keys.push(key);
-          return refused("scope:ledger:write");
+          return refusedOverHttp("scope:ledger:write");
         },
       },
     });
@@ -619,7 +660,7 @@ describe("Undo", () => {
         "agent.activity.undo": (payload, key) => {
           keys.push(key);
           if (payload["accounting_date"] === "2026-11-05") {
-            return refused("period:p-3:state=CLOSED:name=2026-11");
+            return refusedOverHttp("period:p-3:state=CLOSED:name=2026-11");
           }
           world.done = [undone()];
           return undoResult();
@@ -686,14 +727,59 @@ describe("Undo", () => {
     expect(await within(section("Done for you")).findByText(/^Undone by Asha/)).toBeVisible();
   });
 
-  it("ends in words, with only Close, when the journal carries tax or the person lacks permission", async () => {
+  it("keeps the Already undone answer up when the refreshed list moves the row out of view", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) =>
+      doneItem({ approval_id: `i${i}`, amount: `${i + 1}.0000` }),
+    );
+    const world = makeWorld({
+      done: rows,
+      commands: {
+        "agent.activity.undo": () => {
+          world.done = rows.map((row, i) =>
+            i === 1
+              ? {
+                  ...row,
+                  state: "undone" as const,
+                  state_words: "Undone",
+                  undone: {
+                    by: { user_id: ASHA, name: "Asha" },
+                    at: hoursFromNow(-0.1),
+                    record: { kind: "journal" as const, id: "j2" },
+                  },
+                  undo: { available: false, reason: "compensated", words: "Already undone" },
+                }
+              : row,
+          );
+          return undoResult(true);
+        },
+      },
+    });
+    renderHome(world);
+    const done = section("Done for you");
+    await within(done).findByText("INR 1.0000");
+    const second = within(done).getAllByRole("listitem")[1] as HTMLElement;
+    await userEvent.click(within(second).getByRole("button", { name: "Undo" }));
+    const dialog = await screen.findByRole("dialog", { name: "Undo this change?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
+
+    const already = await screen.findByRole("dialog", { name: "Already undone" });
+    await waitFor(() => expect(world.done[1]?.state).toBe("undone"));
+    await within(done).findByText(/^Undone by Asha/);
+    expect(already).toBeVisible();
+    await userEvent.click(within(already).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("ends in words, with only Close, for every refusal the server makes over HTTP", async () => {
     for (const [reason, words] of [
       ["journal_carries_tax", "This journal carries tax; undo it with Correct."],
+      ["document_not_a_draft", "It was issued; use Correct."],
+      ["undo_not_available", "Undo is not available for this kind of change; use Correct."],
       ["capability:journal.reverse", "You don’t have permission to undo this."],
     ] as const) {
       const world = makeWorld({
         done: [doneItem()],
-        commands: { "agent.activity.undo": () => refused(reason) },
+        commands: { "agent.activity.undo": () => refusedOverHttp(reason) },
       });
       renderHome(world);
       const dialog = await openUndo();
@@ -706,6 +792,19 @@ describe("Undo", () => {
       cleanup();
       client.clear();
     }
+  });
+
+  it("reads a refusal that arrives as a receipt the same way", async () => {
+    const world = makeWorld({
+      done: [doneItem()],
+      commands: { "agent.activity.undo": () => refused("journal_carries_tax") },
+    });
+    renderHome(world);
+    const dialog = await openUndo();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Undo this change" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This journal carries tax; undo it with Correct.",
+    );
   });
 
   it("asks for no date when it discards a draft, and says so", async () => {

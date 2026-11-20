@@ -307,7 +307,10 @@ describe("Property 29: money is rendered from strings only", () => {
           <QueryClientProvider client={client}>
             <ul>
               <NeedRow item={needItem({ amount: net, currency: code })} />
-              <DoneRow item={doneItem({ amount: total, currency: code })} />
+              <DoneRow
+                item={doneItem({ amount: total, currency: code })}
+                onUndo={() => undefined}
+              />
               <ComingRow item={comingItem({ amount: tax, currency: code })} />
             </ul>
           </QueryClientProvider>,

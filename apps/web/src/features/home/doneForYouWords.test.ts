@@ -9,6 +9,7 @@ import {
   memberName,
   openBounds,
   openPeriodsWords,
+  compensationLink,
   orderForReview,
   recordHref,
   standing,
@@ -39,6 +40,54 @@ describe("orderForReview", () => {
       doneItem({ approval_id: "d" }),
     ];
     expect(orderForReview(rows).map((r) => r.approval_id)).toEqual(["b", "d", "a", "c"]);
+  });
+});
+
+describe("orderForReview and where a row was first seen", () => {
+  it("keeps a row in its first group after its state changes", () => {
+    const rows = [
+      doneItem({ approval_id: "a" }),
+      doneItem({ approval_id: "b", state: "reviewed" }),
+      doneItem({ approval_id: "c" }),
+    ];
+    const seen = new Map([
+      ["a", true],
+      ["b", true],
+      ["c", true],
+    ]);
+    expect(orderForReview(rows, seen).map((r) => r.approval_id)).toEqual(["a", "b", "c"]);
+    expect(orderForReview(rows).map((r) => r.approval_id)).toEqual(["a", "c", "b"]);
+  });
+});
+
+describe("compensationLink", () => {
+  it("links the record an undo wrote, and not a discarded draft", () => {
+    const by = { user_id: ME, name: "Me" };
+    expect(
+      compensationLink(
+        doneItem({
+          state: "undone",
+          undone: { by, at: null, record: { kind: "journal", id: "j9" } },
+        }),
+      ),
+    ).toEqual({ href: "/app/tools/journal/j9", label: "Open the reversal" });
+    expect(
+      compensationLink(
+        doneItem({
+          state: "reversed_separately",
+          compensated: { by, at: null, record: { kind: "open_item", id: "o1" } },
+        }),
+      ),
+    ).toEqual({ href: "/app/money/incoming", label: "Open the resolved item" });
+    expect(
+      compensationLink(
+        doneItem({
+          state: "discarded",
+          compensated: { by, at: null, record: { kind: "document", id: "h1" } },
+        }),
+      ),
+    ).toBeNull();
+    expect(compensationLink(doneItem())).toBeNull();
   });
 });
 
