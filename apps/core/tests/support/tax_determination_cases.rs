@@ -5233,6 +5233,18 @@ pub async fn draft_preview_reads_back_what_was_settled(reg: &DbRegistry, t: &Ten
         !others.contains(&"IGST18".to_string()),
         "the line's own candidate is not offered again: {others:?}"
     );
+    for lapsed in ["GST12", "GST28", "IGST12", "IGST28"] {
+        assert!(
+            !others.contains(&lapsed.to_string()),
+            "{lapsed} lapsed on 2025-09-21 and is not offered for {TAX_DATE}: {others:?}"
+        );
+    }
+    for current in ["GST5", "GST40", "IGST40"] {
+        assert!(
+            others.contains(&current.to_string()),
+            "{current} is in force on {TAX_DATE} and is offered: {others:?}"
+        );
+    }
     let mut sorted = others.clone();
     sorted.sort();
     assert_eq!(others, sorted, "other codes read in a stable order");
@@ -5280,6 +5292,31 @@ pub async fn draft_preview_reads_back_what_was_settled(reg: &DbRegistry, t: &Ten
         .map(|l| view.lines[&l.line_key]["stale"].as_bool().expect("a flag"))
         .collect();
     assert_eq!(stale, [false, true, false]);
+
+    // The other codes follow the tax date: inside the old window the retired
+    // slabs are offered and the 40% slab, which starts on 2025-09-22, is not.
+    let mut before_the_change = tdraft(
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        vec![tline(Some(c.service_18), None)],
+    );
+    before_the_change.tax.tax_date = Some(date("2025-08-14"));
+    let (old_id, _) = draft(reg, t, before_the_change).await;
+    let (calc, view) = preview_of(reg, t, old_id).await;
+    let others = code_list(&view.lines[&calc.lines[0].line_key], "other_codes");
+    for offered in ["GST12", "GST28", "IGST12", "IGST28"] {
+        assert!(
+            others.contains(&offered.to_string()),
+            "{offered} is in force on 2025-08-14 and is offered: {others:?}"
+        );
+    }
+    for not_yet in ["GST40", "IGST40"] {
+        assert!(
+            !others.contains(&not_yet.to_string()),
+            "{not_yet} starts on 2025-09-22 and is not offered for 2025-08-14: {others:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

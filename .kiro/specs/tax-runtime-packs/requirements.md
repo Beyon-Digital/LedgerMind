@@ -38,6 +38,8 @@ Constraints that bind every requirement: exact `Decimal` money; audit before for
 
 2.4 Resolution SHALL keep returning every effective template that passes the rules (a candidate list for a person or the copilot to choose from), never a silent single pick; automatic selection on documents is Phase 5c.
 
+*Fulfilled 20 November 2026 by [india-tax-determination](../india-tax-determination/requirements.md) (Phase 5c, slices 4a to 9). `resolve` still returns the candidate list. The document kernel's determination, not the resolver, picks a code, and only when exactly one candidate remains under a registration whose pack declares rate selection (`in-gst 2026.2.0`); any other line is `UNRESOLVED` and a person chooses among the candidates. Proof: `documents::determine::tests` (Properties 7 to 10), `tests/tax_determination_db.rs` and the container `tax_determination` suite, and the browser run in `docs/qa/india-tax-determination-e2e/`.*
+
 ## 3. One setup path (C2)
 
 3.1 WHEN a tax profile is saved with a bundled or runtime plugin THEN, in the same transaction as the profile revision, the matching registration SHALL be enabled (created, or re-activated, or left as is when already active at the same version), its role accounts SHALL be created only where missing, and its codes SHALL be created or refreshed as active `tax_codes` stamped with pack, version and registration. If any step fails, no part (revision, registration, accounts, codes, receipt) SHALL persist.

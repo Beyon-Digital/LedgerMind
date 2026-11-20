@@ -448,20 +448,22 @@ pub(super) async fn ensure_code_usable(
             "tax_code_inactive:{ordinal}:{code}"
         )));
     }
-    let before = loaded
-        .effective_from
-        .as_deref()
-        .is_some_and(|from| tax_date < from);
-    let after = loaded
-        .effective_to
-        .as_deref()
-        .is_some_and(|to| tax_date > to);
-    if before || after {
+    if !in_force_on(
+        loaded.effective_from.as_deref(),
+        loaded.effective_to.as_deref(),
+        tax_date,
+    ) {
         return Err(DocumentError::forbidden(format!(
             "tax_code_not_in_force:{ordinal}:{code}:{tax_date}"
         )));
     }
     Ok(())
+}
+
+/// Whether a code's effective window (either end open) covers a date. Dates
+/// are `YYYY-MM-DD`, so text order is date order.
+fn in_force_on(from: Option<&str>, to: Option<&str>, date: &str) -> bool {
+    !from.is_some_and(|from| date < from) && !to.is_some_and(|to| date > to)
 }
 
 fn with_carry(mut record: Value, carry: Option<&TaxCarry>) -> Value {
@@ -804,6 +806,18 @@ struct CodeInfo {
     name: String,
     jurisdiction: String,
     components: Vec<Value>,
+    effective_from: Option<String>,
+    effective_to: Option<String>,
+}
+
+impl CodeInfo {
+    fn in_force_on(&self, date: &str) -> bool {
+        in_force_on(
+            self.effective_from.as_deref(),
+            self.effective_to.as_deref(),
+            date,
+        )
+    }
 }
 
 async fn load_code_info(
@@ -816,7 +830,8 @@ async fn load_code_info(
     }
     for row in tx
         .query_all(ru::stmt(
-            "SELECT code, name, jurisdiction, components::text AS components \
+            "SELECT code, name, jurisdiction, components::text AS components, \
+                    effective_from, effective_to \
              FROM tax_codes WHERE code = ANY($1::text[])",
             vec![codes.to_vec().into()],
         ))
@@ -835,6 +850,8 @@ async fn load_code_info(
                     .iter()
                     .map(|c| json!({ "name": c.name, "rate": c.rate }))
                     .collect(),
+                effective_from: ru::opt_str(&row, "effective_from")?,
+                effective_to: ru::opt_str(&row, "effective_to")?,
             },
         );
     }
@@ -909,6 +926,7 @@ pub async fn preview_view(
     let wanted: Vec<String> = wanted.into_iter().collect();
     let info = load_code_info(tx, &wanted).await?;
 
+    let (tax_date, tax_date_source) = header_tax.tax_date();
     let mut by_line = HashMap::new();
     for line in lines {
         let record = line.tax_determination.clone().unwrap_or(Value::Null);
@@ -932,6 +950,7 @@ pub async fn preview_view(
                 .active_codes()
                 .keys()
                 .filter(|c| !candidates.contains(c))
+                .filter(|c| info.get(*c).is_none_or(|i| i.in_force_on(&tax_date)))
                 .collect()
         } else {
             Vec::new()
@@ -967,7 +986,6 @@ pub async fn preview_view(
             }),
         );
     }
-    let (tax_date, tax_date_source) = header_tax.tax_date();
     Ok(TaxView {
         header: json!({
             "engaged": engaged,
@@ -1115,5 +1133,19 @@ mod tests {
             stored_token(&json!({"reason": "no_determining_registration"})),
             None
         );
+    }
+
+    #[test]
+    fn a_code_is_in_force_between_its_dates_and_open_where_a_date_is_missing() {
+        assert!(in_force_on(None, None, "2026-11-20"));
+        assert!(in_force_on(Some("2025-09-22"), None, "2025-09-22"));
+        assert!(!in_force_on(Some("2025-09-22"), None, "2025-09-21"));
+        assert!(in_force_on(None, Some("2025-09-21"), "2025-09-21"));
+        assert!(!in_force_on(None, Some("2025-09-21"), "2025-09-22"));
+        assert!(in_force_on(
+            Some("2025-04-01"),
+            Some("2025-09-21"),
+            "2025-06-30"
+        ));
     }
 }
