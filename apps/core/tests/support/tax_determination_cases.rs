@@ -4325,10 +4325,6 @@ fn attested_line(code: Option<&str>, label: &str) -> DraftLineSpec {
 /// source-attested bill (an expense claim's) is `MANUAL` with the claim's
 /// code or none and its label, whatever the code's window.
 pub async fn p21_derived_drafts_keep_working(reg: &DbRegistry, t: &Tenant) {
-    use core_lib::finance::projects::service as projects;
-    use core_lib::finance::projects::types::{
-        OccurrenceGenerateSpec, RecurringScanSpec, TemplateCreateSpec, TemplateVersionSpec,
-    };
     use core_lib::finance::receivables::service as receivables;
     use core_lib::finance::receivables::types::ConvertQuoteSpec;
 
@@ -4401,104 +4397,8 @@ pub async fn p21_derived_drafts_keep_working(reg: &DbRegistry, t: &Tenant) {
                 }
 
                 // A recurring template, one occurrence.
-                let code = format!("RT{}", &Uuid::new_v4().simple().to_string()[..10]);
-                let spec_lines: Vec<Json> = template_codes
-                    .iter()
-                    .map(|tax_code| {
-                        let mut line = serde_json::json!({
-                            "description": "Retainer",
-                            "quantity": "1",
-                            "unit_price": "100.0000",
-                        });
-                        if let Some(tax_code) = tax_code {
-                            line["tax_code"] = serde_json::json!(tax_code);
-                        }
-                        line
-                    })
-                    .collect();
-                let spec =
-                    serde_json::json!({"kind": "FIXED", "amount": "100.0000", "lines": spec_lines});
-                let created = committed(
-                    projects::create_template(
-                        reg,
-                        &t.ctx,
-                        &key("template"),
-                        TemplateCreateSpec {
-                            code: code.clone(),
-                            book_id: t.book_id,
-                            project_id: None,
-                            party_id: c.same_state,
-                            document_kind: "INVOICE".into(),
-                            generation_mode: "DRAFT".into(),
-                            currency: "INR".into(),
-                            frequency: "MONTHLY".into(),
-                            start_date: date("2026-01-01"),
-                            end_date: None,
-                            cycles_total: None,
-                            renewal: "NONE".into(),
-                            renewal_cycles: None,
-                            max_renewals: None,
-                            spec: spec.clone(),
-                        },
-                    )
-                    .await
-                    .map_err(|e| format!("template refused: {e:?}"))?,
-                    "template",
-                );
-                let template_id: Uuid = created["template"]["template_id"]
-                    .as_str()
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                committed(
-                    projects::add_template_version(
-                        reg,
-                        &t.ctx,
-                        &key("template-version"),
-                        TemplateVersionSpec {
-                            template_id,
-                            effective_from: date("2026-01-01"),
-                            spec,
-                        },
-                    )
-                    .await
-                    .map_err(|e| format!("version refused: {e:?}"))?,
-                    "template version",
-                );
-                committed(
-                    projects::scan_recurring(
-                        reg,
-                        &t.ctx,
-                        &key("scan"),
-                        RecurringScanSpec {
-                            template_id: Some(template_id),
-                            as_of: date("2026-01-31"),
-                            enqueue: true,
-                        },
-                    )
-                    .await
-                    .map_err(|e| format!("scan refused: {e:?}"))?,
-                    "scan",
-                );
-                let generated = committed(
-                    projects::generate_occurrence_cmd(
-                        reg,
-                        &t.ctx,
-                        &key("generate"),
-                        OccurrenceGenerateSpec {
-                            template_id,
-                            occurrence_key: Some("2026-01-01".into()),
-                        },
-                    )
-                    .await
-                    .map_err(|e| format!("generate refused: {e:?}"))?,
-                    "generate",
-                );
-                let occurrence_draft: Uuid = generated["occurrence"]["draft_header_id"]
-                    .as_str()
-                    .ok_or("the occurrence drafted nothing")?
-                    .parse()
-                    .unwrap();
+                let (code, occurrence_draft) =
+                    recurring_occurrence(reg, t, c.same_state, &template_codes).await?;
                 let drafted = typed_lines(reg, t, occurrence_draft).await;
                 if drafted.len() != template_codes.len() {
                     return Err(format!(
@@ -4565,4 +4465,793 @@ pub async fn p21_derived_drafts_keep_working(reg: &DbRegistry, t: &Tenant) {
             }
         },
     );
+}
+
+// ---------------------------------------------------------------------------
+// Derived drafts and corrections, by registration state
+// ---------------------------------------------------------------------------
+
+/// A recurring template whose lines carry `codes` (`None` leaves the
+/// `tax_code` key out), one occurrence generated from it: the template's code
+/// and the occurrence's draft.
+async fn recurring_occurrence(
+    reg: &DbRegistry,
+    t: &Tenant,
+    party: Uuid,
+    codes: &[Option<&str>],
+) -> Result<(String, Uuid), String> {
+    use core_lib::finance::projects::service as projects;
+    use core_lib::finance::projects::types::{
+        OccurrenceGenerateSpec, RecurringScanSpec, TemplateCreateSpec, TemplateVersionSpec,
+    };
+
+    let code = format!("RT{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let spec_lines: Vec<Json> = codes
+        .iter()
+        .map(|tax_code| {
+            let mut line = serde_json::json!({
+                "description": "Retainer",
+                "quantity": "1",
+                "unit_price": "100.0000",
+            });
+            if let Some(tax_code) = tax_code {
+                line["tax_code"] = serde_json::json!(tax_code);
+            }
+            line
+        })
+        .collect();
+    let spec = serde_json::json!({"kind": "FIXED", "amount": "100.0000", "lines": spec_lines});
+    let created = committed(
+        projects::create_template(
+            reg,
+            &t.ctx,
+            &key("template"),
+            TemplateCreateSpec {
+                code: code.clone(),
+                book_id: t.book_id,
+                project_id: None,
+                party_id: party,
+                document_kind: "INVOICE".into(),
+                generation_mode: "DRAFT".into(),
+                currency: "INR".into(),
+                frequency: "MONTHLY".into(),
+                start_date: date("2026-01-01"),
+                end_date: None,
+                cycles_total: None,
+                renewal: "NONE".into(),
+                renewal_cycles: None,
+                max_renewals: None,
+                spec: spec.clone(),
+            },
+        )
+        .await
+        .map_err(|e| format!("template refused: {e:?}"))?,
+        "template",
+    );
+    let template_id: Uuid = created["template"]["template_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    committed(
+        projects::add_template_version(
+            reg,
+            &t.ctx,
+            &key("template-version"),
+            TemplateVersionSpec {
+                template_id,
+                effective_from: date("2026-01-01"),
+                spec,
+            },
+        )
+        .await
+        .map_err(|e| format!("version refused: {e:?}"))?,
+        "template version",
+    );
+    committed(
+        projects::scan_recurring(
+            reg,
+            &t.ctx,
+            &key("scan"),
+            RecurringScanSpec {
+                template_id: Some(template_id),
+                as_of: date("2026-01-31"),
+                enqueue: true,
+            },
+        )
+        .await
+        .map_err(|e| format!("scan refused: {e:?}"))?,
+        "scan",
+    );
+    let generated = committed(
+        projects::generate_occurrence_cmd(
+            reg,
+            &t.ctx,
+            &key("generate"),
+            OccurrenceGenerateSpec {
+                template_id,
+                occurrence_key: Some("2026-01-01".into()),
+            },
+        )
+        .await
+        .map_err(|e| format!("generate refused: {e:?}"))?,
+        "generate",
+    );
+    let occurrence_draft: Uuid = generated["occurrence"]["draft_header_id"]
+        .as_str()
+        .ok_or("the occurrence drafted nothing")?
+        .parse()
+        .unwrap();
+    Ok((code, occurrence_draft))
+}
+
+/// Convert an issued quote and return the invoice it drafted.
+async fn convert_quote_to_invoice(
+    reg: &DbRegistry,
+    t: &Tenant,
+    quote: Uuid,
+) -> Result<Uuid, String> {
+    use core_lib::finance::receivables::service as receivables;
+    use core_lib::finance::receivables::types::ConvertQuoteSpec;
+    let out = committed(
+        receivables::convert_quote(
+            reg,
+            &t.ctx,
+            &key("convert"),
+            ConvertQuoteSpec {
+                quote_header_id: quote,
+            },
+        )
+        .await
+        .map_err(|e| format!("convert refused: {e:?}"))?,
+        "convert",
+    );
+    Ok(out["invoice_header_id"].as_str().unwrap().parse().unwrap())
+}
+
+async fn document_number(reg: &DbRegistry, t: &Tenant, header_id: Uuid) -> String {
+    scalar(
+        reg,
+        &t.schema,
+        &format!(
+            "SELECT document_number AS v FROM commercial_headers_v2 WHERE header_id = '{header_id}'"
+        ),
+    )
+    .await
+}
+
+/// Requirements 2.11.1 and 3.3 on `receivables.quote.convert`, under a
+/// determining registration: a quote line that determination settled
+/// (`DETERMINED`, here also across a slab that has since lapsed) is left
+/// automatic, so the invoice is determined again on the facts of the day and
+/// never saves a stale code as an override with a reason nobody wrote; an
+/// override or "no tax" keeps the reason it was given; a legacy line keeps its
+/// code, labelled with the quote line.
+pub async fn quote_conversion_determines_again(reg: &DbRegistry, t: &Tenant) {
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let goods_12 = make_item(reg, t, "GOODS-12", CatalogItemKind::Good, Some("gst-12")).await;
+    let buyer = make_party(reg, t, "Pune Buyer", None, Some(HOME_GSTIN), &[]).await;
+
+    let (quote, version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Quote,
+            buyer,
+            vec![
+                tline(Some(c.service_18), None),
+                tline_with(Some(c.service_18), Some("GST5"), false, Some("Agreed rate")),
+                tline_with(Some(c.service_18), None, true, Some("Bonded supply")),
+                tline(None, Some("HA18")),
+            ],
+        ),
+    )
+    .await;
+    // The last line stands for one saved before determination existed.
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE commercial_lines_v2 SET tax_source = NULL, determined_tax_code = NULL, \
+             tax_reason = NULL, tax_determination = NULL \
+             WHERE header_id = '{quote}' AND ordinal = 4"
+        ),
+    )
+    .await;
+    issue(reg, t, quote, version, None).await;
+    let saved = typed_lines(reg, t, quote).await;
+    assert_eq!(source_of(&saved[0]), TaxSource::Determined);
+    assert_eq!(saved[0].tax_code.as_deref(), Some("GST18"));
+    assert_eq!(saved[3].tax_source, None, "a legacy line");
+
+    // A quote drafted in the slab era that ended on 21 September 2025.
+    let mut old = tdraft(
+        t,
+        DocumentKind::Quote,
+        buyer,
+        vec![tline(Some(goods_12), None)],
+    );
+    old.tax.tax_date = Some(date("2025-08-14"));
+    let (old_quote, old_version) = draft(reg, t, old).await;
+    let old_line = typed_lines(reg, t, old_quote).await.remove(0);
+    assert_eq!(source_of(&old_line), TaxSource::Determined);
+    let lapsed = old_line.tax_code.clone().expect("a slab code");
+    assert_eq!(
+        scalar(
+            reg,
+            &t.schema,
+            &format!("SELECT effective_to::text AS v FROM tax_codes WHERE code = '{lapsed}'")
+        )
+        .await,
+        "2025-09-21",
+        "the quote's code has lapsed"
+    );
+    issue(reg, t, old_quote, old_version, None).await;
+
+    // The buyer's GSTIN moves to Karnataka before either quote converts.
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE party_tax_identities SET identity_value = '{}' \
+             WHERE party_id = '{buyer}' AND identity_type = 'GSTIN'",
+            gstin_in("29")
+        ),
+    )
+    .await;
+
+    let number = document_number(reg, t, quote).await;
+    let invoice = convert_quote_to_invoice(reg, t, quote)
+        .await
+        .expect("a quote converts");
+    let lines = typed_lines(reg, t, invoice).await;
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        source_of(&lines[0]),
+        TaxSource::Determined,
+        "a determined line is determined again"
+    );
+    assert_eq!(
+        lines[0].tax_code.as_deref(),
+        Some("IGST18"),
+        "the supply is now inter-state, not the quote's intra-state code"
+    );
+    assert_eq!(lines[0].tax_reason, None, "nobody wrote a reason");
+    assert_eq!(source_of(&lines[1]), TaxSource::Override);
+    assert_eq!(lines[1].tax_code.as_deref(), Some("GST5"));
+    assert_eq!(lines[1].tax_reason.as_deref(), Some("Agreed rate"));
+    assert_eq!(lines[1].determined_tax_code.as_deref(), Some("IGST18"));
+    assert_eq!(source_of(&lines[2]), TaxSource::Override);
+    assert_eq!(lines[2].tax_code, None);
+    assert_eq!(lines[2].tax_reason.as_deref(), Some("Bonded supply"));
+    assert_eq!(source_of(&lines[3]), TaxSource::Manual);
+    assert_eq!(lines[3].tax_code.as_deref(), Some("HA18"));
+    assert_eq!(
+        lines[3].tax_reason,
+        Some(format!("Kept from quote {number} line 4")),
+        "a legacy line's code is kept under a label naming the quote line"
+    );
+
+    // The lapsed slab does not refuse the conversion: the line is simply
+    // determined for today.
+    let invoice = convert_quote_to_invoice(reg, t, old_quote)
+        .await
+        .expect("a quote with a lapsed code converts");
+    let line = typed_lines(reg, t, invoice).await.remove(0);
+    assert!(
+        !matches!(
+            source_of(&line),
+            TaxSource::Override | TaxSource::Manual | TaxSource::Original
+        ),
+        "{:?} is a choice nobody made",
+        line.tax_source
+    );
+    assert_ne!(line.tax_code.as_deref(), Some(lapsed.as_str()));
+    assert_eq!(line.tax_reason, None);
+}
+
+/// Requirement 1.2 and Property 20 on the derived paths: a tenant with no
+/// determining registration converts a quote with the quote's codes exactly as
+/// before, drafts a recurring occurrence without reading the template's
+/// `tax_code` (whatever a stored spec holds, even a code that does not exist),
+/// and drafts a source-attested bill with the source's codes. Every line is
+/// `NOT_DETERMINED`, with no reason and no refusal.
+pub async fn derived_drafts_of_a_non_determining_tenant_are_unchanged(
+    reg: &DbRegistry,
+    t: &Tenant,
+) {
+    let not_determined = |line: &DocumentLine| {
+        assert_eq!(line.tax_source, Some(TaxSource::NotDetermined));
+        assert_eq!(line.tax_reason, None);
+        assert_eq!(line.determined_tax_code, None);
+        assert_eq!(
+            line.tax_determination,
+            Some(serde_json::json!({"reason": "no_determining_registration"}))
+        );
+    };
+
+    // A quote with a code, no code, and "no tax".
+    let (quote, version) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Quote,
+            t.party_id,
+            vec![
+                tline(None, Some("HA18")),
+                tline(None, None),
+                tline_with(None, None, true, None),
+            ],
+        ),
+    )
+    .await;
+    issue(reg, t, quote, version, None).await;
+    let invoice = convert_quote_to_invoice(reg, t, quote)
+        .await
+        .expect("a quote converts");
+    let lines = typed_lines(reg, t, invoice).await;
+    assert_eq!(
+        lines.iter().map(|l| l.tax_code.clone()).collect::<Vec<_>>(),
+        [Some("HA18".to_string()), None, None]
+    );
+    lines.iter().for_each(not_determined);
+
+    // A recurring template whose spec holds codes: they are not read, so the
+    // occurrence drafts untaxed, as it did before the codes were looked at.
+    let (_, occurrence) = recurring_occurrence(
+        reg,
+        t,
+        t.party_id,
+        &[Some("HA18"), Some("NOT-A-CODE"), None],
+    )
+    .await
+    .expect("an occurrence drafts");
+    let lines = typed_lines(reg, t, occurrence).await;
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(line.tax_code, None);
+        not_determined(line);
+    }
+
+    // A source-attested bill keeps the source's codes.
+    let label = "From expense claim EC-1";
+    let (bill, _) = draft(
+        reg,
+        t,
+        tdraft(
+            t,
+            DocumentKind::Bill,
+            t.party_id,
+            vec![
+                attested_line(Some("HA18"), label),
+                attested_line(None, label),
+            ],
+        ),
+    )
+    .await;
+    let lines = typed_lines(reg, t, bill).await;
+    assert_eq!(lines[0].tax_code.as_deref(), Some("HA18"));
+    assert_eq!(lines[1].tax_code, None);
+    lines.iter().for_each(not_determined);
+}
+
+/// One line of a correction: the original's line named by `source_line_ref`,
+/// with the original's own code unless the caller changes it.
+fn mirror_line(original: &DocumentLine) -> DraftLineSpec {
+    DraftLineSpec {
+        tax: Default::default(),
+        catalog_item_id: original.catalog_item_id,
+        description: original.description.clone(),
+        quantity: original.quantity.to_string(),
+        unit_price: original.unit_price.to_string(),
+        uom_code: None,
+        discount_percent: None,
+        tax_code: original.tax_code.clone(),
+        tax_mode: original.tax_mode,
+        account_id: None,
+        dimension_set_id: None,
+        source_line_ref: Some(original.line_id.to_string()),
+    }
+}
+
+/// The correction command with explicit lines, as it ended.
+async fn correct_with(
+    reg: &DbRegistry,
+    t: &Tenant,
+    original: Uuid,
+    on: &str,
+    lines: Vec<DraftLineSpec>,
+) -> Result<Execution, core_lib::finance::commercial::documents::DocumentError> {
+    let version = header_version(reg, t, original).await;
+    service::correct_document(
+        reg,
+        &t.ctx,
+        &key("correct"),
+        CorrectSpec {
+            original_header_id: Some(original),
+            expected_original_version: Some(version),
+            series_id: None,
+            reason: None,
+            accounting_date: date(on),
+            issue_date: None,
+            lines: Some(lines),
+            party_id: None,
+            book_id: None,
+            currency: None,
+            correction_kind: None,
+            memo: None,
+            source_channel: None,
+            doc_discount_percent: None,
+            doc_discount_amount: None,
+            approval_id: None,
+        },
+    )
+    .await
+}
+
+fn corrected_header(out: Execution) -> Uuid {
+    committed(out, "correct")["correction_header_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// Property 14 (the branch under a determining registration; the proptest
+/// above runs where none is registered).
+/// Validates: Requirements 2.9, 3.3, 3.5, 4.5, 6.7.
+///
+/// An invoice and a bill issued before the registration determined (one line
+/// with a code, one with none) are corrected after it does, and after the
+/// code's window ended and its rates changed. A mirrored or explicitly
+/// matching line is `ORIGINAL`, never re-determined, and posts the original's
+/// own tax rows; an untaxed original line stands for "not taxable" and a code
+/// or "no tax" chosen against either needs a reason, a code in force on the
+/// note's date and is then an `OVERRIDE` that keeps the original's code.
+pub async fn corrections_keep_the_original_under_determination(reg: &DbRegistry, t: &Tenant) {
+    // Issued while no registration determines.
+    let mut originals = Vec::new();
+    for kind in [DocumentKind::Invoice, DocumentKind::Bill] {
+        let specs = vec![tline(None, Some("HA18")), tline(None, None)];
+        let (id, version) = draft(reg, t, draft_spec(t, kind, "INR", specs)).await;
+        issue(reg, t, id, version, None).await;
+        originals.push((kind, id));
+    }
+    enable_determining_india(reg, t).await;
+
+    let note_date = "2026-06-20";
+    for (kind, original) in originals {
+        let note_kind = if kind == DocumentKind::Bill {
+            DocumentKind::DebitNote
+        } else {
+            DocumentKind::CreditNote
+        };
+        let before = tax_shape(reg, t, original).await;
+        let expected: Vec<_> = before
+            .iter()
+            .map(|(ordinal, code, name, account_rate, _, amount)| {
+                (
+                    *ordinal,
+                    code.clone(),
+                    name.clone(),
+                    account_rate.clone(),
+                    note_kind.side().tax_direction().to_string(),
+                    *amount,
+                )
+            })
+            .collect();
+        let original_lines = typed_lines(reg, t, original).await;
+        assert!(
+            original_lines
+                .iter()
+                .all(|l| l.tax_source == Some(TaxSource::NotDetermined)),
+            "the originals were issued before the registration determined"
+        );
+        let mirrored = |lines: &[DocumentLine]| {
+            lines
+                .iter()
+                .all(|l| l.tax_source == Some(TaxSource::Original))
+                && lines
+                    .iter()
+                    .zip(&original_lines)
+                    .all(|(n, o)| n.tax_code == o.tax_code)
+        };
+
+        // By default every line is the original's, untaxed one included.
+        let note = correct_on(reg, t, original, note_date).await;
+        assert!(
+            mirrored(&typed_lines(reg, t, note).await),
+            "{kind:?}: a mirrored line is ORIGINAL"
+        );
+        assert_eq!(tax_shape(reg, t, note).await, expected);
+
+        // The same lines written out are the same.
+        let explicit: Vec<DraftLineSpec> = original_lines.iter().map(mirror_line).collect();
+        let note = corrected_header(
+            correct_with(reg, t, original, note_date, explicit)
+                .await
+                .expect("correct command"),
+        );
+        assert!(mirrored(&typed_lines(reg, t, note).await));
+        assert_eq!(tax_shape(reg, t, note).await, expected);
+
+        // A different code, or "no tax", against either line needs a reason.
+        let changed = |ordinal: usize, code: Option<&str>, no_tax: bool, reason: Option<&str>| {
+            let mut lines: Vec<DraftLineSpec> = original_lines.iter().map(mirror_line).collect();
+            lines[ordinal].tax_code = code.map(str::to_string);
+            lines[ordinal].tax.choice = no_tax.then_some(TaxChoiceSpec::NoTax);
+            lines[ordinal].tax.reason = reason.map(str::to_string);
+            lines
+        };
+        for (lines, expected_refusal) in [
+            (
+                changed(1, Some("HA7"), false, None),
+                "tax_override_reason_required:2:not_taxable",
+            ),
+            (
+                changed(0, Some("HA7"), false, None),
+                "tax_override_reason_required:1:HA18",
+            ),
+            (
+                changed(0, None, true, None),
+                "tax_override_reason_required:1:HA18",
+            ),
+            (
+                changed(0, Some("HA7"), false, Some("   ")),
+                "tax_override_reason_required:1:HA18",
+            ),
+        ] {
+            assert_eq!(
+                refusal(correct_with(reg, t, original, note_date, lines).await),
+                expected_refusal,
+                "{kind:?}"
+            );
+        }
+
+        // A code outside its window is refused for the note's date.
+        exec(
+            reg,
+            &t.schema,
+            "UPDATE tax_codes SET effective_to = '2020-01-01' WHERE code = 'HA7'",
+        )
+        .await;
+        assert_eq!(
+            refusal(
+                correct_with(
+                    reg,
+                    t,
+                    original,
+                    note_date,
+                    changed(0, Some("HA7"), false, Some("Certificate"))
+                )
+                .await
+            ),
+            format!("tax_code_not_in_force:1:HA7:{note_date}"),
+            "{kind:?}"
+        );
+        exec(
+            reg,
+            &t.schema,
+            "UPDATE tax_codes SET effective_to = NULL WHERE code = 'HA7'",
+        )
+        .await;
+
+        // With a reason the line is an override that keeps the original's
+        // code beside it; the other line stays the original's.
+        let note = corrected_header(
+            correct_with(
+                reg,
+                t,
+                original,
+                note_date,
+                changed(0, Some("HA7"), false, Some("Customer holds a certificate")),
+            )
+            .await
+            .expect("correct command"),
+        );
+        let lines = typed_lines(reg, t, note).await;
+        assert_eq!(source_of(&lines[0]), TaxSource::Override);
+        assert_eq!(lines[0].tax_code.as_deref(), Some("HA7"));
+        assert_eq!(lines[0].determined_tax_code.as_deref(), Some("HA18"));
+        assert_eq!(
+            lines[0].tax_reason.as_deref(),
+            Some("Customer holds a certificate")
+        );
+        assert_eq!(source_of(&lines[1]), TaxSource::Original);
+
+        // Later the code's rates change and its window ends: a mirrored note
+        // still posts the original's own tax rows.
+        exec(
+            reg,
+            &t.schema,
+            &format!(
+                "UPDATE tax_codes SET effective_to = '2020-01-01', components = '{REMATERIALIZED_COMPONENTS}' \
+                 WHERE code = 'HA18'"
+            ),
+        )
+        .await;
+        let note = correct_on(reg, t, original, note_date).await;
+        assert!(mirrored(&typed_lines(reg, t, note).await));
+        assert_eq!(tax_shape(reg, t, note).await, expected);
+        exec(
+            reg,
+            &t.schema,
+            "UPDATE tax_codes SET effective_to = NULL, components = \
+             '[{\"name\":\"CGST\",\"rate\":\"9\",\"account_number\":\"2300\"},\
+               {\"name\":\"SGST\",\"rate\":\"9\",\"account_number\":\"2300\"}]' \
+             WHERE code = 'HA18'",
+        )
+        .await;
+    }
+}
+
+/// The calculator's preview of a draft with what was settled for its tax.
+async fn preview_of(
+    reg: &DbRegistry,
+    t: &Tenant,
+    header_id: Uuid,
+) -> (
+    core_lib::finance::commercial::documents::CalculatedDocument,
+    core_lib::finance::commercial::documents::draft_tax::TaxView,
+) {
+    let conn = reg.dedicated_tenant_pool_connection().await.expect("conn");
+    let tx = conn.begin().await.expect("begin");
+    tx.execute_unprepared(&format!(
+        "SET LOCAL search_path TO \"{}\", public",
+        t.schema
+    ))
+    .await
+    .expect("search_path");
+    let preview =
+        core_lib::finance::commercial::documents::drafts::preview_with_tax(&tx, &t.ctx, &header_id)
+            .await
+            .expect("preview");
+    tx.rollback().await.ok();
+    preview
+}
+
+fn code_list(view: &Json, key: &str) -> Vec<String> {
+    view[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is a list in {view}"))
+        .iter()
+        .map(|c| c["code"].as_str().expect("a code").to_string())
+        .collect()
+}
+
+/// Requirements 1.9 and 3.4: the draft preview reads back the header's tax
+/// state (whether a registration determines, the tax date and where it came
+/// from, a place-of-supply override with its reason and who set it) and, for
+/// each calculated line under the line's own key, what was settled, the
+/// candidates, the other codes a person may choose, and whether determining
+/// again now would give another outcome.
+pub async fn draft_preview_reads_back_what_was_settled(reg: &DbRegistry, t: &Tenant) {
+    // No registration determines: nothing to choose from, nothing stale.
+    let (plain, _) = draft(
+        reg,
+        t,
+        draft_spec(
+            t,
+            DocumentKind::Invoice,
+            "INR",
+            vec![tline(None, Some("HA18"))],
+        ),
+    )
+    .await;
+    let (calc, view) = preview_of(reg, t, plain).await;
+    assert_eq!(view.header["engaged"], false);
+    assert_eq!(view.header["tax_date_source"], "today");
+    assert!(view.header["place_of_supply_override"].is_null());
+    let line = view
+        .lines
+        .get(&calc.lines[0].line_key)
+        .expect("the line is keyed as the calculator keys it");
+    assert_eq!(line["tax_source"], "NOT_DETERMINED");
+    assert_eq!(code_list(line, "candidates"), Vec::<String>::new());
+    assert_eq!(code_list(line, "other_codes"), Vec::<String>::new());
+    assert_eq!(line["stale"], false);
+
+    // A determining registration, a place-of-supply override and three lines:
+    // determined, unresolved, and an override.
+    enable_determining_india(reg, t).await;
+    let c = cast(reg, t).await;
+    let mut spec = tdraft(
+        t,
+        DocumentKind::Invoice,
+        c.same_state,
+        vec![
+            tline(Some(c.service_18), None),
+            tline(Some(c.service_unknown), None),
+            tline_with(Some(c.service_18), Some("GST5"), false, Some("Agreed rate")),
+        ],
+    );
+    spec.tax.place_of_supply = Some(pos("29", Some("Delivered to the Bengaluru site")));
+    let (draft_id, _) = draft(reg, t, spec).await;
+    let (calc, view) = preview_of(reg, t, draft_id).await;
+    assert_eq!(view.header["engaged"], true);
+    assert_eq!(view.header["tax_date"], TAX_DATE);
+    assert_eq!(view.header["tax_date_source"], "draft");
+    assert_eq!(
+        view.header["place_of_supply_override"],
+        serde_json::json!({
+            "value": "29",
+            "reason": "Delivered to the Bengaluru site",
+            "set_by": "USER",
+        })
+    );
+    assert_eq!(calc.lines.len(), 3);
+    assert_eq!(
+        view.lines.len(),
+        3,
+        "one entry per saved line, keyed as the calculator keys its lines"
+    );
+    let entry = |n: usize| {
+        view.lines
+            .get(&calc.lines[n].line_key)
+            .unwrap_or_else(|| panic!("line {n} is keyed by its line key"))
+            .clone()
+    };
+
+    let determined = entry(0);
+    assert_eq!(determined["tax_source"], "DETERMINED");
+    assert_eq!(determined["determined_tax_code"], "IGST18");
+    assert_eq!(determined["outcome"], "determined");
+    assert_eq!(determined["supply"], "inter_state");
+    assert_eq!(code_list(&determined, "candidates"), ["IGST18"]);
+    let others = code_list(&determined, "other_codes");
+    assert!(others.contains(&"GST18".to_string()), "{others:?}");
+    assert!(
+        !others.contains(&"IGST18".to_string()),
+        "the line's own candidate is not offered again: {others:?}"
+    );
+    let mut sorted = others.clone();
+    sorted.sort();
+    assert_eq!(others, sorted, "other codes read in a stable order");
+    assert_eq!(determined["stale"], false);
+
+    let unresolved = entry(1);
+    assert_eq!(unresolved["tax_source"], "UNRESOLVED");
+    assert_eq!(unresolved["outcome"], "unresolved");
+    let candidates = code_list(&unresolved, "candidates");
+    assert!(!candidates.is_empty());
+    assert!(
+        code_list(&unresolved, "other_codes")
+            .iter()
+            .all(|code| !candidates.contains(code)),
+        "candidates and other codes never overlap"
+    );
+    assert!(unresolved["unknown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "item_category"));
+    assert_eq!(unresolved["stale"], false);
+
+    let overridden = entry(2);
+    assert_eq!(overridden["tax_source"], "OVERRIDE");
+    assert_eq!(overridden["determined_tax_code"], "IGST18");
+    assert_eq!(overridden["tax_reason"], "Agreed rate");
+    assert_eq!(overridden["stale"], false);
+
+    // The unresolved line's item gains a category: determining again now would
+    // settle it, so only that line is stale.
+    exec(
+        reg,
+        &t.schema,
+        &format!(
+            "UPDATE catalog_items SET tax_category = 'gst-18' WHERE catalog_item_id = '{}'",
+            c.service_unknown
+        ),
+    )
+    .await;
+    let (calc, view) = preview_of(reg, t, draft_id).await;
+    let stale: Vec<bool> = calc
+        .lines
+        .iter()
+        .map(|l| view.lines[&l.line_key]["stale"].as_bool().expect("a flag"))
+        .collect();
+    assert_eq!(stale, [false, true, false]);
 }

@@ -420,6 +420,16 @@ impl Engine {
     }
 }
 
+/// Whether the entity has a determining registration, so a derived draft
+/// knows if its source's tax choice is re-determined or kept as it was
+/// (requirements 1.2, 2.11).
+pub async fn is_engaged(tx: &DatabaseTransaction, entity_id: Uuid) -> Result<bool, DocumentError> {
+    Ok(!Engine::load_resolver(tx, entity_id)
+        .await?
+        .determining()
+        .is_empty())
+}
+
 /// A code a person chose must exist, be active and be in force on the tax
 /// date (requirement 3.5).
 async fn ensure_code_usable(

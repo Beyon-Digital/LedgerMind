@@ -65,6 +65,16 @@ container_case!(place_of_supply_and_tax_date_paths, "taxdet-place");
 container_case!(p14_corrections_mirror_the_original, "taxdet-p14");
 container_case!(p20_non_determining_tenants_are_unchanged, "taxdet-p20");
 container_case!(p21_derived_drafts_keep_working, "taxdet-p21");
+container_case!(quote_conversion_determines_again, "taxdet-quote");
+container_case!(
+    derived_drafts_of_a_non_determining_tenant_are_unchanged,
+    "taxdet-derived"
+);
+container_case!(
+    corrections_keep_the_original_under_determination,
+    "taxdet-correct"
+);
+container_case!(draft_preview_reads_back_what_was_settled, "taxdet-preview");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {

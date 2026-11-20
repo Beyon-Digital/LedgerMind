@@ -826,3 +826,6 @@ pub async fn fulfill_document(
     .await
     .map_err(DocumentError::from)
 }
+
+#[cfg(test)]
+mod payload_tests;

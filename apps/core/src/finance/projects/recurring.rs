@@ -24,6 +24,7 @@ use crate::finance::commands::digest::{payload_digest, PayloadView};
 use crate::finance::commands::envelope::CommandEnvelope;
 use crate::finance::commands::uow::Invocation;
 use crate::finance::commercial::documents::determine::TaxCarry;
+use crate::finance::commercial::documents::draft_tax;
 use crate::finance::commercial::documents::drafts;
 use crate::finance::commercial::documents::types::{
     DocumentHeader, DocumentKind, DraftLineSpec, DraftSpec, LineTaxIntent,
@@ -1044,6 +1045,12 @@ async fn create_occurrence_draft(
 ) -> Result<DocumentHeader, ProjectsError> {
     let child_command_id = digest::command_slot(&inv.command_id, "recur-draft");
     let idem = digest::occurrence_draft_key(&occ.occurrence_id);
+    // A template line's code is read only under a determining registration;
+    // without one the occurrence is drafted exactly as before this phase,
+    // whatever a stored spec holds (requirement 1.2).
+    let engaged = draft_tax::is_engaged(tx, ctx.entity_id())
+        .await
+        .map_err(ProjectsError::from)?;
     let spec_lines = version
         .spec
         .get("lines")
@@ -1093,6 +1100,7 @@ async fn create_occurrence_draft(
                 tax_code: l
                     .get("tax_code")
                     .and_then(|v| v.as_str())
+                    .filter(|_| engaged)
                     .map(|s| s.to_string()),
                 tax_mode: None,
                 account_id: None,

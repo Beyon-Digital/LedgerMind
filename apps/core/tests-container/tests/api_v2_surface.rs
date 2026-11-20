@@ -2565,3 +2565,169 @@ async fn v2_tax_report_read_is_mounted_gated_and_validated() {
     let (status, denied) = get(&fx, &format!("{base}?start=2026-04-01&end=2026-04-30")).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
 }
+
+/// A draft's tax fields (`tax_choice`, `tax_reason`, `tax_date`,
+/// `place_of_supply`) travel over the wire: they are stored, the preview read
+/// returns them with what was settled for each line under the calculator's own
+/// line key, malformed values are refused naming the field, and the read needs
+/// a document-reading capability. Settling against a determining registration
+/// is proven in `tax_determination.rs`; this tenant has none.
+#[tokio::test]
+async fn v2_draft_tax_fields_travel_over_the_wire_and_read_back() {
+    use axum::http::StatusCode;
+    let Some(fx) = fixture("v2-draft-tax").await else {
+        return;
+    };
+    let party = create_party(&fx, "draft-tax-party", "Tax Buyer", vec!["CUSTOMER"]).await;
+    let draft = |extra: Value, line: Value| {
+        let mut payload = json!({
+            "kind": "INVOICE",
+            "party_id": party,
+            "book_id": fx.book_id.to_string(),
+            "currency": "USD",
+            "memo": "draft tax",
+            "source_channel": "API",
+            "lines": [{
+                "description": "service",
+                "quantity": "1",
+                "unit_price": "100.00",
+            }],
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        for (k, v) in line.as_object().unwrap() {
+            payload["lines"][0][k] = v.clone();
+        }
+        payload
+    };
+
+    // Malformed values are refused at the edge and name their field.
+    for (tag, extra, line, field, reason) in [
+        (
+            "lowercase",
+            json!({}),
+            json!({"tax_choice": "no_tax"}),
+            // A line's error is reported against the list that holds it.
+            "lines",
+            Some("expected_no_tax"),
+        ),
+        (
+            "place-string",
+            json!({"place_of_supply": "27"}),
+            json!({}),
+            "place_of_supply",
+            None,
+        ),
+        (
+            "date",
+            json!({"tax_date": "15-06-2026"}),
+            json!({}),
+            "tax_date",
+            None,
+        ),
+    ] {
+        let (status, body) = cmd(
+            &fx,
+            "commercial.document.draft",
+            &format!("tax-bad-{tag}"),
+            draft(extra, line),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tag}: {body}");
+        assert_eq!(body["error"]["code"], "INVALID_REQUEST", "{tag}");
+        assert_eq!(body["error"]["field"], field, "{tag}: {body}");
+        if let Some(reason) = reason {
+            assert_eq!(body["error"]["reason"], reason, "{tag}");
+        }
+    }
+
+    // A draft with none of them stores no tax state and previews untouched.
+    let (status, plain) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "tax-plain",
+        draft(json!({}), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let plain_id = plain["receipt"]["result"]["header_id"]
+        .as_str()
+        .expect("header id")
+        .to_string();
+    let (status, preview) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/preview_totals?header_id={plain_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let tax = &preview["data"]["tax"];
+    assert_eq!(tax["engaged"], false);
+    assert_eq!(tax["tax_date_source"], "today");
+    assert!(tax["place_of_supply_override"].is_null());
+
+    // A draft stating them stores them, and the preview reads them back.
+    let (status, stated) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "tax-stated",
+        draft(
+            json!({
+                "tax_date": "2026-06-15",
+                "place_of_supply": {"value": "export", "reason": "Delivered abroad"},
+            }),
+            json!({"tax_choice": "NO_TAX", "tax_reason": "Bonded supply"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stated}");
+    let header_id = stated["receipt"]["result"]["header_id"]
+        .as_str()
+        .expect("header id")
+        .to_string();
+    let (status, preview) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/preview_totals?header_id={header_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let data = &preview["data"];
+    assert_eq!(data["tax"]["engaged"], false);
+    assert_eq!(data["tax"]["tax_date"], "2026-06-15");
+    assert_eq!(data["tax"]["tax_date_source"], "draft");
+    assert_eq!(data["tax"]["place_of_supply_override"]["value"], "export");
+    assert_eq!(
+        data["tax"]["place_of_supply_override"]["reason"],
+        "Delivered abroad"
+    );
+    assert_eq!(data["tax"]["place_of_supply_override"]["set_by"], "USER");
+    let line = &data["lines"][0];
+    assert!(line["line_key"].is_string(), "{line}");
+    assert_eq!(line["tax_source"], "NOT_DETERMINED");
+    assert_eq!(line["stale"], false);
+    assert_eq!(line["candidates"], json!([]));
+    assert_eq!(line["other_codes"], json!([]));
+    assert_eq!(data["tax_total"], "0.0000");
+
+    // Replaying a request that states none of them is the same request.
+    let (status, replay) = cmd(
+        &fx,
+        "commercial.document.draft",
+        "tax-plain",
+        draft(json!({}), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["receipt"]["result"]["header_id"], plain_id);
+
+    // Without a document-reading capability the preview is refused.
+    fx.harness.catalog_exec(&format!(
+        "UPDATE global_catalog.entity_memberships SET granted_scopes=ARRAY['tax:read']::text[], authorization_version=authorization_version+1 WHERE entity_id='{}' AND user_id='{}'",
+        fx.entity_id, fx.owner)).await;
+    let (status, denied) = get(
+        &fx,
+        &format!("/api/v2/finance/reads/commercial/preview_totals?header_id={header_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+}

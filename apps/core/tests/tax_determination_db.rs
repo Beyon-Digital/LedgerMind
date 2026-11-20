@@ -151,6 +151,10 @@ db_case!(place_of_supply_and_tax_date_paths);
 db_case!(p14_corrections_mirror_the_original);
 db_case!(p20_non_determining_tenants_are_unchanged);
 db_case!(p21_derived_drafts_keep_working);
+db_case!(quote_conversion_determines_again);
+db_case!(derived_drafts_of_a_non_determining_tenant_are_unchanged);
+db_case!(corrections_keep_the_original_under_determination);
+db_case!(draft_preview_reads_back_what_was_settled);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn p16_tenant_isolation() {
