@@ -506,6 +506,9 @@ export interface LineValues {
   quantity: string;
   unitPrice: string;
   discount: string;
+  /** The tax code the line already carries. The form has no field for it; it is
+   * held so that editing a draft sends it back instead of erasing it. */
+  taxCode: string | null;
 }
 
 export interface OrderValues {
@@ -529,6 +532,7 @@ export function blankLine(rowId: number): LineValues {
     quantity: "1",
     unitPrice: "",
     discount: "",
+    taxCode: null,
   };
 }
 
@@ -700,7 +704,7 @@ export function toOrderInput(values: OrderValues, bookId: string): SalesOrderInp
     ordered_qty: line.quantity.trim(),
     unit_price: line.unitPrice.trim(),
     discount_percent: line.discount.trim() || "0",
-    tax_code: null,
+    tax_code: line.taxCode,
   }));
   return {
     book_id: bookId,
@@ -750,5 +754,6 @@ export function lineValuesOf(row: SalesLineRow, rowId: number): LineValues {
     quantity: row.ordered_qty,
     unitPrice: row.unit_price,
     discount: row.discount_percent === "0" ? "" : row.discount_percent,
+    taxCode: row.tax_code,
   };
 }

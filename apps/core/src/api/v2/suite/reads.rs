@@ -873,6 +873,7 @@ CROSS JOIN LATERAL (
     FROM commercial_lines_v2 il
     JOIN commercial_headers_v2 ih ON ih.header_id = il.header_id
     WHERE il.entity_id = l.entity_id
+      AND il.source_line_ref LIKE 'sales-line:%'
       AND il.source_line_ref = 'sales-line:' || l.sales_line_id::text
       AND ih.document_kind = 'INVOICE' AND ih.status IN ('DRAFT', 'ISSUED')
 ) inv
@@ -2654,4 +2655,23 @@ pub fn router() -> Router<AppState> {
             "/api/v2/finance/reads/core/search_accounts",
             get(search_accounts),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The order-line read runs its invoiced-quantity lateral once per line. The
+    /// only index on `source_line_ref` is partial (`LIKE 'sales-line:%'`), and the
+    /// planner uses it only when the query repeats that predicate beside the
+    /// computed equality, so the read must keep it.
+    #[test]
+    fn order_line_invoiced_lateral_repeats_the_partial_index_predicate() {
+        assert!(
+            Q_LIST_ORDER_LINES
+                .sql
+                .contains("il.source_line_ref LIKE 'sales-line:%'"),
+            "the invoiced quantity lateral must repeat the partial index predicate"
+        );
+    }
 }

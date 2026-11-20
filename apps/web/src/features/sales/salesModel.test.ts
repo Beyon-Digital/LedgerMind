@@ -577,6 +577,16 @@ describe("the order form", () => {
     });
   });
 
+  it("sends a draft line's tax code back unchanged when the draft is edited", () => {
+    const back = lineValuesOf(row({ tax_code: "GST18" }), 1);
+    expect(back.taxCode).toBe("GST18");
+    const input = toOrderInput(form({ lines: [back] }), "book-1");
+    expect(input.lines[0]?.tax_code).toBe("GST18");
+    expect(
+      toOrderInput(form({ lines: [lineValuesOf(row(), 2)] }), "book-1").lines[0]?.tax_code,
+    ).toBe(null);
+  });
+
   it("agrees with an independent exact computation for any quantity, price and discount", () => {
     /** A decimal text of `digits` with `places` places, as the form takes it. */
     const text = (digits: number, places: number) => {
