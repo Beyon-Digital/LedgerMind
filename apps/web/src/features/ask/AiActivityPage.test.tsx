@@ -306,8 +306,11 @@ describe("AI activity, filters", () => {
     expect(screen.getByText("Journal C")).toBeVisible();
     expect(world.activityReads.at(-1)?.get("channel")).toBe("MCP");
 
-    await user.type(screen.getByLabelText("From"), "2026-01-01");
-    await user.type(screen.getByLabelText("To"), "2026-01-31");
+    expect(
+      screen.getByText(/From and To are days in UTC\. The times in the log are in your time zone/),
+    ).toBeVisible();
+    await user.type(screen.getByLabelText("From (UTC)"), "2026-01-01");
+    await user.type(screen.getByLabelText("To (UTC)"), "2026-01-31");
     expect(await screen.findByText("Nothing matches these filters.")).toBeVisible();
     const last = world.activityReads.at(-1);
     expect(last?.get("from")).toBe("2026-01-01");
@@ -321,13 +324,13 @@ describe("AI activity, filters", () => {
     renderLog(world);
     await screen.findByText("Journal A");
     const reads = world.activityReads.length;
-    await user.type(screen.getByLabelText("To"), "2026-01-01");
-    await user.type(screen.getByLabelText("From"), "2026-02-01");
+    await user.type(screen.getByLabelText("To (UTC)"), "2026-01-01");
+    await user.type(screen.getByLabelText("From (UTC)"), "2026-02-01");
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The first day is after the last day.",
     );
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    await user.clear(screen.getByLabelText("From"));
+    await user.clear(screen.getByLabelText("From (UTC)"));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(world.activityReads.length).toBeGreaterThan(reads);
     expect(

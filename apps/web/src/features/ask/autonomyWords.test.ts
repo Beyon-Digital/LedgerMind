@@ -9,6 +9,7 @@ import {
   capError,
   changedLine,
   confirmWords,
+  hasNoActivePolicy,
 } from "./autonomyWords";
 
 describe("canonicalCap", () => {
@@ -85,20 +86,33 @@ describe("capError", () => {
   });
 });
 
+const SET = { preset: "review_everything", policy_set_id: "set-1" } as const;
+
 describe("changedLine", () => {
+  it("says nothing when no policy is active, as nothing was changed", () => {
+    expect(
+      changedLine({
+        preset: "custom",
+        policy_set_id: null,
+        changed_by_name: null,
+        changed_at: null,
+      }),
+    ).toBeNull();
+  });
+
   it("names the person and when", () => {
     const at = new Date(Date.now() - 2 * 3_600_000).toISOString();
-    expect(changedLine({ changed_by_name: "Asha Rao", changed_at: at })).toBe(
+    expect(changedLine({ ...SET, changed_by_name: "Asha Rao", changed_at: at })).toBe(
       "Last changed by Asha Rao, 2 hours ago.",
     );
   });
 
   it("says a setting nobody chose is the starting one, and an automatic one is automatic", () => {
-    expect(changedLine({ changed_by_name: null, changed_at: null })).toBe(
+    expect(changedLine({ ...SET, changed_by_name: null, changed_at: null })).toBe(
       "This is the starting setting. Nobody has changed it.",
     );
     const at = new Date(Date.now() - 3 * 24 * 3_600_000).toISOString();
-    expect(changedLine({ changed_by_name: null, changed_at: at })).toBe(
+    expect(changedLine({ ...SET, changed_by_name: null, changed_at: at })).toBe(
       "Set up automatically, 3 days ago.",
     );
   });
@@ -177,5 +191,20 @@ describe("actCopy", () => {
       "custom rules",
     );
     expect(actCopy(undefined).act).toContain("set under Autonomy");
+  });
+});
+
+describe("hasNoActivePolicy", () => {
+  it("is only a custom read with no policy set behind it", () => {
+    expect(hasNoActivePolicy({ preset: "custom", policy_set_id: null })).toBe(true);
+    expect(hasNoActivePolicy({ preset: "custom", policy_set_id: "set-1" })).toBe(false);
+    expect(hasNoActivePolicy({ preset: "review_everything", policy_set_id: null })).toBe(false);
+  });
+
+  it("is said by Act as refused, not as custom rules", () => {
+    const copy = actCopy(autonomyRead({ preset: "custom", label: "Custom", policy_set_id: null }));
+    expect(copy.act).toContain("No policy is active");
+    expect(copy.act).not.toContain("custom rules");
+    expect(copy.intro).not.toContain("custom rules");
   });
 });

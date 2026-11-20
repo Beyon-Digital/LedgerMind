@@ -41,8 +41,20 @@ export function capError(text: string, currency: string): string | null {
   return `Enter digits only, like 5000 or 5000.50, in ${currency}.`;
 }
 
-/** Who changed the setting last and when, in one line. */
-export function changedLine(autonomy: Pick<Autonomy, "changed_by_name" | "changed_at">): string {
+/** A workspace that once had a policy set and has none active. The server
+ * reads it as "custom" with no set and no rules, and Copilot's changes are
+ * refused until a preset is chosen: it is not a custom rule set, and it is not
+ * the starting setting. */
+export function hasNoActivePolicy(autonomy: Pick<Autonomy, "preset" | "policy_set_id">): boolean {
+  return autonomy.preset === "custom" && autonomy.policy_set_id === null;
+}
+
+/** Who changed the setting last and when, in one line; `null` when no policy is
+ * active, as there is then nothing that was changed. */
+export function changedLine(
+  autonomy: Pick<Autonomy, "preset" | "policy_set_id" | "changed_by_name" | "changed_at">,
+): string | null {
+  if (hasNoActivePolicy(autonomy)) return null;
   const when = relativeWords(autonomy.changed_at);
   if (!autonomy.changed_at) return "This is the starting setting. Nobody has changed it.";
   const who = autonomy.changed_by_name?.trim();
@@ -150,6 +162,12 @@ export function actCopy(autonomy: Autonomy | null | undefined): { intro: string;
     return {
       intro: `${reads} Act stages a proposal. Under Routine on its own, journals up to ${amount} dated in an open period post on their own; everything else waits for your approval, and the backend records who approved it.`,
       act: `Stages a proposal. Journals up to ${amount} in an open period post on their own; everything else waits for your approval.`,
+    };
+  }
+  if (hasNoActivePolicy(autonomy)) {
+    return {
+      intro: `${reads} Act stages a proposal. No policy is active, so nothing Copilot proposes goes ahead until a preset is chosen under Autonomy.`,
+      act: "Stages a proposal. No policy is active, so it is refused until a preset is chosen under Autonomy.",
     };
   }
   if (preset === "custom") {

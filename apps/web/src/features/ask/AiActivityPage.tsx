@@ -55,6 +55,12 @@ import {
  * fit in less. Narrower, each entry is a stacked row. */
 const TABLE_MIN = 640;
 
+/** The day filters are UTC days (the server counts them so), while every time on
+ * the page is in the viewer's own time zone; the page says so rather than let a
+ * row near midnight seem to be missing. */
+const DAYS_NOTE =
+  "From and To are days in UTC. The times in the log are in your time zone, so a change near midnight can fall on a different day here.";
+
 function Amount({ entry }: { entry: AiActivityEntry }): React.JSX.Element {
   if (!entry.amount) {
     return (
@@ -361,7 +367,7 @@ export function AiActivityPage(): React.JSX.Element {
               />
             )}
           </Field>
-          <Field label="From" error={rangeProblem}>
+          <Field label="From (UTC)" error={rangeProblem}>
             {(control) => (
               <Input
                 {...control}
@@ -372,7 +378,7 @@ export function AiActivityPage(): React.JSX.Element {
               />
             )}
           </Field>
-          <Field label="To">
+          <Field label="To (UTC)">
             {(control) => (
               <Input
                 {...control}
@@ -384,6 +390,7 @@ export function AiActivityPage(): React.JSX.Element {
             )}
           </Field>
         </div>
+        <p className="m-0 max-w-prose-spec text-sm text-text-3">{DAYS_NOTE}</p>
         {filtered ? (
           <div>
             <Button size="compact" variant="ghost" onClick={clear}>

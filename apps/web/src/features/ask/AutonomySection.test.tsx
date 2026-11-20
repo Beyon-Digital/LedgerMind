@@ -344,6 +344,39 @@ describe("Autonomy, changing it", () => {
     expect(new Set(keys).size).toBe(2);
   });
 
+  it("says no policy is active, without custom rules, a default or a starting setting", async () => {
+    const user = userEvent.setup();
+    const world = makeWorld({
+      autonomy: autonomyRead({
+        preset: "custom",
+        label: "Custom",
+        summary:
+          "No policy is active, so every change Copilot proposes is refused until one is chosen.",
+        revision: 0,
+        policy_set_id: null,
+        changed_by_name: null,
+        changed_at: null,
+        rules: [],
+      }),
+    });
+    world.commands["workflow.policy.apply_preset"] = applying(world);
+    renderSection(world);
+    expect(await screen.findByRole("heading", { name: "No policy is active" })).toBeVisible();
+    expect(screen.getByText(/every change Copilot proposes is refused/)).toBeVisible();
+    expect(screen.getByText("Choose a preset below to start one.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Custom rules" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Anything no rule covers/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/replaces them/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/starting setting/)).not.toBeInTheDocument();
+    await user.click(radio(/Review everything/));
+    await user.click(save());
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/replaces the custom rules/)).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Change autonomy" }));
+    await waitFor(() => expect(applyCalls(world)).toHaveLength(1));
+    expect(applyCalls(world)[0]?.body).toMatchObject({ payload: { expected_policy_revision: 0 } });
+  });
+
   it("replaces a custom set only after saying so, and sends the revision it read", async () => {
     const user = userEvent.setup();
     const world = makeWorld({

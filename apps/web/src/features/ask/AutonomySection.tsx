@@ -33,6 +33,7 @@ import {
   capError,
   changedLine,
   confirmWords,
+  hasNoActivePolicy,
   type Choice,
   type Refusal,
 } from "./autonomyWords";
@@ -107,7 +108,12 @@ function PresetForm({
   const words =
     choice === null
       ? null
-      : confirmWords(choice, canonical, base, autonomy.preset === "custom" && changed);
+      : confirmWords(
+          choice,
+          canonical,
+          base,
+          autonomy.preset === "custom" && !hasNoActivePolicy(autonomy) && changed,
+        );
 
   return (
     <div className="flex flex-col gap-4">
@@ -239,7 +245,9 @@ export function AutonomySection(): React.JSX.Element {
         {autonomy ? (
           <>
             <p className="m-0 max-w-prose-spec text-base text-text">{autonomy.summary}</p>
-            <p className="m-0 text-sm text-text-3">{changedLine(autonomy)}</p>
+            {changedLine(autonomy) ? (
+              <p className="m-0 text-sm text-text-3">{changedLine(autonomy)}</p>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -260,7 +268,16 @@ export function AutonomySection(): React.JSX.Element {
         />
       ) : autonomy ? (
         <>
-          {autonomy.preset === "custom" ? (
+          {hasNoActivePolicy(autonomy) ? (
+            <div className="flex flex-col gap-2">
+              <h3 className="m-0 text-base font-semibold text-text">No policy is active</h3>
+              <p className="m-0 text-sm text-text-2">
+                {autonomy.can_change
+                  ? "Choose a preset below to start one."
+                  : "A preset has to be chosen to start one."}
+              </p>
+            </div>
+          ) : autonomy.preset === "custom" ? (
             <div className="flex flex-col gap-2">
               <h3 className="m-0 text-base font-semibold text-text">Custom rules</h3>
               {autonomy.rules.length > 0 ? (
