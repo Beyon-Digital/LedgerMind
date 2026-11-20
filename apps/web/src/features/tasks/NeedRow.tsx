@@ -6,7 +6,15 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { readableView, type NeedItem } from "@finops/api-client";
+import {
+  decisionErrorText,
+  describePayload,
+  formatAmount,
+  needWhen,
+  PERMISSION_TEXT,
+  readableView,
+  type NeedItem,
+} from "@finops/api-client";
 import {
   Button,
   buttonVariants,
@@ -25,28 +33,7 @@ import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
 import { useActiveTenant } from "../../lib/ui-hooks";
 import { ReadablePreview } from "../ask/ReadablePreview";
-import {
-  decideNeed,
-  decisionErrorText,
-  describePayload,
-  formatAmount,
-  PERMISSION_TEXT,
-  relativeWords,
-  type Verdict,
-} from "./decisions";
-
-/** The words under a row's title: when it was asked and when it lapses. */
-export function needWhen(item: NeedItem, now: number = Date.now()): string | null {
-  const asked = relativeWords(item.created_at, now);
-  const left = relativeWords(item.expires_at, now);
-  const lapses = left
-    ? new Date(item.expires_at as string).getTime() < now
-      ? `Expired ${left}`
-      : `Expires ${left}`
-    : null;
-  const parts = [asked ? `Asked ${asked}` : null, lapses].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
+import { decideNeed, type Verdict } from "./decisions";
 
 /** Whether accepting here posts something that needs a second look first. */
 function isSuggestionAccept(item: NeedItem): boolean {

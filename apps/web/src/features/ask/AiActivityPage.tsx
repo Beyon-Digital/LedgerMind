@@ -7,7 +7,27 @@
 //! that can have them.
 
 import { useEffect, useRef, useState } from "react";
-import { readableView, type AiActivityEntry, type DoneForYouItem } from "@finops/api-client";
+import {
+  absoluteWhen,
+  ANY_FILTER,
+  asDoneItem,
+  CHANNEL_OPTIONS,
+  channelFilter,
+  channelLabel,
+  formatAmount,
+  lacksPermission,
+  OUTCOME_OPTIONS,
+  outcomeFilter,
+  outcomeTone,
+  personName,
+  rangeError,
+  readableView,
+  relativeWords,
+  standing,
+  undoNote,
+  type AiActivityEntry,
+  type DoneForYouItem,
+} from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -27,29 +47,9 @@ import { useAiActivity, type ActivityFilters } from "../../lib/ai-activity-hooks
 import { refusalReason, useAcknowledge, useMembers } from "../../lib/done-for-you-hooks";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
-import {
-  compensationLink,
-  lacksPermission,
-  personName,
-  recordHref,
-  standing,
-} from "../home/doneForYouWords";
+import { compensationLink, recordHref } from "../home/doneForYouWords";
 import { UndoDialog } from "../home/UndoDialog";
-import { formatAmount, relativeWords } from "../tasks/decisions";
 import { ReadablePreview } from "./ReadablePreview";
-import {
-  absoluteWhen,
-  ALL,
-  asDoneItem,
-  CHANNEL_OPTIONS,
-  channelFilter,
-  channelLabel,
-  OUTCOME_OPTIONS,
-  outcomeFilter,
-  outcomeTone,
-  rangeError,
-  undoNote,
-} from "./activityWords";
 
 /** The room a region needs before the log reads as a table: five columns do not
  * fit in less. Narrower, each entry is a stacked row. */
@@ -288,8 +288,8 @@ function Stacked({
 }
 
 export function AiActivityPage(): React.JSX.Element {
-  const [outcome, setOutcome] = useState(ALL);
-  const [channel, setChannel] = useState(ALL);
+  const [outcome, setOutcome] = useState(ANY_FILTER);
+  const [channel, setChannel] = useState(ANY_FILTER);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const region = useRef<HTMLDivElement>(null);
@@ -322,8 +322,8 @@ export function AiActivityPage(): React.JSX.Element {
   }, [pages, loading, loadingMore, entries.length, hasMore, failed, partial, loadMore]);
 
   const clear = () => {
-    setOutcome(ALL);
-    setChannel(ALL);
+    setOutcome(ANY_FILTER);
+    setChannel(ANY_FILTER);
     setFrom("");
     setTo("");
   };

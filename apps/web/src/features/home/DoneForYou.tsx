@@ -4,7 +4,16 @@
 //! it back to Copilot to correct, or say it looks right.
 
 import { useRef, useState } from "react";
-import { readableView, type DoneForYouItem } from "@finops/api-client";
+import {
+  formatAmount,
+  itemTitle,
+  lacksPermission,
+  orderForReview,
+  readableView,
+  relativeWords,
+  standing,
+  type DoneForYouItem,
+} from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -25,15 +34,7 @@ import {
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
 import { ReadablePreview } from "../ask/ReadablePreview";
-import { formatAmount, relativeWords } from "../tasks/decisions";
-import {
-  compensationLink,
-  itemTitle,
-  lacksPermission,
-  orderForReview,
-  recordHref,
-  standing,
-} from "./doneForYouWords";
+import { compensationLink, recordHref } from "./doneForYouWords";
 import { UndoDialog } from "./UndoDialog";
 
 /** How many rows show before "Show more". */

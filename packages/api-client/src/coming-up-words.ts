@@ -1,11 +1,13 @@
 //! Coming up: how the server's dated items read as groups of days. Pure.
 
-import type { ComingUpItem } from "@finops/api-client";
+import type { ComingUpItem } from "./autonomy";
 
 /** The heading of a day's group: "Overdue" is a group of its own, so it never
  * rests on a colour. A calendar date is read as a date, not an instant, so no
  * time zone can move it. */
-export function dayHeading(item: Pick<ComingUpItem, "date" | "overdue">): string {
+export function dayHeading(
+  item: Pick<ComingUpItem, "date" | "overdue">,
+): string {
   if (item.overdue) return "Overdue";
   const day = new Date(`${item.date}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return item.date;

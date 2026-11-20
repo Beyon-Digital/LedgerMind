@@ -165,6 +165,72 @@ export type {
   NeedWaiting,
   NeedsYouPage,
 } from "./needs-you";
+export {
+  ANY_FILTER,
+  CHANNEL_LABELS,
+  CHANNEL_OPTIONS,
+  OUTCOME_LABELS,
+  OUTCOME_OPTIONS,
+  absoluteWhen,
+  asDoneItem,
+  channelFilter,
+  channelLabel,
+  outcomeFilter,
+  outcomeTone,
+  rangeError,
+  undoNote,
+} from "./activity-words";
+export type { FilterOption } from "./activity-words";
+export {
+  actCopy,
+  applyRefusal,
+  canonicalCap,
+  capError,
+  changedLine,
+  confirmWords,
+  hasNoActivePolicy,
+} from "./autonomy-words";
+export type { PresetChoice, PresetRefusal } from "./autonomy-words";
+export { dayHeading, groupByDay } from "./coming-up-words";
+export {
+  compensationRecord,
+  dateInOpenPeriod,
+  dayBefore,
+  itemTitle,
+  lacksPermission,
+  memberName,
+  openBounds,
+  openPeriodsWords,
+  openableRecord,
+  orderForReview,
+  personName,
+  standing,
+  undoRefusal,
+  undoSentence,
+} from "./done-for-you-words";
+export type { MemberName, OpenPeriod, UndoRefusal } from "./done-for-you-words";
+export {
+  MAX_LABEL,
+  RECORD_KINDS,
+  contextRefOf,
+  contextSearch,
+  isRecordKind,
+  recordFromParams,
+  recordFromSearch,
+  recordKey,
+  recordKindWords,
+  recordLabel,
+} from "./copilot-record";
+export type { RecordKind, RecordRef } from "./copilot-record";
+export {
+  PERMISSION_TEXT,
+  decisionErrorText,
+  describePayload,
+  formatAmount,
+  needWhen,
+  relativeWords,
+} from "./surface-words";
+export type { DescribedField } from "./surface-words";
 export * from "./gst";
 export * from "./gmail";
 

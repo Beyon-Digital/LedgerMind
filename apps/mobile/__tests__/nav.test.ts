@@ -35,6 +35,12 @@ describe("mobile nav (v2 IA)", () => {
     expect(routes).toContain("/money/bills");
     expect(routes).toContain("/purchases/vendors");
     expect(routes).toContain("/messages");
+    // The AI settings and AI activity screens (requirement 9.5), in Control.
+    for (const route of ["/ask/settings", "/ask/activity"]) {
+      expect(TOOL_ENTRIES.find((t) => t.route === route)?.group).toBe(
+        "control",
+      );
+    }
     // Secondary navigation
     expect(SECONDARY_ENTRIES.map((i) => i.route)).toEqual([
       "/more",
@@ -59,12 +65,17 @@ describe("mobile nav (v2 IA)", () => {
     expect(activeDestination("/purchases/bills")).toBe("money");
     expect(activeDestination("/banking")).toBe("money");
     expect(activeDestination("/messages")).toBe("ask");
+    expect(activeDestination("/ask/settings")).toBe("ask");
+    expect(activeDestination("/ask/activity")).toBe("ask");
     expect(activeDestination("/settings")).toBe("");
   });
 
   it("resolves labels for the context bar", () => {
     expect(navLabelFor("/home")).toBe("Home");
     expect(navLabelFor("/money/incoming")).toBe("Money coming in");
+    expect(navLabelFor("/ask")).toBe("Ask");
+    expect(navLabelFor("/ask/settings")).toBe("AI settings");
+    expect(navLabelFor("/ask/activity")).toBe("AI activity");
     expect(navLabelFor("/nope")).toBe("LedgerMind");
   });
 });

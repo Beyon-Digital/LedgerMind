@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Bell } from "lucide-react";
-import type { NeedItem } from "@finops/api-client";
+import { formatAmount, type NeedItem } from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -15,7 +15,6 @@ import {
 
 import { useInboxState, useMarkSeen } from "../lib/inbox-hooks";
 import { Link } from "../lib/router";
-import { formatAmount } from "../features/tasks/decisions";
 import { queryError } from "../lib/ui-hooks";
 import { announcement, bellName, countLabel, isUnseen, needItemHref } from "./notifications";
 

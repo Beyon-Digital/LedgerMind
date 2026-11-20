@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -23,7 +23,12 @@ import {
   Spinner,
   useTheme,
 } from "@finops/ui-native";
-import { triggerMessageText } from "@finops/api-client";
+import {
+  contextRefOf,
+  recordKindWords,
+  triggerMessageText,
+  type RecordRef,
+} from "@finops/api-client";
 
 import {
   useCancelRun,
@@ -44,6 +49,7 @@ import type {
 } from "../../lib/copilot-api";
 import { workspaceKeys } from "../../lib/query";
 import { activeTenantId } from "../../lib/workspace";
+import { askRecordFromParams } from "../../lib/ask-context";
 import { pickDocument, uploadDocument } from "../../lib/documents";
 import { queryError, shortDate } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
@@ -253,11 +259,32 @@ export function CopilotScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const conversations = useCopilotConversations();
+  const router = useRouter();
   // Tasks opens the conversation an automatic run lives in with
-  // `/ask?conversation=<id>`.
-  const { conversation: requestedConversation } = useLocalSearchParams<{
+  // `/ask?conversation=<id>`; a record screen opens Ask on that record with
+  // `/ask?context=kind:id&label=...` (requirement 9.4).
+  const {
+    conversation: requestedConversation,
+    context: requestedContext,
+    label: requestedLabel,
+  } = useLocalSearchParams<{
     conversation?: string;
+    context?: string;
+    label?: string;
   }>();
+  // The record in context: the one the route names until the person removes it.
+  // A removal is remembered for that record only, so opening it again offers it
+  // again.
+  const routedRecord = useMemo(
+    () =>
+      askRecordFromParams({ context: requestedContext, label: requestedLabel }),
+    [requestedContext, requestedLabel],
+  );
+  const [removedContext, setRemovedContext] = useState<string | null>(null);
+  const contextRecord: RecordRef | null =
+    routedRecord && removedContext !== `${routedRecord.kind}:${routedRecord.id}`
+      ? routedRecord
+      : null;
   const [activeId, setActiveId] = useState<string | null>(
     requestedConversation ?? null,
   );
@@ -335,11 +362,17 @@ export function CopilotScreen(): React.JSX.Element {
     setSendError("");
     setDraft("");
     const attachment_ids = attachments.map((a) => a.id);
+    const context_refs = contextRecord ? [contextRefOf(contextRecord)] : [];
     setAttachments([]);
     const t = activeTenantId() ?? "default";
     const deliver = (conversationId: string) =>
       copilotApi
-        .startRun(conversationId, { message, mode, attachment_ids })
+        .startRun(conversationId, {
+          message,
+          mode,
+          attachment_ids,
+          context_refs,
+        })
         .then(({ run: started }) => {
           queryClient.setQueryData(workspaceKeys.copilotRun(started.id, t), {
             run: started,
@@ -355,7 +388,7 @@ export function CopilotScreen(): React.JSX.Element {
         .catch((error) => setSendError(queryError(error)));
     if (selectedId) {
       void send
-        .sendMode(message, mode, { attachment_ids })
+        .sendMode(message, mode, { attachment_ids, context_refs })
         .then(({ run: started }) => setPendingRunId(started.id))
         .catch((error) => setSendError(queryError(error)));
       return;
@@ -439,7 +472,15 @@ export function CopilotScreen(): React.JSX.Element {
   const cancelled = run.data?.run?.status === "cancelled";
 
   return (
-    <ScreenShell title="Ask LedgerMind" scroll={false}>
+    <ScreenShell
+      title="Ask LedgerMind"
+      scroll={false}
+      headerAction={{
+        icon: "sparkles",
+        label: "AI settings",
+        onPress: () => router.push("/ask/settings" as never),
+      }}
+    >
       <View style={{ flexDirection: "row", gap: 10 }}>
         <Button
           size="sm"
@@ -654,6 +695,43 @@ export function CopilotScreen(): React.JSX.Element {
             <NText variant="caption" color={colors.dangerDefault}>
               {sendError}
             </NText>
+          ) : null}
+          {contextRecord ? (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 6,
+                marginBottom: 8,
+              }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${contextRecord.label} from this question`}
+                onPress={() =>
+                  setRemovedContext(`${contextRecord.kind}:${contextRecord.id}`)
+                }
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  minHeight: 32,
+                  borderRadius: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  backgroundColor: colors.surfaceSecondary,
+                  borderWidth: 1,
+                  borderColor: colors.borderDefault,
+                }}
+              >
+                <NText variant="caption" color={colors.textSecondary}>
+                  {`${recordKindWords(contextRecord.kind)}: ${contextRecord.label}`}
+                </NText>
+                <NText variant="caption" color={colors.textTertiary}>
+                  ×
+                </NText>
+              </Pressable>
+            </View>
           ) : null}
           {attachments.length > 0 ? (
             <View

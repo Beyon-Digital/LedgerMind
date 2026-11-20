@@ -1,7 +1,3 @@
-import fc from "fast-check";
-import { describe, expect, it } from "vitest";
-
-import { ASHA, doneItem, ME } from "./surfaceWorld";
 import {
   dateInOpenPeriod,
   dayBefore,
@@ -9,13 +5,16 @@ import {
   memberName,
   openBounds,
   openPeriodsWords,
-  compensationLink,
   orderForReview,
-  recordHref,
   standing,
   undoRefusal,
   undoSentence,
-} from "./doneForYouWords";
+} from "@finops/api-client";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+
+import { ASHA, doneItem, ME } from "./surfaceWorld";
+import { compensationLink, recordHref } from "./doneForYouWords";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
 const members = [

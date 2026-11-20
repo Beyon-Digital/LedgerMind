@@ -1,8 +1,6 @@
-import { AI_ACTIVITY_CHANNELS, AI_ACTIVITY_OUTCOMES } from "@finops/api-client";
-import { describe, expect, it } from "vitest";
-
-import { activityEntry } from "../home/surfaceWorld";
 import {
+  AI_ACTIVITY_CHANNELS,
+  AI_ACTIVITY_OUTCOMES,
   asDoneItem,
   channelFilter,
   channelLabel,
@@ -12,7 +10,10 @@ import {
   outcomeTone,
   rangeError,
   undoNote,
-} from "./activityWords";
+} from "@finops/api-client";
+import { describe, expect, it } from "vitest";
+
+import { activityEntry } from "../home/surfaceWorld";
 
 describe("filters", () => {
   it("has a label for every outcome and channel the server knows, and none else", () => {

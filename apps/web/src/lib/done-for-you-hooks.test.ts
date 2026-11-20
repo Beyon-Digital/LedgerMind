@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "@finops/api-client";
+import { ApiError, undoRefusal } from "@finops/api-client";
 
-import { undoRefusal } from "../features/home/doneForYouWords";
 import { CommandRefused, refusalReason } from "./done-for-you-hooks";
 
 /** The message the client builds for the server's `{error:{code,reason}}`. */

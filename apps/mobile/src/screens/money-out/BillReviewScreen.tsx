@@ -30,6 +30,7 @@ import {
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
 import { DateField } from "../../components/date-field";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 
 function today(): string {
@@ -142,6 +143,13 @@ export function BillReviewScreen(): React.JSX.Element {
       <Badge tone={LIFECYCLE_TONES[bill.lifecycle] ?? "neutral"}>
         {bill.lifecycle}
       </Badge>
+      <AskCopilotButton
+        record={{
+          kind: "bill",
+          id: billId,
+          label: `${bill.document_number ?? bill.vendor_reference} from ${vendorName}`,
+        }}
+      />
       {notice ? (
         <Surface tone="secondary" bordered={false} style={{ padding: 12 }}>
           <NText variant="small" color={colors.textPrimary}>

@@ -1,9 +1,9 @@
+import { actCopy } from "@finops/api-client";
 import { PageHeader, RecordRow, Spinner, Text } from "@finops/ui";
 
 import { useAutonomy } from "../../lib/autonomy-hooks";
 import { useCopilotCapabilities, useCopilotModels } from "../../lib/copilot-hooks";
 import { Card, ErrorState } from "../common/States";
-import { actCopy } from "./autonomyWords";
 import { AutonomySection } from "./AutonomySection";
 import { MemoryNotesCard } from "./MemoryNotesCard";
 

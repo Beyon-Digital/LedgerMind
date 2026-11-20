@@ -170,6 +170,22 @@ export const TOOL_ENTRIES: MobileToolEntry[] = [
     group: "control",
   },
   {
+    id: "ai-settings",
+    label: "AI settings",
+    icon: "sparkles",
+    route: "/ask/settings",
+    blurb: "What Copilot may do on its own",
+    group: "control",
+  },
+  {
+    id: "ai-activity",
+    label: "AI activity",
+    icon: "audit",
+    route: "/ask/activity",
+    blurb: "Every change Copilot tried to make",
+    group: "control",
+  },
+  {
     id: "history",
     label: "Chat history",
     icon: "mail",

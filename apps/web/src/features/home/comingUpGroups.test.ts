@@ -1,6 +1,6 @@
+import { dayHeading, groupByDay } from "@finops/api-client";
 import { describe, expect, it } from "vitest";
 
-import { dayHeading, groupByDay } from "./comingUpGroups";
 import { comingItem } from "./surfaceWorld";
 
 describe("dayHeading", () => {

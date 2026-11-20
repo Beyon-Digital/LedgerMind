@@ -8,6 +8,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Avatar, IconButton, NIcon, NText, useTheme } from "@finops/ui-native";
+import type { IconName } from "@finops/icons";
 
 import { readAccessToken } from "../lib/auth";
 
@@ -31,15 +32,26 @@ export function LogoMark({ size = 22 }: { size?: number }): React.JSX.Element {
   );
 }
 
+/** One extra action in the context bar, for a screen that has a settings page
+ * of its own (the Ask tab's AI settings). */
+export interface HeaderAction {
+  icon: IconName;
+  /** What assistive technology says; the icon has no text. */
+  label: string;
+  onPress: () => void;
+}
+
 /** v2 mobile context bar — More-menu + LM mark + page name + avatar.
  * The four destinations live in the bottom tab bar; this bar carries the
  * secondary navigation entry (tools, workspace, settings). */
 export function TopBar({
   title,
   onAvatarPress,
+  headerAction,
 }: {
   title: string;
   onAvatarPress?: () => void;
+  headerAction?: HeaderAction;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -82,6 +94,14 @@ export function TopBar({
       >
         {title}
       </NText>
+      {headerAction ? (
+        <IconButton
+          icon={headerAction.icon}
+          variant="ghost"
+          accessibilityLabel={headerAction.label}
+          onPress={headerAction.onPress}
+        />
+      ) : null}
       <IconButton
         icon="settings"
         variant="ghost"
@@ -100,18 +120,24 @@ export function ScreenShell({
   scroll = true,
   scrollProps,
   onAvatarPress,
+  headerAction,
 }: {
   title: string;
   children: React.ReactNode;
   scroll?: boolean;
   scrollProps?: ScrollViewProps;
   onAvatarPress?: () => void;
+  headerAction?: HeaderAction;
 }): React.JSX.Element {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   return (
     <View style={[styles.shell, { backgroundColor: colors.bgBase }]}>
-      <TopBar title={title} onAvatarPress={onAvatarPress} />
+      <TopBar
+        title={title}
+        onAvatarPress={onAvatarPress}
+        headerAction={headerAction}
+      />
       {scroll ? (
         <ScrollView
           style={{ flex: 1 }}

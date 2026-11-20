@@ -4,7 +4,7 @@
 //! date. Each item opens its record, and offers Copilot the record or, for a
 //! document the books expect, the chance to hand it over.
 
-import type { ComingUpItem } from "@finops/api-client";
+import { formatAmount, groupByDay, type ComingUpItem } from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -20,8 +20,6 @@ import { openHref } from "../../app/notifications";
 import { COMING_UP_DAYS, useComingUp } from "../../lib/coming-up-hooks";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
-import { formatAmount } from "../tasks/decisions";
-import { groupByDay } from "./comingUpGroups";
 
 export function ComingRow({ item }: { item: ComingUpItem }): React.JSX.Element {
   const { ask, handDocument } = useHandToCopilot();

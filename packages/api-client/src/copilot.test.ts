@@ -83,3 +83,43 @@ describe("automatic run list", () => {
     });
   });
 });
+
+describe("accepting a suggestion", () => {
+  const accept = (body: unknown) => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(respond(body)));
+    configure(fetchMock);
+    return { fetchMock, run: () => copilotApi.acceptSuggestion("s 1") };
+  };
+
+  it("posts to the suggestion's accept route, and resolves when the gate submitted it", async () => {
+    const { fetchMock, run } = accept({
+      submitted: true,
+      status: { success: true },
+    });
+    await expect(run()).resolves.toBeUndefined();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "http://test.local/api/v1/copilot/suggestions/s%201/accept",
+    );
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit).method).toBe("POST");
+  });
+
+  it("throws the permission sentence when the gate denied it, even though the HTTP status was 200", async () => {
+    await expect(accept({ authorization_denied: true }).run()).rejects.toThrow(
+      /don’t have permission/,
+    );
+  });
+
+  it("throws the gate's reason, or that nothing was changed, when it was not posted", async () => {
+    await expect(
+      accept({
+        submitted: true,
+        status: { success: false, error_details: " Period is closed " },
+      }).run(),
+    ).rejects.toThrow("Period is closed");
+    await expect(accept({ submitted: false }).run()).rejects.toThrow(
+      "The entry was not posted. Nothing was changed in your books.",
+    );
+  });
+});

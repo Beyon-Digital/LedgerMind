@@ -96,13 +96,33 @@ export const workspaceKeys = {
     [...workspaceKeys.tenant(t), "suggestions"] as const,
   automations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "automations"] as const,
+  /** The Tasks tab badge: unseen Needs-you count and the newest items. */
+  inboxState: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "inbox-state"] as const,
+  /** Root of Needs you: Home's first rows and Tasks' pages. One invalidation
+   * after a decision refreshes both. */
+  needsYou: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "needs-you"] as const,
+  needsYouHome: (t: string = tenant()) =>
+    [...workspaceKeys.needsYou(t), "home"] as const,
+  needsYouPages: (t: string = tenant()) =>
+    [...workspaceKeys.needsYou(t), "pages"] as const,
+  /** What the policy let Copilot do on its own in the last 30 days. */
+  doneForYou: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "done-for-you"] as const,
+  /** Dated things ahead: dues, expiries, period end, expected documents. */
+  comingUp: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "coming-up"] as const,
+  /** What the workspace policy lets Copilot do on its own, in words. */
+  autonomy: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "autonomy"] as const,
+  /** The AI activity log: every page of every filter. */
+  aiActivity: (t: string = tenant()) =>
+    [...workspaceKeys.tenant(t), "ai-activity"] as const,
   copilotConversations: (t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "conversations"] as const,
   copilotConversation: (conversationId: string, t: string = tenant()) =>
     [...workspaceKeys.copilotConversations(t), conversationId] as const,
-  /** The caller's own automatic (trigger-started) runs that need a person. */
-  copilotTriggerRuns: (t: string = tenant()) =>
-    [...workspaceKeys.tenant(t), "copilot", "trigger-runs"] as const,
   copilotRun: (runId: string, t: string = tenant()) =>
     [...workspaceKeys.tenant(t), "copilot", "runs", runId] as const,
   copilotCatalogs: (t: string = tenant()) =>

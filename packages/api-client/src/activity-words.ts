@@ -10,7 +10,7 @@ import {
   type AiActivityOutcome,
   type DoneForYouItem,
   type DoneForYouState,
-} from "@finops/api-client";
+} from "./activity";
 
 /** An outcome as the filter lists it and as a row's badge reads when the server
  * sends no name or detail of its own (a person's name and "Discarded" come from
@@ -42,21 +42,27 @@ export function channelLabel(entry: Pick<AiActivityEntry, "channel">): string {
   return entry.channel ? CHANNEL_LABELS[entry.channel] : "Tool call";
 }
 
-export const ALL = "all";
+export const ANY_FILTER = "all";
 
-export interface Option {
+export interface FilterOption {
   value: string;
   label: string;
 }
 
-export const OUTCOME_OPTIONS: Option[] = [
-  { value: ALL, label: "Any outcome" },
-  ...AI_ACTIVITY_OUTCOMES.map((value) => ({ value, label: OUTCOME_LABELS[value] })),
+export const OUTCOME_OPTIONS: FilterOption[] = [
+  { value: ANY_FILTER, label: "Any outcome" },
+  ...AI_ACTIVITY_OUTCOMES.map((value) => ({
+    value,
+    label: OUTCOME_LABELS[value],
+  })),
 ];
 
-export const CHANNEL_OPTIONS: Option[] = [
-  { value: ALL, label: "Any channel" },
-  ...AI_ACTIVITY_CHANNELS.map((value) => ({ value, label: CHANNEL_LABELS[value] })),
+export const CHANNEL_OPTIONS: FilterOption[] = [
+  { value: ANY_FILTER, label: "Any channel" },
+  ...AI_ACTIVITY_CHANNELS.map((value) => ({
+    value,
+    label: CHANNEL_LABELS[value],
+  })),
 ];
 
 /** A filter value of the select, or `undefined` for "any" (an unknown value is
@@ -72,12 +78,16 @@ export function channelFilter(value: string): AiActivityChannel | undefined {
 /** Why the day range cannot be sent, or `null`. Days are `YYYY-MM-DD`, which sort
  * as text. */
 export function rangeError(from: string, to: string): string | null {
-  return from && to && from > to ? "The first day is after the last day." : null;
+  return from && to && from > to
+    ? "The first day is after the last day."
+    : null;
 }
 
 /** The badge tone of an outcome. The words always carry the meaning; the tone
  * only repeats it. */
-export function outcomeTone(outcome: AiActivityOutcome): "neutral" | "success" | "danger" {
+export function outcomeTone(
+  outcome: AiActivityOutcome,
+): "neutral" | "success" | "danger" {
   switch (outcome) {
     case "done_on_its_own":
     case "approved":
@@ -115,7 +125,12 @@ export function asDoneItem(entry: AiActivityEntry): DoneForYouItem | null {
     entry.outcome === "done_on_its_own" ||
     entry.outcome === "undone" ||
     entry.outcome === "reversed_separately";
-  if (entry.kind !== "approval" || !ranOnItsOwn || !entry.approval_id || !entry.undo) {
+  if (
+    entry.kind !== "approval" ||
+    !ranOnItsOwn ||
+    !entry.approval_id ||
+    !entry.undo
+  ) {
     return null;
   }
   return {

@@ -15,6 +15,7 @@ import { accountingApi, type Contact } from "../../lib/api";
 import { activeTenantId } from "../../lib/workspace";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
+import { AskCopilotButton } from "../../components/ask-copilot-button";
 import { ScreenShell } from "../../components/shell";
 import { Sheet } from "../../components/sheet";
 
@@ -91,6 +92,14 @@ function ContactEditor({
         </>
       }
     >
+      <AskCopilotButton
+        record={
+          editing?.party_id
+            ? { kind: "party", id: editing.party_id, label: editing.name }
+            : null
+        }
+        beforeOpen={onClose}
+      />
       <FormField label="Name">
         <TextField
           value={name}

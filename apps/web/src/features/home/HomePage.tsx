@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
-import { rollupJournalLines } from "@finops/api-client";
+import { formatAmount, rollupJournalLines } from "@finops/api-client";
 import { MoneyText } from "@finops/ui";
 import { Button, buttonVariants, EmptyState, InlineError, Skeleton } from "@finops/ui/primitives";
 
@@ -9,7 +9,6 @@ import { getEntityProfile } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Link, navigate } from "../../lib/router";
 import { queryError, shortDate, todayLabel } from "../../lib/ui-hooks";
-import { formatAmount } from "../tasks/decisions";
 import { ComingUp } from "./ComingUp";
 import { DoneForYou } from "./DoneForYou";
 import { NeedsYou } from "./NeedsYou";

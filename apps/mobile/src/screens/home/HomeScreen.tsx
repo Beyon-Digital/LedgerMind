@@ -3,25 +3,26 @@ import { View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Badge,
   Button,
   Card,
-  EmptyState,
   MoneyText,
   NText,
   Notice,
-  TaskRow,
   useTheme,
 } from "@finops/ui-native";
 
-import { accountingApi, type Overview, type Suggestion } from "../../lib/api";
+import { accountingApi, type Overview } from "../../lib/api";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, useActiveTenant } from "../../lib/ui-hooks";
 import { ScreenShell } from "../../components/shell";
+import { ComingUp } from "./ComingUp";
+import { DoneForYou } from "./DoneForYou";
+import { NeedsYou } from "./NeedsYou";
 
-/** Home — "what money is visible, what needs a decision, what can I do
- * next?" One prominent money summary first (phone scale), then quick
- * actions and the attention list. Amounts are Monetary_Strings verbatim. */
+/** Home — "what money is visible, what needs me, what did Copilot do, what is
+ * coming?" One prominent money summary first (phone scale), then quick actions
+ * and the three lists of the AI-first surface: Needs you, Done for you and
+ * Coming up (requirement 9.2). Amounts are Monetary_Strings verbatim. */
 export function HomeScreen(): React.JSX.Element {
   const { colors } = useTheme();
   const router = useRouter();
@@ -31,14 +32,8 @@ export function HomeScreen(): React.JSX.Element {
     queryFn: ({ signal }) => accountingApi.overview({ signal }),
     staleTime: stale.overview,
   });
-  const suggestions = useQuery<Suggestion[]>({
-    queryKey: workspaceKeys.suggestions(tenant),
-    queryFn: ({ signal }) => accountingApi.pendingSuggestions(8, { signal }),
-    staleTime: stale.feed,
-  });
 
   const data = overview.data;
-  const attention = suggestions.data ?? [];
 
   return (
     <ScreenShell title="Home">
@@ -104,65 +99,9 @@ export function HomeScreen(): React.JSX.Element {
         </Button>
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <NText variant="heading" color={colors.textPrimary} style={{ flex: 1 }}>
-          Needs a decision
-        </NText>
-        {attention.length > 0 ? (
-          <Badge tone="accent">{attention.length}</Badge>
-        ) : null}
-      </View>
-      {suggestions.error ? (
-        <View style={{ gap: 8 }}>
-          <Notice tone="warning">
-            Your tasks couldn’t load. {queryError(suggestions.error)}
-          </Notice>
-          <Button
-            variant="secondary"
-            onPress={() => void suggestions.refetch()}
-          >
-            Retry tasks
-          </Button>
-        </View>
-      ) : attention.length === 0 && !suggestions.isPending ? (
-        <Card>
-          <EmptyState
-            illustration="tasks"
-            title="Everything is in hand"
-            body="Reviews and approvals will appear here when they need your attention."
-            action={
-              <Button
-                variant="ghost"
-                onPress={() => router.push("/money/documents/new" as never)}
-              >
-                Add a document
-              </Button>
-            }
-          />
-        </Card>
-      ) : (
-        attention
-          .slice(0, 4)
-          .map((s, i) => (
-            <TaskRow
-              key={s.id ?? `s-${i}`}
-              icon="check"
-              title={suggestionTitle(s)}
-              status={{ label: s.status, tone: "info" }}
-              onPress={() => router.push("/tasks" as never)}
-            />
-          ))
-      )}
+      <NeedsYou />
+      <DoneForYou />
+      <ComingUp />
     </ScreenShell>
   );
-}
-
-function suggestionTitle(s: Suggestion): string {
-  const titles: Record<string, string> = {
-    journal_draft: "Review a draft entry",
-    reconciliation: "Match a bank transaction",
-    automation: "Review an automation run",
-    document: "Check a document",
-  };
-  return titles[s.suggestion_type] ?? "Review a suggestion";
 }

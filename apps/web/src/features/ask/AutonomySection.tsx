@@ -6,7 +6,18 @@
 //! else, and anyone looking at a custom set, reads it.
 
 import { useRef, useState } from "react";
-import type { Autonomy } from "@finops/api-client";
+import {
+  applyRefusal,
+  canonicalCap,
+  capError,
+  changedLine,
+  confirmWords,
+  formatAmount,
+  hasNoActivePolicy,
+  type Autonomy,
+  type PresetChoice,
+  type PresetRefusal,
+} from "@finops/api-client";
 import {
   Badge,
   Button,
@@ -26,19 +37,8 @@ import { useApplyPreset, useAutonomy } from "../../lib/autonomy-hooks";
 import { refusalReason } from "../../lib/done-for-you-hooks";
 import { Link } from "../../lib/router";
 import { queryError } from "../../lib/ui-hooks";
-import { formatAmount } from "../tasks/decisions";
-import {
-  applyRefusal,
-  canonicalCap,
-  capError,
-  changedLine,
-  confirmWords,
-  hasNoActivePolicy,
-  type Choice,
-  type Refusal,
-} from "./autonomyWords";
 
-type Notice = { kind: "saved"; words: string } | { kind: "refused"; refusal: Refusal };
+type Notice = { kind: "saved"; words: string } | { kind: "refused"; refusal: PresetRefusal };
 
 function List({ title, items }: { title: string; items: readonly string[] }): React.JSX.Element {
   return (
@@ -65,7 +65,7 @@ function PresetForm({
 }): React.JSX.Element {
   const apply = useApplyPreset();
   const base = autonomy.base_currency;
-  const [choice, setChoice] = useState<Choice["preset"] | null>(
+  const [choice, setChoice] = useState<PresetChoice["preset"] | null>(
     autonomy.preset === "custom" ? null : autonomy.preset,
   );
   const [cap, setCap] = useState(autonomy.cap ?? "");
@@ -124,7 +124,7 @@ function PresetForm({
         <RadioGroup
           value={choice ?? ""}
           onValueChange={(next) => {
-            setChoice(next as Choice["preset"]);
+            setChoice(next as PresetChoice["preset"]);
             onNotice(null);
           }}
           disabled={apply.isPending}

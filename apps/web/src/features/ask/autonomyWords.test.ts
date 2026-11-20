@@ -1,7 +1,3 @@
-import fc from "fast-check";
-import { describe, expect, it } from "vitest";
-
-import { autonomyRead, routineRead } from "../home/surfaceWorld";
 import {
   actCopy,
   applyRefusal,
@@ -10,7 +6,11 @@ import {
   changedLine,
   confirmWords,
   hasNoActivePolicy,
-} from "./autonomyWords";
+} from "@finops/api-client";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+
+import { autonomyRead, routineRead } from "../home/surfaceWorld";
 
 describe("canonicalCap", () => {
   it.each([

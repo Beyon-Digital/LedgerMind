@@ -2,6 +2,7 @@ import { apiFetch, requestJson } from "./http";
 import type { CallOptions } from "./http";
 import { ApiError, errorKind } from "./errors";
 import { TRIGGER_RUN_WINDOW_DAYS } from "./copilot-triggers";
+import { PERMISSION_TEXT } from "./surface-words";
 import type {
   CancelRunResult,
   ConversationCursor,
@@ -15,6 +16,13 @@ import type {
   TriggerRun,
   TriggerRunsQuery,
 } from "./copilot-types";
+
+/** The gate's verdict for an accepted suggestion. */
+interface SuggestionGateResult {
+  submitted?: boolean;
+  authorization_denied?: boolean;
+  status?: { success?: boolean; error_details?: string | null } | null;
+}
 
 /** Typed client for the durable Copilot REST surface
  * (`/api/v1/copilot/conversations|runs|proposals|models|capabilities`). */
@@ -168,6 +176,26 @@ export const copilotApi = {
       { method: "POST" },
       options,
     ),
+  /** `POST /api/v1/copilot/suggestions/{id}/accept`. HTTP 200 does not mean the
+   * entry was posted: the gate can answer denied or not submitted, and then this
+   * throws the reason in words. */
+  acceptSuggestion: async (
+    id: string,
+    options: CallOptions = {},
+  ): Promise<void> => {
+    const result = await requestJson<SuggestionGateResult>(
+      `/api/v1/copilot/suggestions/${encodeURIComponent(id)}/accept`,
+      { method: "POST" },
+      options,
+    );
+    if (result.authorization_denied) throw new Error(PERMISSION_TEXT);
+    if (!result.submitted || result.status?.success === false) {
+      throw new Error(
+        result.status?.error_details?.trim() ||
+          "The entry was not posted. Nothing was changed in your books.",
+      );
+    }
+  },
   models: (options: CallOptions = {}) =>
     requestJson<CopilotModels>("/api/v1/copilot/models", {}, options),
   capabilities: (options: CallOptions = {}) =>
