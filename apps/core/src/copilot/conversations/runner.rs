@@ -33,6 +33,7 @@ use crate::copilot::capabilities;
 use crate::copilot::conversations::attachments;
 use crate::copilot::conversations::dispatch::{self, Dispatch};
 use crate::copilot::conversations::fanout::Fanout;
+use crate::copilot::conversations::record_context;
 use crate::copilot::conversations::store;
 use crate::copilot::conversations::stream;
 use crate::copilot::conversations::types::{error_code, event, *};
@@ -291,8 +292,9 @@ impl RunnerEngine {
         conversation_id: Uuid,
         request: StartRunRequest,
     ) -> Result<Run, StartError> {
-        let mode = RunMode::parse(request.mode.as_deref().unwrap_or("ask"))
-            .ok_or_else(|| StartError::Invalid("mode must be ask|analyze|act".into()))?;
+        // The run's mode and profile come from the request's own fields, before and
+        // apart from anything about context (requirement 7.6).
+        let RunShape { mode, profile } = run_shape(&request)?;
         let text = request.message.trim().to_string();
         if text.is_empty() {
             return Err(StartError::Invalid("message must not be empty".into()));
@@ -305,8 +307,8 @@ impl RunnerEngine {
         // Refs are typed at the boundary (malformed shapes never reach
         // here); what remains is the item/byte bound, checked on the
         // canonical stored form.
-        let context_refs = serde_json::to_value(request.context_refs.unwrap_or_default())
-            .unwrap_or_else(|_| json!([]));
+        let refs = request.context_refs.unwrap_or_default();
+        let context_refs = serde_json::to_value(&refs).unwrap_or_else(|_| json!([]));
         let attachment_ids = serde_json::to_value(request.attachment_ids.unwrap_or_default())
             .unwrap_or_else(|_| json!([]));
         for (field, value) in [
@@ -327,6 +329,13 @@ impl RunnerEngine {
                 )));
             }
         }
+
+        // Records of a resolvable kind must be real, visible records of this
+        // workspace the caller may read; refs of any other kind are audit-only.
+        // Checked before any run row exists, and it returns data only: nothing
+        // below reads it, so context cannot choose the run's mode, profile or
+        // tools (requirement 7.6).
+        record_context::validate(&self.registry, ctx, &refs).await?;
 
         // Attachments must be real, visible media of this workspace, and the
         // caller must be allowed to read media at all. Checked before any run
@@ -366,25 +375,6 @@ impl RunnerEngine {
                 ));
             }
         }
-
-        // A profile binds reach tools: it must be a declared profile with a
-        // reach grant, in act mode. Anything else is refused, never ignored.
-        let profile =
-            match request
-                .profile
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-            {
-                None => None,
-                Some(p) => match ReachBinding::from_run(Some(p), mode) {
-                    Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
-                    _ => return Err(StartError::Invalid(
-                        "profile must be a declared agent profile with write access, in act mode"
-                            .into(),
-                    )),
-                },
-            };
 
         self.sweep_expired_once(ctx);
 
@@ -1763,6 +1753,40 @@ async fn fail_run(
     Err(err)
 }
 
+/// What fixes how a run behaves: its mode and its profile, read from the
+/// request's own fields. Context refs are not an input, so they cannot change
+/// either (requirement 7.6, property 26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunShape {
+    pub mode: RunMode,
+    /// A profile binds reach tools: it must be a declared profile with a reach
+    /// grant, in act mode. Anything else is refused, never ignored.
+    pub profile: Option<String>,
+}
+
+pub fn run_shape(request: &StartRunRequest) -> Result<RunShape, StartError> {
+    let mode = RunMode::parse(request.mode.as_deref().unwrap_or("ask"))
+        .ok_or_else(|| StartError::Invalid("mode must be ask|analyze|act".into()))?;
+    let profile = match request
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        None => None,
+        Some(p) => match ReachBinding::from_run(Some(p), mode) {
+            Some(binding) if mode == RunMode::Act => Some(binding.profile_id.to_string()),
+            _ => {
+                return Err(StartError::Invalid(
+                    "profile must be a declared agent profile with write access, in act mode"
+                        .into(),
+                ))
+            }
+        },
+    };
+    Ok(RunShape { mode, profile })
+}
+
 /// Rebuild the provider-visible chat from durable messages + summary.
 /// Tool-call/tool-result turns round-trip through their JSONB payloads so a
 /// resumed run presents the provider a legal history.
@@ -1787,9 +1811,20 @@ async fn build_chat(
     // Model- or user-written context (the summary) rides in ONE leading user
     // turn as quoted data, never with system weight.
     let memory = super::context::memory_notes(registry, ctx).await;
+    // The records the person had open when they wrote this run's message, read
+    // again under their access now (a recovered run whose person lost access
+    // reads a status line). Only the run's own message is rendered.
+    let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
+        .await
+        .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
+    let record = match recent.iter().find(|m| m.role == "user") {
+        Some(own) => record_context::render(registry, ctx, &own.context_refs).await,
+        None => None,
+    };
     if let Some(turn) = super::prompt::context_turn(&super::prompt::ContextParts {
         summary: conversation.summary.as_deref(),
         memory: memory.as_deref(),
+        record: record.as_deref(),
     }) {
         messages.push(dsir::Message::user(turn));
     }
@@ -1798,9 +1833,6 @@ async fn build_chat(
     if let Some(document) = super::trigger_context::render(registry, ctx, run).await {
         messages.push(document);
     }
-    let recent = store::list_messages(registry, ctx, run.conversation_id, CONTEXT_MESSAGES)
-        .await
-        .map_err(|e| RunError::new(error_code::INTERNAL, e.to_string()))?;
     // list is newest-first — replay oldest→newest. Attachment text rides in the
     // user turn that attached it, as quoted data; only the run's own (newest
     // user) message may start an extraction, older ones read the cache.
@@ -2438,14 +2470,15 @@ pub struct StartRunRequest {
     pub mode: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
-    /// Typed refs — malformed shapes are rejected at deserialization.
-    /// Stored for audit only; NOT yet resolved into model context (see
-    /// [`types::ContextRef`] for the grounding contract).
+    /// Typed refs — malformed shapes are rejected at deserialization. Refs of a
+    /// resolvable kind are validated before the run starts and shown to the
+    /// model as quoted record data; refs of any other kind are stored for audit
+    /// only (see [`types::ContextRef`] and `record_context`).
     #[serde(default)]
     pub context_refs: Option<Vec<ContextRef>>,
     /// Media attachment ids. Each must be visible media of this workspace and the
     /// caller needs `media:read`; their text reaches the model as quoted data in
-    /// the user turn (`attachments.rs`). `context_refs` stay audit-only.
+    /// the user turn (`attachments.rs`).
     #[serde(default)]
     pub attachment_ids: Option<Vec<Uuid>>,
     #[serde(default)]

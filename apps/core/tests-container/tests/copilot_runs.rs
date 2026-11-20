@@ -788,7 +788,10 @@ async fn expired_proposal_resolves_stale() {
 
 // Validates: context_refs / attachment_ids are typed + bounded — malformed
 // shapes fail at deserialization (typed ContextRef/Uuid), oversized lists
-// get a 400-class Invalid, and valid refs persist verbatim.
+// get a 400-class Invalid, and valid refs persist verbatim. Refs of a
+// resolvable kind (invoice, bill, party, item, bank_line, gst_return,
+// ai_action) are checked before any run exists: at most 3, and each must name a
+// record the caller may read; refs of any other kind stay audit-only.
 #[tokio::test]
 async fn oversized_ref_lists_are_rejected() {
     let fx = setup("cpr_refs").await;
@@ -829,9 +832,53 @@ async fn oversized_ref_lists_are_rejected() {
         id: id.to_string(),
         label: None,
     }]);
-    // `context_refs` stay audit-only, so an unknown id is stored as given.
+    // A `media` ref is not a resolvable kind, so it stays audit-only and an
+    // unknown id is stored as given.
     let outcome = engine.start_run(&ctx, convo.id, ok).await;
     assert!(outcome.is_ok());
+    // A ref of a resolvable kind must name a record: an unknown invoice id is
+    // refused before any run exists.
+    let runs_before = fx.count("ai_runs").await;
+    let mut unknown = request("hi");
+    unknown.context_refs = Some(vec![core_lib::copilot::conversations::types::ContextRef {
+        kind: "invoice".to_string(),
+        id: uuid::Uuid::new_v4().to_string(),
+        label: None,
+    }]);
+    let outcome = engine.start_run(&ctx, convo.id, unknown).await;
+    assert!(
+        matches!(
+            &outcome,
+            Err(core_lib::copilot::conversations::runner::StartError::Invalid(why))
+                if why == "context not found"
+        ),
+        "{outcome:?}"
+    );
+    // So is a fourth resolvable ref, whatever the first three are.
+    let mut too_many = request("hi");
+    too_many.context_refs = Some(
+        (0..4)
+            .map(|_| core_lib::copilot::conversations::types::ContextRef {
+                kind: "party".to_string(),
+                id: uuid::Uuid::new_v4().to_string(),
+                label: None,
+            })
+            .collect(),
+    );
+    let outcome = engine.start_run(&ctx, convo.id, too_many).await;
+    assert!(
+        matches!(
+            &outcome,
+            Err(core_lib::copilot::conversations::runner::StartError::Invalid(why))
+                if why.starts_with("context accepts at most 3")
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fx.count("ai_runs").await,
+        runs_before,
+        "a refused start leaves no run"
+    );
     // An attachment must be real media the caller can read: an unknown id is
     // refused before any run exists (attachments are read into the prompt now).
     let mut with_attachment = request("hi again");

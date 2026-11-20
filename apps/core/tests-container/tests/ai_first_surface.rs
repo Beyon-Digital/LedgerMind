@@ -9,7 +9,7 @@
 //! `tests/support/ai_first_surface_cases.rs` and are shared with
 //! `tests/ai_first_surface_db.rs`, so the same checks run here against a
 //! Docker-provisioned PostgreSQL. This suite runs Properties 6, 9, 10, 11, 13,
-//! 15, 17, 18, 19, 22 and 23 over the fixed corpus (the container crate has no generator; the
+//! 15, 17, 18, 19, 22, 23 and 24 over the fixed corpus (the container crate has no generator; the
 //! proptests run in the local twin). The draft and dispute compensators run here
 //! on the full SME fixture, with the real reach tools staged and submitted
 //! through the gate under a policy that lets them through on their own.
@@ -55,7 +55,7 @@ async fn boot(label: &str) -> Option<(FinanceHarness, World)> {
     Some((harness, world))
 }
 
-/// Properties 6, 9, 10, 11, 13, 15, 17, 18, 19, 22 and 23 over the fixed corpus: every cell the
+/// Properties 6, 9, 10, 11, 13, 15, 17, 18, 19, 22, 23 and 24 over the fixed corpus: every cell the
 /// generators are built around, once.
 #[tokio::test]
 async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
@@ -84,6 +84,13 @@ async fn p11_p13_p15_the_corpus_holds_against_real_postgres() {
     for case in cases::corpus_isolation() {
         cases::p6_needs_you_isolation(reg, [&world, &other], &expected, &case).await;
     }
+    let (here, there) = (
+        cases::seed_records(reg, &world, "2026-04").await,
+        cases::seed_records(reg, &other, "2026-05").await,
+    );
+    for case in cases::corpus_context() {
+        cases::p24_record_context(reg, &world, &here, &there, &case).await;
+    }
     for case in cases::corpus_log() {
         cases::p18_activity_entries(reg, &world, &case).await;
     }
@@ -109,6 +116,7 @@ async fn surface_examples_hold_against_real_postgres() {
         return;
     };
     let reg = &harness.registry;
+    cases::an_ai_action_renders_its_words_and_never_its_rule(reg, &world).await;
     cases::a_service_principal_cannot_undo_or_acknowledge(reg, &world).await;
     cases::a_borrowed_key_changes_nothing(reg, &world).await;
     cases::looks_right_needs_write_authority(reg, &world).await;

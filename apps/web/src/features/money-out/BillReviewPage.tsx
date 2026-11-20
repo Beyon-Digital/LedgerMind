@@ -14,6 +14,7 @@ import {
   TextField,
 } from "@finops/ui";
 import { accountingApi } from "../../lib/accounting-api";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { usePrimaryBook } from "../../lib/finance";
 import { Link, navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
@@ -86,6 +87,16 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
   const bill = detail.data?.bill ?? null;
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ?? "Vendor on file";
+  // Copilot can be asked about this bill once it has loaded (requirement 7.3).
+  useCopilotRecord(
+    bill
+      ? {
+          kind: "bill",
+          id: billId,
+          label: `${bill.document_number ?? bill.vendor_reference} from ${vendorName}`,
+        }
+      : null,
+  );
   const [accountingDate, setAccountingDate] = useState(today());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState("");

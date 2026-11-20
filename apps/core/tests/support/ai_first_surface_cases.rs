@@ -24,8 +24,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use core_lib::auth::TenantContext;
+use core_lib::copilot::conversations::fanout::Fanout;
+use core_lib::copilot::conversations::record_context;
+use core_lib::copilot::conversations::runner::{RunnerEngine, StartRunRequest};
 use core_lib::copilot::conversations::store as conv_store;
-use core_lib::copilot::conversations::types::{RunMode, TriggerKind};
+use core_lib::copilot::conversations::types::{ContextRef, RunMode, TriggerKind};
 use core_lib::copilot::engine::{CopilotFailure, SUGGESTION_TYPE_JOURNAL_ENTRY};
 use core_lib::copilot::models::Suggestion;
 use core_lib::copilot::store as copilot_store;
@@ -3400,6 +3403,7 @@ pub async fn p18_activity_entries(reg: &DbRegistry, world: &World, case: &LogCas
             .filter
             .to
             .map(|d| day_start(anchor + chrono::Duration::days(d + 1))),
+        approval: None,
     };
     let wanted: Vec<String> = all
         .iter()
@@ -5918,4 +5922,735 @@ pub async fn reading_the_inbox_writes_nothing(reg: &DbRegistry, world: &World) {
     assert_eq!(count(reg, world, "notification_cursors").await, cursors);
     assert_eq!(count(reg, world, "command_receipts").await, receipts);
     assert_eq!(count(reg, world, "approvals").await, approvals);
+}
+
+// ---------------------------------------------------------------------------
+// Property 24: record context validation (slice 3i, requirements 7.4 to 7.6)
+// ---------------------------------------------------------------------------
+
+/// The registration of the seeded GST draft, and another valid one.
+pub const GSTIN: &str = "06AAACM5586C1ZL";
+pub const OTHER_GSTIN: &str = "27AAACM5586C1ZH";
+
+/// The AI approvals a workspace holds for `ai_action` references: a journal the
+/// policy let through, a tax write, a media write and a private note of each of
+/// two people.
+#[derive(Debug, Clone)]
+pub struct AiActions {
+    pub journal: Uuid,
+    pub tax: Uuid,
+    pub media: Uuid,
+    pub note_owner: Uuid,
+    pub note_manager: Uuid,
+}
+
+/// One workspace's records for every resolvable kind, with the unique words each
+/// shows, and a text no rendering may ever carry.
+#[derive(Debug, Clone)]
+pub struct Records {
+    pub invoice: Uuid,
+    pub bill: Uuid,
+    pub party: Uuid,
+    pub item: Uuid,
+    pub bank_line: Uuid,
+    pub period: String,
+    pub invoice_number: String,
+    pub bill_number: String,
+    pub party_name: String,
+    pub item_name: String,
+    pub bank_description: String,
+    pub ai: AiActions,
+    /// Held in a private note, a party's notes and a bank detail field: it must
+    /// reach no model block.
+    pub secret: String,
+}
+
+fn approval_of(f: &Fabricated) -> Uuid {
+    f.key
+        .strip_prefix("approval:")
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .expect("an approval key")
+}
+
+/// Seed every resolvable kind in `world`. `period` is the GST draft's month; it
+/// must differ between two workspaces so each month names one workspace's draft.
+pub async fn seed_records(reg: &DbRegistry, world: &World, period: &str) -> Records {
+    let marker = Uuid::new_v4().simple().to_string()[..10].to_uppercase();
+    let secret = format!("SECRET-{}", Uuid::new_v4().simple());
+    let entity = world.env.entity_id;
+    let owner = world.owner.user;
+    let command = Uuid::new_v4();
+    let (party, invoice, invoice_line) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (bill, bill_header, bill_line) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (item, price, bank_line) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let invoice_number = format!("INV-{marker}");
+    let bill_number = format!("VB-{marker}");
+    let party_name = format!("Acme {marker} Traders");
+    let item_name = format!("Widget {marker}");
+    let bank_description = format!("NEFT credit {marker}");
+    let statements = vec![
+        format!(
+            "INSERT INTO parties (party_id, entity_id, display_name, party_kind, notes, \
+             credit_limit, default_currency, tax_treatment, created_command_id, \
+             created_by_kind, created_by_id) \
+             VALUES ('{party}', '{entity}', '{party_name}', 'ORGANIZATION', '{secret}', \
+                     5000, 'USD', 'REGISTERED', '{command}', 'USER', '{owner}')"
+        ),
+        format!(
+            "INSERT INTO party_roles (party_role_id, entity_id, party_id, role, opened_command_id) \
+             VALUES ('{}', '{entity}', '{party}', 'CUSTOMER', '{command}')",
+            Uuid::new_v4()
+        ),
+        format!(
+            "INSERT INTO party_tax_identities (tax_identity_id, entity_id, party_id, \
+             jurisdiction, identity_type, identity_value) \
+             VALUES ('{}', '{entity}', '{party}', 'IN', 'GSTIN', '{GSTIN}')",
+            Uuid::new_v4()
+        ),
+        format!(
+            "INSERT INTO commercial_headers_v2 (header_id, entity_id, document_kind, status, \
+             party_id, document_number, temporary_ref, issue_date, due_date, currency, \
+             net_total, tax_total, gross_total, created_command_id, created_by_kind, created_by_id) \
+             VALUES ('{invoice}', '{entity}', 'INVOICE', 'ISSUED', '{party}', '{invoice_number}', \
+                     'T-{marker}', '2020-06-15', '2020-07-15', 'USD', 100, 18, 118, \
+                     '{command}', 'USER', '{owner}')"
+        ),
+        format!(
+            "INSERT INTO commercial_lines_v2 (line_id, header_id, entity_id, ordinal, description, \
+             quantity, unit_price, net_amount, tax_amount, gross_amount, tax_code) \
+             VALUES ('{invoice_line}', '{invoice}', '{entity}', 1, 'Consulting {marker}', 2, 50, \
+                     100, 18, 118, 'GST18')"
+        ),
+        format!(
+            "INSERT INTO commercial_headers_v2 (header_id, entity_id, document_kind, status, \
+             party_id, temporary_ref, currency, created_command_id, created_by_kind, created_by_id) \
+             VALUES ('{bill_header}', '{entity}', 'BILL', 'DRAFT', '{party}', 'B-{marker}', \
+                     'USD', '{command}', 'USER', '{owner}')"
+        ),
+        format!(
+            "INSERT INTO commercial_lines_v2 (line_id, header_id, entity_id, ordinal, description, \
+             quantity, unit_price, net_amount, tax_amount, gross_amount) \
+             VALUES ('{bill_line}', '{bill_header}', '{entity}', 1, 'Stationery {marker}', 1, \
+                     200, 200, 0, 200)"
+        ),
+        format!(
+            "INSERT INTO ap_bills (bill_id, entity_id, header_id, party_id, vendor_reference, \
+             vendor_ref_norm, vendor_invoice_date, received_channel, currency, declared_total, \
+             created_command_id) \
+             VALUES ('{bill}', '{entity}', '{bill_header}', '{party}', '{bill_number}', \
+                     '{bill_number}', '2020-06-16', 'API', 'USD', 200, '{command}')"
+        ),
+        format!(
+            "INSERT INTO catalog_items (catalog_item_id, entity_id, sku, label, hsn_sac, tax_category) \
+             VALUES ('{item}', '{entity}', 'SKU-{marker}', '{item_name}', '9983', 'standard')"
+        ),
+        format!(
+            "INSERT INTO prices (price_id, entity_id, catalog_item_id, price_list, currency, \
+             unit_price, valid_from) \
+             VALUES ('{price}', '{entity}', '{item}', 'BASE', 'USD', 12.5, '2020-01-01')"
+        ),
+        format!(
+            "INSERT INTO bank_statement_lines (bank_line_id, import_id, staged_row_id, entity_id, \
+             bank_account_id, source_row_key, line_fingerprint, booking_date, amount, currency, \
+             direction, description, reference, payee, raw, commit_command_id) \
+             VALUES ('{bank_line}', '{}', '{}', '{entity}', '{}', '{:064x}', '{:064x}', \
+                     '2020-06-18', 75.25, 'USD', 'CREDIT', '{bank_description}', '{secret}', \
+                     '{secret}', '{{}}', '{command}')",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4().as_u128(),
+            Uuid::new_v4().as_u128()
+        ),
+    ];
+    as_replica(reg, world, statements).await;
+
+    let draft: core_lib::tax::gst::SaveDraft = serde_json::from_value(json!({
+        "period": period,
+        "expected_version": 0,
+        "business_name": format!("Seeded Traders {marker}"),
+        "gstin": GSTIN,
+        "registration_confirmed": true,
+        "sales_complete": true,
+    }))
+    .expect("a gst draft");
+    core_lib::tax::gst::save(reg, &world.owner.ctx, &format!("p24-gst-{marker}"), draft)
+        .await
+        .expect("the gst draft saves");
+
+    let journal = write(reg, world, 12_000, Channel::Rest, OPEN_A)
+        .await
+        .approval_id;
+    let manager = world.manager.user;
+    let ai = AiActions {
+        journal,
+        tax: approval_of(
+            &fabricate_held(
+                reg,
+                world,
+                "tax.registration.enable",
+                owner,
+                "Enable GST",
+                true,
+            )
+            .await,
+        ),
+        media: approval_of(
+            &fabricate_held(reg, world, "media.delete", owner, "Delete a file", true).await,
+        ),
+        note_owner: approval_of(
+            &fabricate_held(reg, world, "agent.memory.record", owner, &secret, true).await,
+        ),
+        note_manager: approval_of(
+            &fabricate_held(reg, world, "agent.memory.record", manager, &secret, true).await,
+        ),
+    };
+    Records {
+        invoice,
+        bill,
+        party,
+        item,
+        bank_line,
+        period: period.to_string(),
+        invoice_number,
+        bill_number,
+        party_name,
+        item_name,
+        bank_description,
+        ai,
+        secret,
+    }
+}
+
+/// What a generated ref names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefState {
+    /// A record of the caller's workspace.
+    Real,
+    /// An id that is not well formed for its kind.
+    Malformed,
+    /// A well formed id that names nothing.
+    Unknown,
+    /// A record of another workspace.
+    Foreign,
+}
+
+/// One generated resolvable ref: a kind (0 to 6 in `record_context::Kind::ALL`
+/// order), what it names, and for an `ai_action` which of the seeded actions.
+#[derive(Debug, Clone, Copy)]
+pub struct RefSpec {
+    pub kind: usize,
+    pub state: RefState,
+    pub action: usize,
+}
+
+/// Who starts the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// The owner, holding every read scope.
+    Owner,
+    /// Another member who can read the ledger and media but not tax.
+    Reader,
+    /// A member whose token holds no read scope at all.
+    Blind,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextCase {
+    pub caller: Caller,
+    pub refs: Vec<RefSpec>,
+    /// How many audit-only refs (kinds the server never resolves) ride along.
+    pub others: usize,
+}
+
+const AUDIT_ONLY_KINDS: [&str; 4] = ["media", "journal_entry", "evidence_version", "account"];
+
+fn ai_operation(records: &Records, action: usize, world: &World) -> (Uuid, &'static str, Uuid) {
+    let ai = &records.ai;
+    match action % 5 {
+        0 => (ai.journal, "journal.post", world.owner.user),
+        1 => (ai.tax, "tax.registration.enable", world.owner.user),
+        2 => (ai.media, "media.delete", world.owner.user),
+        3 => (ai.note_owner, "agent.memory.record", world.owner.user),
+        _ => (ai.note_manager, "agent.memory.record", world.manager.user),
+    }
+}
+
+fn ref_for(
+    spec: &RefSpec,
+    world: &World,
+    here: &Records,
+    there: &Records,
+) -> (ContextRef, bool, String) {
+    let kind = record_context::Kind::ALL[spec.kind % record_context::Kind::ALL.len()];
+    let pick = |r: &Records| -> String {
+        match kind {
+            record_context::Kind::Invoice => r.invoice.to_string(),
+            record_context::Kind::Bill => r.bill.to_string(),
+            record_context::Kind::Party => r.party.to_string(),
+            record_context::Kind::Item => r.item.to_string(),
+            record_context::Kind::BankLine => r.bank_line.to_string(),
+            record_context::Kind::GstReturn => r.period.clone(),
+            record_context::Kind::AiAction => ai_operation(r, spec.action, world).0.to_string(),
+        }
+    };
+    let id = match spec.state {
+        RefState::Real => pick(here),
+        RefState::Foreign => pick(there),
+        RefState::Unknown => {
+            if kind == record_context::Kind::GstReturn {
+                "2019-01".to_string()
+            } else {
+                Uuid::new_v4().to_string()
+            }
+        }
+        RefState::Malformed => {
+            if kind == record_context::Kind::GstReturn {
+                "2026-4".to_string()
+            } else {
+                "not-a-record".to_string()
+            }
+        }
+    };
+    (
+        ContextRef {
+            kind: kind.as_str().to_string(),
+            id: id.clone(),
+            label: Some("shown to people only".into()),
+        },
+        spec.state == RefState::Real,
+        id,
+    )
+}
+
+/// Property 24: record context validation. For generated refs (resolvable kinds
+/// naming real, malformed, unknown and foreign records, every kind of AI action
+/// including private notes of two people; refs of kinds the server never
+/// resolves; counts around 3 and 32) and generated callers (full, without tax,
+/// without any read scope), a run starts iff the count limits hold and every
+/// resolvable ref names a record of this workspace the caller may read (an AI
+/// action: one `activity::visible` admits), and a refused start leaves no run and
+/// no message. A started run stores every ref verbatim; its record section names
+/// only the resolvable records, shows their words and never the private note,
+/// party notes or bank reference text; audit-only refs are never shown.
+pub async fn p24_record_context(
+    reg: &Arc<DbRegistry>,
+    world: &World,
+    here: &Records,
+    there: &Records,
+    case: &ContextCase,
+) {
+    let who = match case.caller {
+        Caller::Owner => &world.owner,
+        Caller::Reader => &world.manager,
+        Caller::Blind => &world.blind,
+    };
+    let scopes: Vec<&str> = match case.caller {
+        Caller::Owner => OWNER_SCOPES.to_vec(),
+        Caller::Reader => vec!["copilot:write", "ledger:read", "media:read"],
+        Caller::Blind => vec!["copilot:write"],
+    };
+    let_unused_claims_lapse(reg).await;
+    let tctx = tctx_for(&world.env, who.user, &scopes);
+    let ctx = resolve(reg, &world.env, &tctx).await;
+
+    let mut refs: Vec<ContextRef> = Vec::new();
+    let mut every_resolvable_passes = true;
+    let mut resolvable = 0usize;
+    let mut named: Vec<(record_context::Kind, String)> = Vec::new();
+    for spec in &case.refs {
+        let (reference, real, id) = ref_for(spec, world, here, there);
+        let kind = record_context::Kind::parse(&reference.kind).unwrap();
+        resolvable += 1;
+        let passes = real
+            && match kind {
+                record_context::Kind::GstReturn => ctx.has_scope("tax:read"),
+                record_context::Kind::AiAction => {
+                    let (_, op, owner) = ai_operation(here, spec.action, world);
+                    activity::visible(&ctx, op, &json!({"kind": "USER", "id": owner.to_string()}))
+                }
+                _ => ctx.has_scope("ledger:read"),
+            };
+        every_resolvable_passes &= passes;
+        if passes {
+            named.push((kind, id));
+        }
+        refs.push(reference);
+    }
+    for i in 0..case.others {
+        refs.push(ContextRef {
+            kind: AUDIT_ONLY_KINDS[i % AUDIT_ONLY_KINDS.len()].to_string(),
+            id: format!("audit-only-{i}-{}", Uuid::new_v4().simple()),
+            label: None,
+        });
+    }
+    let expected_ok = resolvable <= record_context::MAX_RESOLVABLE_REFS
+        && refs.len() <= 32
+        && every_resolvable_passes;
+
+    let engine = RunnerEngine::new(Arc::clone(reg), None, Fanout::default());
+    let convo = conv_store::create_conversation(reg, &tctx, None)
+        .await
+        .expect("a conversation");
+    let (runs, messages) = (
+        count(reg, world, "ai_runs").await,
+        count(reg, world, "ai_messages").await,
+    );
+    let outcome = engine
+        .start_run(
+            &tctx,
+            convo.id,
+            StartRunRequest {
+                message: "what is this?".into(),
+                mode: Some("ask".into()),
+                model_id: None,
+                context_refs: Some(refs.clone()),
+                attachment_ids: None,
+                idempotency_key: None,
+                step_budget: None,
+                tool_call_budget: None,
+                token_budget: None,
+                profile: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        outcome.is_ok(),
+        expected_ok,
+        "{case:?}: a run starts iff the limits hold and every resolvable ref passes: {outcome:?}"
+    );
+    if !expected_ok {
+        assert_eq!(
+            count(reg, world, "ai_runs").await,
+            runs,
+            "{case:?}: no run row"
+        );
+        assert_eq!(
+            count(reg, world, "ai_messages").await,
+            messages,
+            "{case:?}: no message row"
+        );
+        if let Err(core_lib::copilot::conversations::runner::StartError::Invalid(why)) = &outcome {
+            assert!(
+                why == record_context::REFUSAL
+                    || why.starts_with("context accepts at most")
+                    || why.contains("exceeds"),
+                "{case:?}: {why}"
+            );
+        }
+        return;
+    }
+    let stored = conv_store::list_messages(reg, &tctx, convo.id, 10)
+        .await
+        .expect("messages");
+    let user = stored
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("the message");
+    assert_eq!(
+        user.context_refs,
+        serde_json::to_value(&refs).unwrap(),
+        "{case:?}: every ref is stored as sent"
+    );
+    let section = record_context::render(reg, &tctx, &user.context_refs).await;
+    if resolvable == 0 {
+        assert!(
+            section.is_none(),
+            "{case:?}: audit-only refs are never shown"
+        );
+        return;
+    }
+    let section = section.unwrap_or_else(|| panic!("{case:?}: a section"));
+    assert!(section.starts_with(record_context::PREAMBLE));
+    assert!(section.len() <= record_context::PER_MESSAGE_BYTES);
+    assert_eq!(
+        section.matches("<record kind=").count(),
+        named.len(),
+        "{case:?}: one block per resolvable record: {section}"
+    );
+    for (kind, id) in &named {
+        assert!(
+            section.contains(&format!("<record kind=\"{}\" id=\"{id}\">", kind.as_str())),
+            "{case:?}: {section}"
+        );
+    }
+    for text in [&here.secret, &there.secret] {
+        assert!(
+            !section.contains(text.as_str()),
+            "{case:?}: a secret reached the model"
+        );
+    }
+    for r in &refs {
+        if !record_context::is_resolvable(&r.kind) {
+            assert!(
+                !section.contains(&r.id),
+                "{case:?}: an audit-only id was shown"
+            );
+        }
+    }
+    for (kind, words) in [
+        (record_context::Kind::Invoice, &here.invoice_number),
+        (record_context::Kind::Bill, &here.bill_number),
+        (record_context::Kind::Party, &here.party_name),
+        (record_context::Kind::Item, &here.item_name),
+        (record_context::Kind::BankLine, &here.bank_description),
+    ] {
+        // A party's name is also the customer of a named invoice and the
+        // supplier of a named bill.
+        let wanted = named.iter().any(|(k, _)| {
+            *k == kind
+                || (kind == record_context::Kind::Party
+                    && matches!(
+                        k,
+                        record_context::Kind::Invoice | record_context::Kind::Bill
+                    ))
+        });
+        assert_eq!(
+            section.contains(words.as_str()),
+            wanted,
+            "{case:?}: {kind:?} is shown iff it was named and readable"
+        );
+    }
+    for foreign in [
+        &there.invoice_number,
+        &there.bill_number,
+        &there.party_name,
+        &there.item_name,
+        &there.bank_description,
+    ] {
+        assert!(
+            !section.contains(foreign.as_str()),
+            "{case:?}: another workspace's record"
+        );
+    }
+}
+
+pub fn corpus_context() -> Vec<ContextCase> {
+    let real = |kind: usize| RefSpec {
+        kind,
+        state: RefState::Real,
+        action: 0,
+    };
+    let action = |action: usize, state: RefState| RefSpec {
+        kind: 6,
+        state,
+        action,
+    };
+    vec![
+        // Nothing resolvable: audit-only refs ride along, up to the item cap.
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![],
+            others: 12,
+        },
+        // Every kind at once is one over the limit of three.
+        ContextCase {
+            caller: Caller::Owner,
+            refs: (0..4).map(real).collect(),
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: (0..3).map(real).collect(),
+            others: 29,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: (0..3).map(real).collect(),
+            others: 30,
+        },
+        // Each kind alone, real.
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![real(0), real(1), real(2)],
+            others: 1,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![real(3), real(4), real(5)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![
+                action(0, RefState::Real),
+                action(1, RefState::Real),
+                action(2, RefState::Real),
+            ],
+            others: 2,
+        },
+        // A private note: its owner may start with it, another person may not.
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![action(3, RefState::Real), action(4, RefState::Real)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![action(3, RefState::Real)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Reader,
+            refs: vec![action(4, RefState::Real)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Reader,
+            refs: vec![action(3, RefState::Real)],
+            others: 0,
+        },
+        // The reader has no tax:read: a GST return and a tax write are refused.
+        ContextCase {
+            caller: Caller::Reader,
+            refs: vec![real(5)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Reader,
+            refs: vec![action(1, RefState::Real)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Reader,
+            refs: vec![real(0), real(2)],
+            others: 3,
+        },
+        // No read scope at all: nothing resolvable passes, audit-only refs still do.
+        ContextCase {
+            caller: Caller::Blind,
+            refs: vec![real(0)],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Blind,
+            refs: vec![],
+            others: 5,
+        },
+        // Malformed, unknown and foreign ids, one kind at a time.
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 0,
+                state: RefState::Malformed,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 5,
+                state: RefState::Malformed,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 3,
+                state: RefState::Unknown,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 5,
+                state: RefState::Unknown,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 1,
+                state: RefState::Foreign,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 5,
+                state: RefState::Foreign,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![RefSpec {
+                kind: 6,
+                state: RefState::Foreign,
+                action: 0,
+            }],
+            others: 0,
+        },
+        ContextCase {
+            caller: Caller::Owner,
+            refs: vec![
+                real(0),
+                RefSpec {
+                    kind: 4,
+                    state: RefState::Unknown,
+                    action: 0,
+                },
+            ],
+            others: 0,
+        },
+    ]
+}
+
+/// Example: an AI action shows the model what it did and how it ended, and
+/// never the rule that let it through (requirement 3.5 reaching 7.5). The same
+/// entry carries the rule in words for people, so the withholding is the
+/// context's, not the entry's.
+pub async fn an_ai_action_renders_its_words_and_never_its_rule(
+    reg: &Arc<DbRegistry>,
+    world: &World,
+) {
+    let written = write(reg, world, 12_000, Channel::Rest, OPEN_A).await;
+    let entries = log_all(
+        reg,
+        world,
+        &world.owner.ctx,
+        &Filter {
+            approval: Some(written.approval_id),
+            ..Filter::default()
+        },
+        10,
+        wide(),
+    )
+    .await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let for_people = serde_json::to_string(&entries[0]["rule"]).unwrap();
+    assert!(
+        for_people.contains("Post journals up to 1000.0000 USD"),
+        "the log tells a person the rule: {for_people}"
+    );
+
+    let refs = json!([{"kind": "ai_action", "id": written.approval_id.to_string()}]);
+    let section = record_context::render(reg, &world.owner.tctx, &refs)
+        .await
+        .expect("a section");
+    assert!(section.contains("<record kind=\"ai_action\""), "{section}");
+    assert!(section.contains("What Copilot did:"), "{section}");
+    assert!(section.contains("Result: Done on its own"), "{section}");
+    assert!(section.contains("Ledger accounts:"), "{section}");
+    assert!(
+        !section.contains("1000.0000") && !section.contains("Post journals up to"),
+        "the rule never reaches the model: {section}"
+    );
+
+    // A person who cannot read the ledger gets a status line, not the action.
+    let blind = record_context::render(reg, &world.blind.tctx, &refs)
+        .await
+        .expect("a status line");
+    assert!(blind.contains("could not be shown"), "{blind}");
+    assert!(!blind.contains("What Copilot did"), "{blind}");
 }

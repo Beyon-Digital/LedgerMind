@@ -101,6 +101,10 @@ export interface CopilotModels {
 
 export interface CopilotCapabilities {
   domains: Array<{ domain: string; version: string; tools: string[] }>;
+  /** Whether the workspace's document trigger takes a document added from the
+   * composer, so it is already with Copilot and the composer starts no run for
+   * it. `null` when that cannot be established. */
+  document_trigger_active?: boolean | null;
 }
 
 /** Cursor for `GET /conversations` — keyset on (updated_at, id). */
@@ -120,8 +124,11 @@ export interface ConversationDetail {
   messages: CopilotMessage[];
 }
 
-/** A grounding reference — validated and persisted for audit; NOT yet
- * resolved into model context (server-side follow-up). */
+/** A grounding reference. Refs of a resolvable kind (`invoice`, `bill`, `party`,
+ * `item`, `bank_line`, `gst_return`, `ai_action`) are validated before the run
+ * starts and shown to the model as quoted record data; refs of any other kind
+ * are stored for audit only. A `gst_return` id is `YYYY-MM` with an optional
+ * `:GSTIN`; every other id is the record's id. */
 export interface ContextRef {
   kind: string;
   id: string;
@@ -139,6 +146,9 @@ export interface StartRunBody {
   step_budget?: number;
   tool_call_budget?: number;
   token_budget?: number;
+  /** The agent profile the run executes under (act mode only), for example
+   * `agent.ap_specialist`, which lets a run draft a bill from a document. */
+  profile?: string;
 }
 
 /** `POST /runs/{id}/cancel` — 200 cancelled, or 409 `write_in_progress`

@@ -44,6 +44,8 @@ import {
   panelReducer,
   savePanelPrefs,
 } from "./copilot-dock";
+import { CopilotContextProvider, useCopilotRecordChip } from "./copilot-context";
+import { contextSearch } from "./copilot-record";
 import { CopilotDock } from "./CopilotDock";
 import {
   activeDestination,
@@ -120,7 +122,17 @@ function ActionRow({
   );
 }
 
+/** The shell, with the record a person has open held above the page and the docked
+ * panel, so the composer's chip outlives the panel opening and closing. */
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return (
+    <CopilotContextProvider>
+      <AppShellFrame>{children}</AppShellFrame>
+    </CopilotContextProvider>
+  );
+}
+
+function AppShellFrame({ children }: { children: React.ReactNode }): React.JSX.Element {
   const path = usePathname();
   const search = useSearch();
   const { width: viewport, compact } = useViewport();
@@ -164,6 +176,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   // take focus when the page loads.
   const [focusDock, setFocusDock] = useState(false);
   const mode = panelMode(viewport);
+  const recordChip = useCopilotRecordChip();
   const copilotControl = useRef<HTMLButtonElement>(null);
   const workspaceOpener = useOpener();
   const accountOpener = useOpener();
@@ -195,9 +208,10 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
       setFocusDock(!panel.open);
       dispatchPanel({ type: "toggle" });
     } else {
-      navigate("/app/ask");
+      // Below 1280px the record in context travels in the address.
+      navigate(recordChip.record ? `/app/ask?${contextSearch(recordChip.record)}` : "/app/ask");
     }
-  }, [isChat, mode, panel.open]);
+  }, [isChat, mode, panel.open, recordChip.record]);
   const closeDock = useCallback(() => {
     dispatchPanel({ type: "close" });
     copilotControl.current?.focus();
@@ -498,6 +512,8 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           onResize={(next) => dispatchPanel({ type: "resize", width: next, viewport })}
           onClose={closeDock}
           onConversation={(id) => dispatchPanel({ type: "conversation", id })}
+          context={recordChip.record}
+          onRemoveContext={recordChip.remove}
         />
       ) : null}
       {compact ? (

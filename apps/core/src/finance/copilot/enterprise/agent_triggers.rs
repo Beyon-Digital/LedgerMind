@@ -440,6 +440,38 @@ pub enum Admit {
     },
 }
 
+/// Is this entity's document trigger subscribed to documents of `document_type`?
+/// The lookup and the type filter of [`admit_event_on`] (one ACTIVE event trigger
+/// of the kind that is not being cancelled, limited to the document kinds it
+/// names), read without the row lock and without spending any budget, so a
+/// composer can tell whether a document it adds is already with Copilot.
+pub async fn document_trigger_subscribed(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    document_type: &str,
+) -> Result<bool, EnterpriseError> {
+    let row = tx
+        .query_one(stmt(
+            &format!(
+                "SELECT {AUTOMATION_COLS} FROM agent_automations \
+                 WHERE entity_id = $1::uuid AND action_kind = 'AGENT_RUN' \
+                   AND schedule_kind = 'EVENT' AND action->>'trigger' = $2 \
+                   AND state = 'ACTIVE' AND cancel_requested = FALSE"
+            ),
+            vec![
+                entity_id.to_string().into(),
+                Trigger::DocumentRegistered.as_str().into(),
+            ],
+        ))
+        .await
+        .map_err(EnterpriseError::storage)?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let row = decode_automation(&row)?;
+    Ok(parse_action(&row.action)?.accepts_document_type(Some(document_type)))
+}
+
 /// Offer an event to its trigger inside the caller's transaction, so the run
 /// is queued atomically with the thing that caused it.
 ///

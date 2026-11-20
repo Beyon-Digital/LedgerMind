@@ -21,6 +21,7 @@ import {
   type PartyTaxIdentity,
 } from "../suite/api";
 import { AddPayeeDialog } from "../suite/AddPayeeDialog";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { getPreferences } from "../../lib/preferences";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Link } from "../../lib/router";
@@ -128,6 +129,8 @@ export function PartyRecordPage({
     queryFn: ({ signal }) => getPreferences({ signal }),
   });
   const p = party.data;
+  // Copilot can be asked about this contact once it has loaded (requirement 7.3).
+  useCopilotRecord(p ? { kind: "party", id: partyId, label: p.display_name } : null);
   const wantsBank = Boolean(p && (p.roles.includes("VENDOR") || p.roles.includes("PAYEE")));
   const banks = useQuery({
     queryKey: suiteKeys.beneficiaries(partyId),

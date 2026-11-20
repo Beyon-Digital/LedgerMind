@@ -20,6 +20,9 @@ pub struct ContextParts<'a> {
     pub summary: Option<&'a str>,
     /// The rendered memory block (PR-6), if any.
     pub memory: Option<&'a str>,
+    /// The record section for the run's own message (`record_context::render`),
+    /// if the person had records open.
+    pub record: Option<&'a str>,
 }
 
 /// The fixed opening of the context turn.
@@ -149,6 +152,9 @@ pub fn context_turn(parts: &ContextParts<'_>) -> Option<String> {
     if let Some(memory) = parts.memory.filter(|s| !s.trim().is_empty()) {
         blocks.push(memory.to_string());
     }
+    if let Some(record) = parts.record.filter(|s| !s.trim().is_empty()) {
+        blocks.push(record.to_string());
+    }
     if blocks.is_empty() {
         return None;
     }
@@ -170,6 +176,7 @@ mod tests {
         let turn = context_turn(&ContextParts {
             summary: Some("we talked about rent"),
             memory: None,
+            record: None,
         })
         .unwrap();
         assert!(turn.starts_with(CONTEXT_PREAMBLE));
@@ -178,12 +185,37 @@ mod tests {
         );
         assert!(context_turn(&ContextParts {
             summary: None,
-            memory: None
+            memory: None,
+            record: None,
         })
         .is_none());
         assert!(context_turn(&ContextParts {
             summary: Some("   "),
-            memory: None
+            memory: None,
+            record: None,
+        })
+        .is_none());
+    }
+
+    #[test]
+    fn the_record_section_rides_in_the_context_turn_and_never_in_the_system_string() {
+        let system = system_prompt(&PromptParts {
+            mode: RunMode::Act,
+            profile: None,
+        });
+        assert!(!system.contains("<record"));
+        let turn = context_turn(&ContextParts {
+            summary: None,
+            memory: None,
+            record: Some("RECORD-SECTION"),
+        })
+        .unwrap();
+        assert!(turn.starts_with(CONTEXT_PREAMBLE));
+        assert!(turn.ends_with("RECORD-SECTION"));
+        assert!(context_turn(&ContextParts {
+            summary: None,
+            memory: None,
+            record: Some("  "),
         })
         .is_none());
     }
@@ -314,9 +346,41 @@ mod tests {
             }
             .render();
             let system = system_prompt(&PromptParts { mode, profile: Some(&profile) });
-            let turn = context_turn(&ContextParts { summary: Some(&summary), memory: None })
+            let turn = context_turn(&ContextParts { summary: Some(&summary), memory: None, record: None })
                 .unwrap_or_default();
-            for text in [&system, &turn] {
+            // The record context leg: an AI action's log entry carries the rule
+            // in words for people, and the model's block of that action never
+            // reads it (requirement 7.5, "not the rule text").
+            let rule_text = format!(
+                "Held: {}; allowed up to {} by {}",
+                names.first().cloned().unwrap_or_default(),
+                cap_texts[0],
+                keys.first().cloned().unwrap_or_default(),
+            );
+            let entry = serde_json::json!({
+                "operation_words": "Post a journal",
+                "headline": "Post a journal for rent",
+                "outcome_words": "Held and waiting",
+                "at": "2026-11-20T09:00:00+00:00",
+                "rule": {
+                    "outcome_words": "Held",
+                    "rule_words": rule_text,
+                    "text": rule_text,
+                },
+                "readable": null,
+            });
+            let action = crate::copilot::conversations::record_context::block(
+                crate::copilot::conversations::record_context::Kind::AiAction,
+                "00000000-0000-4000-8000-000000000001",
+                &crate::copilot::conversations::record_context::ai_action_row(&entry),
+            );
+            let with_record = context_turn(&ContextParts {
+                summary: Some(&summary),
+                memory: None,
+                record: Some(&action),
+            })
+            .unwrap_or_default();
+            for text in [&system, &turn, &with_record] {
                 for key in &keys {
                     prop_assert!(!text.contains(key.as_str()), "rule key {key} reached the model");
                 }

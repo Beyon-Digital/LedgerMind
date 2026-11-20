@@ -260,16 +260,22 @@ pub struct Conversation {
 
 /// A client-supplied grounding reference attached to a user message.
 ///
-/// CONTRACT: refs are validated for shape/bounds and persisted on the
-/// message for audit — they are NOT yet resolved into model context.
-/// Follow-up work: resolve each ref with tenant + owner checks and feed the
-/// materialized content into the run's prompt assembly. Nothing in the API
-/// may advertise grounding as operational until that lands.
+/// CONTRACT: every ref is validated for shape and bounds and persisted on the
+/// message. Refs of a resolvable kind (`invoice`, `bill`, `party`, `item`,
+/// `bank_line`, `gst_return`, `ai_action`, see `record_context`) are also
+/// resolved: before the run starts the record must exist in the active
+/// workspace and the caller must be allowed to read it, and the run's model then
+/// reads it as a quoted data block in the user-role context turn. Refs of any
+/// other kind stay audit-only: stored, never resolved and never shown to the
+/// model. A resolved ref is read-only grounding; it never selects a tool or
+/// changes the run's mode or profile.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ContextRef {
-    /// What is referenced — e.g. "journal_entry", "account", "media", "conversation".
+    /// What is referenced: a resolvable kind (see above), or any other label an
+    /// audit trail wants, e.g. "media" or "evidence_version".
     pub kind: String,
-    /// Identifier inside the referenced domain.
+    /// Identifier inside the referenced domain. For a `gst_return`, `YYYY-MM`
+    /// with an optional `:GSTIN`; otherwise the record's id.
     pub id: String,
     /// Optional display label for audit/UI echo.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -16,16 +16,16 @@
 //! With the host unset every test prints a notice and passes. The assertions
 //! live in `tests/support/ai_first_surface_cases.rs`, shared with the container
 //! suite (`tests-container/tests/ai_first_surface.rs`). Properties 6, 9, 10, 11, 13,
-//! 15, 17, 18, 19, 22 and 23 are driven here by proptest over one shared database each.
+//! 15, 17, 18, 19, 22, 23 and 24 are driven here by proptest over one shared database each.
 
 #[path = "support/ai_first_surface_cases.rs"]
 mod cases;
 
 use cases::{
-    AckCall, AckCase, Applier, Attempt, Call, Channel, ComingCase, Expected, FilterSpec, Held,
-    HeldCase, IsolationCase, LogCase, MembershipCase, Outcome, PresetCase, PresetStep, Proposal,
-    ProposalStep, ProspectiveCase, Rev, SuggestionCall, SuggestionCase, UndoCase, VisibilityCase,
-    When, Who, World, CAP_UNITS,
+    AckCall, AckCase, Applier, Attempt, Call, Caller, Channel, ComingCase, ContextCase, Expected,
+    FilterSpec, Held, HeldCase, IsolationCase, LogCase, MembershipCase, Outcome, PresetCase,
+    PresetStep, Proposal, ProposalStep, ProspectiveCase, RefSpec, RefState, Rev, SuggestionCall,
+    SuggestionCase, UndoCase, VisibilityCase, When, Who, World, CAP_UNITS,
 };
 use core_lib::config::{DbTarget, Settings};
 use core_lib::db::{provision_startup_pool_tenant, DbRegistry};
@@ -135,6 +135,7 @@ async fn the_examples_hold_against_real_postgres() {
     };
     let world = setup_world(&db).await;
     let reg = &db.registry;
+    cases::an_ai_action_renders_its_words_and_never_its_rule(reg, &world).await;
     cases::a_service_principal_cannot_undo_or_acknowledge(reg, &world).await;
     cases::a_borrowed_key_changes_nothing(reg, &world).await;
     cases::looks_right_needs_write_authority(reg, &world).await;
@@ -187,6 +188,13 @@ async fn the_corpus_holds() {
     let expected = Expected::default();
     for case in cases::corpus_isolation() {
         cases::p6_needs_you_isolation(&db.registry, [&world, &other], &expected, &case).await;
+    }
+    let (here, there) = (
+        cases::seed_records(&db.registry, &world, "2026-04").await,
+        cases::seed_records(&db.registry, &other, "2026-05").await,
+    );
+    for case in cases::corpus_context() {
+        cases::p24_record_context(&db.registry, &world, &here, &there, &case).await;
     }
     for case in cases::corpus_log() {
         cases::p18_activity_entries(&db.registry, &world, &case).await;
@@ -414,6 +422,79 @@ fn p6_needs_you_isolation() {
                 &db.registry,
                 [&worlds[0], &worlds[1]],
                 &expected,
+                &case,
+            ));
+            Ok(())
+        },
+    );
+    runtime.block_on(db.finish());
+    if let Err(failure) = outcome {
+        panic!("{failure}");
+    }
+}
+
+/// Property 24: record context validation. For generated refs (resolvable kinds
+/// naming real, malformed, unknown and foreign records, every kind of AI action;
+/// kinds the server never resolves; counts around 3 and 32) and generated callers,
+/// a run starts iff the limits hold and every resolvable ref names a record the
+/// caller may read, and a refused start leaves no run and no message.
+/// Validates: Requirements 7.4.
+#[test]
+fn p24_record_context_validation() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let Some(db) = runtime.block_on(TestDb::create()) else {
+        return;
+    };
+    let world = runtime.block_on(setup_world(&db));
+    let other = runtime.block_on(setup_world(&db));
+    let here = runtime.block_on(cases::seed_records(&db.registry, &world, "2026-04"));
+    let there = runtime.block_on(cases::seed_records(&db.registry, &other, "2026-05"));
+    let reference = (
+        0usize..7,
+        prop_oneof![
+            6 => Just(RefState::Real),
+            1 => Just(RefState::Malformed),
+            1 => Just(RefState::Unknown),
+            1 => Just(RefState::Foreign),
+        ],
+        0usize..5,
+    )
+        .prop_map(|(kind, state, action)| RefSpec {
+            kind,
+            state,
+            action,
+        });
+    let caller = prop_oneof![
+        3 => Just(Caller::Owner),
+        2 => Just(Caller::Reader),
+        1 => Just(Caller::Blind),
+    ];
+    let mut runner = TestRunner::new(Config {
+        cases: 100,
+        max_shrink_iters: 8,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let outcome = runner.run(
+        &(
+            caller,
+            prop::collection::vec(reference, 0..=5),
+            prop_oneof![3 => 0usize..=6, 1 => 26usize..=36],
+        )
+            .prop_map(|(caller, refs, others)| ContextCase {
+                caller,
+                refs,
+                others,
+            }),
+        |case| {
+            runtime.block_on(cases::p24_record_context(
+                &db.registry,
+                &world,
+                &here,
+                &there,
                 &case,
             ));
             Ok(())

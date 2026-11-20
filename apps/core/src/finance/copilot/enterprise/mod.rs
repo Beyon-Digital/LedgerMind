@@ -63,8 +63,9 @@ mod types;
 pub mod ddl;
 
 pub use agent_triggers::{
-    activation_run_as, admit_event, admit_event_on, next_daily_after, parse_action, register_gate,
-    trigger_profile, Admit, Budget, DailySubject, TriggerAction, Verdict, DOCUMENT_TYPES,
+    activation_run_as, admit_event, admit_event_on, document_trigger_subscribed, next_daily_after,
+    parse_action, register_gate, trigger_profile, Admit, Budget, DailySubject, TriggerAction,
+    Verdict, DOCUMENT_TYPES,
 };
 pub use error::EnterpriseError;
 pub use evals::{

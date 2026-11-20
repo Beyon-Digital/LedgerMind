@@ -14,6 +14,7 @@ import { useCopilotConversations } from "../lib/copilot-hooks";
 import { Link } from "../lib/router";
 import { queryError } from "../lib/ui-hooks";
 import { PANEL_MIN, PANEL_STEP, panelMaxWidth } from "./copilot-dock";
+import type { RecordRef } from "./copilot-record";
 
 export interface CopilotDockProps {
   tenant: string;
@@ -29,6 +30,9 @@ export interface CopilotDockProps {
   onResize: (width: number) => void;
   onClose: () => void;
   onConversation: (conversationId: string | null) => void;
+  /** The record the person has open, sent with each message. */
+  context: RecordRef | null;
+  onRemoveContext: () => void;
 }
 
 /** The recent chats, for switching thread without leaving the page. */
@@ -129,6 +133,8 @@ export function CopilotDock({
   onResize,
   onClose,
   onConversation,
+  context,
+  onRemoveContext,
 }: CopilotDockProps): React.JSX.Element {
   const dock = useRef<HTMLElement>(null);
   const dragging = useRef(false);
@@ -232,6 +238,8 @@ export function CopilotDock({
           conversationId={conversationId}
           variant="docked"
           onConversationStarted={onConversation}
+          context={context}
+          onRemoveContext={onRemoveContext}
         />
       </div>
     </aside>

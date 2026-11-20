@@ -9,6 +9,7 @@ import { clearWorkspace, resolveActiveWorkspace } from "../lib/active-workspace"
 import { copilotApi } from "../lib/copilot-api";
 import { navigate } from "../lib/router";
 import { AppShell } from "./AppShell";
+import { useCopilotRecord } from "./copilot-context";
 import { PANEL_DEFAULT, PANEL_MIN, PANEL_STEP, panelMaxWidth } from "./copilot-dock";
 
 const WIDTH_KEY = "lm.copilot-panel";
@@ -59,19 +60,35 @@ const STATE: InboxState = {
 };
 
 const clients: QueryClient[] = [];
-function shell(width: number, path = "/app/tasks") {
+function shell(width: number, path = "/app/tasks", page: React.ReactNode = <p>Page body</p>) {
   window.history.replaceState({}, "", path);
   setViewport(width);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
-  return render(
+  const tree = (body: React.ReactNode) => (
     <QueryClientProvider client={client}>
-      <AppShell>
-        <p>Page body</p>
-      </AppShell>
-    </QueryClientProvider>,
+      <AppShell>{body}</AppShell>
+    </QueryClientProvider>
   );
+  const utils = render(tree(page));
+  return { ...utils, show: (body: React.ReactNode) => utils.rerender(tree(body)) };
 }
+
+/** A record screen, which registers the record it shows. */
+function RecordScreen({
+  record,
+}: {
+  record: { kind: "invoice" | "party"; id: string; label: string } | null;
+}) {
+  useCopilotRecord(record);
+  return <p>Record screen</p>;
+}
+const INVOICE = {
+  kind: "invoice",
+  id: "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f",
+  label: "INV-0007",
+} as const;
+const chip = () => screen.queryByRole("group", { name: "Record in context" });
 
 /** Open the panel from the header and wait until it has handed focus to its composer. */
 async function openDock(user: ReturnType<typeof userEvent.setup>) {
@@ -349,6 +366,81 @@ describe("the docked Copilot panel", () => {
     expect(screen.queryByTestId("copilot-dock")).not.toBeInTheDocument();
     setViewport(1300);
     expect(await screen.findByTestId("copilot-dock")).toBeInTheDocument();
+  });
+});
+
+describe("the record in context", () => {
+  it("is the chip of the docked panel, through closing, reopening and moving around the screen", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/money/invoices/5b0d2d46", <RecordScreen record={INVOICE} />);
+    const dock = await openDock(user);
+    expect(within(dock).getByRole("group", { name: "Record in context" })).toHaveTextContent(
+      "INV-0007",
+    );
+    await user.click(within(dock).getByRole("button", { name: "Close Copilot" }));
+    expect(chip()).not.toBeInTheDocument();
+    await user.click(copilotControl());
+    expect(await screen.findByRole("group", { name: "Record in context" })).toHaveTextContent(
+      "INV-0007",
+    );
+    // Narrowing, widening and moving within the screen do not drop it either.
+    setViewport(1500);
+    act(() => navigate("/app/money/invoices/5b0d2d46?tab=lines"));
+    expect(chip()).toHaveTextContent("INV-0007");
+  });
+
+  it("goes when the screen goes, and is replaced by the next record's", async () => {
+    const user = userEvent.setup();
+    const { show } = shell(1280, "/app/money", <RecordScreen record={INVOICE} />);
+    await openDock(user);
+    expect(chip()).toHaveTextContent("INV-0007");
+    show(<RecordScreen record={{ kind: "party", id: "party-9", label: "Acme Traders" }} />);
+    await waitFor(() => expect(chip()).toHaveTextContent("Acme Traders"));
+    expect(chip()).not.toHaveTextContent("INV-0007");
+    show(<p>Page body</p>);
+    await waitFor(() => expect(chip()).not.toBeInTheDocument());
+  });
+
+  it("stays removed while the record stays open, and is offered again when it is reopened", async () => {
+    const user = userEvent.setup();
+    const { show } = shell(1280, "/app/money", <RecordScreen record={INVOICE} />);
+    const dock = await openDock(user);
+    await user.click(
+      within(dock).getByRole("button", { name: "Remove INV-0007 from this message" }),
+    );
+    expect(chip()).not.toBeInTheDocument();
+    await user.click(within(dock).getByRole("button", { name: "Close Copilot" }));
+    await user.click(copilotControl());
+    await screen.findByRole("complementary", { name: "Copilot" });
+    expect(chip()).not.toBeInTheDocument();
+    show(<p>Page body</p>);
+    show(<RecordScreen record={INVOICE} />);
+    await waitFor(() => expect(chip()).toHaveTextContent("INV-0007"));
+  });
+
+  it("shows no chip while the record is still loading", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/money", <RecordScreen record={null} />);
+    await openDock(user);
+    expect(chip()).not.toBeInTheDocument();
+  });
+
+  it("travels in the address when Copilot opens as a page below 1280px", async () => {
+    const user = userEvent.setup();
+    shell(1024, "/app/money/invoices/5b0d2d46", <RecordScreen record={INVOICE} />);
+    await user.click(copilotControl());
+    expect(window.location.pathname).toBe("/app/ask");
+    expect(new URLSearchParams(window.location.search).get("context")).toBe(
+      `invoice:${INVOICE.id}`,
+    );
+    expect(new URLSearchParams(window.location.search).get("label")).toBe("INV-0007");
+  });
+
+  it("opens the plain page when no record is open", async () => {
+    const user = userEvent.setup();
+    shell(1024, "/app/money");
+    await user.click(copilotControl());
+    expect(window.location.pathname + window.location.search).toBe("/app/ask");
   });
 });
 

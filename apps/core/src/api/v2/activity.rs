@@ -124,6 +124,7 @@ fn filter(r: &ReadCtx<'_>) -> Result<Filter, ApiErr> {
         channel,
         from,
         to,
+        approval: None,
     })
 }
 

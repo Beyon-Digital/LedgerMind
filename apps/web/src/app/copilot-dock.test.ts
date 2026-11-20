@@ -15,6 +15,15 @@ import {
   type PanelAction,
   type PanelState,
 } from "./copilot-dock";
+import {
+  NO_RECORDS,
+  currentRecord,
+  recordKey,
+  recordReducer,
+  type RecordAction,
+  type RecordRef,
+  type RecordState,
+} from "./copilot-record";
 import { BREAKPOINTS, viewportBand } from "./viewport";
 
 const action: fc.Arbitrary<PanelAction> = fc.oneof(
@@ -32,12 +41,66 @@ const action: fc.Arbitrary<PanelAction> = fc.oneof(
   }),
 );
 
+const pool: RecordRef[] = [
+  { kind: "invoice", id: "a", label: "INV-1" },
+  { kind: "bill", id: "a", label: "VB-1" },
+  { kind: "party", id: "b", label: "Acme" },
+  { kind: "gst_return", id: "2026-04:06AAACM5586C1ZL", label: "GST return" },
+];
+
+type Step = { scope: "panel"; action: PanelAction } | { scope: "record"; action: RecordAction };
+
+const record = fc.constantFrom(...pool);
+const step: fc.Arbitrary<Step> = fc.oneof(
+  { weight: 3, arbitrary: action.map((a): Step => ({ scope: "panel", action: a })) },
+  {
+    weight: 2,
+    arbitrary: record.map(
+      (r): Step => ({ scope: "record", action: { type: "register", record: r } }),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: record.map(
+      (r): Step => ({ scope: "record", action: { type: "unregister", record: r } }),
+    ),
+  },
+  {
+    weight: 1,
+    arbitrary: record.map(
+      (r): Step => ({ scope: "record", action: { type: "remove", key: recordKey(r) } }),
+    ),
+  },
+);
+
+/** What the chip must be, computed the slow way from the actions alone. */
+function expectedChip(steps: Step[]): RecordRef | null {
+  const shown: RecordRef[] = [];
+  let removed = new Set<string>();
+  for (const { scope, action: a } of steps) {
+    if (scope !== "record") continue;
+    if (a.type === "register") {
+      const at = shown.findIndex((r) => recordKey(r) === recordKey(a.record));
+      if (at >= 0) shown.splice(at, 1);
+      shown.push(a.record);
+    } else if (a.type === "unregister") {
+      const at = shown.findIndex((r) => recordKey(r) === recordKey(a.record));
+      if (at >= 0) shown.splice(at, 1);
+      removed = new Set([...removed].filter((k) => k !== recordKey(a.record)));
+    } else if (shown.some((r) => recordKey(r) === a.key)) {
+      removed.add(a.key);
+    }
+  }
+  return [...shown].reverse().find((r) => !removed.has(recordKey(r))) ?? null;
+}
+
 // Property 28: Panel mode. For any viewport width, the panel is docked iff
 // width >= 1280; toggling, resizing and navigating never drop the thread the
 // panel shows (its conversation changes only when the panel itself says so), and
 // its width stays between 360px and the most the viewport allows. The record
-// context chip joins this state in slice 3i and is covered by this property
-// there.
+// context chip is the newest record on screen that the person has not removed,
+// and no panel action (open, close, toggle, resize, a new thread) ever changes
+// it, whatever the order of panel actions and screens coming and going.
 // Validates: Requirements 7.1, 7.3
 describe("Property 28: panel mode", () => {
   it("docks iff the viewport is at least 1280px wide, and the dock state only changes by its own actions", () => {
@@ -71,6 +134,26 @@ describe("Property 28: panel mode", () => {
           }
         },
       ),
+      { numRuns: 200 },
+    );
+  });
+
+  it("keeps the record context chip through every panel action, in any order of screens", () => {
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 60 }), (steps) => {
+        let panel: PanelState = { open: false, width: PANEL_DEFAULT, conversationId: null };
+        let records: RecordState = NO_RECORDS;
+        const taken: Step[] = [];
+        for (const next of steps) {
+          taken.push(next);
+          if (next.scope === "panel") panel = panelReducer(panel, next.action);
+          else records = recordReducer(records, next.action);
+          // The chip is the newest record on screen the person has not removed,
+          // whatever the panel did in between.
+          expect(currentRecord(records)).toEqual(expectedChip(taken));
+        }
+        expect(panel.width).toBeGreaterThanOrEqual(PANEL_MIN);
+      }),
       { numRuns: 200 },
     );
   });

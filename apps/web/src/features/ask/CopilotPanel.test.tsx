@@ -8,7 +8,7 @@ import {
   resolveActiveWorkspace,
   selectWorkspace,
 } from "../../lib/active-workspace";
-import { CopilotPanel } from "./CopilotPanel";
+import { CopilotPanel, type CopilotPanelProps } from "./CopilotPanel";
 import { addDocument } from "./addDocument";
 
 vi.mock("../../lib/finance", async (importOriginal) => ({
@@ -58,6 +58,7 @@ function mount(
   variant: "page" | "docked",
   onConversationStarted: (id: string) => void = () => undefined,
   conversationId: string | null = null,
+  extra: Partial<CopilotPanelProps> = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   clients.push(client);
@@ -68,6 +69,7 @@ function mount(
         conversationId={conversationId}
         variant={variant}
         onConversationStarted={onConversationStarted}
+        {...extra}
       />
     </QueryClientProvider>,
   );
@@ -105,6 +107,11 @@ beforeEach(() => {
   vi.spyOn(copilotApi, "run").mockResolvedValue({ run: RUN });
   vi.spyOn(copilotApi, "createConversation").mockResolvedValue({ conversation: CONVERSATION });
   vi.spyOn(copilotApi, "startRun").mockResolvedValue({ run: RUN });
+  // The document trigger cannot be read unless a test says otherwise.
+  vi.spyOn(copilotApi, "capabilities").mockResolvedValue({
+    domains: [],
+    document_trigger_active: null,
+  });
 });
 afterEach(() => {
   cleanup();
@@ -171,6 +178,56 @@ describe("the docked variant", () => {
   });
 });
 
+describe("the record in context", () => {
+  const INVOICE = {
+    kind: "invoice",
+    id: "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f",
+    label: "INV-0007",
+  } as const;
+
+  it("shows the record as a removable chip and sends it with the message", async () => {
+    mount("docked", () => undefined, null, { context: INVOICE });
+    const chip = screen.getByRole("group", { name: "Record in context" });
+    expect(chip).toHaveTextContent("Invoice");
+    expect(chip).toHaveTextContent("INV-0007");
+    await send("Why is this overdue?");
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
+      message: "Why is this overdue?",
+      context_refs: [{ kind: "invoice", id: INVOICE.id, label: "INV-0007" }],
+    });
+  });
+
+  it("tells its host when the person removes the chip", async () => {
+    const removed = vi.fn();
+    mount("docked", () => undefined, null, { context: INVOICE, onRemoveContext: removed });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Remove INV-0007 from this message" }),
+    );
+    expect(removed).toHaveBeenCalledOnce();
+  });
+
+  it("sends no reference and shows no chip when no record is open", async () => {
+    mount("docked");
+    expect(screen.queryByRole("group", { name: "Record in context" })).not.toBeInTheDocument();
+    await send("Hello");
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).not.toHaveProperty("context_refs");
+  });
+
+  it("says what to do when the server could not open the record, and keeps the message", async () => {
+    vi.mocked(copilotApi.startRun).mockRejectedValue(new Error("context not found"));
+    mount("docked", () => undefined, null, { context: INVOICE });
+    await send("Why is this overdue?");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Copilot could not open the record you have in context. Remove it from the message to send without it.",
+    );
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
+      "Why is this overdue?",
+    );
+  });
+});
+
 describe("the page variant", () => {
   it("keeps its thread heading and its New chat link", async () => {
     mount("page", () => undefined, "conversation-1");
@@ -208,6 +265,89 @@ describe("Add a document from the composer", () => {
     expect(vi.mocked(copilotApi.startRun).mock.calls[0]?.[1]).toMatchObject({
       message: "Read this document and prepare the entry for my review.",
       mode: "act",
+      attachment_ids: ["media-1"],
+    });
+  });
+
+  const added = () =>
+    vi.mocked(addDocument).mockResolvedValue({
+      media: { id: "media-1", original_filename: "harbour-bill.pdf" },
+      evidenceId: "evidence-1",
+    } as Awaited<ReturnType<typeof addDocument>>);
+
+  it("starts nothing and says the document is with Copilot when the document trigger takes it", async () => {
+    added();
+    vi.mocked(copilotApi.capabilities).mockResolvedValue({
+      domains: [],
+      document_trigger_active: true,
+    });
+    mount("docked");
+    await choose(bill);
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "The document is with Copilot. It will appear in Needs you when it is ready.",
+        ),
+      ).toBeVisible(),
+    );
+    expect(copilotApi.createConversation).not.toHaveBeenCalled();
+    expect(copilotApi.startRun).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached files")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue("");
+  });
+
+  it("starts an Act run under the payables profile with the document attached when no trigger takes it", async () => {
+    added();
+    vi.mocked(copilotApi.capabilities).mockResolvedValue({
+      domains: [],
+      document_trigger_active: false,
+    });
+    const started = vi.fn();
+    mount("docked", started, null, {
+      context: { kind: "invoice", id: "5b0d2d46-6a1c-4c4e-9f0e-1a2b3c4d5e6f", label: "INV-0007" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message Copilot" }), {
+      target: { value: "A question I have not sent" },
+    });
+    await choose(bill);
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledOnce());
+    const body = vi.mocked(copilotApi.startRun).mock.calls[0]?.[1];
+    expect(body).toMatchObject({
+      message: "Read this document and prepare the entry for my review.",
+      mode: "act",
+      profile: "agent.ap_specialist",
+      attachment_ids: ["media-1"],
+    });
+    // The record in context is about something else: the document run carries none.
+    expect(body).not.toHaveProperty("context_refs");
+    await waitFor(() => expect(started).toHaveBeenCalledWith("conversation-1"));
+    // What the person had typed is theirs and stays.
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
+      "A question I have not sent",
+    );
+  });
+
+  it("leaves the document attached and the request drafted when the run cannot start", async () => {
+    added();
+    vi.mocked(copilotApi.capabilities).mockResolvedValue({
+      domains: [],
+      document_trigger_active: false,
+    });
+    vi.mocked(copilotApi.startRun).mockRejectedValueOnce(new Error("The model is busy."));
+    mount("docked");
+    await choose(bill);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The model is busy.");
+    expect(screen.getByLabelText("Attached files")).toHaveTextContent("harbour-bill.pdf");
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).toHaveValue(
+      "Read this document and prepare the entry for my review.",
+    );
+    expect(screen.getByRole("combobox", { name: "Copilot mode" })).toHaveValue("act");
+    // Sending it again keeps the profile that lets the run draft a bill.
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(copilotApi.startRun).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(copilotApi.startRun).mock.calls[1]?.[1]).toMatchObject({
+      mode: "act",
+      profile: "agent.ap_specialist",
       attachment_ids: ["media-1"],
     });
   });

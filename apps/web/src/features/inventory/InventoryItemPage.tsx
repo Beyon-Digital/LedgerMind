@@ -4,6 +4,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { Badge, Button, CardShell } from "@finops/ui";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { stale, workspaceKeys } from "../../lib/query";
 import { navigate } from "../../lib/router";
 import { listBookAccounts, usePrimaryBook } from "../../lib/finance";
@@ -58,6 +59,8 @@ export function InventoryItemPage({ id }: { id: string }): React.JSX.Element {
     return found ? `${found.account_number} ${found.account_name}` : "—";
   };
   const i = item.data;
+  // Copilot can be asked about this item once it has loaded (requirement 7.3).
+  useCopilotRecord(i ? { kind: "item", id, label: `${i.sku} ${i.name}` } : null);
   return (
     <Workbench
       title={i ? `${i.sku} — ${i.name}` : "Inventory item"}

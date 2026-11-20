@@ -300,6 +300,10 @@ pub struct Filter {
     pub channel: Option<String>,
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
+    /// Only this approval's entry (and no decision or tool entry): how a record
+    /// context reference to one AI action finds it, through the same visibility
+    /// and classification as the log.
+    pub approval: Option<Uuid>,
 }
 
 /// How the scan reads: rows per chunk and the most rows one call looks at. The
@@ -487,6 +491,7 @@ impl Raw {
 
 fn wanted(filter: &Filter, source: Source) -> bool {
     filter.outcome.is_none_or(|o| o.source() == source)
+        && (filter.approval.is_none() || source == Source::Approval)
 }
 
 async fn approvals_after(
@@ -514,6 +519,9 @@ async fn approvals_after(
             " AND pd.input_facts->>'agent_channel' = {}",
             sql.bind(channel.clone())
         );
+    }
+    if let Some(approval) = filter.approval {
+        clauses += &format!(" AND a.approval_id = {}", sql.uuid(approval));
     }
     let limit = sql.bind(limit as i64);
     // The decision an approval cites is a value the requester wrote, so it is

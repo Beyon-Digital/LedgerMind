@@ -4339,3 +4339,108 @@ async fn raising_the_review_item_twice_still_leaves_one_item() {
         "the figures it was first made with"
     );
 }
+
+// ---------------------------------------------------------------------------
+// AI-first surface 3i, requirement 7.7: the composer's "Add a document" asks the
+// capabilities report whether the document trigger already takes its document.
+// ---------------------------------------------------------------------------
+
+/// What the report says about the document trigger for the owner.
+async fn document_trigger_flag(fx: &Fx) -> Option<bool> {
+    core_lib::copilot::capabilities::report_scoped(
+        &fx.harness.registry,
+        &sup::owner_tctx(fx, sup::OWNER_SCOPES),
+    )
+    .await
+    .document_trigger_active
+}
+
+#[tokio::test]
+async fn the_capabilities_report_says_whether_the_document_trigger_takes_a_composer_document() {
+    let Some(fx) = sup::sme_support::fixture("trig-capability").await else {
+        return;
+    };
+    sup::activate(&fx).await;
+    // Nothing set up, and one registered but never turned on: not subscribed.
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+    let mut row = trigger_row(Trigger::DocumentRegistered, "documents", 5, 10);
+    row.action = json!({"trigger": "DOCUMENT_REGISTERED", "daily_cap": 5,
+                        "document_types": ["RECEIPT"]});
+    let reg = register(&fx, &fx.owner_ctx, &row).await.expect("register");
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+
+    // Turned on, but limited to receipts: the composer registers a supplier bill,
+    // which the trigger would ignore, so the composer must start its own run.
+    let on = activate(&fx, &fx.owner_ctx, &reg).await.expect("activate");
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+    assert_eq!(
+        admit(
+            &fx,
+            Trigger::DocumentRegistered,
+            Some("SUPPLIER_BILL"),
+            "cap-1",
+            None
+        )
+        .await,
+        Admit::Filtered,
+        "the report agrees with the admission"
+    );
+
+    // Paused, it takes nothing; disabled, it frees the slot for a trigger that
+    // takes every kind of document, and only that one is on.
+    let paused = suspend(&fx, &fx.owner_ctx, &on).await.expect("suspend");
+    assert_eq!(paused["state"], "SUSPENDED");
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+    let disabled = disable_automation(
+        &fx.harness.registry,
+        &fx.owner_ctx,
+        "disable-receipts",
+        id_of(&paused["automation_id"]),
+        version_of(&paused),
+    )
+    .await
+    .expect("disable");
+    assert_eq!(automation_of(&disabled)["state"], "DISABLED");
+    let mut everything = trigger_row(Trigger::DocumentRegistered, "documents 2", 5, 10);
+    everything.action = json!({"trigger": "DOCUMENT_REGISTERED", "daily_cap": 5});
+    let second = register(&fx, &fx.owner_ctx, &everything)
+        .await
+        .expect("register");
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+    let on = activate(&fx, &fx.owner_ctx, &second)
+        .await
+        .expect("activate");
+    assert_eq!(document_trigger_flag(&fx).await, Some(true));
+    assert!(matches!(
+        admit(
+            &fx,
+            Trigger::DocumentRegistered,
+            Some("SUPPLIER_BILL"),
+            "cap-2",
+            None
+        )
+        .await,
+        Admit::Enqueued { .. }
+    ));
+    // The admitted event spent a run, which moved the row's version on.
+    let on = reread(&fx, &fx.owner_ctx, &on).await;
+    suspend(&fx, &fx.owner_ctx, &on).await.expect("suspend");
+    assert_eq!(document_trigger_flag(&fx).await, Some(false));
+
+    // A tenant that is not on the canonical lane (a mid-import state) cannot say.
+    let legacy = sup::owner_tctx(&fx, sup::OWNER_SCOPES);
+    sup::exec_sql(
+        &fx,
+        format!(
+            "UPDATE {} SET migration_state = 'MAPPED'",
+            fx.tenant.table("legal_entity_profile")
+        ),
+    )
+    .await;
+    assert_eq!(
+        core_lib::copilot::capabilities::report_scoped(&fx.harness.registry, &legacy)
+            .await
+            .document_trigger_active,
+        None
+    );
+}

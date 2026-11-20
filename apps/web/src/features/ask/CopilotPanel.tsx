@@ -26,6 +26,7 @@ import {
   toSnapshot,
   useCopilotAiuxSession,
 } from "./aiux";
+import { contextRefOf, type RecordRef } from "../../app/copilot-record";
 import { addDocument } from "./addDocument";
 import { CopilotComposer } from "./CopilotComposer";
 import {
@@ -68,8 +69,26 @@ const PROMPTS = [
   },
 ];
 
-/** What the composer says after a document is added: the person reads it, then sends. */
+/** What Copilot is asked when a document is added: read it and prepare the entry. */
 const DOCUMENT_PROMPT = "Read this document and prepare the entry for my review.";
+
+/** The agent profile a document run executes under: it may draft a bill from the
+ * document, and every draft waits for a person. */
+const DOCUMENT_PROFILE = "agent.ap_specialist";
+
+/** What a person reads when the server could not open the record in context. */
+const CONTEXT_REFUSED =
+  "Copilot could not open the record you have in context. Remove it from the message to send without it.";
+
+/** One send: the draft by default, or a message the panel itself sends. */
+interface SendOptions {
+  message?: string;
+  mode?: RunMode;
+  profile?: string;
+  attachmentIds?: string[];
+  /** Carry the record in context; a document hand-off does not. */
+  withContext?: boolean;
+}
 
 type UploadFile = { name: string; mimeType?: string; file?: File };
 
@@ -83,6 +102,11 @@ export interface CopilotPanelProps {
   variant: "page" | "docked";
   /** The first message of a new chat was accepted: the host now owns the id. */
   onConversationStarted: (conversationId: string) => void;
+  /** The record the person has open, shown as a removable chip and sent with
+   * each message as a context reference. */
+  context?: RecordRef | null;
+  /** The person removed the chip. */
+  onRemoveContext?: () => void;
 }
 
 /**
@@ -98,6 +122,8 @@ export function CopilotPanel({
   initialPrompt = "",
   variant,
   onConversationStarted,
+  context = null,
+  onRemoveContext = () => undefined,
 }: CopilotPanelProps): React.JSX.Element {
   const queryClient = useQueryClient();
   const conversation = useCopilotConversation(conversationId);
@@ -117,6 +143,10 @@ export function CopilotPanel({
   const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<{ id: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [notice, setNotice] = useState("");
+  // Set when a document was added from the menu: the run that reads it executes
+  // under this agent profile.
+  const [documentProfile, setDocumentProfile] = useState<string | undefined>();
   const book = usePrimaryBook();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mounted = useRef(true);
@@ -155,8 +185,9 @@ export function CopilotPanel({
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
   }, [settled, conversationId, tenant, queryClient]);
 
-  const sendNow = async (text = draft) => {
-    const message = text.trim();
+  const sendNow = async (options: SendOptions = {}): Promise<boolean> => {
+    const fromDraft = options.message === undefined;
+    const message = (options.message ?? draft).trim();
     if (
       !message ||
       inFlight.current ||
@@ -166,13 +197,26 @@ export function CopilotPanel({
       conversation.error ||
       sendBlocked
     )
-      return;
+      return false;
     inFlight.current = true;
     setSubmitting(true);
     setSendError("");
+    setNotice("");
     setCanRetryMessage(false);
-    const attachmentIds = attachments.map((attachment) => attachment.id);
-    const signature = JSON.stringify({ message, mode, modelId, attachmentIds });
+    const attachmentIds = options.attachmentIds ?? attachments.map((attachment) => attachment.id);
+    const runMode = options.mode ?? mode;
+    // A document added from the menu is read under the payables profile, which
+    // exists only in Act mode.
+    const profile = options.profile ?? (runMode === "act" ? documentProfile : undefined);
+    const contextRefs = context && options.withContext !== false ? [contextRefOf(context)] : [];
+    const signature = JSON.stringify({
+      message,
+      mode: runMode,
+      modelId,
+      attachmentIds,
+      profile: profile ?? null,
+      contextRefs,
+    });
     if (lastSubmission.current?.signature !== signature)
       lastSubmission.current = { signature, key: crypto.randomUUID() };
     const idempotencyKey = lastSubmission.current.key;
@@ -187,7 +231,7 @@ export function CopilotPanel({
             signal: controller.signal,
           },
         );
-        if (!stillCurrent()) return;
+        if (!stillCurrent()) return false;
         selectedId = created.conversation.id;
         createdId.current = selectedId;
         queryClient.setQueryData(workspaceKeys.copilotConversation(selectedId, tenant), {
@@ -202,14 +246,16 @@ export function CopilotPanel({
         selectedId,
         {
           message,
-          mode,
+          mode: runMode,
           ...(modelId ? { model_id: modelId } : {}),
           ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
+          ...(contextRefs.length ? { context_refs: contextRefs } : {}),
+          ...(profile ? { profile } : {}),
           idempotency_key: idempotencyKey,
         },
         { signal: controller.signal },
       );
-      if (!stillCurrent()) return;
+      if (!stillCurrent()) return false;
       queryClient.setQueryData(workspaceKeys.copilotRun(started.id, tenant), { run: started });
       // The server accepted this exact message. Seed its run association before
       // opening the new URL so a slow detail read cannot briefly enable a second send.
@@ -228,7 +274,7 @@ export function CopilotPanel({
                     run_id: started.id,
                     role: "user",
                     content: message,
-                    context_refs: [],
+                    context_refs: contextRefs,
                     attachment_ids: attachmentIds,
                     model_id: started.model_id,
                     created_at: started.started_at,
@@ -242,16 +288,23 @@ export function CopilotPanel({
       });
       void queryClient.invalidateQueries({ queryKey: workspaceKeys.copilotConversations(tenant) });
       setPendingRunId(started.id);
-      setAttachments([]);
-      setDraft("");
+      // What the person typed stays when the panel sent a message of its own.
+      if (fromDraft) {
+        setAttachments([]);
+        setDraft("");
+        setDocumentProfile(undefined);
+      }
       lastSubmission.current = null;
       if (!conversationId) onConversationStarted(selectedId);
       else inputRef.current?.focus();
+      return true;
     } catch (error) {
       if (stillCurrent() && !controller.signal.aborted) {
-        setSendError(queryError(error));
+        const reason = queryError(error);
+        setSendError(reason.includes("context not found") ? CONTEXT_REFUSED : reason);
         setCanRetryMessage(true);
       }
+      return false;
     } finally {
       inFlight.current = false;
       if (stillCurrent()) setSubmitting(false);
@@ -287,24 +340,61 @@ export function CopilotPanel({
   };
 
   /** Store and register the document as the manual upload does, then hand it to
-   * Copilot: attached to the message, in Act mode, for the person to send. */
+   * Copilot (requirement 7.7). When the workspace's document trigger already takes
+   * it, the document is with Copilot and nothing more starts, so it is never
+   * drafted twice. Otherwise an Act-mode run starts at once with the document
+   * attached under the payables profile; a run that cannot start, or a workspace
+   * whose trigger cannot be read, leaves the document attached and the request
+   * drafted for the person to send. */
   const addDocuments = async (files: readonly File[]) => {
     const file = files[0];
     if (!file || uploading || inFlight.current) return;
     setUploading(true);
     setSendError("");
+    setNotice("");
     setCanRetryMessage(false);
     try {
       const added = await addDocument(file, book.data ?? null);
       if (!stillCurrent()) return;
-      setAttachments((previous) =>
-        previous.some((item) => item.id === added.media.id)
-          ? previous
-          : [...previous, { id: added.media.id, name: added.media.original_filename ?? file.name }],
-      );
-      setDraft((previous) => (previous.trim() ? previous : DOCUMENT_PROMPT));
-      setMode("act");
-      inputRef.current?.focus();
+      const attachment = {
+        id: added.media.id,
+        name: added.media.original_filename ?? file.name,
+      };
+      const trigger = await queryClient
+        .fetchQuery({
+          queryKey: [...workspaceKeys.copilotCatalogs(tenant), "capabilities"],
+          queryFn: ({ signal }) => copilotApi.capabilities({ signal }),
+          staleTime: 0,
+        })
+        .then((report) => report.document_trigger_active ?? null)
+        .catch(() => null);
+      if (!stillCurrent()) return;
+      if (trigger === true) {
+        setNotice("The document is with Copilot. It will appear in Needs you when it is ready.");
+        return;
+      }
+      const handOver = () => {
+        setAttachments((previous) =>
+          previous.some((item) => item.id === attachment.id) ? previous : [...previous, attachment],
+        );
+        setDraft((previous) => (previous.trim() ? previous : DOCUMENT_PROMPT));
+        setMode("act");
+        setDocumentProfile(DOCUMENT_PROFILE);
+        inputRef.current?.focus();
+      };
+      if (trigger === null) {
+        handOver();
+        return;
+      }
+      setUploading(false);
+      const started = await sendNow({
+        message: DOCUMENT_PROMPT,
+        mode: "act",
+        profile: DOCUMENT_PROFILE,
+        attachmentIds: [attachment.id],
+        withContext: false,
+      });
+      if (!started && stillCurrent()) handOver();
     } catch (error) {
       if (stillCurrent()) setSendError(`The document could not be added. ${queryError(error)}`);
     } finally {
@@ -518,6 +608,11 @@ export function CopilotPanel({
           Uploading files…
         </div>
       ) : null}
+      {notice ? (
+        <div className="lm-chat-notice" role="status">
+          {notice}
+        </div>
+      ) : null}
       {running ? (
         <div className="lm-chat-progress" role="status">
           <span className="lm-progress-dot" />
@@ -548,6 +643,8 @@ export function CopilotPanel({
           void attach(files.map((file) => ({ name: file.name, mimeType: file.type, file })))
         }
         onAddDocument={(files) => void addDocuments(files)}
+        context={context}
+        onRemoveContext={onRemoveContext}
         onRemoveAttachment={(id) =>
           setAttachments((previous) => previous.filter((file) => file.id !== id))
         }

@@ -25,6 +25,7 @@ import {
   TextField,
 } from "@finops/ui";
 
+import { useCopilotRecord } from "../../app/copilot-context";
 import { navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { Card, ErrorState } from "../common/States";
@@ -318,6 +319,16 @@ function LineDecision({
     matchAllocations(m).some((a) => a.side === "left" && a.id === lineId),
   );
   const l = line.data;
+  // Copilot can be asked about this bank line once it has loaded (requirement 7.3).
+  useCopilotRecord(
+    l
+      ? {
+          kind: "bank_line",
+          id: lineId,
+          label: `${l.description ?? l.payee ?? l.reference ?? "Bank line"}, ${l.booking_date}`,
+        }
+      : null,
+  );
 
   return (
     <DecisionScaffold

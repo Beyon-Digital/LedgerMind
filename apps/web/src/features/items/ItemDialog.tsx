@@ -26,6 +26,7 @@ import {
   upsertCatalogItem,
   type CatalogItem,
 } from "../suite/api";
+import { useCopilotRecord } from "../../app/copilot-context";
 import { CURRENCIES } from "../contacts/partyModel";
 import {
   TAX_CATEGORY_SUGGESTIONS,
@@ -65,6 +66,10 @@ export function ItemDialog({
 }) {
   const client = useQueryClient();
   const editing = item !== null;
+  // Copilot can be asked about an item while its dialog is open (requirement 7.3).
+  useCopilotRecord(
+    open && item ? { kind: "item", id: item.catalog_item_id, label: item.label } : null,
+  );
   const [sku, setSku] = useState(item?.sku ?? "");
   const [label, setLabel] = useState(item?.label ?? "");
   const [description, setDescription] = useState(item?.description ?? "");

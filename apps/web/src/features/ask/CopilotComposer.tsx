@@ -9,8 +9,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@finops/ui/primitives";
+import type { RecordRef } from "../../app/copilot-record";
 import type { CopilotModel, RunMode } from "../../lib/copilot-api";
 import { navigate } from "../../lib/router";
+import { ContextChip } from "./ContextChip";
 
 export interface CopilotComposerProps {
   text: string;
@@ -36,6 +38,9 @@ export interface CopilotComposerProps {
    * upload does, then attached for Copilot. */
   onAddDocument: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
+  /** The record the person has open, sent with the message as context. */
+  context?: RecordRef | null;
+  onRemoveContext?: () => void;
   onSubmit: () => void;
   onStop: () => void;
 }
@@ -67,6 +72,8 @@ export function CopilotComposer({
   onAttach,
   onAddDocument,
   onRemoveAttachment,
+  context = null,
+  onRemoveContext = () => undefined,
   onSubmit,
   onStop,
 }: CopilotComposerProps): React.JSX.Element {
@@ -102,6 +109,7 @@ export function CopilotComposer({
           Enter to send <span>·</span> Shift + Enter for a new line
         </span>
       </div>
+      {context ? <ContextChip record={context} disabled={busy} onRemove={onRemoveContext} /> : null}
       {attachments.length > 0 ? (
         <div className="lm-composer-attachments" aria-label="Attached files">
           {attachments.map((file) => (
