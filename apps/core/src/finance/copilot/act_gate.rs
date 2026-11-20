@@ -648,6 +648,75 @@ async fn replay_from_receipt(
     })
 }
 
+/// What a journal dispatch under one execution identity left behind, read from
+/// its `journal.post` receipt (the only record that a journal was written).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostRecord {
+    /// A journal was posted under this identity.
+    Posted,
+    /// The post was recorded but is neither a success nor a refusal (received or
+    /// ambiguous): it may have landed, so only a replay under the same identity
+    /// can settle it.
+    Unsettled,
+    /// Nothing was posted and nothing can be: no post was recorded (the write was
+    /// held, refused or failed before it), or the recorded post was denied or
+    /// failed. The identity's recorded outcome is spent.
+    NotPosted,
+}
+
+/// What a durable journal dispatch posted, whoever ran it and however its caller
+/// saw it end. A caller that retries under a fresh identity after a refusal asks
+/// this first, so it never posts again beside a journal that landed on a run it
+/// did not see finish.
+pub async fn journal_post_record(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    execution_id: Uuid,
+) -> Result<PostRecord, PersistenceError> {
+    let fctx = match resolve_lane(registry, ctx).await? {
+        Ok(fctx) => fctx,
+        Err(_) => return Ok(PostRecord::NotPosted),
+    };
+    let found = uow::peek_receipt(
+        registry,
+        &fctx,
+        crate::finance::copilot::grounding::JOURNAL_OPERATION,
+        &format!("copilot-act:{}:post", anchor_for(Some(execution_id))),
+    )
+    .await
+    .map_err(|e| PersistenceError::Storage(format!("{}:{}", e.code(), e.reason())))?;
+    Ok(match found.map(|f| f.receipt.state) {
+        Some(ReceiptState::Succeeded) => PostRecord::Posted,
+        Some(ReceiptState::Received | ReceiptState::Ambiguous) => PostRecord::Unsettled,
+        Some(ReceiptState::Denied | ReceiptState::Failed) | None => PostRecord::NotPosted,
+    })
+}
+
+/// Withdraw the approval a journal dispatch left waiting when its caller was not
+/// an eligible approver, so a person who is can run the write afresh instead of
+/// meeting a second, reject-only copy of it. Done as the person who asked, who
+/// may always revoke their own request; best effort, like every other revoke in
+/// this gate, because the approval expires on its own if this fails.
+pub async fn withdraw_held(
+    registry: &DbRegistry,
+    ctx: &TenantContext,
+    execution_id: Uuid,
+    approval_id: Uuid,
+) -> Result<(), PersistenceError> {
+    let Ok(fctx) = resolve_lane(registry, ctx).await? else {
+        return Ok(());
+    };
+    let _ = workflow_service::revoke_approval(
+        registry,
+        &fctx,
+        &format!("copilot-act:{}:withdraw", anchor_for(Some(execution_id))),
+        approval_id,
+        Some("the write was not run; another person can accept it".to_string()),
+    )
+    .await;
+    Ok(())
+}
+
 /// Submit one copilot journal tool payload through the governed chain.
 ///
 /// `tool` is the registry name that dispatched (`submit_journal_entry` or

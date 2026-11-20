@@ -264,6 +264,14 @@ fn a_cursor_this_module_did_not_write_is_refused() {
 // ---------------------------------------------------------------------------
 
 fn ctx_with(principal: Principal, capabilities: Vec<String>) -> ResolvedExecutionContext {
+    ctx_scoped(principal, vec!["ledger:read".to_string()], capabilities)
+}
+
+fn ctx_scoped(
+    principal: Principal,
+    scopes: Vec<String>,
+    capabilities: Vec<String>,
+) -> ResolvedExecutionContext {
     ResolvedExecutionContext::new(
         principal,
         Uuid::from_u128(1),
@@ -271,7 +279,7 @@ fn ctx_with(principal: Principal, capabilities: Vec<String>) -> ResolvedExecutio
         Uuid::from_u128(3),
         Uuid::from_u128(4),
         "FINANCE_MANAGER".to_string(),
-        vec!["ledger:read".to_string()],
+        scopes,
         capabilities,
         None,
         ResolvedRoute::PoolSchema("tenant_x".into()),
@@ -534,6 +542,40 @@ fn a_held_ai_approval_is_reject_only_with_ask_copilot() {
 }
 
 #[test]
+fn a_held_ai_approval_is_a_row_only_for_a_member_who_may_see_that_write() {
+    // Requirement 6.4 governs the whole row, not just the link to Copilot. A
+    // private memory note is the owner's alone (no recorded decision names the
+    // caller here), and a tax write needs tax:read.
+    let memory = approval_row(
+        "agent.memory.record",
+        Some("copilot:abc"),
+        Some("MCP"),
+        (None, None),
+    );
+    assert!(approval_candidate(&caller(), memory, &eligible(), &facts()).is_none());
+
+    let tax = || {
+        approval_row(
+            "tax.registration.enable",
+            Some("copilot:abc"),
+            Some("MCP"),
+            (None, None),
+        )
+    };
+    assert!(
+        approval_candidate(&caller(), tax(), &eligible(), &facts()).is_none(),
+        "ledger:read alone does not show a tax write"
+    );
+    let tax_reader = ctx_scoped(
+        Principal::User(Uuid::from_u128(7)),
+        vec!["tax:read".to_string()],
+        vec!["journal:adjust".to_string()],
+    );
+    let row = approval_candidate(&tax_reader, tax(), &eligible(), &facts()).expect("a row");
+    assert!(matches!(row.item.decide, Decide::RejectOnly { .. }));
+}
+
+#[test]
 fn the_held_ai_reference_decides_not_the_channel() {
     // A request that merely borrows the AI reference is made un-approvable, never
     // approvable, and is not offered to Copilot as an AI action.
@@ -714,20 +756,24 @@ fn run(
 #[test]
 fn an_automatic_run_is_a_task_only_when_it_needs_a_person() {
     use ProposalStatus::{Expired, Pending};
+    // The fixture's draft expires at(100); the sweeper has not run yet.
+    let before = at(50);
     assert_eq!(
-        attention(&run(
-            RunStatus::AwaitingApproval,
-            Some((Pending, None)),
-            None
-        )),
+        attention(
+            &run(RunStatus::AwaitingApproval, Some((Pending, None)), None),
+            before
+        ),
         Some(Attention::Awaiting)
     );
     assert_eq!(
-        attention(&run(RunStatus::Failed, None, Some("interrupted"))),
+        attention(&run(RunStatus::Failed, None, Some("interrupted")), before),
         Some(Attention::Failed)
     );
     assert_eq!(
-        attention(&run(RunStatus::Completed, Some((Expired, None)), None)),
+        attention(
+            &run(RunStatus::Completed, Some((Expired, None)), None),
+            before
+        ),
         Some(Attention::Expired)
     );
     for quiet in [
@@ -736,8 +782,26 @@ fn an_automatic_run_is_a_task_only_when_it_needs_a_person() {
         run(RunStatus::Cancelled, Some((Expired, None)), None),
         run(RunStatus::AwaitingApproval, Some((Expired, None)), None),
     ] {
-        assert_eq!(attention(&quiet), None, "{:?}", quiet.status);
+        assert_eq!(attention(&quiet, before), None, "{:?}", quiet.status);
     }
+}
+
+#[test]
+fn a_pending_draft_past_its_expiry_is_expired_not_approvable() {
+    let pending = run(
+        RunStatus::AwaitingApproval,
+        Some((ProposalStatus::Pending, None)),
+        None,
+    );
+    // The draft's expiry is at(100): up to it Approve can win, from it on it
+    // cannot, whether or not the sweeper has marked the proposal yet.
+    assert_eq!(attention(&pending, at(99)), Some(Attention::Awaiting));
+    assert_eq!(attention(&pending, at(100)), Some(Attention::Expired));
+    assert_eq!(attention(&pending, at(500)), Some(Attention::Expired));
+
+    let mut no_expiry = pending;
+    no_expiry.proposal.as_mut().unwrap().expires_at = None;
+    assert_eq!(attention(&no_expiry, at(500)), Some(Attention::Awaiting));
 }
 
 #[test]

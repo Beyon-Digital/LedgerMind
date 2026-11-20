@@ -159,15 +159,30 @@ impl ForwardOutcome {
 }
 
 impl GateResult {
-    /// Did this submission post the write or put it in front of a person? That
-    /// is what settles an accepted suggestion: a scope refusal, a policy or
-    /// authority denial, a failure and a committed-but-unconfirmed result all
-    /// leave it open, so a retry under the same execution replays the recorded
-    /// outcome.
+    /// Did this submission post the write? That is what settles an accepted
+    /// suggestion. A scope refusal, a policy or authority denial, a failure, a
+    /// hold for an approver who is someone else and a committed-but-unconfirmed
+    /// result all leave it open: nothing posted, so a person who can must be able
+    /// to accept it again.
     pub fn settles_suggestion(&self) -> bool {
         self.submitted
             && !self.authorization_denied
-            && (self.held.is_some() || self.status.as_ref().is_some_and(|s| s.success))
+            && self.held.is_none()
+            && self.status.as_ref().is_some_and(|s| s.success)
+    }
+
+    /// Was the write submitted to the gate and left unposted by a verdict the
+    /// gate records as final: refused, failed or held? The gate replays such a
+    /// verdict, to its own actor only, instead of judging again, so a retry has
+    /// to run under a new execution identity. A committed-but-unconfirmed result
+    /// is not final (the write may have landed), nor is a scope refusal, which
+    /// recorded nothing.
+    pub fn is_final_refusal(&self) -> bool {
+        self.submitted
+            && !self.settles_suggestion()
+            && (self.authorization_denied
+                || self.held.is_some()
+                || self.status.as_ref().is_some_and(|s| !s.success))
     }
 
     fn denied() -> Self {
@@ -481,3 +496,6 @@ async fn committed_execution_version(
     .await
     .map_err(CopilotStoreError::Persistence)
 }
+
+#[cfg(test)]
+mod tests;

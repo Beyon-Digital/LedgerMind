@@ -194,6 +194,7 @@ pub async fn read_suggestions(
 pub struct SuggestionLock {
     tx: sea_orm::DatabaseTransaction,
     suggestion: Suggestion,
+    attempt: i32,
 }
 
 impl SuggestionLock {
@@ -202,10 +203,44 @@ impl SuggestionLock {
         &self.suggestion
     }
 
+    /// How many accept attempts have been spent on it: the gate's record of
+    /// each is final, so the next attempt runs under the next identity.
+    pub fn attempt(&self) -> i32 {
+        self.attempt
+    }
+
+    /// Record that the attempt just made did not post and cannot be replayed
+    /// into a post (it was refused, failed or held for someone else), and release
+    /// the lock. The suggestion stays `PENDING`; the next accept, by anyone, is a
+    /// new attempt rather than a replay of the recorded refusal.
+    pub async fn attempt_spent(self) -> Result<()> {
+        let SuggestionLock { tx, suggestion, .. } = self;
+        let id = suggestion
+            .id
+            .ok_or_else(|| storage_err("locked suggestion has no id"))?;
+        let moved = crate::db::observe::execute(
+            &tx,
+            Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE ai_suggestions SET accept_attempt = accept_attempt + 1 \
+                 WHERE id = $1::uuid AND status = 'PENDING'"
+                    .to_string(),
+                [id.to_string().into()],
+            ),
+        )
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        if moved != 1 {
+            return Err(storage_err("suggestion was decided while locked"));
+        }
+        tx.commit().await.map_err(db_err)
+    }
+
     /// Move the locked suggestion `PENDING` to `ACCEPTED` and release the lock.
     /// Refused if it is no longer pending, which cannot happen under the lock.
     pub async fn accepted(self) -> Result<()> {
-        let SuggestionLock { tx, suggestion } = self;
+        let SuggestionLock { tx, suggestion, .. } = self;
         let id = suggestion
             .id
             .ok_or_else(|| storage_err("locked suggestion has no id"))?;
@@ -260,17 +295,24 @@ pub async fn lock_suggestion(
         Statement::from_sql_and_values(
             DbBackend::Postgres,
             format!(
-                "SELECT {SUGGESTION_COLUMNS} FROM ai_suggestions WHERE id = $1::uuid FOR UPDATE"
+                "SELECT {SUGGESTION_COLUMNS}, accept_attempt FROM ai_suggestions \
+                 WHERE id = $1::uuid FOR UPDATE"
             ),
             [id.to_string().into()],
         ),
     )
     .await
     .map_err(db_err)?;
-    row.as_ref()
-        .map(suggestion_from_row)
-        .transpose()
-        .map(|found| found.map(|suggestion| SuggestionLock { tx, suggestion }))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let suggestion = suggestion_from_row(&row)?;
+    let attempt: i32 = row.try_get("", "accept_attempt").map_err(db_err)?;
+    Ok(Some(SuggestionLock {
+        tx,
+        suggestion,
+        attempt,
+    }))
 }
 
 /// Default bound on the pending-suggestions feed.

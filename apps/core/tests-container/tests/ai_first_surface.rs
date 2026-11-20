@@ -103,6 +103,8 @@ async fn surface_examples_hold_against_real_postgres() {
     cases::only_a_person_with_copilot_write_can_reject(reg, &world).await;
     cases::a_reject_replays_under_its_key(reg, &world).await;
     cases::racing_accepts_and_rejects_never_split(reg, &world).await;
+    cases::a_refused_accept_leaves_the_suggestion_for_the_next_person_who_can(reg, &world).await;
+    cases::an_accept_settles_the_suggestion_only_when_the_journal_posted(reg, &world).await;
     cases::reading_needs_you_writes_nothing(reg, &world).await;
     harness.shutdown().await;
 }

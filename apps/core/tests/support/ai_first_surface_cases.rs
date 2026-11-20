@@ -1580,6 +1580,26 @@ fn separation_of_duties_policy() -> NewPolicySet {
     }
 }
 
+/// A set under which every journal needs an approver who can adjust journals.
+fn adjusters_only_policy() -> NewPolicySet {
+    NewPolicySet {
+        name: presets::review_everything().name,
+        description: None,
+        default_effect: PolicyEffect::RequireApproval,
+        rules: vec![NewPolicyRule {
+            rule_key: "journals-need-an-adjuster".into(),
+            name: "A journal needs a person who can adjust journals".into(),
+            ordinal: 1,
+            effect: PolicyEffect::RequireApproval,
+            condition: json!([{"op": "command_in", "values": ["journal.post"]}]),
+            approval_spec: Some(
+                json!({"kind": "capability", "capability": "journal:adjust", "quorum": 1, "sod": "none"}),
+            ),
+        }],
+        activate: true,
+    }
+}
+
 async fn restore_routine(reg: &DbRegistry, world: &World) {
     install_policy(
         reg,
@@ -1721,6 +1741,14 @@ pub async fn p9_held_ai_approvals_are_not_approvable(
             let (items, _) = needs_you_all(reg, world, *who, 7).await;
             let key = format!("approval:{id}");
             let rows: Vec<&Json> = items.iter().filter(|i| i["key"] == json!(key)).collect();
+            if *who == Who::Blind {
+                // No `ledger:read`: the activity log's visibility rule decides
+                // the whole row (requirement 6.4), so the held journal, its
+                // lines and its rule are not shown to this member at all.
+                assert!(rows.is_empty(), "{kind:?}: shown without ledger:read");
+                assert!(item_for(&items, &format!("work_item:{work_item}")).is_none());
+                continue;
+            }
             assert_eq!(rows.len(), 1, "{kind:?} by {who:?}: listed once");
             let decide = &rows[0]["decide"];
             let requester_under_sod = *kind == Held::ChatSod && *who == Who::Owner;
@@ -1732,16 +1760,11 @@ pub async fn p9_held_ai_approvals_are_not_approvable(
                 assert_eq!(decide["why"], json!(needs_you::HELD_AI_WHY));
                 assert_eq!(decide["reject"]["via"], json!("workflow.approval.decide"));
                 assert_eq!(decide["reject"]["id"], json!(id.to_string()));
-                // Ask Copilot is offered to a member who may read the ledger.
-                if *who == Who::Blind {
-                    assert!(decide["ask_copilot"].is_null(), "{decide}");
-                } else {
-                    assert_eq!(
-                        decide["ask_copilot"],
-                        json!({"kind": "ai_action", "id": id.to_string()}),
-                        "{decide}"
-                    );
-                }
+                assert_eq!(
+                    decide["ask_copilot"],
+                    json!({"kind": "ai_action", "id": id.to_string()}),
+                    "{decide}"
+                );
             }
             assert!(
                 item_for(&items, &format!("work_item:{work_item}")).is_none(),
@@ -2193,7 +2216,15 @@ struct Pending {
 }
 
 async fn suggest(reg: &DbRegistry, world: &World, units: u64) -> Pending {
-    let body = payload(units.clamp(1, CAP_UNITS), OPEN_A, "1000", "4000");
+    suggest_body(
+        reg,
+        world,
+        payload(units.clamp(1, CAP_UNITS), OPEN_A, "1000", "4000"),
+    )
+    .await
+}
+
+async fn suggest_body(reg: &DbRegistry, world: &World, body: Json) -> Pending {
     let tag = body["description"].as_str().unwrap().to_string();
     let saved = copilot_store::save_suggestion(
         reg,
@@ -2231,17 +2262,45 @@ async fn journals_for(reg: &DbRegistry, world: &World, tag: &str) -> i64 {
     .await
 }
 
-/// A held approval or a posted journal exists for this suggestion's gate run.
+/// A held approval or a posted journal exists for this suggestion's gate run, under
+/// any of the attempts the accept has spent or is on.
 async fn gate_ran(reg: &DbRegistry, world: &World, p: &Pending) -> bool {
-    let exec = suggestions::execution_id(&world.owner.ctx.tenant_id().to_string(), p.id);
     journals_for(reg, world, &p.tag).await > 0
         || count(
             reg,
             world,
-            &format!("approvals WHERE proposal_ref = 'copilot:{exec}'"),
+            &format!("approvals WHERE {}", accept_refs(reg, world, p).await),
         )
         .await
             > 0
+}
+
+/// The approvals' `proposal_ref` filter naming every attempt the accept of this
+/// suggestion has made so far.
+async fn accept_refs(reg: &DbRegistry, world: &World, p: &Pending) -> String {
+    let tenant = world.owner.ctx.tenant_id().to_string();
+    let attempts = attempts_spent(reg, world, p.id).await;
+    let refs: Vec<String> = (0..=attempts)
+        .map(|attempt| {
+            let exec = suggestions::execution_id(&tenant, p.id, attempt as i32);
+            format!("'copilot:{exec}'")
+        })
+        .collect();
+    format!("proposal_ref IN ({})", refs.join(","))
+}
+
+/// How many accept attempts have been spent on a suggestion.
+async fn attempts_spent(reg: &DbRegistry, world: &World, id: Uuid) -> i64 {
+    json_rows(
+        reg,
+        &format!(
+            "SELECT accept_attempt FROM \"{}\".ai_suggestions WHERE id = '{id}'",
+            world.env.schema
+        ),
+    )
+    .await[0]["accept_attempt"]
+        .as_i64()
+        .unwrap()
 }
 
 /// One accept or reject, as a person. Returns what the call answered.
@@ -2412,6 +2471,192 @@ pub async fn p10_suggestion_lifecycle(reg: &Arc<DbRegistry>, world: &World, case
     }
 }
 
+/// An accept that did not post leaves the suggestion pending for the next
+/// person who can accept it. The gate replays a recorded refusal, or a hold, to
+/// the person who met it and to no one else, so each such attempt is spent and
+/// the next accept, by the same person once the cause is fixed or by a
+/// colleague with the authority, is a real new attempt that posts.
+pub async fn a_refused_accept_leaves_the_suggestion_for_the_next_person_who_can(
+    reg: &Arc<DbRegistry>,
+    world: &World,
+) {
+    let engine = core_lib::copilot::engine_for(reg.clone());
+    // Every journal needs an approver who can adjust journals, and a clerk is
+    // not one: the clerk's accept is held for someone who is, and does not post.
+    install_policy(reg, world, adjusters_only_policy()).await;
+    let s = suggest(reg, world, 1_100).await;
+
+    let refused = engine
+        .accept_suggestion(&world.clerk.tctx, s.id)
+        .await
+        .expect("a refusal is an answer");
+    assert!(!refused.settles_suggestion(), "{refused:?}");
+    assert!(refused.is_final_refusal(), "{refused:?}");
+    assert_eq!(suggestion_status(reg, world, s.id).await, "PENDING");
+    assert_eq!(journals_for(reg, world, &s.tag).await, 0);
+    assert_eq!(attempts_spent(reg, world, s.id).await, 1);
+    // The refused attempt leaves no approval waiting beside the suggestion.
+    assert_eq!(
+        count(
+            reg,
+            world,
+            &format!(
+                "approvals WHERE state = 'REQUESTED' AND {}",
+                accept_refs(reg, world, &s).await
+            ),
+        )
+        .await,
+        0,
+        "a held write was left waiting"
+    );
+    let (items, _) = needs_you_all(reg, world, Who::Manager, 50).await;
+    assert!(
+        item_for(&items, &format!("suggestion:{}", s.id)).is_some(),
+        "the suggestion left Needs you"
+    );
+
+    // A colleague with the authority accepts it: a new attempt, not the clerk's
+    // recorded refusal and not a cross-actor refusal.
+    let posted = engine
+        .accept_suggestion(&world.manager.tctx, s.id)
+        .await
+        .expect("the manager's accept");
+    assert!(posted.settles_suggestion(), "{posted:?}");
+    assert_eq!(suggestion_status(reg, world, s.id).await, "ACCEPTED");
+    assert_eq!(journals_for(reg, world, &s.tag).await, 1);
+    assert_eq!(attempts_spent(reg, world, s.id).await, 1);
+    let again = engine.accept_suggestion(&world.owner.tctx, s.id).await;
+    assert!(
+        matches!(again, Err(CopilotFailure::SuggestionNotPending(ref st)) if st == "ACCEPTED"),
+        "{again:?}"
+    );
+    assert_eq!(journals_for(reg, world, &s.tag).await, 1);
+
+    restore_routine(reg, world).await;
+
+    // The same person can try again after a refusal: a failed accept is not a
+    // final answer for them either.
+    let bad = suggest_body(reg, world, payload(500, OPEN_A, "9999", "4000")).await;
+    for round in 1..=2 {
+        let failed = engine
+            .accept_suggestion(&world.owner.tctx, bad.id)
+            .await
+            .expect("a failure is an answer");
+        assert!(!failed.settles_suggestion(), "round {round}: {failed:?}");
+        assert_eq!(suggestion_status(reg, world, bad.id).await, "PENDING");
+        assert_eq!(journals_for(reg, world, &bad.tag).await, 0);
+        let spent = attempts_spent(reg, world, bad.id).await;
+        assert!(spent >= round, "round {round}: {spent} attempts spent");
+    }
+}
+
+/// A suggestion becomes `ACCEPTED` exactly when its journal posted. A policy
+/// denial, a gate failure, an authority refusal, a hold for another approver
+/// and a refusal for want of scope each leave it `PENDING`, with no journal, so
+/// it stays in Needs you and can be accepted again; and what posted is never
+/// left pending.
+pub async fn an_accept_settles_the_suggestion_only_when_the_journal_posted(
+    reg: &Arc<DbRegistry>,
+    world: &World,
+) {
+    let engine = core_lib::copilot::engine_for(reg.clone());
+    // (label, journal, who accepts, must it post?). The clerk's accept runs under a
+    // policy that needs an approver who can adjust journals.
+    let variants = [
+        (
+            "posts",
+            payload(1_200, OPEN_A, "1000", "4000"),
+            Who::Owner,
+            Some(true),
+        ),
+        (
+            "dated in a closed period",
+            payload(1_201, jr::CLOSED_DATE, "1000", "4000"),
+            Who::Owner,
+            Some(false),
+        ),
+        (
+            "an account that does not exist",
+            payload(1_202, OPEN_A, "9999", "4000"),
+            Who::Owner,
+            Some(false),
+        ),
+        (
+            "a member who cannot adjust journals",
+            payload(1_203, OPEN_A, "1000", "4000"),
+            Who::Clerk,
+            Some(false),
+        ),
+        (
+            "no ledger scope",
+            payload(1_204, OPEN_A, "1000", "4000"),
+            Who::Blind,
+            Some(false),
+        ),
+        (
+            "over the cap, by the owner",
+            payload(CAP_UNITS + 1_205, OPEN_A, "1000", "4000"),
+            Who::Owner,
+            None,
+        ),
+        (
+            "over the cap, by a manager",
+            payload(CAP_UNITS + 1_206, OPEN_A, "1000", "4000"),
+            Who::Manager,
+            None,
+        ),
+    ];
+    for (label, body, who, must_post) in variants {
+        let s = suggest_body(reg, world, body).await;
+        let adjusters_only = label == "a member who cannot adjust journals";
+        if adjusters_only {
+            install_policy(reg, world, adjusters_only_policy()).await;
+        }
+        let result = engine
+            .accept_suggestion(&world.member(who).tctx, s.id)
+            .await
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        if adjusters_only {
+            restore_routine(reg, world).await;
+        }
+        let status = suggestion_status(reg, world, s.id).await;
+        let journals = journals_for(reg, world, &s.tag).await;
+        assert_eq!(
+            result.settles_suggestion(),
+            journals == 1,
+            "{label}: settles={} but {journals} journals ({result:?})",
+            result.settles_suggestion()
+        );
+        assert_eq!(
+            status,
+            if journals == 1 { "ACCEPTED" } else { "PENDING" },
+            "{label}"
+        );
+        if let Some(post) = must_post {
+            assert_eq!(journals == 1, post, "{label}: {result:?}");
+        }
+        let (items, _) = needs_you_all(reg, world, Who::Manager, 50).await;
+        assert_eq!(
+            item_for(&items, &format!("suggestion:{}", s.id)).is_some(),
+            status == "PENDING",
+            "{label}: Needs you disagrees with {status}"
+        );
+        if status == "PENDING" && who != Who::Blind {
+            // Not stranded: nothing is waiting beside it that cannot be approved.
+            let stuck = count(
+                reg,
+                world,
+                &format!(
+                    "approvals WHERE state = 'REQUESTED' AND {}",
+                    accept_refs(reg, world, &s).await
+                ),
+            )
+            .await;
+            assert_eq!(stuck, 0, "{label}: approvals left waiting");
+        }
+    }
+}
+
 pub fn corpus_suggestions() -> Vec<SuggestionCase> {
     let call = |who, accept, target, slot, with_next| SuggestionCall {
         who,
@@ -2578,8 +2823,7 @@ pub async fn a_reject_replays_under_its_key(reg: &Arc<DbRegistry>, world: &World
 }
 
 /// Needs you for a member who sees nothing of the ledger still lists the
-/// suggestions and held approvals the workspace shows every member, and reading
-/// it writes nothing.
+/// suggestions the workspace shows every member, and reading it writes nothing.
 pub async fn reading_needs_you_writes_nothing(reg: &DbRegistry, world: &World) {
     let before = snapshot(reg, world).await;
     let approvals = count(reg, world, "approvals").await;

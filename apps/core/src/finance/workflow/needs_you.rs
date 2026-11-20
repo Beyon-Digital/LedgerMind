@@ -15,7 +15,10 @@
 //! created with it are one row, and a proposal and the held approval it produced
 //! are one row. A held AI approval is never offered for approval: nothing would
 //! run the write, so it is Reject only, with "Ask Copilot to do it" (requirement
-//! 2.9, [`approval::is_held_ai`]).
+//! 2.9, [`approval::is_held_ai`]). An AI approval is a row only for a member who
+//! may see that write, by the activity log's own visibility rule
+//! ([`activity::visible`], requirement 6.4): a private memory note is its
+//! owner's alone, a tax write needs `tax:read` and a ledger write `ledger:read`.
 //!
 //! The read is pure reads in the caller's tenant read transaction, a fixed
 //! number of statements whatever the number of items. Every source is read up to
@@ -476,11 +479,23 @@ pub enum Attention {
 
 /// Whether (and why) an automatic run is something a person should look at. A
 /// run that finished with nothing to decide, is still working or was cancelled
-/// is not a task.
-pub fn attention(run: &TriggerRunItem) -> Option<Attention> {
-    let proposal = run.proposal.as_ref().map(|p| p.status);
-    match (run.status, proposal) {
-        (RunStatus::AwaitingApproval, Some(ProposalStatus::Pending)) => Some(Attention::Awaiting),
+/// is not a task. A draft still `pending` after its expiry has lapsed, the
+/// sweeper not having marked it yet, is read as expired: offering Approve on it
+/// would be an action that cannot win (`resolve_proposal` decides only under
+/// `expires_at > now`, which is also how the chat-proposal source is read).
+pub fn attention(run: &TriggerRunItem, now: DateTime<Utc>) -> Option<Attention> {
+    let proposal = run.proposal.as_ref();
+    match (run.status, proposal.map(|p| p.status)) {
+        (RunStatus::AwaitingApproval, Some(ProposalStatus::Pending)) => {
+            let lapsed = proposal
+                .and_then(|p| p.expires_at)
+                .is_some_and(|expires| expires <= now);
+            Some(if lapsed {
+                Attention::Expired
+            } else {
+                Attention::Awaiting
+            })
+        }
         (RunStatus::Failed, _) => Some(Attention::Failed),
         (RunStatus::Completed, Some(ProposalStatus::Expired)) => Some(Attention::Expired),
         _ => None,
@@ -658,15 +673,22 @@ fn approval_candidate(
     let kind = approval_kind(&row);
     let held_ai = approval::is_held_ai(&row);
     let id = row.approval_id.to_string();
-    // Copilot can be opened on an AI write the caller may see (the activity
-    // log's visibility rule), and on a bill by its id.
-    let ai_action = (ai
-        && activity::visible(
+    // The activity log's visibility rule (requirement 6.4) governs the whole
+    // row, not only the link to Copilot: a held private memory note, or a tax
+    // write held for a member without `tax:read`, reads (summary, detail, rule)
+    // and can be rejected only by someone who may see it.
+    if ai
+        && !activity::visible(
             ctx,
             &row.operation,
             decision.map_or(&Value::Null, |d| &d.principal),
-        ))
-    .then(|| RecordRef {
+        )
+    {
+        return None;
+    }
+    // Copilot can be opened on an AI write (visible, checked above) and on a bill
+    // by its id.
+    let ai_action = ai.then(|| RecordRef {
         kind: "ai_action".into(),
         id: id.clone(),
     });
@@ -1128,7 +1150,7 @@ async fn candidates(
                 .await
                 .map_err(|e| dependency("trigger_runs", e))?
             {
-                if let Some(state) = attention(&run) {
+                if let Some(state) = attention(&run, now) {
                     out.push(trigger_candidate(run, state));
                 }
             }

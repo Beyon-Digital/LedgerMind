@@ -39,15 +39,19 @@ pub const OP_REJECT: &str = "agent.suggestion.reject";
 /// The scope that decides a suggestion, as the accept route requires it.
 pub const DECIDE_SCOPE: &str = "copilot:write";
 
-/// The execution identity of accepting one suggestion: a name-based UUID over
-/// the workspace and the suggestion, so every accept of that suggestion, from
-/// any tab, any retry or any member, anchors the gate's request nonce and
-/// idempotency keys (`copilot-act:{anchor}:request|decide|post`) on the same
-/// value and replays one run instead of posting twice. Derived with the same
-/// SHA-256 truncation the other deterministic identities use.
-pub fn execution_id(tenant_id: &str, suggestion_id: Uuid) -> Uuid {
+/// The execution identity of one accept attempt on a suggestion: a name-based
+/// UUID over the workspace, the suggestion and the number of attempts already
+/// spent. Every accept that finds the same count, from any tab, any retry or any
+/// member, anchors the gate's request nonce and idempotency keys
+/// (`copilot-act:{anchor}:request|decide|post`) on the same value and replays one
+/// run instead of posting twice. An attempt that did not post is spent and the
+/// count moves on, because the gate replays a recorded refusal or failure rather
+/// than judging again and answers only the actor who made it. Derived with the
+/// same SHA-256 truncation the other deterministic identities use.
+pub fn execution_id(tenant_id: &str, suggestion_id: Uuid, attempt: i32) -> Uuid {
     let hash = digest::sha256(
-        format!("ledgermind/copilot/suggestion-accept/v1\0{tenant_id}:{suggestion_id}").as_bytes(),
+        format!("ledgermind/copilot/suggestion-accept/v2\0{tenant_id}:{suggestion_id}:{attempt}")
+            .as_bytes(),
     );
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&hash[..16]);

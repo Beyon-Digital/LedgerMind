@@ -23,7 +23,7 @@ use crate::copilot::modules::{self, ChatModule, ReconciliationModule, Suggestion
 use crate::copilot::store;
 use crate::copilot::suggestions;
 use crate::db::DbRegistry;
-use crate::finance::copilot::act_gate::Origin;
+use crate::finance::copilot::act_gate::{self, Origin, PostRecord};
 
 /// The advisory suggestion kinds the engine can produce.
 pub const SUGGESTION_TYPE_CATEGORIZATION: &str = "CATEGORIZATION";
@@ -175,12 +175,20 @@ impl CopilotEngine {
     /// suggestion's row is locked for the whole call ([`store::SuggestionLock`]),
     /// so a second accept, from any person, waits and then finds it decided, and
     /// a reject waits and then finds it accepted. One that is not `PENDING` is
-    /// refused before anything is submitted. The gate runs under
-    /// [`suggestions::execution_id`], so a retry after a crash replays the first
-    /// gate run rather than posting again; only then does the suggestion move
-    /// `PENDING` to `ACCEPTED`, on a result that posted the journal or put it in
-    /// front of a person. A denied, failed or unconfirmed result leaves it
-    /// `PENDING`, so a retry replays the recorded outcome and settles the status.
+    /// refused before anything is submitted.
+    ///
+    /// The gate runs under [`suggestions::execution_id`] for the attempt the row
+    /// has reached, so a retry after a crash replays that run rather than
+    /// posting again; the suggestion moves `PENDING` to `ACCEPTED` only when the
+    /// journal posted. Any other result leaves it `PENDING` and open to the next
+    /// person who can accept it. The gate replays a recorded refusal or failure,
+    /// and a held write, to the actor who made it and no one else, so an attempt
+    /// the gate has closed that way is spent: the count on the row moves on and
+    /// the next accept is a new attempt, after a period is reopened or by an
+    /// authorised colleague. A committed-but-unconfirmed result is not spent,
+    /// since the journal may have landed, and a later accept replays it. A write
+    /// held for an approver the caller was not is withdrawn, so no second,
+    /// reject-only copy of it waits beside the suggestion.
     pub async fn accept_suggestion(
         &self,
         ctx: &TenantContext,
@@ -204,6 +212,7 @@ impl CopilotEngine {
             )));
         }
 
+        let execution = suggestions::execution_id(&ctx.tenant_id, suggestion_id, lock.attempt());
         let action = build_journal_entry_action(&suggestion);
         let result = command_gate::submit(
             &self.registry,
@@ -211,7 +220,7 @@ impl CopilotEngine {
             action,
             CAPABILITY_SUGGESTION,
             None,
-            Some(suggestions::execution_id(&ctx.tenant_id, suggestion_id)),
+            Some(execution),
             Origin::Human,
         )
         .await
@@ -219,6 +228,29 @@ impl CopilotEngine {
 
         if result.settles_suggestion() {
             lock.accepted().await.map_err(CopilotFailure::Store)?;
+            return Ok(result);
+        }
+        if !result.is_final_refusal() {
+            return Ok(result);
+        }
+        // The record of the post, not the caller's view of the run, decides
+        // whether the attempt is spent: a refusal the caller saw can sit on top
+        // of a journal that landed under this identity on a run cut short, and
+        // spending that attempt would post it twice.
+        let record = act_gate::journal_post_record(&self.registry, ctx, execution)
+            .await
+            .map_err(|e| CopilotFailure::Store(CopilotStoreError::Persistence(e)))?;
+        match record {
+            PostRecord::Posted => lock.accepted().await.map_err(CopilotFailure::Store)?,
+            PostRecord::Unsettled => {}
+            PostRecord::NotPosted => {
+                if let Some(held) = result.held.as_ref().and_then(|h| h.approval_id) {
+                    act_gate::withdraw_held(&self.registry, ctx, execution, held)
+                        .await
+                        .map_err(|e| CopilotFailure::Store(CopilotStoreError::Persistence(e)))?;
+                }
+                lock.attempt_spent().await.map_err(CopilotFailure::Store)?;
+            }
         }
         Ok(result)
     }
