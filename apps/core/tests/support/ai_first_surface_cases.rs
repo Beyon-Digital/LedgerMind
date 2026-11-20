@@ -2928,6 +2928,9 @@ pub enum Attempt {
     Expired,
     /// Held, then the requester withdraws it.
     Withdrawn,
+    /// Allowed, then its staged command does not commit and the gate revokes
+    /// the approval with its reason: a failed write, not a withdrawn request.
+    DidNotCommit,
     /// Held, then approved by the service-level decision that predates the
     /// executor guard: nothing runs it.
     ApprovedBeforeGuard,
@@ -2936,6 +2939,9 @@ pub enum Attempt {
     Refused(u8),
     /// An account that does not exist: the write fails.
     Failed,
+    /// A call of the ungated mutation tool at this index (modulo the list),
+    /// which leaves an audit row and nothing else.
+    Tool(u8),
 }
 
 /// What the log must say about one entry an attempt left.
@@ -2960,6 +2966,17 @@ fn expire_sql(world: &World, id: Uuid, state: &str) -> String {
         "UPDATE \"{}\".approvals SET state = '{state}', decided_at = now(), \
          row_version = row_version + 1 WHERE approval_id = '{id}'",
         world.env.schema
+    )
+}
+
+/// The revocation the gate records for a staged command that did not commit:
+/// the state and the reason the gate itself writes.
+fn not_committed_sql(world: &World, id: Uuid) -> String {
+    format!(
+        "UPDATE \"{}\".approvals SET state = 'REVOKED', decided_at = now(), \
+         decision_reason = '{}', row_version = row_version + 1 WHERE approval_id = '{id}'",
+        world.env.schema,
+        act_gate::NOT_COMMITTED_REASON
     )
 }
 
@@ -3060,6 +3077,32 @@ pub async fn run_attempt(
                 "held",
                 "Held and waiting",
             )]
+        }
+        Attempt::Tool(index) => {
+            let tools = core_lib::copilot::tools::UNGATED_MUTATION_TOOLS;
+            let tool = tools[index as usize % tools.len()];
+            let id = fabricate_tool_call(
+                reg,
+                world,
+                tool,
+                world.env.ctx.tenant_id(),
+                world.owner.user,
+            )
+            .await;
+            vec![LogExpect {
+                key: format!("tool:{id}"),
+                outcome: "changed_without_review",
+                kind: "tool",
+                words: "Changed without review",
+            }]
+        }
+        Attempt::DidNotCommit => {
+            let id = hold(reg, world, Held::Rest, 6_000 + tag.len() as u64).await;
+            reg.tenant_pool
+                .execute_unprepared(&not_committed_sql(world, id))
+                .await
+                .expect("the gate revokes the approval of a write that did not commit");
+            vec![approval(id, "failed", "Failed")]
         }
         Attempt::Rejected
         | Attempt::Expired
@@ -3195,10 +3238,12 @@ fn at_of(item: &Json) -> chrono::DateTime<chrono::Utc> {
 
 /// Property 18: activity entries. For generated attempt sequences (identical and
 /// distinct payloads; held, allowed, denied, approved, rejected, expired,
-/// withdrawn, failed, undone and approved before the guard), each approval
+/// withdrawn, not committed, failed, undone and approved before the guard, and
+/// ungated tool calls), each approval
 /// appears exactly once with the mapped outcome and words, each approval-less
 /// decision exactly once flagged grouped with "Identical attempts are shown
-/// once", filters return exactly the matching subset of the unfiltered log, and
+/// once", each ungated tool call exactly once as "Changed without review",
+/// filters return exactly the matching subset of the unfiltered log, and
 /// paging (any page size, any chunk size, any scan budget) concatenates to the
 /// unpaged log with no duplicate or gap, newest first. Reading writes nothing.
 pub async fn p18_activity_entries(reg: &DbRegistry, world: &World, case: &LogCase) {
@@ -3255,10 +3300,10 @@ pub async fn p18_activity_entries(reg: &DbRegistry, world: &World, case: &LogCas
         assert_eq!(item["grouped"], json!(grouped), "{item}");
         assert_eq!(
             item["note"],
-            if grouped {
-                json!("Identical attempts are shown once")
-            } else {
-                Json::Null
+            match want.kind {
+                "decision" => json!("Identical attempts are shown once"),
+                "tool" => json!("Outcome not recorded"),
+                _ => Json::Null,
             },
             "{item}"
         );
@@ -3639,9 +3684,12 @@ pub fn corpus_log() -> Vec<LogCase> {
                 Attempt::Undone,
                 Attempt::ReversedByHand,
                 Attempt::ApprovedByPerson,
+                Attempt::Tool(0),
                 Attempt::Held(0),
                 Attempt::Held(0),
+                Attempt::Tool(1),
                 Attempt::Held(1),
+                Attempt::Tool(2),
             ],
             3,
             1,
@@ -3654,10 +3702,13 @@ pub fn corpus_log() -> Vec<LogCase> {
                 Attempt::Rejected,
                 Attempt::Expired,
                 Attempt::Withdrawn,
+                Attempt::DidNotCommit,
                 Attempt::ApprovedBeforeGuard,
                 Attempt::Refused(0),
                 Attempt::Refused(0),
+                Attempt::Tool(3),
                 Attempt::Refused(1),
+                Attempt::Tool(0),
                 Attempt::Failed,
             ],
             2,
@@ -3681,7 +3732,12 @@ pub fn corpus_log() -> Vec<LogCase> {
     }
     for i in 0..CHANNELS.len() {
         cases.push(case(
-            vec![Attempt::Allowed(Channel::Mcp), Attempt::Held(2)],
+            vec![
+                Attempt::Allowed(Channel::Mcp),
+                Attempt::Tool(1),
+                Attempt::Held(2),
+                Attempt::Tool(2),
+            ],
             5,
             4,
             3,
@@ -3692,7 +3748,7 @@ pub fn corpus_log() -> Vec<LogCase> {
         ));
     }
     cases.push(case(
-        vec![Attempt::Refused(2)],
+        vec![Attempt::Refused(2), Attempt::Tool(3)],
         1,
         1,
         2,

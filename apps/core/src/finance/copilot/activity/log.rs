@@ -53,6 +53,7 @@ use crate::db::{observe, DbRegistry};
 use crate::finance::authorization::ResolvedExecutionContext;
 use crate::finance::commands::error::CommandError;
 use crate::finance::commercial::documents::service as documents;
+use crate::finance::copilot::act_gate;
 use crate::finance::copilot::grounding::JOURNAL_OPERATION;
 use crate::finance::copilot::reach::registry as reach_registry;
 use crate::finance::copilot::readable;
@@ -190,13 +191,18 @@ struct ApprovalFacts<'a> {
     decided_by_policy: bool,
     /// Is the approval "done for you" ([`ELIGIBLE`])?
     eligible: bool,
+    /// Why the approval was decided or revoked, as recorded.
+    decision_reason: Option<&'a str>,
 }
 
 /// How one approval ended, from the rows alone (design, outcome mapping):
 ///
 /// - waiting: `REQUESTED` before its expiry is held, after it expired;
 /// - `EXPIRED` and `REVOKED` are expired (a withdrawn request reads
-///   "Withdrawn" in words);
+///   "Withdrawn" in words), except a `REVOKED` approval the gate revoked
+///   because its staged command did not commit
+///   ([`act_gate::NOT_COMMITTED_REASON`]): that write failed, and it was never
+///   consumed, so it has no receipt to say so;
 /// - `REJECTED` is rejected;
 /// - `APPROVED` and eligible is done on its own (the caller refines it by the
 ///   compensated state); approved and consumed by a succeeded receipt is
@@ -207,6 +213,7 @@ fn classify_approval(f: &ApprovalFacts<'_>) -> Outcome {
     match f.state {
         "REQUESTED" if f.now >= f.expires_at => Outcome::Expired,
         "REQUESTED" => Outcome::Held,
+        "REVOKED" if f.decision_reason == Some(act_gate::NOT_COMMITTED_REASON) => Outcome::Failed,
         "EXPIRED" | "REVOKED" => Outcome::Expired,
         "REJECTED" => Outcome::Rejected,
         "APPROVED" if f.eligible => Outcome::DoneOnItsOwn,
@@ -438,6 +445,7 @@ struct ApprovalRaw {
     step_policy: bool,
     step_user: Option<Uuid>,
     step_at: Option<DateTime<Utc>>,
+    decision_reason: Option<String>,
 }
 
 /// One recorded AI decision that has no approval.
@@ -521,7 +529,7 @@ async fn approvals_after(
                     COALESCE(pd.principal, 'null'::jsonb)::text AS decision_principal, \
                     pd.input_facts->>'agent_channel' AS channel, \
                     st.actor->>'kind' AS step_kind, st.actor->>'id' AS step_user, \
-                    st.decided_at AS step_at \
+                    st.decided_at AS step_at, a.decision_reason AS decision_reason \
              FROM approvals a \
              LEFT JOIN command_receipts r ON r.command_id = a.consumed_command_id \
              LEFT JOIN policy_decisions pd ON pd.entity_id = a.entity_id \
@@ -561,6 +569,7 @@ async fn approvals_after(
                     .and(step_user)
                     .and_then(|id| Uuid::parse_str(&id).ok()),
                 step_at: row.try_get("", "step_at")?,
+                decision_reason: row.try_get("", "decision_reason")?,
             })))
         })
         .collect()
@@ -808,6 +817,7 @@ async fn classify(
                     receipt_state: a.receipt_state.as_deref(),
                     decided_by_policy: a.step_policy,
                     eligible: eligible.contains(&a.approval_id),
+                    decision_reason: a.decision_reason.as_deref(),
                 });
                 let outcome = if base == Outcome::DoneOnItsOwn {
                     let target = target_of(&a.operation, a.source_id.as_deref(), &a.business_ids);
@@ -825,7 +835,7 @@ async fn classify(
                 } else {
                     base
                 };
-                (outcome, a.state == "REVOKED")
+                (outcome, outcome == Outcome::Expired && a.state == "REVOKED")
             }
             Raw::Decision(d) => (classify_decision(&d.outcome), false),
             Raw::Tool(_) => (Outcome::ChangedWithoutReview, false),

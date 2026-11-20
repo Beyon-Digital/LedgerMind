@@ -15,6 +15,7 @@ use crate::copilot::tools::{tool_specs, UNGATED_MUTATION_TOOLS};
 use crate::finance::authorization::{
     Principal, RequestChannel, ResolvedExecutionContext, ResolvedRoute,
 };
+use crate::finance::copilot::act_gate;
 
 fn context(scopes: &[&str]) -> ResolvedExecutionContext {
     ResolvedExecutionContext::new(
@@ -129,34 +130,43 @@ fn an_approval_ends_in_exactly_the_outcome_its_rows_say() {
             for receipt in [None, Some("SUCCEEDED"), Some("FAILED"), Some("DENIED")] {
                 for policy in [false, true] {
                     for eligible in [false, true] {
-                        let got = classify_approval(&ApprovalFacts {
-                            state,
-                            expires_at: if lapsed {
-                                now - Duration::seconds(1)
-                            } else {
-                                now + Duration::seconds(1)
-                            },
-                            now,
-                            receipt_state: receipt,
-                            decided_by_policy: policy,
-                            eligible,
-                        });
-                        let want = match (state, receipt, policy) {
-                            ("REQUESTED", _, _) if lapsed => Outcome::Expired,
-                            ("REQUESTED", _, _) => Outcome::Held,
-                            ("EXPIRED" | "REVOKED", _, _) => Outcome::Expired,
-                            ("REJECTED", _, _) => Outcome::Rejected,
-                            ("APPROVED", _, _) if eligible => Outcome::DoneOnItsOwn,
-                            ("APPROVED", Some("SUCCEEDED"), _) => Outcome::Approved,
-                            ("APPROVED", Some(_), _) => Outcome::Failed,
-                            ("APPROVED", None, true) => Outcome::Failed,
-                            ("APPROVED", None, false) => Outcome::ApprovedNotRun,
-                            _ => unreachable!("{state}"),
-                        };
-                        assert_eq!(
+                        for reason in [None, Some("revoked"), Some(act_gate::NOT_COMMITTED_REASON)]
+                        {
+                            let got = classify_approval(&ApprovalFacts {
+                                state,
+                                expires_at: if lapsed {
+                                    now - Duration::seconds(1)
+                                } else {
+                                    now + Duration::seconds(1)
+                                },
+                                now,
+                                receipt_state: receipt,
+                                decided_by_policy: policy,
+                                eligible,
+                                decision_reason: reason,
+                            });
+                            let want = match (state, receipt, policy) {
+                                ("REQUESTED", _, _) if lapsed => Outcome::Expired,
+                                ("REQUESTED", _, _) => Outcome::Held,
+                                ("REVOKED", _, _)
+                                    if reason == Some(act_gate::NOT_COMMITTED_REASON) =>
+                                {
+                                    Outcome::Failed
+                                }
+                                ("EXPIRED" | "REVOKED", _, _) => Outcome::Expired,
+                                ("REJECTED", _, _) => Outcome::Rejected,
+                                ("APPROVED", _, _) if eligible => Outcome::DoneOnItsOwn,
+                                ("APPROVED", Some("SUCCEEDED"), _) => Outcome::Approved,
+                                ("APPROVED", Some(_), _) => Outcome::Failed,
+                                ("APPROVED", None, true) => Outcome::Failed,
+                                ("APPROVED", None, false) => Outcome::ApprovedNotRun,
+                                _ => unreachable!("{state}"),
+                            };
+                            assert_eq!(
                             got, want,
-                            "{state} lapsed={lapsed} receipt={receipt:?} policy={policy} eligible={eligible}"
+                            "{state} lapsed={lapsed} receipt={receipt:?} policy={policy} eligible={eligible} reason={reason:?}"
                         );
+                        }
                     }
                 }
             }
@@ -170,6 +180,7 @@ fn an_approval_ends_in_exactly_the_outcome_its_rows_say() {
         receipt_state: None,
         decided_by_policy: false,
         eligible: false,
+        decision_reason: None,
     };
     assert_eq!(classify_approval(&at_expiry), Outcome::Expired);
 }

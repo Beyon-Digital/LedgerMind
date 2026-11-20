@@ -442,9 +442,11 @@ fn attempt() -> impl Strategy<Value = Attempt> {
         1 => Just(Attempt::Rejected),
         1 => Just(Attempt::Expired),
         1 => Just(Attempt::Withdrawn),
+        1 => Just(Attempt::DidNotCommit),
         1 => Just(Attempt::ApprovedBeforeGuard),
         3 => (0u8..2).prop_map(Attempt::Refused),
         1 => Just(Attempt::Failed),
+        2 => (0u8..4).prop_map(Attempt::Tool),
     ]
 }
 

@@ -398,6 +398,10 @@ struct GateVerdict {
 /// (`policy_decision_id`) for people.
 const POLICY_DENIED: &str = "policy_denied";
 
+/// Why the gate revokes an approval whose staged command did not commit. The
+/// activity log reads it to tell a failed write from a withdrawn request.
+pub const NOT_COMMITTED_REASON: &str = "the write did not commit";
+
 impl GateVerdict {
     fn from_evaluation(decision: &PolicyDecisionRow, verdict: &PolicyVerdict) -> Self {
         Self {
@@ -1568,7 +1572,7 @@ async fn drive(
                 fctx,
                 &format!("copilot-act:{anchor}:revoke"),
                 handle.approval_id,
-                Some("the write did not commit".to_string()),
+                Some(NOT_COMMITTED_REASON.to_string()),
             )
             .await;
         }
