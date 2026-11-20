@@ -4449,11 +4449,20 @@ export interface DraftSpec {
   source_channel: string;
   lines: DraftLineSpec[];
 }
+export interface FulfillLineSpec {
+  line_id: UuidString;
+  qty: MoneyString;
+}
 export interface FulfillSpec {
   header_id: UuidString;
   expected_fulfillment_version: number;
   state: "not_started" | "partial" | "fulfilled" | "cancelled";
   quantity_fulfilled: MoneyString;
+  lines?: FulfillLineSpec[];
+  warehouse_id?: UuidString | null;
+  location_id?: UuidString | null;
+  delivery_date?: string /* YYYY-MM-DD */ | null;
+  book_id?: UuidString | null;
 }
 export interface DocumentsIssueSpec {
   header_id: UuidString;

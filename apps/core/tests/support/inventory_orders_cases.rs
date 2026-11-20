@@ -67,6 +67,9 @@ pub struct Tenant {
     /// A second owner-scoped principal, for the decisions the first may not
     /// take on its own request (approving a bill it submitted).
     pub approver: ResolvedExecutionContext,
+    /// A data-entry principal: it may draft invoices and bills and nothing
+    /// that posts or moves stock.
+    pub clerk: ResolvedExecutionContext,
 }
 
 const DAY: &str = "2026-06-15";

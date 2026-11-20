@@ -35,7 +35,7 @@ impl SalesError {
         &self.reason
     }
 
-    pub fn next_action(&self) -> &str {
+    pub fn next_action(&self) -> &'static str {
         self.next_action
     }
 
@@ -174,5 +174,15 @@ impl From<CommandError> for SalesError {
 impl From<crate::errors::PersistenceError> for SalesError {
     fn from(e: crate::errors::PersistenceError) -> Self {
         SalesError::dependency(format!("persistence:{e}"))
+    }
+}
+
+/// A delivery made on behalf of an invoice fails with the sales lane's own code
+/// and reason, unchanged: the reason is what the caller maps to words. The
+/// conversion lives here, not in the documents lane, so that lane's error type
+/// does not depend on the sales lane.
+impl From<SalesError> for crate::finance::commercial::documents::DocumentError {
+    fn from(e: SalesError) -> Self {
+        Self::new(e.code(), e.reason().to_string(), e.next_action())
     }
 }

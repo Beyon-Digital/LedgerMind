@@ -76,7 +76,7 @@ pub static DECISIONS: &[Row] = &[
     Row { op: "commercial.document.correct", decision: Decision::Exclude, reason: "Posts a journal and a legal document number and reduces what a customer owes; compensable only by voiding the note, w..." },
     Row { op: "commercial.document.discard", decision: Decision::Always, reason: "Drafts are non-posting, but the delete is physical (lines, taxes, header) with no tombstone beyond the receipt, so a ..." },
     Row { op: "commercial.document.draft", decision: Decision::Offer, reason: "slice 1 tool ar.draft_invoice / ap.draft_bill: a draft, nothing posts" },
-    Row { op: "commercial.document.fulfill", decision: Decision::Always, reason: "No ledger effect, but FULFILLED and CANCELLED are terminal (fulfillment_terminal), so those two states cannot be undo..." },
+    Row { op: "commercial.document.fulfill", decision: Decision::Always, reason: "With stock lines it issues stock and posts COGS; FULFILLED and CANCELLED are terminal, so a person decides." },
     Row { op: "commercial.document.issue", decision: Decision::Always, reason: "Compensable (void or credit note) but customer-binding and tax-relevant: it burns a gap-free number that a void never..." },
     Row { op: "commercial.document.update", decision: Decision::Planned, reason: "Draft-only, non-posting, overwritable by another update. Replaces all lines when lines is present, so the preview mus..." },
     Row { op: "commercial.document.void", decision: Decision::Always, reason: "The code itself calls void an irreversible posting op. It cascades into receipts (consumed money returns to unapplied..." },

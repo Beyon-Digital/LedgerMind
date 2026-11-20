@@ -959,6 +959,12 @@ pub async fn get_fulfillment_for_update(
     entity_id: &Uuid,
     header_id: &Uuid,
 ) -> Result<Option<DocumentFulfillment>, DocumentError> {
+    // An invoice's fulfilment row is the first lock of every delivery against
+    // that invoice, as the order header is for a sales order.
+    lock_trace::note(LockEvent::Header {
+        table: "commercial_document_fulfillments",
+        id: *header_id,
+    });
     let row = tx
         .query_one(ru::stmt(
             "SELECT fulfillment_id::text, entity_id::text, header_id::text, \

@@ -460,42 +460,52 @@ pub fn delivery_line_json(l: &DeliveryLine) -> serde_json::Value {
     })
 }
 
+/// The journals a delivery posted, as the commands report them.
+pub fn journals_json(journals: &[(Uuid, String)]) -> Vec<serde_json::Value> {
+    journals
+        .iter()
+        .map(|(id, number)| {
+            serde_json::json!({
+                "journal_id": id.to_string(),
+                "journal_number": number,
+            })
+        })
+        .collect()
+}
+
 fn delivery_result(out: &deliveries::DeliveryOutcome) -> serde_json::Value {
     serde_json::json!({
         "delivery": delivery_json(&out.delivery),
         "lines": out.lines.iter().map(delivery_line_json).collect::<Vec<_>>(),
-        "order": order_json(&out.order),
+        "order": out.order.as_ref().map(order_json),
         "order_lines": out.order_lines.iter().map(line_json).collect::<Vec<_>>(),
-        "journals": out.journals.iter().map(|(id, number)| serde_json::json!({
-            "journal_id": id.to_string(),
-            "journal_number": number,
-        })).collect::<Vec<_>>(),
+        "journals": journals_json(&out.journals),
         "released": out.released.iter().map(Uuid::to_string).collect::<Vec<_>>(),
         "deduplicated": out.deduplicated,
     })
 }
 
-fn delivery_effects(out: &deliveries::DeliveryOutcome) -> (Vec<BusinessId>, Vec<NewEffect>) {
+/// The business ids and effects a delivery or return records: the delivery, its
+/// order when it has one, and each stock movement.
+pub fn delivery_effects(out: &deliveries::DeliveryOutcome) -> (Vec<BusinessId>, Vec<NewEffect>) {
     let book = Some(out.delivery.book_id);
-    let mut bids = vec![
-        BusinessId {
-            kind: EFFECT_DELIVERY.to_string(),
-            id: out.delivery.delivery_id.to_string(),
-        },
-        order_id_of(&out.order),
-    ];
-    let mut effects = vec![
-        NewEffect {
-            effect_kind: EFFECT_DELIVERY.to_string(),
-            effect_key: "delivery:0".into(),
-            target_book_id: book,
-            target: Some(out.delivery.delivery_id.to_string()),
-            request_digest: None,
-            outcome: OutcomeKind::Succeeded,
-            result_ref: Some(out.delivery.delivery_id.to_string()),
-        },
-        order_effect(&out.order),
-    ];
+    let mut bids = vec![BusinessId {
+        kind: EFFECT_DELIVERY.to_string(),
+        id: out.delivery.delivery_id.to_string(),
+    }];
+    let mut effects = vec![NewEffect {
+        effect_kind: EFFECT_DELIVERY.to_string(),
+        effect_key: "delivery:0".into(),
+        target_book_id: book,
+        target: Some(out.delivery.delivery_id.to_string()),
+        request_digest: None,
+        outcome: OutcomeKind::Succeeded,
+        result_ref: Some(out.delivery.delivery_id.to_string()),
+    }];
+    if let Some(order) = &out.order {
+        bids.push(order_id_of(order));
+        effects.push(order_effect(order));
+    }
     for movement in out.lines.iter().filter_map(|l| l.movement_id) {
         bids.push(BusinessId {
             kind: EFFECT_MOVEMENT.to_string(),

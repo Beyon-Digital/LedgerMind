@@ -380,6 +380,52 @@ pub struct DeliveryReturnSpec {
     pub lines: Vec<DeliveryReturnLineSpec>,
 }
 
+/// A stock-linked line of an issued invoice that no sales order sourced: a line
+/// whose catalog item links a stock item and whose `source_line_ref` is not a
+/// `sales-line:` reference. These are the lines `commercial.document.fulfill`
+/// delivers from stock.
+#[derive(Debug, Clone)]
+pub struct InvoiceStockLine {
+    pub line_id: Uuid,
+    pub ordinal: i32,
+    /// Invoiced, in the line's unit.
+    pub quantity: Decimal,
+    pub uom_code: Option<String>,
+    pub inv_item_id: Uuid,
+    /// Delivered so far, gross of returns, in the line's unit.
+    pub delivered: Decimal,
+}
+
+impl InvoiceStockLine {
+    /// What is still to deliver of the line, gross of returns: a returned unit
+    /// is not delivered again by the invoice (a replacement goes through a
+    /// sales order).
+    pub fn remaining(&self) -> Decimal {
+        (self.quantity - self.delivered).max(Decimal::ZERO)
+    }
+}
+
+/// One invoice stock line a fulfil call delivers now.
+#[derive(Debug, Clone)]
+pub struct PlannedInvoiceLine {
+    pub line: InvoiceStockLine,
+    pub qty: Decimal,
+}
+
+/// The delivery a `commercial.document.fulfill` call makes for an invoice: from
+/// one warehouse (and, optionally, one location of it), in the invoice's book.
+#[derive(Debug, Clone)]
+pub struct InvoiceDeliverySpec {
+    pub header_id: Uuid,
+    pub party_id: Uuid,
+    /// The invoice's own number, which the delivery's default reference follows.
+    pub document_number: String,
+    pub book_id: Uuid,
+    pub delivery_date: AccountingDate,
+    pub warehouse_id: Uuid,
+    pub location_id: Option<Uuid>,
+}
+
 /// `sales.order.invoice` — draft one invoice for everything delivered and not
 /// yet invoiced.
 #[derive(Debug, Clone)]

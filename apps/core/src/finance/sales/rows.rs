@@ -778,21 +778,23 @@ pub async fn list_delivery_lines(
     .collect()
 }
 
-/// How many documents of `kind` the order already has: the next one's place
-/// in its default reference. The caller holds the order's lock.
-pub async fn count_order_deliveries(
+/// How many documents of `kind` the owner (a sales order, or an invoice's
+/// header) already has: the next one's place in its default reference. The
+/// caller holds the owner's lock.
+pub async fn count_owner_deliveries(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
-    order_id: &Uuid,
+    owner_id: &Uuid,
     kind: DeliveryKind,
 ) -> Result<i64, SalesError> {
     let row = tx
         .query_one(stmt(
             "SELECT count(*)::text AS n FROM sales_deliveries \
-             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid AND doc_kind = $3",
+             WHERE entity_id = $1::uuid \
+               AND (sales_order_id = $2::uuid OR header_id = $2::uuid) AND doc_kind = $3",
             vec![
                 entity_id.to_string().into(),
-                order_id.to_string().into(),
+                owner_id.to_string().into(),
                 kind.as_str().into(),
             ],
         ))
@@ -801,30 +803,85 @@ pub async fn count_order_deliveries(
     req_i64(&row, "n")
 }
 
-/// Whether the order already has a document of `kind` under this reference
-/// (compared without case). The caller holds the order's lock, so two
-/// commands cannot both find it free.
+/// Whether the owner (a sales order, or an invoice's header) already has a
+/// document of `kind` under this reference (compared without case). The caller
+/// holds the owner's lock, so two commands cannot both find it free.
 pub async fn delivery_ref_in_use(
     tx: &DatabaseTransaction,
     entity_id: &Uuid,
-    order_id: &Uuid,
+    owner_id: &Uuid,
     kind: DeliveryKind,
     delivery_ref: &str,
 ) -> Result<bool, SalesError> {
     Ok(tx
         .query_one(stmt(
             "SELECT 1 AS one FROM sales_deliveries \
-             WHERE entity_id = $1::uuid AND sales_order_id = $2::uuid AND doc_kind = $3 \
+             WHERE entity_id = $1::uuid \
+               AND (sales_order_id = $2::uuid OR header_id = $2::uuid) AND doc_kind = $3 \
                AND upper(delivery_ref) = upper($4)",
             vec![
                 entity_id.to_string().into(),
-                order_id.to_string().into(),
+                owner_id.to_string().into(),
                 kind.as_str().into(),
                 delivery_ref.to_string().into(),
             ],
         ))
         .await?
         .is_some())
+}
+
+/// The stock-linked lines of an invoice that no sales order sourced, in line
+/// order, each with what has been delivered of it so far, gross of returns. A
+/// tenant that has not applied the sales migration has no deliveries and so no
+/// such lines. Invoice lines are frozen at issue, so they need no lock; the
+/// caller holds the invoice's fulfilment row, which serialises deliveries.
+pub async fn invoice_stock_lines(
+    tx: &DatabaseTransaction,
+    entity_id: &Uuid,
+    header_id: &Uuid,
+) -> Result<Vec<InvoiceStockLine>, SalesError> {
+    let has_tables = tx
+        .query_one(stmt(
+            "SELECT to_regclass('sales_delivery_lines') IS NOT NULL AS has",
+            vec![],
+        ))
+        .await?
+        .map(|r| r.try_get::<bool>("", "has").unwrap_or(false))
+        .unwrap_or(false);
+    if !has_tables {
+        return Ok(Vec::new());
+    }
+    tx.query_all(stmt(
+        "SELECT l.line_id::text AS line_id, l.ordinal::text AS ordinal, \
+                l.quantity::text AS quantity, l.uom_code AS uom_code, \
+                c.inv_item_id::text AS inv_item_id, \
+                COALESCE((SELECT SUM(dl.qty) FROM sales_delivery_lines dl \
+                          JOIN sales_deliveries d ON d.delivery_id = dl.delivery_id \
+                          WHERE dl.document_line_id = l.line_id AND d.doc_kind = 'DELIVERY'), \
+                         0)::text AS delivered \
+         FROM commercial_lines_v2 l \
+         JOIN catalog_items c ON c.catalog_item_id = l.catalog_item_id \
+                             AND c.entity_id = l.entity_id \
+         WHERE l.entity_id = $1::uuid AND l.header_id = $2::uuid \
+           AND c.inv_item_id IS NOT NULL \
+           AND (l.source_line_ref IS NULL OR l.source_line_ref NOT LIKE 'sales-line:%') \
+         ORDER BY l.ordinal",
+        vec![entity_id.to_string().into(), header_id.to_string().into()],
+    ))
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(InvoiceStockLine {
+            line_id: req_uuid(r, "line_id")?,
+            ordinal: i32::try_from(req_i64(r, "ordinal")?)
+                .map_err(|_| SalesError::dependency("ordinal_decode"))?,
+            quantity: req_dec(r, "quantity")?,
+            uom_code: opt_str(r, "uom_code")?,
+            inv_item_id: req_uuid(r, "inv_item_id")?,
+            delivered: req_dec(r, "delivered")?,
+        })
+    })
+    .collect()
 }
 
 /// What earlier returns have taken back of each delivery line: quantity and

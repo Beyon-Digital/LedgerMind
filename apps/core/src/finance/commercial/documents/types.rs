@@ -672,7 +672,25 @@ pub struct CancelReplaceSpec {
     pub approval_id: Option<Uuid>,
 }
 
+/// One stock line of an invoice a fulfil call delivers, in the invoice line's
+/// unit.
+#[derive(Debug, Clone)]
+pub struct FulfillLineSpec {
+    pub line_id: Uuid,
+    pub qty: Decimal,
+}
+
 /// `commercial.document.fulfill` input — the fulfillment-axis write.
+///
+/// For an invoice with stock-linked lines (lines whose catalog item links a
+/// stock item and that no sales order sourced) the call delivers stock: `lines`
+/// names what is delivered now, `warehouse_id` (and optionally `location_id`)
+/// where it leaves from, `delivery_date` when, and `book_id` (the invoice's own
+/// book by default) where cost of goods sold posts. The state is then derived
+/// from the quantities delivered, gross of returns, and `state` must be the
+/// derived one; `quantity_fulfilled` is derived too and not read. For any other
+/// document the call is the plain state write it always was, and the four
+/// delivery fields are not used.
 #[derive(Debug, Clone)]
 pub struct FulfillSpec {
     pub header_id: Uuid,
@@ -681,6 +699,12 @@ pub struct FulfillSpec {
     /// Target state — PARTIAL or FULFILLED (CANCELLED is `void`'s shadow
     /// for unstarted deliveries; NOT_STARTED cannot be re-entered).
     pub state: FulfillmentState,
-    /// Fulfilled-quantity progress (s8); ignored for CANCELLED.
+    /// Fulfilled-quantity progress (s8); ignored for CANCELLED, and derived
+    /// when the call delivers stock.
     pub quantity_fulfilled: Decimal,
+    pub lines: Vec<FulfillLineSpec>,
+    pub warehouse_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub delivery_date: Option<AccountingDate>,
+    pub book_id: Option<Uuid>,
 }

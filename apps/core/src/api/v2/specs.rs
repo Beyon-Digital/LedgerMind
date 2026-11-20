@@ -1623,7 +1623,23 @@ pub fn decode_fulfillspec_v(
             v, "state",
         )?,
         quantity_fulfilled: decimal_field(v, "quantity_fulfilled")?,
+        lines: opt_list_field(v, "lines", decode_fulfilllinespec_v)?.unwrap_or_default(),
+        warehouse_id: opt_uuid_field(v, "warehouse_id")?,
+        location_id: opt_uuid_field(v, "location_id")?,
+        delivery_date: opt_date_field(v, "delivery_date")?,
+        book_id: opt_uuid_field(v, "book_id")?,
     })
+}
+
+pub fn decode_fulfilllinespec_v(
+    v: &Value,
+) -> Result<crate::finance::commercial::documents::types::FulfillLineSpec, ApiErr> {
+    Ok(
+        crate::finance::commercial::documents::types::FulfillLineSpec {
+            line_id: uuid_field(v, "line_id")?,
+            qty: decimal_field(v, "qty")?,
+        },
+    )
 }
 
 #[allow(dead_code)]

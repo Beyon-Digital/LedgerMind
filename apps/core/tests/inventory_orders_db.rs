@@ -14,6 +14,9 @@
 //! bounded invoiced quantity (Property 10), lock order with a no-deadlock run
 //! (Property 23) and entity isolation of the delivery commands (Property 25,
 //! delivery part), in `tests/support/sales_deliveries_cases.rs`.
+//! Slice S8, fulfilment that moves stock: the derived, monotonic fulfilment
+//! state of an invoice with stock lines (Property 11) and the fulfil command's
+//! refusals, returns, lock order and race, in `tests/support/fulfil_cases.rs`.
 //!
 //! Runs against ANY reachable Postgres, like `usable_core_db.rs`:
 //!
@@ -167,6 +170,21 @@ async fn setup_tenant(db: &TestDb) -> Tenant {
             .await
             .unwrap();
     }
+    let clerk = Uuid::new_v4();
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{clerk}','{clerk}@inventory.test','!external-auth','','')"
+        ))
+        .await
+        .unwrap();
+    reg.catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{clerk}','{tenant_id}','DATA_ENTRY',ARRAY['ledger:read','ledger:write']::text[])"
+        ))
+        .await
+        .unwrap();
     let mapped = identity::map_existing_tenant(reg, tenant_id)
         .await
         .expect("map tenant");
@@ -199,11 +217,22 @@ async fn setup_tenant(db: &TestDb) -> Tenant {
     let approver = authorization::resolve_rest(reg, &context_of(approver), &selection)
         .await
         .expect("approver context");
+    let clerk = authorization::resolve_rest(
+        reg,
+        &TenantContext {
+            scopes: vec!["ledger:read".into(), "ledger:write".into()],
+            ..context_of(clerk)
+        },
+        &selection,
+    )
+    .await
+    .expect("clerk context");
     Tenant {
         schema,
         tctx,
         ctx,
         approver,
+        clerk,
     }
 }
 
@@ -1205,5 +1234,182 @@ async fn delivery_reads_are_entity_scoped_and_report_state() {
         &other,
     )
     .await;
+    db.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// S8: fulfilment that moves stock
+// ---------------------------------------------------------------------------
+
+/// Property 11: Fulfilment state is derived and monotonic.
+///
+/// Validates: Requirements 5.1, 5.2, 5.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_11_fulfilment_state_is_derived_and_monotonic() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d) = (&db.registry, &tenant, &world, &s6, &s7);
+    run_generated(
+        (
+            proptest::collection::vec((0u8..3, 0u8..5), 1..=3),
+            proptest::collection::vec((0u8..5, 0u8..8, 0u8..8), 1..=8),
+        ),
+        &handle,
+        |(lines, steps)| async move {
+            let scenario = cases::sales::deliveries::fulfil::P11Scenario { lines, steps };
+            cases::sales::deliveries::fulfil::p11_case(reg, t, w, s, d, &scenario).await
+        },
+    );
+    db.finish().await;
+}
+
+/// The fulfil command refuses what it should, writes nothing when it does, and
+/// walks an invoice to FULFILLED with the cost posted.
+///
+/// Validates: Requirements 5.1, 5.2, 5.3, 5.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fulfil_validates_and_walks_an_invoice_to_fulfilled() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::fulfil::s8_fulfil_validates_and_walks(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Returns of an invoice's deliveries restock and reverse cost without touching
+/// the fulfilment row.
+///
+/// Validates: Requirement 5.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returns_of_invoice_deliveries_leave_fulfilment_alone() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::fulfil::s8_returns_of_invoice_deliveries(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Lines a sales order sourced keep the old fulfil.
+///
+/// Validates: Requirements 5.1, 5.2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn order_sourced_invoice_lines_keep_the_old_fulfil() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::fulfil::s8_order_sourced_lines_keep_the_old_fulfil(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// A fulfil locks the fulfilment row, the profile, the balances sorted, then
+/// the journals.
+///
+/// Validates: Requirements 5.1, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fulfil_takes_its_locks_in_order() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::fulfil::s8_fulfil_lock_order(&db.registry, &tenant, &world, &s6, &s7)
+        .await;
+    db.finish().await;
+}
+
+/// Racing fulfils deliver once.
+///
+/// Validates: Requirements 5.1, 10.3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_fulfils_deliver_once() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    cases::sales::deliveries::fulfil::s8_concurrent_fulfils_deliver_once(
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    db.finish().await;
+}
+
+/// Property 25, fulfil part: `commercial.document.fulfill` with lines refuses an
+/// invoice, line, warehouse, location or book of another entity exactly as it
+/// refuses an unknown id.
+///
+/// Validates: Requirement 10.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn property_25_fulfil_refuses_another_entitys_ids() {
+    let Some(db) = TestDb::create().await else {
+        return;
+    };
+    let tenant = setup_tenant(&db).await;
+    let (world, s6, s7) = s7_world(&db, &tenant).await;
+    let foreign = cases::sales::s6_foreign_setup(&db.registry, &tenant, &world).await;
+    let other =
+        cases::sales::deliveries::s7_foreign_setup(&db.registry, &tenant, &world, &foreign).await;
+    let invoice =
+        cases::sales::deliveries::fulfil::s8_foreign_setup(&db.registry, &tenant, &world).await;
+    let handle = tokio::runtime::Handle::current();
+    let (reg, t, w, s, d, f, o, i) = (
+        &db.registry,
+        &tenant,
+        &world,
+        &s6,
+        &s7,
+        &foreign,
+        &other,
+        &invoice,
+    );
+    run_generated(any::<u128>(), &handle, |bits| async move {
+        cases::sales::deliveries::fulfil::p25_fulfil_case(
+            reg,
+            t,
+            w,
+            s,
+            d,
+            f,
+            o,
+            i,
+            Uuid::from_u128(bits),
+        )
+        .await
+    });
     db.finish().await;
 }

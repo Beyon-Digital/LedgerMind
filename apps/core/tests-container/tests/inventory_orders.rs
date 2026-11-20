@@ -76,6 +76,27 @@ async fn tenant(harness: &FinanceHarness, label: &str) -> Tenant {
             .await
             .unwrap();
     }
+    let clerk = Uuid::new_v4();
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.users (id,email,password_hash,first_name,last_name) \
+             VALUES ('{clerk}','{clerk}@inventory.test','!external-auth','','')"
+        ))
+        .await
+        .unwrap();
+    harness
+        .registry
+        .catalog
+        .execute_unprepared(&format!(
+            "INSERT INTO global_catalog.tenant_assignments \
+             (user_id,tenant_id,assigned_role,granted_scopes) \
+             VALUES ('{clerk}','{}','DATA_ENTRY',ARRAY['ledger:read','ledger:write']::text[])",
+            fixture.tenant_id
+        ))
+        .await
+        .unwrap();
     let mapped = identity::map_existing_tenant(&harness.registry, fixture.tenant_id)
         .await
         .expect("map tenant");
@@ -101,11 +122,17 @@ async fn tenant(harness: &FinanceHarness, label: &str) -> Tenant {
     )
     .await
     .expect("approver context");
+    let mut clerk_ctx = fixture.ctx(&clerk.to_string());
+    clerk_ctx.scopes = vec!["ledger:read".into(), "ledger:write".into()];
+    let clerk = authorization::resolve_rest(&harness.registry, &clerk_ctx, &selection)
+        .await
+        .expect("clerk context");
     Tenant {
         schema: fixture.schema.clone(),
         tctx,
         ctx,
         approver,
+        clerk,
     }
 }
 
@@ -784,5 +811,144 @@ async fn delivery_reads_are_entity_scoped_and_report_state() {
         &other,
     )
     .await;
+    h.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// S8: fulfilment that moves stock
+// ---------------------------------------------------------------------------
+
+/// Property 11: fulfilment state is derived and monotonic, over every one-line
+/// and two-line mix of kinds driven by scripts that deliver in one go and in
+/// parts, return before and after FULFILLED, and make every refusal.
+#[tokio::test]
+async fn property_11_fulfilment_state_is_derived_and_monotonic() {
+    let Some((h, t)) = boot("inv-p11").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    for scenario in cases::sales::deliveries::fulfil::P11Scenario::all() {
+        cases::sales::deliveries::fulfil::p11_case(&h.registry, &t, &world, &s6, &s7, &scenario)
+            .await;
+    }
+    h.shutdown().await;
+}
+
+/// The fulfil command refuses what it should, writes nothing when it does, and
+/// walks an invoice to FULFILLED with the cost posted.
+#[tokio::test]
+async fn fulfil_validates_and_walks_an_invoice_to_fulfilled() {
+    let Some((h, t)) = boot("inv-s8-walk").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::fulfil::s8_fulfil_validates_and_walks(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Returns of an invoice's deliveries restock and reverse cost without touching
+/// the fulfilment row.
+#[tokio::test]
+async fn returns_of_invoice_deliveries_leave_fulfilment_alone() {
+    let Some((h, t)) = boot("inv-s8-returns").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::fulfil::s8_returns_of_invoice_deliveries(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Lines a sales order sourced keep the old fulfil.
+#[tokio::test]
+async fn order_sourced_invoice_lines_keep_the_old_fulfil() {
+    let Some((h, t)) = boot("inv-s8-order").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::fulfil::s8_order_sourced_lines_keep_the_old_fulfil(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// A fulfil locks the fulfilment row, the profile, the balances sorted, then the
+/// journals.
+#[tokio::test]
+async fn fulfil_takes_its_locks_in_order() {
+    let Some((h, t)) = boot("inv-s8-locks").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::fulfil::s8_fulfil_lock_order(&h.registry, &t, &world, &s6, &s7)
+        .await;
+    h.shutdown().await;
+}
+
+/// Racing fulfils deliver once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_fulfils_deliver_once() {
+    let Some((h, t)) = boot("inv-s8-race").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    cases::sales::deliveries::fulfil::s8_concurrent_fulfils_deliver_once(
+        &h.registry,
+        &t,
+        &world,
+        &s6,
+        &s7,
+    )
+    .await;
+    h.shutdown().await;
+}
+
+/// Property 25, fulfil part, over the extremes and a spread of ids.
+#[tokio::test]
+async fn property_25_fulfil_refuses_another_entitys_ids() {
+    let Some((h, t)) = boot("inv-p25-fulfil").await else {
+        return;
+    };
+    let (world, s6, s7) = s7_world(&h, &t).await;
+    let foreign = cases::sales::s6_foreign_setup(&h.registry, &t, &world).await;
+    let other = cases::sales::deliveries::s7_foreign_setup(&h.registry, &t, &world, &foreign).await;
+    let invoice = cases::sales::deliveries::fulfil::s8_foreign_setup(&h.registry, &t, &world).await;
+    let mut ids = vec![Uuid::nil(), Uuid::from_u128(u128::MAX)];
+    ids.extend(
+        (1u128..=6)
+            .map(|i| Uuid::from_u128(i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+    );
+    for id in ids {
+        cases::sales::deliveries::fulfil::p25_fulfil_case(
+            &h.registry,
+            &t,
+            &world,
+            &s6,
+            &s7,
+            &foreign,
+            &other,
+            &invoice,
+            id,
+        )
+        .await;
+    }
     h.shutdown().await;
 }

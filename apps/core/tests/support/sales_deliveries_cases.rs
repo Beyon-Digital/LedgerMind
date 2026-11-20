@@ -16,6 +16,10 @@ use std::task::Poll;
 use core_lib::finance::commercial::documents::types::IssueSpec;
 use core_lib::finance::inventory::lock_trace::{self, LockEvent};
 
+// Slice S8, fulfilment that moves stock, builds on this module's world and helpers.
+#[path = "fulfil_cases.rs"]
+pub mod fulfil;
+
 fn whole(x: Decimal) -> i64 {
     x.normalize().to_string().parse().unwrap()
 }

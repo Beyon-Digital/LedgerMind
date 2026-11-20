@@ -12,6 +12,7 @@ use crate::finance::commands::envelope::{CommandEnvelope, CommandTarget, Posting
 use crate::finance::commands::types::{BusinessId, NewEffect, OutcomeKind};
 use crate::finance::commands::uow;
 use crate::finance::commands::uow::Execution;
+use crate::finance::sales::service as sales_service;
 
 use super::corrections;
 use super::drafts;
@@ -752,7 +753,11 @@ pub async fn cancel_replace(
     .map_err(DocumentError::from)
 }
 
-/// `commercial.document.fulfill`.
+/// `commercial.document.fulfill`. For an invoice with stock-linked lines the
+/// call delivers stock, so it declares the posting scope of the invoice's book
+/// and the delivery date (a closed period refuses it) and, in the command, needs
+/// a capability that may post an inventory issue besides the draft one. For any
+/// other document it is the plain state write, with no posting scope.
 pub async fn fulfill_document(
     registry: &DbRegistry,
     ctx: &ResolvedExecutionContext,
@@ -763,36 +768,74 @@ pub async fn fulfill_document(
     {
         return Err(DocumentError::forbidden("capability:document:fulfill"));
     }
-    let echo = serde_json::json!({
+    let mut echo = serde_json::json!({
         "header_id": spec.header_id.to_string(),
         "expected_fulfillment_version": spec.expected_fulfillment_version,
         "state": spec.state.as_str(),
         "quantity_fulfilled": spec.quantity_fulfilled.to_string(),
     });
-    let env = envelope(ctx, OP_FULFILL, idempotency_key, echo, None, None, None);
+    let mut posting = None;
+    if !spec.lines.is_empty() {
+        let date = spec
+            .delivery_date
+            .ok_or_else(|| DocumentError::forbidden("delivery_date_required"))?;
+        posting = posting_scope(
+            date,
+            scope_book(registry, ctx, Some(spec.header_id), spec.book_id).await?,
+        );
+        echo["lines"] = spec
+            .lines
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "line_id": l.line_id.to_string(),
+                    "qty": l.qty.to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
+        echo["warehouse_id"] = spec.warehouse_id.map(|v| v.to_string()).into();
+        echo["location_id"] = spec.location_id.map(|v| v.to_string()).into();
+        echo["delivery_date"] = date.to_db_string().into();
+        echo["book_id"] = spec.book_id.map(|v| v.to_string()).into();
+    }
+    let env = envelope(ctx, OP_FULFILL, idempotency_key, echo, None, posting, None);
     uow::execute(registry, ctx, env, move |tx, inv| {
         Box::pin(async move {
             require_kind_capability(tx, &inv, spec.header_id, draft_capability)
                 .await
                 .map_err(DocumentError::into_command)?;
-            let f = drafts::fulfill(tx, &inv.context, &inv, &spec)
+            let out = drafts::fulfill(tx, &inv.context, &inv, &spec)
                 .await
                 .map_err(DocumentError::into_command)?;
-            Ok(uow::succeeded(
-                serde_json::json!({
-                    "fulfillment_id": f.fulfillment_id.to_string(),
-                    "state": f.state.as_str(),
-                    "quantity_fulfilled": f.quantity_fulfilled.to_string(),
-                    "row_version": f.row_version,
-                }),
-                vec![bid("COMMERCIAL_FULFILLMENT", f.fulfillment_id)],
-                vec![effect(
-                    EFFECT_FULFILLMENT,
-                    "fulfillment:0".into(),
-                    None,
-                    Some(f.fulfillment_id.to_string()),
-                )],
-            ))
+            let f = out.fulfillment;
+            let mut result = serde_json::json!({
+                "fulfillment_id": f.fulfillment_id.to_string(),
+                "state": f.state.as_str(),
+                "quantity_fulfilled": f.quantity_fulfilled.to_string(),
+                "row_version": f.row_version,
+            });
+            let mut bids = vec![bid("COMMERCIAL_FULFILLMENT", f.fulfillment_id)];
+            let mut effects = vec![effect(
+                EFFECT_FULFILLMENT,
+                "fulfillment:0".into(),
+                None,
+                Some(f.fulfillment_id.to_string()),
+            )];
+            if let Some(delivery) = &out.delivery {
+                result["delivery"] = sales_service::delivery_json(&delivery.delivery);
+                result["lines"] = delivery
+                    .lines
+                    .iter()
+                    .map(sales_service::delivery_line_json)
+                    .collect::<Vec<_>>()
+                    .into();
+                result["journals"] = sales_service::journals_json(&delivery.journals).into();
+                let (delivery_bids, delivery_effects) = sales_service::delivery_effects(delivery);
+                bids.extend(delivery_bids);
+                effects.extend(delivery_effects);
+            }
+            Ok(uow::succeeded(result, bids, effects))
         })
     })
     .await
