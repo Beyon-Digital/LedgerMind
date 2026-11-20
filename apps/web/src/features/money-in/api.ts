@@ -72,6 +72,10 @@ export interface DocumentLine {
   tax_code: string | null;
   tax_mode: string | null;
   uom_code: string | null;
+  account_id: string | null;
+  dimension_set_id: string | null;
+  /** Where the line came from; a correction names the original's line here. */
+  source_line_ref: string | null;
 }
 
 /** receivables OpenItem — one issued receivable waiting on money. */

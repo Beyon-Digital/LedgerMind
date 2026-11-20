@@ -18,6 +18,9 @@ import { usePrimaryBook } from "../../lib/finance";
 import { Link, navigate } from "../../lib/router";
 import { stale, workspaceKeys } from "../../lib/query";
 import { queryError, shortDate, useActiveTenant } from "../../lib/ui-hooks";
+import { getDocumentHeader, listDocumentLines } from "../money-in/api";
+import { useTotalsPreview } from "../money-in/InvoiceTotalsPreview";
+import { LineTaxSection } from "../suite/LineTaxSection";
 import {
   cancelBill,
   decideBill,
@@ -84,6 +87,29 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
     staleTime: stale.accounts,
   });
   const bill = detail.data?.bill ?? null;
+  const documentKey = workspaceKeys.moneyDocument(bill?.header_id ?? "none", tenant);
+  const headerQuery = useQuery({
+    queryKey: [...documentKey, "header"],
+    enabled: bill != null,
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => getDocumentHeader(bill?.header_id ?? "", { signal }),
+  });
+  const linesQuery = useQuery({
+    queryKey: [...documentKey, "lines"],
+    enabled: bill != null,
+    staleTime: stale.feed,
+    queryFn: ({ signal }) => listDocumentLines(bill?.header_id ?? "", { signal }),
+  });
+  const taxHeader = headerQuery.data ?? null;
+  // The tax of a bill still waiting to be posted. Once posted its figures are
+  // the document's own, not a fresh calculation.
+  const showTax = bill != null && taxHeader?.status === "DRAFT";
+  const taxPreview = useTotalsPreview(
+    tenant,
+    bill?.header_id ?? "none",
+    taxHeader?.row_version ?? 0,
+    showTax,
+  );
   const vendorName =
     vendors.data?.contacts.find((c) => c.party_id === bill?.party_id)?.name ?? "Vendor on file";
   const [accountingDate, setAccountingDate] = useState(today());
@@ -406,6 +432,24 @@ export function BillReviewPage({ billId }: { billId: string }): React.JSX.Elemen
           </CardShell>
         </div>
       </div>
+      {showTax && taxHeader && linesQuery.data ? (
+        <div className="max-w-reading">
+          <LineTaxSection
+            target={{
+              headerId: taxHeader.header_id,
+              version: taxHeader.row_version,
+              bookId: taxHeader.book_id,
+            }}
+            currency={taxHeader.currency}
+            lines={linesQuery.data}
+            query={taxPreview}
+            action="register"
+            readOnly
+            readOnlyNote="This bill is registered. To change its tax, cancel it and enter it again."
+            onChanged={() => taxPreview.refetch().then(() => undefined)}
+          />
+        </div>
+      ) : null}
       <Text variant="caption" color="tertiary">
         <Link href="/app/money/bills">← All bills</Link>
       </Text>

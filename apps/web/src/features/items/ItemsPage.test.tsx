@@ -32,15 +32,26 @@ interface Sent {
   payload: Record<string, unknown>;
 }
 let sent: Sent[];
+let country: string;
 
 beforeEach(() => {
   sent = [];
+  country = "IN";
   configureClientEnvironment({
     apiBaseUrl: "http://finance.test",
     getAccessToken: () => "token",
     getTenantId: () => "tenant-1",
     fetchImpl: vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = new URL(String(input));
+      if (url.pathname === "/api/v1/preferences")
+        return json({
+          base_currency: "INR",
+          country,
+          fiscal_year_start_month: 4,
+          business_type: "SERVICES",
+          version: 1,
+          updated_at: "2026-11-01T00:00:00+00:00",
+        });
       if (url.pathname.includes("/commands/")) {
         const op = url.pathname.split("/commands/")[1] ?? "";
         const body = JSON.parse(String(init.body ?? "{}")) as { payload: Record<string, unknown> };
@@ -126,6 +137,36 @@ describe("ItemsPage", () => {
       tax_category: "services",
       price: { price_list: "BASE", currency: "INR", unit_price: "2500.50" },
     });
+  });
+
+  const categoryOptions = (dialog: HTMLElement) =>
+    Array.from(dialog.querySelectorAll("#tax-category-options option")).map((o) =>
+      o.getAttribute("value"),
+    );
+
+  it("suggests the India GST slabs first in an India workspace", async () => {
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      (await screen.findAllByRole("button", { name: "New item" }))[0] as HTMLElement,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(categoryOptions(dialog).slice(0, 4)).toEqual(["gst-0", "gst-5", "gst-18", "gst-40"]),
+    );
+    expect(categoryOptions(dialog)).toContain("services");
+  });
+
+  it("keeps the starter categories in any other workspace", async () => {
+    country = "US";
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      (await screen.findAllByRole("button", { name: "New item" }))[0] as HTMLElement,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(categoryOptions(dialog)).toContain("services"));
+    expect(categoryOptions(dialog).some((c) => c?.startsWith("gst-"))).toBe(false);
   });
 
   it("links a stock item after saving, using the version the save returned", async () => {

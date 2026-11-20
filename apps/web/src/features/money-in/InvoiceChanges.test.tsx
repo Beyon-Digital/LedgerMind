@@ -68,6 +68,9 @@ const LINE = {
   tax_code: "VAT",
   tax_mode: null,
   uom_code: null,
+  account_id: null,
+  dimension_set_id: null,
+  source_line_ref: null,
 };
 
 const OPEN_ITEM = {
@@ -91,19 +94,40 @@ const OPEN_ITEM = {
   row_version: 1,
 };
 
+// A workspace with no determining registration: lines keep their own code and
+// carry no source, so the tax section shows the code as before.
 const PREVIEW = {
   header_id: HEADER_ID,
+  tax: {
+    engaged: false,
+    tax_date: "2026-11-02",
+    tax_date_source: "today",
+    place_of_supply_override: null,
+  },
   lines: [
     {
       line_key: LINE_ID,
       extended: "100.0000",
       line_discount: "0.0000",
+      doc_discount_share: "0.0000",
       tax_base: "100.0000",
       net: "100.0000",
       tax: "20.0000",
       gross: "120.0000",
       tax_code: "VAT",
-      components: [{ name: "VAT", rate: "20", tax_amount: "20.0000" }],
+      components: [{ name: "VAT", rate: "20", account_number: "2200", tax_amount: "20.0000" }],
+      tax_source: "NOT_DETERMINED",
+      determined_tax_code: null,
+      tax_reason: null,
+      outcome: null,
+      outcome_reason: "no_determining_registration",
+      place_of_supply: null,
+      supply: null,
+      jurisdiction: null,
+      unknown: [],
+      candidates: [],
+      other_codes: [],
+      stale: false,
     },
   ],
   extended_total: "100.0000",
@@ -111,6 +135,7 @@ const PREVIEW = {
   net_total: "100.0000",
   tax_total: "20.0000",
   gross_total: "120.0000",
+  residual_net: "0.0000",
 };
 
 const SETTLEMENT = {

@@ -11,8 +11,10 @@ import {
   ApiError,
   financeV2Api,
   requestJson,
+  taxV2Api,
   unwrapV2Read,
   type CallOptions,
+  type DraftTaxPreview,
   type ExecutionResult,
   type JsonRecord,
   type JsonValue,
@@ -264,49 +266,13 @@ export async function reverseReceipt(
 // draft totals preview
 // ---------------------------------------------------------------------------
 
-export interface PreviewComponent {
-  name: string;
-  rate: string | null;
-  tax_amount: string;
-}
+/** `commercial/preview_totals` — exact calculator output for a draft's lines
+ * (what issuing would freeze) with how each line's tax was settled. All money
+ * is text; never add it up client side. */
+export type TotalsPreview = DraftTaxPreview;
 
-export interface PreviewLine {
-  line_key: string;
-  extended: string;
-  line_discount: string;
-  tax_base: string;
-  net: string;
-  tax: string;
-  gross: string;
-  tax_code: string | null;
-  components: PreviewComponent[];
-}
-
-/** `commercial/preview_totals` — exact calculator output for a draft's lines:
- * what issuing would freeze. All money is text; never add it up client side. */
-export interface TotalsPreview {
-  header_id?: string;
-  lines: PreviewLine[];
-  extended_total: string;
-  discount_total: string;
-  net_total: string;
-  tax_total: string;
-  gross_total: string;
-}
-
-export async function previewTotals(
-  headerId: string,
-  options: CallOptions = {},
-): Promise<TotalsPreview> {
-  const params = new URLSearchParams({ header_id: headerId });
-  const preview = unwrapV2Read<TotalsPreview>(
-    await requestJson<JsonValue>(
-      `/api/v2/finance/reads/commercial/preview_totals?${params.toString()}`,
-      {},
-      options,
-    ),
-  );
-  return { ...preview, lines: preview.lines ?? [] };
+export function previewTotals(headerId: string, options: CallOptions = {}): Promise<TotalsPreview> {
+  return taxV2Api.draftTaxPreview(headerId, options);
 }
 
 /** Tax by component across a preview's lines, grouped by name and rate, each

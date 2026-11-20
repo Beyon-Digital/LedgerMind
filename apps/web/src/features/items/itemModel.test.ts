@@ -7,8 +7,33 @@ import {
   priceFor,
   skuError,
   taxCategoryError,
+  taxCategorySuggestions,
   trimPrice,
+  INDIA_SLAB_CATEGORIES,
+  TAX_CATEGORY_SUGGESTIONS,
 } from "./itemModel";
+
+describe("tax category suggestions", () => {
+  it("puts the India GST slabs first for an India workspace, in either case", () => {
+    expect(INDIA_SLAB_CATEGORIES).toEqual(["gst-0", "gst-5", "gst-18", "gst-40"]);
+    for (const country of ["IN", "in"]) {
+      expect(taxCategorySuggestions(country)).toEqual([
+        ...INDIA_SLAB_CATEGORIES,
+        ...TAX_CATEGORY_SUGGESTIONS,
+      ]);
+    }
+  });
+
+  it("keeps the starter categories for any other country or none yet", () => {
+    for (const country of ["US", "GB", "", null, undefined]) {
+      expect(taxCategorySuggestions(country)).toEqual(TAX_CATEGORY_SUGGESTIONS);
+    }
+  });
+
+  it("only suggests categories the item screen accepts", () => {
+    for (const slug of taxCategorySuggestions("IN")) expect(taxCategoryError(slug)).toBeNull();
+  });
+});
 
 const item = (over: Partial<CatalogItem> = {}): CatalogItem => ({
   catalog_item_id: "i1",

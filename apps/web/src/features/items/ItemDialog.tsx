@@ -3,7 +3,7 @@
 //! the item's key, so it cannot change after the item exists.
 
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Dialog,
@@ -26,12 +26,15 @@ import {
   upsertCatalogItem,
   type CatalogItem,
 } from "../suite/api";
+import { getPreferences } from "../../lib/preferences";
+import { stale, workspaceKeys } from "../../lib/query";
+import { useActiveTenant } from "../../lib/ui-hooks";
 import { CURRENCIES } from "../contacts/partyModel";
 import {
-  TAX_CATEGORY_SUGGESTIONS,
   hsnSacError,
   skuError,
   taxCategoryError,
+  taxCategorySuggestions,
   trimPrice,
 } from "./itemModel";
 
@@ -64,6 +67,14 @@ export function ItemDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const client = useQueryClient();
+  const tenant = useActiveTenant();
+  const prefs = useQuery({
+    queryKey: workspaceKeys.preferences(tenant),
+    queryFn: ({ signal }) => getPreferences({ signal }),
+    staleTime: stale.accounts,
+    enabled: open,
+  });
+  const categorySuggestions = taxCategorySuggestions(prefs.data?.country);
   const editing = item !== null;
   const [sku, setSku] = useState(item?.sku ?? "");
   const [label, setLabel] = useState(item?.label ?? "");
@@ -240,7 +251,7 @@ export function ItemDialog({
                       onChange={(e) => setCategory(e.target.value)}
                     />
                     <datalist id="tax-category-options">
-                      {TAX_CATEGORY_SUGGESTIONS.map((s) => (
+                      {categorySuggestions.map((s) => (
                         <option key={s} value={s} />
                       ))}
                     </datalist>
