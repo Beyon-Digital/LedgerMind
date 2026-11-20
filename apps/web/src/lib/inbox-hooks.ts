@@ -26,6 +26,18 @@ export function useInboxState() {
   });
 }
 
+/** A fresh key for each attempt. Receipts are unique per workspace on the
+ * operation and key, and a receipt is refused to anyone but the person who made
+ * it, so a key derived from the time alone would be shared by every member who
+ * sees the same newest item and the second person's cursor would never move.
+ * The cursor only moves forward, so repeating the command is harmless. */
+export function markSeenIdempotencyKey(seenThrough: string): string {
+  return commandIdempotencyKey("workflow.inbox.mark_seen", {
+    seen_through: seenThrough,
+    attempt: crypto.randomUUID(),
+  });
+}
+
 /** Move the person's cursor to the newest listed item's time. The server clamps
  * it to its own clock and never moves it back, so a repeat is harmless. */
 export function useMarkSeen() {
@@ -35,7 +47,7 @@ export function useMarkSeen() {
     mutationFn: (seenThrough: string) =>
       financeV2Api.workflowInboxMarkSeen(
         { seen_through: seenThrough },
-        commandIdempotencyKey("workflow.inbox.mark_seen", { seen_through: seenThrough }),
+        markSeenIdempotencyKey(seenThrough),
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: workspaceKeys.inboxState(tenant) }),
   });

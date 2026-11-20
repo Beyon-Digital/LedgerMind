@@ -24,6 +24,8 @@ export interface CopilotDockProps {
   conversationId: string | null;
   /** Move focus into the panel once it is on screen (it was just opened). */
   focusOnMount: boolean;
+  /** Called once the panel has taken focus, so a later remount does not take it again. */
+  onFocused: () => void;
   onResize: (width: number) => void;
   onClose: () => void;
   onConversation: (conversationId: string | null) => void;
@@ -123,6 +125,7 @@ export function CopilotDock({
   viewport,
   conversationId,
   focusOnMount,
+  onFocused,
   onResize,
   onClose,
   onConversation,
@@ -136,9 +139,10 @@ export function CopilotDock({
     const frame = window.requestAnimationFrame(() => {
       const composer = document.getElementById("copilot-message");
       (composer ?? dock.current)?.focus();
+      onFocused();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [focusOnMount]);
+  }, [focusOnMount, onFocused]);
 
   const closeOnEscape = (event: KeyboardEvent<HTMLElement>) => {
     // An open menu or popover has already taken this Escape.

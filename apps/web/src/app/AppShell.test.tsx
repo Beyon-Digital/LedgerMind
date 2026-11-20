@@ -267,6 +267,25 @@ describe("the docked Copilot panel", () => {
     expect(await screen.findByTestId("copilot-dock")).toBeInTheDocument();
   });
 
+  it("takes focus only when a person opens it, not each time it comes back", async () => {
+    const user = userEvent.setup();
+    shell(1280, "/app/tasks");
+    await openDock(user);
+    act(() => navigate("/app/ask"));
+    expect(screen.queryByTestId("copilot-dock")).not.toBeInTheDocument();
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    act(() => navigate("/app/tasks"));
+    expect(await screen.findByTestId("copilot-dock")).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+    });
+    expect(elsewhere).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Message Copilot" })).not.toHaveFocus();
+    elsewhere.remove();
+  });
+
   it("resizes by keyboard within 360px and the viewport's maximum, and remembers the width", async () => {
     const user = userEvent.setup();
     shell(1280);

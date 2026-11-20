@@ -179,6 +179,13 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   }, [panel.width, viewport]);
 
   const dockVisible = mode === "docked" && panel.open && !isChat;
+  // The request to take focus is spent once the panel has it, or once the panel
+  // is gone, so a remount (the full-page Copilot, a narrower window, another
+  // workspace) never pulls focus from wherever the person is.
+  const dockFocused = useCallback(() => setFocusDock(false), []);
+  useEffect(() => {
+    if (!dockVisible) setFocusDock(false);
+  }, [dockVisible]);
   /** The header control and Ctrl+J / ⌘J: dock the panel from 1280px, open the
    * full-page Copilot below it, and on that page return to its composer. */
   const openCopilot = useCallback(() => {
@@ -487,6 +494,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
           viewport={viewport}
           conversationId={panel.conversationId}
           focusOnMount={focusDock}
+          onFocused={dockFocused}
           onResize={(next) => dispatchPanel({ type: "resize", width: next, viewport })}
           onClose={closeDock}
           onConversation={(id) => dispatchPanel({ type: "conversation", id })}
